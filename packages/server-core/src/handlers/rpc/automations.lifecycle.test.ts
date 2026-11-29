@@ -1,13 +1,18 @@
-// input: Manual webhook execution concurrent with Host automation revocation
-// output: Regression coverage that revocation drains an accepted external action
-// pos: Guards the Project Automation execution capability boundary
+// input: Manual webhook execution, Host automation revocation, and Project automation files
+// output: Regression coverage for revocation, path ownership, and history reads
+// pos: Guards Project Automation execution and storage RPCs
 
 import { describe, expect, it } from 'bun:test'
+import { appendAutomationHistoryEntry } from '@craft-agent/shared/automations/history-store'
+import { AUTOMATIONS_HISTORY_FILE } from '@craft-agent/shared/automations/constants'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import type { HandlerFn } from '@craft-agent/server-core/transport'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runIsolatedJson } from '../../sessions/isolated-test-runner'
+import { registerAutomationsHandlers } from './automations'
 
 const AUTOMATIONS_HANDLER_PATH = pathToFileURL(join(import.meta.dir, 'automations.ts')).href
 const SESSION_MANAGER_PATH = pathToFileURL(join(import.meta.dir, '..', '..', 'sessions', 'SessionManager.ts')).href
@@ -150,6 +155,40 @@ describe('Project Automation execution lifecycle', () => {
       expect(readFileSync(outsideHistory, 'utf-8')).toBe(historySentinel)
     } finally {
       rmSync(parent, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Project Automation execution history', () => {
+  const previous = { id: 'matcher', ts: 1, ok: true }
+  const next = { id: 'matcher', ts: 2, ok: true }
+
+  it.each([
+    { name: 'a partial tail', tail: '{"partial":', expected: [next] },
+    { name: 'a complete tail without a newline', tail: JSON.stringify(previous), expected: [next, previous] },
+  ])('returns the appended history after $name', async ({ tail, expected }) => {
+    const rootPath = mkdtempSync(join(tmpdir(), 'storyflow-automation-history-'))
+    try {
+      writeFileSync(join(rootPath, AUTOMATIONS_HISTORY_FILE), tail)
+      const handlers = new Map<string, HandlerFn>()
+      registerAutomationsHandlers(
+        {
+          handle: (channel, handler) => { handlers.set(channel, handler) },
+          push() {},
+          async invokeClient() { return undefined },
+        },
+        {
+          platform: { logger: {} },
+          sessionManager: { withProjectLifecycle: (_id: string, run: (workspace: { rootPath: string }) => unknown) => run({ rootPath }) },
+        } as Parameters<typeof registerAutomationsHandlers>[1],
+      )
+
+      await appendAutomationHistoryEntry(rootPath, next)
+
+      const context = { clientId: 'test', workspaceId: 'project', webContentsId: null }
+      expect(await handlers.get(RPC_CHANNELS.automations.GET_HISTORY)?.(context, 'project', next.id)).toEqual(expected)
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true })
     }
   })
 })

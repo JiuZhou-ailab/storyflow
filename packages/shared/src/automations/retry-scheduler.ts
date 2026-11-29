@@ -1,5 +1,5 @@
 // input: Project-owned JSONL retry queue, clock, and webhook results
-// output: Deferred retry execution, in-process recovery of failed queue writes, and terminal attempt history
+// output: Durable enqueue with JSONL record boundaries, deferred retries, and terminal attempt history
 // pos: Owns scheduled webhook retries and serializes Project retry queue mutations
 
 /**
@@ -17,9 +17,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile, appendFile, open, rename, unlink } from 'node:fs/promises';
+import { readFile, open, rename, unlink } from 'node:fs/promises';
 import { join, resolve } from 'path';
 import { createLogger } from '../utils/debug.ts';
+import { appendJsonlRecord } from './append-jsonl.ts';
 import { executeWebhookRequest, createWebhookHistoryEntry } from './webhook-utils.ts';
 import { AUTOMATIONS_RETRY_QUEUE_FILE } from './constants.ts';
 import { appendAutomationHistoryEntry } from './history-store.ts';
@@ -156,7 +157,7 @@ export class RetryScheduler {
         this.workspaceRootPath,
         join(this.workspaceRootPath, AUTOMATIONS_RETRY_QUEUE_FILE),
       );
-      await appendFile(queuePath, JSON.stringify(entry) + '\n', 'utf-8');
+      await appendJsonlRecord(queuePath, entry);
       log.debug(`[RetryScheduler] Enqueued ${entry.id} — next retry in ${DEFERRED_DELAYS_MS[0]! / 60_000}m`);
     });
   }

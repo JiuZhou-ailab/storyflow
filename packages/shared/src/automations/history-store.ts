@@ -3,7 +3,7 @@
  * and compaction.
  *
  * Provides:
- * - `appendAutomationHistoryEntry()` — serialized append, triggers compaction at the global cap
+ * - `appendAutomationHistoryEntry()` — serialized append that isolates unterminated tails and triggers compaction at the global cap
  * - `compactAutomationHistory()` — async two-tier retention (runtime, under mutex)
  * - `compactAutomationHistorySync()` — sync two-tier retention (startup, no mutex needed)
  *
@@ -13,7 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { appendFile, open, readFile, rename, stat, unlink, writeFile, type FileHandle } from 'fs/promises';
+import { open, readFile, rename, stat, unlink, writeFile, type FileHandle } from 'fs/promises';
 import {
   closeSync,
   existsSync,
@@ -31,6 +31,7 @@ import { join } from 'path';
 import { createLogger } from '../utils/debug.ts';
 import { readAccessSignature, readAccessSignatureSync } from '../utils/file-access.ts';
 import { retryTransientFs, retryTransientFsErrorSync } from '../utils/files.ts';
+import { appendJsonlRecord } from './append-jsonl.ts';
 import {
   AUTOMATIONS_HISTORY_FILE,
   AUTOMATION_HISTORY_MAX_RUNS_PER_MATCHER,
@@ -79,7 +80,7 @@ export async function appendAutomationHistoryEntry(
       workspaceRootPath,
       join(workspaceRootPath, AUTOMATIONS_HISTORY_FILE),
     );
-    await appendFile(historyPath, JSON.stringify(entry) + '\n', 'utf-8');
+    await appendJsonlRecord(historyPath, entry);
 
     const count = (appendCounters.get(workspaceRootPath) ?? 0) + 1;
     appendCounters.set(workspaceRootPath, count);
