@@ -77,7 +77,21 @@ it('boots without projects and reuses the persisted bound session for scheduled 
       manager.sendMessage = async (id, prompt) => { sent.push({ id, prompt }); };
       await manager.initialize();
       const system = manager.automationSystems.get(workspace.rootPath);
-      const schedulerStarted = system?.isSchedulerRunning();
+      const schedulerStarted = system?.isSchedulerRunning() === true;
+      // The real scheduler fires on wall-clock minutes. Pause it after proving it
+      // started. A config reload starts a new timer, so pause again on reload.
+      const pauseScheduler = () => { if (system) system.stopScheduler(); };
+      const reloadConfig = system?.reloadConfig.bind(system);
+      if (system && reloadConfig) {
+        system.reloadConfig = () => {
+          const result = reloadConfig();
+          pauseScheduler();
+          return result;
+        };
+      }
+      pauseScheduler();
+      await Bun.sleep(0);
+      sent.length = 0;
       for (let i = 0; i < 2; i++) {
         await system.emit('SchedulerTick', { workspaceId: workspace.id, timestamp: Date.now(), localTime: new Date().toISOString(), utcTime: new Date().toISOString() });
       }
