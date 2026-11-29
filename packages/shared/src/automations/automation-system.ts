@@ -4,7 +4,7 @@
  * Single entry point that:
  * - Creates EventBus instance (per workspace)
  * - Creates and registers all handlers
- * - Loads automations.json configuration
+ * - Loads automations.json and atomically persists missing matcher IDs
  * - Manages scheduler service
  * - Provides diffing for session metadata changes
  * - Provides dispose() for cleanup
@@ -15,12 +15,13 @@
  * - SessionManager uses ~30 lines instead of ~300
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import {
   generateShortId,
   resolveAutomationOwnedPath,
   resolveAutomationsConfigPath,
 } from './resolve-config-path.ts';
+import { replaceAutomationsConfigSync } from './config-store.ts';
 import { compactAutomationHistorySync } from './history-store.ts';
 import { createLogger } from '../utils/debug.ts';
 import { WorkspaceEventBus, type EventPayloadMap } from './event-bus.ts';
@@ -130,7 +131,7 @@ export class AutomationSystem implements AutomationsConfigProvider {
       }
 
       this.config = validation.config;
-      this.backfillIds(configPath, raw);
+      this.backfillIds(raw);
       this.rotateHistory();
       const actionCount = this.getActionCount();
       log.debug(`[AutomationSystem] Loaded ${actionCount} actions from ${configPath}`);
@@ -162,7 +163,7 @@ export class AutomationSystem implements AutomationsConfigProvider {
       }
 
       this.config = validation.config;
-      this.backfillIds(configPath, raw);
+      this.backfillIds(raw);
       const actionCount = this.getActionCount();
       this.syncRuntimeForConfig();
       log.debug(`[AutomationSystem] Reloaded ${actionCount} actions`);
@@ -178,7 +179,7 @@ export class AutomationSystem implements AutomationsConfigProvider {
    * Operates on the already-parsed raw JSON to avoid re-reading from disk.
    * Only writes if IDs were actually missing — no-op on subsequent loads.
    */
-  private backfillIds(configPath: string, raw: unknown): void {
+  private backfillIds(raw: unknown): void {
     try {
       const obj = raw as Record<string, unknown>;
       const eventMap = (obj.automations ?? obj.tasks ?? obj.hooks) as Record<string, unknown[]> | undefined;
@@ -193,15 +194,11 @@ export class AutomationSystem implements AutomationsConfigProvider {
       }
 
       if (changed) {
-        writeFileSync(
-          resolveAutomationOwnedPath(this.options.workspaceRootPath, configPath),
-          JSON.stringify(raw, null, 2) + '\n',
-          'utf-8',
-        );
+        replaceAutomationsConfigSync(this.options.workspaceRootPath, raw);
         log.debug('[AutomationSystem] Backfilled missing matcher IDs');
       }
-    } catch {
-      // Non-critical — IDs will be backfilled on next mutation via IPC
+    } catch (error) {
+      log.warn('[AutomationSystem] Could not persist missing matcher IDs:', error);
     }
   }
 
