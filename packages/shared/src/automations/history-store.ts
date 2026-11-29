@@ -14,23 +14,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { open, readFile, rename, stat, unlink, writeFile, type FileHandle } from 'fs/promises';
-import {
-  closeSync,
-  existsSync,
-  fchmodSync,
-  fchownSync,
-  fstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'path';
 import { createLogger } from '../utils/debug.ts';
-import { readAccessSignature, readAccessSignatureSync } from '../utils/file-access.ts';
-import { retryTransientFs, retryTransientFsErrorSync } from '../utils/files.ts';
+import { readAccessSignature } from '../utils/file-access.ts';
+import { retryTransientFs } from '../utils/files.ts';
+import { replaceProtectedFileSync } from '../utils/protected-replacement.ts';
 import { appendJsonlRecord } from './append-jsonl.ts';
 import {
   AUTOMATIONS_HISTORY_FILE,
@@ -117,7 +106,7 @@ export async function compactAutomationHistory(
  * Compact the history file synchronously (startup path).
  * Safe to call without the mutex — startup is single-threaded and runs
  * before any async appends.
- * Replacement goes through a sibling temp file; see `replaceHistoryFileSync`
+ * Replacement goes through a sibling temp file; see `replaceProtectedFileSync`
  * for how the original's access controls are kept.
  */
 export function compactAutomationHistorySync(
@@ -137,7 +126,10 @@ export function compactAutomationHistorySync(
   const result = compactEntries(content, maxPerMatcher, maxTotal);
   if (!result) return;
 
-  if (replaceHistoryFileSync(resolveAutomationOwnedPath(workspaceRootPath, historyPath), result)) {
+  const mismatch = replaceProtectedFileSync(resolveAutomationOwnedPath(workspaceRootPath, historyPath), result);
+  if (mismatch) {
+    skipCompaction(historyPath, mismatch);
+  } else {
     log.debug(`[HistoryStore] Startup compaction complete`);
   }
 }
@@ -183,14 +175,6 @@ interface HistoryAccess {
   signature: string;
 }
 
-function readHistoryAccessSync(filePath: string): HistoryAccess | null {
-  let stats;
-  try { stats = statSync(filePath); } catch { return null; }
-  const signature = readAccessSignatureSync(filePath);
-  if (signature === null) return null;
-  return { mode: stats.mode & 0o777, uid: stats.uid, gid: stats.gid, signature };
-}
-
 async function readHistoryAccess(filePath: string): Promise<HistoryAccess | null> {
   let stats;
   try { stats = await stat(filePath); } catch { return null; }
@@ -218,22 +202,6 @@ const TEMP_MODE_MISMATCH = 'the temp file mode could not match the original';
  * applied last. Returns why the temp file cannot stand in for the original, or
  * null when it is ready to publish.
  */
-function writeProtectedTempSync(tmpPath: string, data: string, access: HistoryAccess): string | null {
-  const fd = openSync(tmpPath, 'wx', 0o600);
-  try {
-    const stats = fstatSync(fd);
-    if (stats.uid !== access.uid || stats.gid !== access.gid) {
-      try { fchownSync(fd, access.uid, access.gid); } catch { return TEMP_OWNER_MISMATCH; }
-    }
-    if (readAccessSignatureSync(tmpPath) !== access.signature) return TEMP_ACCESS_MISMATCH;
-    writeFileSync(fd, data, 'utf-8');
-    try { fchmodSync(fd, access.mode); } catch { return TEMP_MODE_MISMATCH; }
-    return null;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 async function writeProtectedTemp(tmpPath: string, data: string, access: HistoryAccess): Promise<string | null> {
   const handle: FileHandle = await open(tmpPath, 'wx', 0o600);
   try {
@@ -258,24 +226,6 @@ async function writeProtectedTemp(tmpPath: string, data: string, access: History
  * what the directory gives new files), the original stays untouched and this
  * compaction is skipped. Write and rename failures throw.
  */
-function replaceHistoryFileSync(filePath: string, data: string): boolean {
-  const access = readHistoryAccessSync(filePath);
-  if (!access) return skipCompaction(filePath, 'its access controls could not be read');
-  const tmpPath = tempPathFor(filePath);
-  let published = false;
-  try {
-    const mismatch = writeProtectedTempSync(tmpPath, data, access);
-    if (mismatch) return skipCompaction(filePath, mismatch);
-    retryTransientFsErrorSync(() => renameSync(tmpPath, filePath));
-    published = true;
-    return true;
-  } finally {
-    if (!published) {
-      try { unlinkSync(tmpPath); } catch {}
-    }
-  }
-}
-
 async function replaceHistoryFile(filePath: string, data: string): Promise<boolean> {
   const access = await readHistoryAccess(filePath);
   if (!access) return skipCompaction(filePath, 'its access controls could not be read');
