@@ -69,6 +69,33 @@ describe('automation storage boundary', () => {
     expect(readFileSync(queuePath, 'utf-8')).toBe(original);
   });
 
+  const oldEntry = queueEntry('old', 0);
+  it.each([
+    { name: 'a partial tail', tail: '{"partial":', previousUrls: [] },
+    { name: 'a complete tail without a newline', tail: JSON.stringify(oldEntry), previousUrls: [oldEntry.expandedUrl] },
+  ])('retries a task enqueued after $name', async ({ tail, previousUrls }) => {
+    const projectRoot = tempRoot('automation-retry-tail-');
+    const queuePath = join(projectRoot, AUTOMATIONS_RETRY_QUEUE_FILE);
+    writeFileSync(queuePath, tail);
+
+    const scheduler = new RetryScheduler({ workspaceRootPath: projectRoot });
+    const url = 'https://example.test/new';
+    let now = Date.now();
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('', { status: 200 }));
+    try {
+      await scheduler.enqueue('new-matcher', { type: 'webhook', url }, url);
+      now += 5 * 60_000;
+      await processRetryQueue(scheduler);
+
+      expect(fetch.mock.calls.map(([request]) => String(request))).toEqual([...previousUrls, url]);
+      expect(readFileSync(queuePath, 'utf-8')).toBe('');
+    } finally {
+      fetch.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it.each(['write', 'rename'] as const)('recovers successful retries without redelivery after %s failures', async (operation) => {
     const projectRoot = tempRoot('automation-retry-failure-');
     const queuePath = join(projectRoot, AUTOMATIONS_RETRY_QUEUE_FILE);
@@ -82,6 +109,7 @@ describe('automation storage boundary', () => {
     const failure = operation === 'write'
       ? spyOn(fs, 'open').mockImplementation(async (...args) => {
         const file = await openFile(...args);
+        if (args[1] !== 'wx') return file;
         // Leave a partial file behind, as a write interrupted by ENOSPC can do.
         spyOn(file, 'writeFile').mockImplementation(async () => {
           await file.write('{');
@@ -100,7 +128,7 @@ describe('automation storage boundary', () => {
 
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(readFileSync(queuePath, 'utf-8')).toBe(original);
-      expect(failure).toHaveBeenCalledTimes(2);
+      expect(failure.mock.calls.filter(([path]) => String(path).endsWith('.tmp'))).toHaveLength(2);
       expect(readdirSync(projectRoot).filter(name => name.endsWith('.tmp'))).toEqual([]);
 
       failure.mockRestore();
