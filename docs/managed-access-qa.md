@@ -48,6 +48,14 @@ bun scripts/access-admin.ts --database "$ACCESS_DATABASE_ID" --operation models 
 
 Mixed modes are a maintenance transition, never an accepted steady state. Do not deploy a gateway to a different account and expose an HTTP authorization endpoint as a workaround. Subsequent releases must retain `required`; remove the migration escape hatch once all managed deployments have completed their cutover and the old-client recovery window has closed.
 
+### Hosted wallet activation
+
+Deploy Broker and Model Gateway with billing disabled first. Apply migration `0003_billing.sql` to the existing `storyflow-access` database; do not rename or replace it. Billing requires the completed `required` authorization cutover and a desktop release that explains automatic binding at Feishu login.
+
+Configure the Broker with the HTTPS `JUMENG_WALLET_BASE_URL` (including any gateway prefix), the private `JUMENG_WALLET_INTERNAL_KEY`, and the agreed `JUMENG_WALLET_DEDUCTION_TYPE`. Confirm the Feishu app can request `contact:user.phone:readonly` and the Broker can reach Jumeng. In isolation, real debit/go-live acceptance requires same-request replay to return the original amount and receipt; the local stand-in is not production evidence. With the operating New API key, verify exact cost lookup for each protocol that will be offered, including cancellation and interrupted streams.
+
+After approval, enable `STORYFLOW_BILLING_ENABLED=true` on both the Broker and Model Gateway. Ensure the managed release canary is an eligible funded/bound test identity before running billable checks. Verify no model is forwarded for negative balances until confirmed funding clears the debt, zero-balance linked accounts make no pre-call Jumeng requests, and the two scheduled jobs drain pending usage and recover transfers without duplicate debits. Track authorization latency and unresolved receipts/debits; never fill a missing receipt with an estimated charge.
+
 ## Electron QA (isolated profiles and controlled upstream)
 
 Use a dedicated staging Broker/Gateway pointing at an observable fixture provider, and two separate OS/test profiles. Build the desktop with `CRAFT_CLIENT_AUTH_BROKER_URL` pointing at that Broker. Do not alter a user's active profile or print tokens. The normal automated contract suite does not claim this GUI run was performed.

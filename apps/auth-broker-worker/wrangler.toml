@@ -11,6 +11,9 @@ binding = "ACCESS_DB"
 database_name = "storyflow-access"
 migrations_dir = "migrations"
 
+[triggers]
+crons = ["* * * * *"]
+
 [observability]
 enabled = true
 [observability.traces]

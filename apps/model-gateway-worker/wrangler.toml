@@ -36,6 +36,14 @@ binding = "ACCESS_AUTHORITY"
 service = "storyflow-auth-broker"
 entrypoint = "AccessAuthority"
 
+[[services]]
+binding = "BILLING_AUTHORITY"
+service = "storyflow-auth-broker"
+entrypoint = "BillingAuthority"
+
+[triggers]
+crons = ["* * * * *"]
+
 [vars]
 # Migration only; remove legacy acceptance at the managed-access cutover.
 STORYFLOW_ACCESS_ENFORCEMENT = "legacy"
