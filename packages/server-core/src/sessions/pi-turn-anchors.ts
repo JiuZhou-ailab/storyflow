@@ -3,7 +3,8 @@
 // pos: Persistence boundary mapping Storyflow messages to provider-owned Pi tree nodes
 
 import { join } from 'node:path';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { atomicWriteFileSync, classifyFsError, readJsonFileSync } from '@craft-agent/shared/utils';
 
 const PI_TURN_ANCHORS_VERSION = 1;
 const PI_TURN_ANCHORS_FILE = 'pi-turn-anchors.json';
@@ -17,42 +18,53 @@ function getPiTurnAnchorsPath(sessionPath: string): string {
   return join(sessionPath, 'meta', PI_TURN_ANCHORS_FILE);
 }
 
-export async function loadPiTurnAnchors(sessionPath: string): Promise<PiTurnAnchorsIndex> {
+export function loadPiTurnAnchors(sessionPath: string): PiTurnAnchorsIndex {
+  const path = getPiTurnAnchorsPath(sessionPath);
+  let index: Partial<PiTurnAnchorsIndex> | null;
   try {
-    const raw = await readFile(getPiTurnAnchorsPath(sessionPath), 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<PiTurnAnchorsIndex>;
-    const anchors = parsed.anchors && typeof parsed.anchors === 'object' ? parsed.anchors : {};
-    const normalized: Record<string, string> = {};
-    for (const [messageId, anchor] of Object.entries(anchors)) {
-      if (messageId && typeof anchor === 'string' && anchor) normalized[messageId] = anchor;
+    index = readJsonFileSync<Partial<PiTurnAnchorsIndex> | null>(path);
+  } catch (error) {
+    if (classifyFsError(error).kind === 'missing') {
+      return { version: PI_TURN_ANCHORS_VERSION, anchors: {} };
     }
-    return { version: PI_TURN_ANCHORS_VERSION, anchors: normalized };
-  } catch {
-    return { version: PI_TURN_ANCHORS_VERSION, anchors: {} };
+    if (error instanceof SyntaxError) {
+      throw new Error(`Invalid Pi turn anchor index at ${path}`, { cause: error });
+    }
+    throw error;
   }
+
+  const anchors = index?.anchors;
+  if (index?.version !== PI_TURN_ANCHORS_VERSION
+    || !anchors || typeof anchors !== 'object' || Array.isArray(anchors)
+    || Object.entries(anchors).some(([messageId, anchor]) => !messageId || typeof anchor !== 'string' || !anchor)) {
+    throw new Error(`Invalid Pi turn anchor index at ${path}`);
+  }
+  return { version: PI_TURN_ANCHORS_VERSION, anchors };
 }
 
-export async function getPiTurnAnchor(
+export function getPiTurnAnchor(
   sessionPath: string,
   messageId: string,
-): Promise<string | undefined> {
+): string | undefined {
   if (!messageId) return undefined;
-  return (await loadPiTurnAnchors(sessionPath)).anchors[messageId];
+  const { anchors } = loadPiTurnAnchors(sessionPath);
+  return Object.hasOwn(anchors, messageId) ? anchors[messageId] : undefined;
 }
 
-export async function savePiTurnAnchor(
+export function savePiTurnAnchor(
   sessionPath: string,
   messageId: string,
   anchorId: string,
-): Promise<void> {
+): void {
   if (!messageId || !anchorId) return;
 
-  const index = await loadPiTurnAnchors(sessionPath);
-  if (index.anchors[messageId] === anchorId) return;
-  index.anchors[messageId] = anchorId;
+  // Keep the read and replacement in one synchronous operation so saves in this Host cannot interleave.
+  const index = loadPiTurnAnchors(sessionPath);
+  if (Object.hasOwn(index.anchors, messageId) && index.anchors[messageId] === anchorId) return;
+  const anchors = { ...index.anchors, [messageId]: anchorId };
 
-  await mkdir(join(sessionPath, 'meta'), { recursive: true });
-  await writeFile(getPiTurnAnchorsPath(sessionPath), JSON.stringify(index), 'utf-8');
+  mkdirSync(join(sessionPath, 'meta'), { recursive: true });
+  atomicWriteFileSync(getPiTurnAnchorsPath(sessionPath), JSON.stringify({ ...index, anchors }));
 }
 
 export function requireSdkForkBranchAnchor(input: {

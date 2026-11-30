@@ -1838,7 +1838,7 @@ export class SessionManager implements ISessionManager {
       getSessionSpan.mark('messages.loaded')
       getSessionSpan.setMetadata('messageCount', m.messages.length)
 
-      await this.applyMessageBranchabilityMetadata(m)
+      this.applyMessageBranchabilityMetadata(m)
       getSessionSpan.mark('branchability.applied')
 
       const session = managedToSession(m, {
@@ -1871,10 +1871,9 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Enrich loaded runtime messages with branchability derived from provider sidecars.
-   * This metadata is intentionally not persisted in session.jsonl; the sidecar remains
-   * the source of truth for provider-native fork anchors.
+   * The sidecar remains the source of truth for provider-native fork anchors.
    */
-  private async applyMessageBranchabilityMetadata(managed: ManagedSession): Promise<void> {
+  private applyMessageBranchabilityMetadata(managed: ManagedSession): void {
     const supportsBranching = resolveSupportsBranching(managed)
 
     if (!supportsBranching) {
@@ -1896,7 +1895,12 @@ export class SessionManager implements ISessionManager {
     }
 
     const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    const piAnchors = await loadPiTurnAnchors(sessionPath)
+    let anchors: Record<string, string> = {}
+    try {
+      anchors = loadPiTurnAnchors(sessionPath).anchors
+    } catch (error) {
+      getSessionLog().warn(`Failed to load Pi turn anchors for session ${managed.id}:`, error)
+    }
 
     for (const message of managed.messages) {
       if (message.role !== 'assistant' || message.isIntermediate) {
@@ -1909,7 +1913,7 @@ export class SessionManager implements ISessionManager {
         continue
       }
 
-      message.canBranch = !!piAnchors.anchors[message.id]
+      message.canBranch = Object.hasOwn(anchors, message.id)
     }
   }
 
@@ -2143,7 +2147,7 @@ export class SessionManager implements ISessionManager {
       // Pi session entry ID loaded from sidecar (pi-turn-anchors.json).
       let branchFromSdkTurnId: string | undefined
       if (branchContextStrategy === 'sdk-fork' && branchFromSessionPath) {
-        branchFromSdkTurnId = await getPiTurnAnchor(branchFromSessionPath, options.branchFromMessageId)
+        branchFromSdkTurnId = getPiTurnAnchor(branchFromSessionPath, options.branchFromMessageId)
         if (!branchFromSdkTurnId) {
           getSessionLog().warn('Pi branch anchor missing: rejecting unsafe SDK fork branch', {
             workspaceId,
@@ -4755,8 +4759,6 @@ export class SessionManager implements ISessionManager {
       case 'text_complete': {
         // Flush any pending deltas before sending complete (ensures renderer has all content)
         this.flushDelta(sessionId, workspaceId)
-        const canBranch = resolveLiveAssistantBranchability(managed, event)
-
         const assistantMessage: Message = {
           id: generateMessageId(),
           role: 'assistant',
@@ -4766,7 +4768,7 @@ export class SessionManager implements ISessionManager {
           isIntermediate: event.isIntermediate,
           turnId: event.turnId,
           parentToolUseId: event.parentToolUseId,
-          canBranch,
+          canBranch: resolveLiveAssistantBranchability(managed, event),
         }
         managed.messages.push(assistantMessage)
         managed.streamingText = ''
@@ -4782,14 +4784,15 @@ export class SessionManager implements ISessionManager {
           // Keeps session.jsonl schema unchanged while enabling strict branch cutoffs later.
           if (event.sdkTurnAnchor) {
             try {
-              await savePiTurnAnchor(sessionPath, assistantMessage.id, event.sdkTurnAnchor)
+              savePiTurnAnchor(sessionPath, assistantMessage.id, event.sdkTurnAnchor)
             } catch (error) {
+              assistantMessage.canBranch = false
               getSessionLog().warn(`Failed to persist Pi turn anchor for session ${sessionId}:`, error)
             }
           }
         }
 
-        this.sendEvent({ type: 'text_complete', sessionId, text: event.text, model: event.model, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id, canBranch }, workspaceId)
+        this.sendEvent({ type: 'text_complete', sessionId, text: event.text, model: event.model, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id, canBranch: assistantMessage.canBranch }, workspaceId)
 
         // Persist session after complete message to prevent data loss on quit
         this.persistSession(managed)
