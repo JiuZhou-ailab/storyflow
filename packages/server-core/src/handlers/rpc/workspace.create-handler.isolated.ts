@@ -3,6 +3,7 @@
 // pos: Isolated guard for the server boundary between Project storage, active runtimes, and in-memory Sessions
 
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -503,6 +504,32 @@ describe('workspace core RPC registration', () => {
       rmSync(staleRoot, { recursive: true, force: true })
       rmSync(listRoot, { recursive: true, force: true })
       rmSync(saveRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('lists migrated custom views even when the legacy labels config is read-only', async () => {
+    const projectRoot = mkdtempSync(join(tmpdir(), 'craft-views-migration-'))
+    const labelsPath = join(projectRoot, '.craft-agent', 'labels', 'config.json')
+    const view = { id: 'view-review', name: 'Review', expression: 'status == "review"' }
+    const legacyConfig = JSON.stringify({
+      labels: [],
+      smartLabels: [{ ...view, id: 'smart-review' }],
+    })
+
+    try {
+      const workspace = registerProjectForTest('Legacy Views Project', projectRoot)
+      writeFileSync(labelsPath, legacyConfig)
+      chmodSync(labelsPath, 0o444)
+      const { listViews, ctx } = createWorkspaceHarness()
+
+      expect(await listViews(ctx, workspace.id)).toEqual([view])
+      expect(JSON.parse(readFileSync(join(projectRoot, '.craft-agent', 'views.json'), 'utf8')))
+        .toEqual({ version: 1, views: [view] })
+      expect(readFileSync(labelsPath, 'utf8')).toBe(legacyConfig)
+      expect(await listViews(ctx, workspace.id)).toEqual([view])
+    } finally {
+      if (existsSync(labelsPath)) chmodSync(labelsPath, 0o644)
+      rmSync(projectRoot, { recursive: true, force: true })
     }
   })
 
