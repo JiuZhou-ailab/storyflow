@@ -2,8 +2,8 @@
 // output: Regression coverage for canonical registration, stable relinking, root preservation, and runtime activation
 // pos: Isolated guard for the server boundary between Project storage, active runtimes, and in-memory Sessions
 
+import * as fs from 'node:fs'
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,8 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { beforeAll, describe, expect, it, mock } from 'bun:test'
+import { dirname, join } from 'node:path'
+import { beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
 import { FREE_CONVERSATION_WORKSPACE_ID, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { CONFIG_DIR, ensureConfigDefaults } from '../../../../shared/src/config/storage.ts'
 import { getFreeConversationWorkspace } from '../../../../shared/src/workspaces/application-context.ts'
@@ -507,7 +507,7 @@ describe('workspace core RPC registration', () => {
     }
   })
 
-  it('lists migrated custom views even when the legacy labels config is read-only', async () => {
+  it('lists migrated custom views even when replacing the legacy labels config fails', async () => {
     const projectRoot = mkdtempSync(join(tmpdir(), 'craft-views-migration-'))
     const labelsPath = join(projectRoot, '.craft-agent', 'labels', 'config.json')
     const view = { id: 'view-review', name: 'Review', expression: 'status == "review"' }
@@ -515,20 +515,28 @@ describe('workspace core RPC registration', () => {
       labels: [],
       smartLabels: [{ ...view, id: 'smart-review' }],
     })
+    const renameSync = fs.renameSync
+    const rename = spyOn(fs, 'renameSync')
 
     try {
       const workspace = registerProjectForTest('Legacy Views Project', projectRoot)
       writeFileSync(labelsPath, legacyConfig)
-      chmodSync(labelsPath, 0o444)
+      rename.mockImplementation((source, target) => {
+        if (target === labelsPath) {
+          throw Object.assign(new Error('Unable to replace legacy labels config'), { code: 'EACCES' })
+        }
+        return renameSync(source, target)
+      })
       const { listViews, ctx } = createWorkspaceHarness()
 
       expect(await listViews(ctx, workspace.id)).toEqual([view])
       expect(JSON.parse(readFileSync(join(projectRoot, '.craft-agent', 'views.json'), 'utf8')))
         .toEqual({ version: 1, views: [view] })
       expect(readFileSync(labelsPath, 'utf8')).toBe(legacyConfig)
+      expect(readdirSync(dirname(labelsPath))).toEqual(['config.json'])
       expect(await listViews(ctx, workspace.id)).toEqual([view])
     } finally {
-      if (existsSync(labelsPath)) chmodSync(labelsPath, 0o644)
+      rename.mockRestore()
       rmSync(projectRoot, { recursive: true, force: true })
     }
   })
