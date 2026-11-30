@@ -90,6 +90,9 @@ export function isManagedLlmConnectionSlug(slug: string): boolean {
   return (MANAGED_LLM_CONNECTION_SLUGS as readonly string[]).includes(normalized);
 }
 
+/** Desktop-only Sign in with ChatGPT connection; never sent to a managed gateway. */
+export const CHATGPT_PLAN_CONNECTION_SLUG = 'chatgpt-plan';
+
 /**
  * @deprecated Use LlmProviderType instead. Kept for migration compatibility.
  */

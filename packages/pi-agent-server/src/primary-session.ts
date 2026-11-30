@@ -35,7 +35,7 @@ import {
   createSubagentExtension,
   type SubagentHookContext,
 } from "./subagent-tool.ts";
-import { resolvePiModel } from "./model-resolution.ts";
+import { resolveChatGptPlanModel, resolvePiModel } from "./model-resolution.ts";
 import type { createToolHooks } from "./tool-hooks.ts";
 
 interface PrimaryPiSessionContext {
@@ -195,6 +195,8 @@ export async function createPrimaryPiSession(
       contextRoot: config.projectRoot,
       agentDir,
       systemPromptOverride: systemPromptOverride.overrideResourcePrompt,
+      // Third-party extensions can override providers or read runtime credentials.
+      noExtensions: config.chatGptPlan !== undefined,
       extensionFactories: [
         systemPromptOverride.extension,
         providerHooks,
@@ -286,7 +288,11 @@ export async function createPrimaryPiSession(
   }
 
   // Set model if specified
-  if (config.model) {
+  if (config.chatGptPlan) {
+    const model = resolveChatGptPlanModel(modelRuntime, config.model, config.chatGptPlan);
+    if (!model) throw new Error(`Model is not available for this ChatGPT subscription: ${config.model}`);
+    sessionOptions.model = model;
+  } else if (config.model) {
     try {
       const piModel = resolvePiModel(
         modelRuntime,

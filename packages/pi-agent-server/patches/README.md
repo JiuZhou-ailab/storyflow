@@ -1,15 +1,15 @@
 # Pi dependency patches
 
-Pinned target: [Pi 0.87.1](https://github.com/earendil-works/pi/releases/tag/v0.87.1).
+Pinned target: [Pi 1.7.0](https://github.com/earendil-works/pi/releases/tag/v1.7.0).
 Contracts: [#41](https://github.com/JiuZhou-ailab/storyflow/issues/41),
 [#43](https://github.com/JiuZhou-ailab/storyflow/issues/43),
 [#48](https://github.com/JiuZhou-ailab/storyflow/issues/48).
 
-## Hunk decisions (2026-09-23)
+## Patch contracts
 
 | Area | Decision and observable contract | Regression / removal gate |
 | --- | --- | --- |
-| pi-ai provider onResponse | Retain for rejected HTTP, all four APIs; expose permanent denial before outer retries | managed-access-contract.test.ts, permanent 401/403 and x-should-retry=false |
+| pi-ai provider onResponse | Pi 1.7.0 natively reports rejected HTTP for all four protocols; keep the outer session denial guard | managed-access-contract.test.ts, permanent 401/403 and x-should-retry=false |
 | pi-ai retry classifier / provider-retry | Retain permanent denial precedence, bounded JSON metadata for Google lost headers, server delay and timer overflow handling | managed-access-contract.test.ts, managed-fallback.test.ts |
 | pi-ai Models refreshHeaders | Delete duplicate forwarding; product sessions prepare requests through coding-agent ModelRuntime | managed-access-contract.test.ts and managed-fallback.test.ts pass without the hunk |
 | pi-ai beforeRetry / refreshHeaders forwarding | Retain actual transport-attempt correlation with stable logical call id | managed-fallback.test.ts, transport attempts and parallel sessions |
@@ -17,11 +17,12 @@ Contracts: [#41](https://github.com/JiuZhou-ailab/storyflow/issues/41),
 | coding-agent caller output cap | Retain optional maxOutputTokens for native length recovery; reaching an explicit query cap is terminal, while below-cap truncation retains native recovery; primary sessions leave this unset | runtime-budgets.test.ts, 8192 versus 4096 output; remove when unpatched Pi honors the caller cap |
 | coding-agent model-runtime | Retain refreshed headers through ModelRuntime | same correlation checks |
 | coding-agent session response / backoff | Retain permanent rejection guard and server delay lower bound; native budget/settlement remain intact | same denial, Retry-After and overflow checks |
-| coding-agent abort / dispose revision | Retain cancellation through awaited prompt preflight and synchronous retry events; preserve native run cleanup | managed-access-contract.test.ts, cancellation races and adjacent prompt |
+| coding-agent abort / dispose revision | Retain cancellation through awaited prompt preflight and synchronous retry events; Pi 1.7.0 owns cancellation once the run starts | managed-access-contract.test.ts, cancellation races and adjacent prompt |
 | coding-agent model selection revision | Retain newer explicit selection winning an older auth await | managed-fallback.test.ts, manual choice during automatic selection |
 | coding-agent retry history slicing | Delete; 0.87.1 native recovery omission uses append-only context edits | native failed-continuation checks and primary-session.test.ts |
 | coding-agent compaction + settings maxSummaryTokens | Retire 8192 default; retain only explicit caller cap through stream options, never model metadata | runtime-budgets.test.ts, actual native compaction and explicit1024 request cap |
 | coding-agent summary validation | Reject empty or whitespace-only provider text before compaction, split-turn or branch summaries can become checkpoints | runtime-budgets.test.ts, empty/blank compaction preserves context and branch summary rejects blank output; remove when unpatched Pi passes |
+| pi-ai public Responses SIWC | Keep native unsupported-field omissions; use developer instructions and `additional_tools` for local tools. Omit `tool_search`, sampling and service tier rather than inheriting API-key model features | chatgpt-plan-runtime.test.ts and [OpenAI preview restrictions](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) |
 
 Reproduction materials for upstream submission are the two real-session suites
 below. They use loopback HTTP, no paid provider, and observable requests/results;
@@ -53,13 +54,9 @@ owned by Pi.
 
 ## Managed catalog v2 (#72)
 
-Pi 0.87.1's Google `usesGoogleThinkingLevel` does not recognize
-`gemini-4-argon`. The additional exact-ID hunk keeps this model on the native
-`thinkingLevel` path instead of sending a token `thinkingBudget`. Remove it when
-an unpatched supported Pi recognizes that ID and the v2 native-wire tests pass.
-Explicitly configured `gemini-4-hydrogen` endpoints use the same patch.
-Hydrogen rejects `thinkingBudget` and `MINIMAL`. Remove its entry when
-unpatched Pi passes the custom Hydrogen endpoint assertions in `primary-session.test.ts`.
+Pi 1.7.0 natively recognizes `gemini-4-argon` and `gemini-4-hydrogen` for the
+Google `thinkingLevel` path, so the old exact-ID additions are gone. Hydrogen
+must still avoid `thinkingBudget` and `MINIMAL`; see `primary-session.test.ts`.
 Managed Claude Opus 5.5 is registered through Pi's public
 `compat.forceAdaptiveThinking` metadata. Responses replay/item ID projection
 remains Pi-owned; no gateway or product history sanitizer is added.

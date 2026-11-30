@@ -16,6 +16,7 @@ import { getRetiredManagedModelReplacement } from '../../config/managed-model-ca
 import type { CustomEndpointConfig } from '../../config/llm-connections.ts';
 // Import validation helpers for provider-auth combinations
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   isManagedLlmConnectionSlug,
   isValidProviderAuthCombination,
 } from '../../config/llm-connections.ts';
@@ -55,6 +56,11 @@ export function resolvePiAgentConfig(args: {
     resolvedPaths,
     providerOptions,
   });
+  const chatGptPlan = context.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG;
+
+  if (chatGptPlan && (!hostRuntime.getChatGptPlanAccessToken || coreConfig.workspace.remoteServer)) {
+    throw new Error('ChatGPT plan is available only in a local Storyflow workspace.');
+  }
 
   return {
     ...coreConfig,
@@ -62,6 +68,7 @@ export function resolvePiAgentConfig(args: {
     authType: context.authType || 'api_key',
     model: context.resolvedModel,
     connectionSlug: context.connection?.slug,
+    ...(chatGptPlan ? { getChatGptPlanAccessToken: hostRuntime.getChatGptPlanAccessToken } : {}),
     runtime,
   };
 }
@@ -265,6 +272,12 @@ export async function validateStoredBackendConnection(args: {
     const connection = getLlmConnection(args.slug);
     if (!connection) {
       return { success: false, error: 'Connection not found' };
+    }
+    if (args.slug === CHATGPT_PLAN_CONNECTION_SLUG) {
+      const getAccess = args.hostRuntime.getChatGptPlanAccessToken;
+      if (!getAccess) return { success: false, error: 'ChatGPT plan is available only in a local Storyflow workspace.' };
+      await getAccess();
+      return { success: true };
     }
 
     const credentialManager = getCredentialManager();

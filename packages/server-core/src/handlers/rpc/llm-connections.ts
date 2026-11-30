@@ -4,6 +4,7 @@
 
 import { RPC_CHANNELS, type LlmConnectionSetup } from '@craft-agent/shared/protocol'
 import { getLlmConnections, getLlmConnection, addLlmConnection, updateLlmConnection, deleteLlmConnection, getDefaultLlmConnection, setDefaultLlmConnection, touchLlmConnection, isCompatProvider, isAnthropicProvider, getDefaultModelsForConnection, getDefaultModelForConnection, isManagedLlmConnectionSlug, type LlmConnection, type LlmConnectionWithStatus, toBedrockNativeId, deriveBedrockRegionPrefix } from '@craft-agent/shared/config'
+import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { isMaskedCredential } from '@craft-agent/shared/utils/mask'
 import { setSetupDeferred } from '@craft-agent/shared/config/storage'
@@ -52,13 +53,18 @@ export const HANDLED_CHANNELS = [
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
-  const isAvailable = (connection: Parameters<typeof isAppManagedConnectionAvailable>[0]) =>
-    isAppManagedConnectionAvailable(connection, deps.managedModelAccessAvailable)
+  const isAvailable = (connection: Parameters<typeof isAppManagedConnectionAvailable>[0]) => {
+    const slug = typeof connection === 'string' ? connection : connection?.slug
+    if (slug === CHATGPT_PLAN_CONNECTION_SLUG) return !!deps.platform.getChatGptPlanAccessToken
+    return isAppManagedConnectionAvailable(connection, deps.managedModelAccessAvailable)
+  }
   const managedUnavailable = { success: false, error: 'Managed connections are unavailable on shared or remote servers' }
+  const planSettingsOnly = { success: false, error: 'Manage this connection in Settings → AI → Connections.' }
 
   // Unified handler for LLM connection setup
   server.handle(RPC_CHANNELS.settings.SETUP_LLM_CONNECTION, async (_ctx, setup: LlmConnectionSetup): Promise<{ success: boolean; error?: string }> => {
     try {
+      if (setup.slug === CHATGPT_PLAN_CONNECTION_SLUG) return planSettingsOnly
       const existingConnection = getLlmConnection(setup.slug)
       if (!isAvailable(existingConnection ?? setup.slug)) return managedUnavailable
       if (
@@ -423,7 +429,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
     return Promise.all(connections.map(async (conn): Promise<LlmConnectionWithStatus> => {
       // Check if credentials exist for this connection
-      const hasCredentials = await credentialManager.hasLlmCredentials(conn.slug, conn.authType)
+      const hasCredentials = conn.slug === CHATGPT_PLAN_CONNECTION_SLUG
+        ? Boolean((await credentialManager.get({ type: 'chatgpt_plan' }))?.value)
+        : await credentialManager.hasLlmCredentials(conn.slug, conn.authType)
       return {
         ...conn,
         isAuthenticated: conn.authType === 'none' || hasCredentials,
@@ -455,6 +463,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // If connection.slug exists and is found, updates it; otherwise creates new
   server.handle(RPC_CHANNELS.llmConnections.SAVE, async (_ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
     try {
+      if (connection.slug === CHATGPT_PLAN_CONNECTION_SLUG) return planSettingsOnly
       // Check if this is an update or create
       const existing = getLlmConnection(connection.slug)
       if (isAppManagedConnection(existing) || isAppManagedConnection(connection)) {
@@ -502,6 +511,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // Delete an LLM connection (at least one connection must remain)
   server.handle(RPC_CHANNELS.llmConnections.DELETE, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
+      if (slug === CHATGPT_PLAN_CONNECTION_SLUG) return planSettingsOnly
       const connection = getLlmConnection(slug)
       if (!connection) {
         return { success: false, error: 'Connection not found' }
@@ -615,6 +625,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // Refresh available models for a connection (dynamic model discovery)
   server.handle(RPC_CHANNELS.llmConnections.REFRESH_MODELS, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
+      if (slug === CHATGPT_PLAN_CONNECTION_SLUG) return planSettingsOnly
       const connection = getLlmConnection(slug)
       if (!connection) {
         return { success: false, error: 'Connection not found' }

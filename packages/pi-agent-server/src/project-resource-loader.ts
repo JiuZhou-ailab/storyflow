@@ -22,6 +22,7 @@ export interface ProjectResourceLoaderOptions {
   globalRoot?: string;
   agentDir: string;
   extensionFactories?: InlineExtension[];
+  noExtensions?: boolean;
   systemPromptOverride?: (base: string | undefined) => string | undefined;
 }
 
@@ -138,6 +139,7 @@ export async function createProjectResourceLoader(
     settingsManager,
     additionalSkillPaths: skillPaths,
     extensionFactories: options.extensionFactories,
+    noExtensions: options.noExtensions,
     skillsOverride: () => skillLoader.getSkills(),
     agentsFilesOverride: createBoundedAgentsFilesOverride(options),
     systemPromptOverride: options.systemPromptOverride,

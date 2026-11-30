@@ -186,6 +186,7 @@ const PI_AUTH_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   'openai-codex': 'OpenAI',
   google: 'Google AI Studio',
   openrouter: 'OpenRouter',
+  azure: 'Azure OpenAI',
   'azure-openai-responses': 'Azure OpenAI',
   'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
   'amazon-bedrock': 'Amazon Bedrock',

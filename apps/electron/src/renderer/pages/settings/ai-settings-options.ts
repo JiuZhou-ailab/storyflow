@@ -9,6 +9,7 @@ import { getModelsForProviderType, type LlmConnectionWithStatus } from '@config/
 export interface ProviderDescriptionLabels {
   anthropic?: string
   pi?: string
+  chatGptPlan?: string
   piCompat?: string
   unknown?: string
 }
@@ -108,6 +109,7 @@ function getProviderDescription(
   connection: LlmConnectionWithStatus,
   labels: ProviderDescriptionLabels,
 ): string {
+  if (connection.slug === 'chatgpt-plan' && labels.chatGptPlan) return labels.chatGptPlan
   switch (connection.providerType) {
     case 'anthropic':
       return labels.anthropic ?? connection.providerType

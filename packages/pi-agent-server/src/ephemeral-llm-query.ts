@@ -27,7 +27,7 @@ import {
 } from '../../shared/src/agent/llm-tool.ts';
 import { createProviderHooks } from './provider-hooks.ts';
 import { createSystemPromptOverride } from './system-prompt-override.ts';
-import { resolvePiModel, isDeniedMiniModelId } from './model-resolution.ts';
+import { resolveChatGptPlanModel, resolvePiModel, isDeniedMiniModelId } from './model-resolution.ts';
 import { pickProviderAppropriateMiniModel } from './pick-mini-model.ts';
 
 interface EphemeralLlmQueryContext {
@@ -57,10 +57,13 @@ export async function queryLlmWithEphemeralPiSession(
   if (!Object.hasOwn(THINKING_TO_PI, request.thinkingLevel ?? 'medium')) throw new Error('Invalid thinkingLevel');
   const deadline = performance.now() + timeoutMs;
   const timeoutWarning = `queryLlm timed out after ${timeoutMs / 1000}s`;
-  let model = request.model ?? config.miniModel ?? getDefaultSummarizationModel();
+  const plan = config.chatGptPlan;
+  let model = request.model ?? config.miniModel ?? (plan ? config.model : getDefaultSummarizationModel());
   const piAuthProvider = config.piAuth?.provider;
 
-  if (config.piAuth) {
+  if (plan) {
+    if (!request.model && !resolveChatGptPlanModel(modelRuntime, model, plan)) model = config.model;
+  } else if (config.piAuth) {
     const authProvider = config.piAuth.provider;
     const bareModel = model.startsWith('pi/') ? model.slice(3) : model;
     const resolved = resolvePiModel(modelRuntime, bareModel, authProvider, preferCustomEndpoint);
@@ -80,12 +83,9 @@ export async function queryLlmWithEphemeralPiSession(
   const runQueryWithModel = async (modelId: string): Promise<LLMQueryResult> => {
     if (performance.now() >= deadline) return { text: '', status: 'cancelled', stopReason: 'aborted', timeoutMs, warning: timeoutWarning };
     debug(`[queryLlm] Using model: ${modelId}`);
-    const piModel = resolvePiModel(
-      modelRuntime,
-      modelId,
-      config.piAuth?.provider,
-      preferCustomEndpoint,
-    );
+    const piModel = plan
+      ? resolveChatGptPlanModel(modelRuntime, modelId, plan)
+      : resolvePiModel(modelRuntime, modelId, config.piAuth?.provider, preferCustomEndpoint);
     if (!piModel) {
       throw new Error(
         `Could not resolve mini model "${modelId}" for provider "${config.piAuth?.provider ?? '(unknown)'}"`,
@@ -132,7 +132,7 @@ export async function queryLlmWithEphemeralPiSession(
       effectiveMaxTokens = Math.min(maxTokens, Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192);
       debug(`[queryLlm] model=${model.id} budget=${effectiveMaxTokens} requestedThinking=${requestedThinkingLevel} deadlineMs=${timeoutMs}`);
       return stream(model, input, { ...options, maxTokens: effectiveMaxTokens,
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(!plan && request.temperature !== undefined ? { temperature: request.temperature } : {}),
       });
     };
     try {

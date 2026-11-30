@@ -23,6 +23,7 @@ import type {
 import { getDefaultThinkingLevel } from '@craft-agent/shared/config'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   getWorkspaces,
   getWorkspaceByNameOrId,
   loadConfigDefaults,
@@ -2762,6 +2763,9 @@ export class SessionManager implements ISessionManager {
       getSessionLog().warn(`acceptPlan: session ${sessionId} not found`)
       return
     }
+    if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
+    }
 
     if (managed.permissionMode === 'safe') {
       await this.setSessionPermissionMode(sessionId, 'allow-all', false)
@@ -3315,6 +3319,9 @@ export class SessionManager implements ISessionManager {
       acceptSpan.end()
       acceptSpanEnded = true
       throw new Error('Conversation rewind is committing; retry this message')
+    }
+    if (options?.externalTrigger && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
     }
 
     const hideUserMessage = options?.hideUserMessage === true
@@ -3955,7 +3962,7 @@ export class SessionManager implements ISessionManager {
 
     // Title inference shares the same runtime lease, so start it only after
     // the interactive turn releases ownership of the Pi runtime.
-    if (titleMessageToGenerate && !managed.runtimeState) {
+    if (titleMessageToGenerate && !managed.runtimeState && managed.llmConnection !== CHATGPT_PLAN_CONNECTION_SLUG) {
       void this.generateTitle(managed, titleMessageToGenerate)
     }
     } finally {
@@ -5372,6 +5379,7 @@ export class SessionManager implements ISessionManager {
         const effectivePrompt = canonicalizeSkillReferences(prompt, resolved?.skillSlugs ?? [])
         delivery = this.sendMessage(managed.id, effectivePrompt, undefined, undefined, {
           skillSlugs: resolved?.skillSlugs,
+          externalTrigger: 'automation',
         })
       } finally {
         // sendMessage synchronously takes its own operation lease. Never retain
@@ -5458,6 +5466,7 @@ export class SessionManager implements ISessionManager {
     const effectivePrompt = canonicalizeSkillReferences(prompt, resolved?.skillSlugs ?? [])
     await this.sendMessage(session.id, effectivePrompt, undefined, undefined, {
       skillSlugs: resolved?.skillSlugs,
+      externalTrigger: 'automation',
     })
 
     return { sessionId: session.id }

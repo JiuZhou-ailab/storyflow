@@ -39,7 +39,7 @@ describe('models-pi filtering', () => {
       'pi/gpt-5.6-luna',
     ];
 
-    for (const provider of ['openai', 'openai-codex', 'azure-openai-responses']) {
+    for (const provider of ['openai', 'openai-codex', 'azure', 'azure-openai-responses']) {
       const ids = getPiModelsForAuthProvider(provider).map(model => model.id);
       for (const id of expectedIds) {
         expect(ids).toContain(id);

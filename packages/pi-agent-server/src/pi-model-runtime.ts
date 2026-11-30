@@ -7,7 +7,8 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { Credential } from '@earendil-works/pi-ai';
+import { envApiKeyAuth, type Credential, type Provider } from '@earendil-works/pi-ai';
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import type {
   PiCustomEndpointApi,
   PiInboundMessage,
@@ -24,10 +25,40 @@ import {
   type CustomEndpointModelEntry,
   type CustomEndpointModelOverrides,
 } from './custom-endpoint-models.ts';
-import { resolvePiModel } from './model-resolution.ts';
+import { resolveChatGptPlanModel, resolvePiModel } from './model-resolution.ts';
 import { ProductCredentialStore } from './product-auth-storage.ts';
 
 type InitConfig = Extract<PiInboundMessage, { type: 'init' }>;
+
+export function assertChatGptPlanCredential(piAuth: InitConfig['piAuth']): void {
+  if (piAuth?.provider !== 'openai' || piAuth.credential.type !== 'api_key' ||
+    !piAuth.credential.key || /\s/.test(piAuth.credential.key) || piAuth.credential.key.startsWith('sk-')) {
+    throw new Error('ChatGPT subscription requires a Sign in with ChatGPT access token');
+  }
+}
+
+function chatGptPlanProvider(plan: NonNullable<InitConfig['chatGptPlan']>): Provider<'openai-responses'> {
+  const native = openaiProvider();
+  const catalog = native.getModels().filter(model =>
+    plan.modelIds.includes(model.id) && model.baseUrl === 'https://api.openai.com/v1');
+  const requireModel = (model: { id: string; provider: string; api: string; baseUrl: string }) => {
+    const approved = catalog.find(allowed => allowed.id === model.id);
+    if (!approved || model.provider !== 'openai' || model.api !== 'openai-responses' ||
+      model.baseUrl !== approved.baseUrl) {
+      throw new Error('Only approved OpenAI Responses models are available with a ChatGPT subscription');
+    }
+    return approved;
+  };
+  return {
+    id: native.id,
+    name: native.name,
+    baseUrl: native.baseUrl,
+    auth: { apiKey: envApiKeyAuth('ChatGPT subscription access token', []) },
+    getModels: () => catalog,
+    stream: (model, context, options) => native.stream(requireModel(model), context, options),
+    streamSimple: (model, context, options) => native.streamSimple(requireModel(model), context, options),
+  };
+}
 
 export class PiModelRuntime {
   private credentialStore: ProductCredentialStore | null = null;
@@ -77,6 +108,7 @@ export class PiModelRuntime {
 
   private async createModelsRuntime(): Promise<ModelRuntime> {
     const config = this.getConfig();
+    if (config?.chatGptPlan) assertChatGptPlanCredential(config.piAuth);
     const initialCredentials: Record<string, Credential> = {};
     const hasCustomEndpoint = !!config?.baseUrl?.trim();
     if (config?.piAuth) {
@@ -106,7 +138,11 @@ export class PiModelRuntime {
       credentials: this.credentialStore,
       modelsPath: null,
     });
-    this.refreshCustomEndpointModels(models);
+    if (config?.chatGptPlan) {
+      models.registerNativeProvider(chatGptPlanProvider(config.chatGptPlan));
+    } else {
+      this.refreshCustomEndpointModels(models);
+    }
     return models;
   }
 
@@ -133,6 +169,7 @@ export class PiModelRuntime {
 
   resolveModel(models: ModelRuntime, modelId: string, scope: string) {
     const config = this.getConfig();
+    if (config?.chatGptPlan) return resolveChatGptPlanModel(models, modelId, config.chatGptPlan);
     let model = resolvePiModel(
       models,
       modelId,
@@ -154,11 +191,19 @@ export class PiModelRuntime {
   }
 
   async updateCredential(piAuth: InitConfig['piAuth']): Promise<void> {
+    const config = this.getConfig();
+    if (config?.chatGptPlan) {
+      assertChatGptPlanCredential(piAuth);
+      if (!this.runtimePromise) {
+        config.piAuth = piAuth;
+        return;
+      }
+      await this.runtimePromise;
+    }
     if (!this.credentialStore || !this.runtimePromise) {
       throw new Error('ModelRuntime is not initialized');
     }
     if (!piAuth) throw new Error('Credential update is missing provider auth');
-    const config = this.getConfig();
     const { provider, credential } = piAuth;
     if (credential.type === 'iam') {
       throw new Error('IAM credentials require a subprocess restart');

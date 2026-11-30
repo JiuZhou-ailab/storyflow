@@ -564,6 +564,11 @@ export interface ElectronAPI {
   getChatGptAuthStatus(connectionSlug: string): Promise<{ authenticated: boolean; expiresAt?: number; hasRefreshToken?: boolean }>
   chatGptLogout(connectionSlug: string): Promise<{ success: boolean }>
 
+  getChatGptPlanStatus(): Promise<{ available: boolean; connected: boolean; account?: string }>
+  connectChatGptPlan(): Promise<{ success: boolean; error?: string }>
+  cancelChatGptPlan(): Promise<void>
+  disconnectChatGptPlan(): Promise<{ success: boolean; error?: string }>
+
   // GitHub Copilot OAuth
   startCopilotOAuth(connectionSlug: string): Promise<{ success: boolean; error?: string }>
   cancelCopilotOAuth(): Promise<{ success: boolean }>

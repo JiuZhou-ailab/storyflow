@@ -49,6 +49,7 @@ import { getSessionPath } from '../../shared/src/sessions/storage.ts';
 import { buildCallLlmRequest } from '../../shared/src/agent/llm-tool.ts';
 import type { LLMQueryRequest, LLMQueryResult } from '../../shared/src/agent/llm-tool.ts';
 import { readJsonLines } from '../../shared/src/utils/jsonl.ts';
+import { normalizePiAuthProvider } from '../../shared/src/config/models-pi.ts';
 import { THINKING_TO_PI } from '../../shared/src/agent/backend/pi/constants.ts';
 import type {
   ConversationRewindResult,
@@ -69,7 +70,7 @@ import {
   findProductRewindBoundary,
 } from './product-rewind.ts';
 import { queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
-import { PiModelRuntime } from './pi-model-runtime.ts';
+import { assertChatGptPlanCredential, PiModelRuntime } from './pi-model-runtime.ts';
 import { createPrimaryPiSession } from './primary-session.ts';
 import { createPiToolRuntime } from './pi-tool-runtime.ts';
 import { installNetworkProxy } from './network-proxy.ts';
@@ -290,6 +291,12 @@ function forwardSessionEvent(event: AgentSessionEvent): void {
 // ============================================================
 
 async function handleInit(msg: Extract<PiInboundMessage, { type: 'init' }>): Promise<void> {
+  if (msg.chatGptPlan) {
+    assertChatGptPlanCredential(msg.piAuth);
+    if (msg.baseUrl || msg.customEndpoint || msg.customModels || msg.managedConnection) {
+      throw new Error('ChatGPT subscription does not support endpoint or model overrides');
+    }
+  }
   await abortActiveSubagentSessions();
 
   // Clean up any existing session from a previous init
@@ -305,11 +312,14 @@ async function handleInit(msg: Extract<PiInboundMessage, { type: 'init' }>): Pro
 
   modelRuntime.resetAuth();
   piModelsRuntime = null;
-  initConfig = msg;
+  const piAuth = msg.piAuth;
+  initConfig = piAuth
+    ? { ...msg, piAuth: { ...piAuth, provider: normalizePiAuthProvider(piAuth.provider) } }
+    : msg;
 
   // Azure OpenAI requires a tenant-specific endpoint URL.
   // The Pi SDK (via Vercel AI SDK) reads AZURE_OPENAI_BASE_URL from env.
-  if (msg.piAuth?.provider === 'azure-openai-responses' && msg.baseUrl) {
+  if (initConfig.piAuth?.provider === 'azure' && msg.baseUrl) {
     process.env.AZURE_OPENAI_BASE_URL = msg.baseUrl;
     debugLog(`Set AZURE_OPENAI_BASE_URL=${msg.baseUrl}`);
   }
@@ -681,6 +691,19 @@ async function handleUpdateRuntimeConfig(
     if (!initConfig) {
       throw new Error('Runtime config update received before init');
     }
+    if (initConfig.chatGptPlan) {
+      if (msg.baseUrl || msg.customEndpoint || msg.customModels || msg.managedConnection) {
+        throw new Error('ChatGPT subscription does not support endpoint or model overrides');
+      }
+      const runtime = await modelRuntime.getModelsRuntime();
+      const model = modelRuntime.resolveModel(runtime, msg.model, 'runtime_config');
+      if (!model) throw new Error(`Model is not available for this ChatGPT subscription: ${msg.model}`);
+      await handleAbort();
+      await piSession?.setModel(model);
+      initConfig.model = msg.model;
+      send({ type: 'update_runtime_config_result', id: msg.id, success: true, updated: true });
+      return;
+    }
 
     await handleAbort();
     initConfig = {
@@ -886,8 +909,11 @@ async function processMessage(msg: PiInboundMessage): Promise<void> {
     case 'token_update': {
       try {
         await handleAbort();
-        if (initConfig) initConfig = { ...initConfig, piAuth: msg.piAuth };
-        await modelRuntime.updateCredential(msg.piAuth);
+        const piAuth = msg.piAuth
+          ? { ...msg.piAuth, provider: normalizePiAuthProvider(msg.piAuth.provider) }
+          : undefined;
+        if (initConfig && !initConfig.chatGptPlan) initConfig = { ...initConfig, piAuth };
+        await modelRuntime.updateCredential(piAuth);
         if (piSession && piModelsRuntime && initConfig) {
           const preferred = modelRuntime.resolveModel(piModelsRuntime, initConfig.model, 'credential_update');
           if (preferred) await piSession.setModel(preferred);

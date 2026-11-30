@@ -24,12 +24,10 @@ export interface CallbackServer {
  * Attempt to bind an HTTP server to the given port.
  * Resolves on success, rejects on error (e.g. EADDRINUSE).
  */
-function tryBind(server: Server, port: number): Promise<void> {
+function tryBind(server: Server, port: number, host: 'localhost' | '127.0.0.1'): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    // Use 'localhost' consistently for both the bind address and the URL
-    // that callers construct (avoids subtle mismatches between 127.0.0.1 and localhost).
-    server.listen(port, 'localhost', () => {
+    server.listen(port, host, () => {
       server.removeListener('error', reject);
       resolve();
     });
@@ -44,6 +42,10 @@ export interface CreateCallbackServerOptions {
   port?: number;
   /** URL paths to accept as callbacks. Default: ['/callback', '/oauth/callback']. */
   callbackPaths?: string[];
+  /** Loopback address for providers that require an IP-literal redirect URI. */
+  host?: 'localhost' | '127.0.0.1';
+  expectedState?: string;
+  signal?: AbortSignal;
 }
 
 /**
@@ -58,6 +60,9 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
   const appType = options?.appType ?? 'terminal';
   const deeplinkUrl = options?.deeplinkUrl;
   const allowedPaths = new Set(options?.callbackPaths ?? ['/callback', '/oauth/callback']);
+  const host = options?.host ?? 'localhost';
+  const { signal, expectedState } = options ?? {};
+  signal?.throwIfAborted();
 
   let server: Server | null = null;
   let boundPort: number | null = null;
@@ -68,19 +73,25 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
     resolveCallback = resolve;
     rejectCallback = reject;
   });
+  // Cancellation can win while the caller is still opening the browser.
+  void callbackPromise.catch(() => {});
 
   // Build the request handler. It closes over `boundPort` which is set before
   // any requests can arrive (the browser isn't opened until after we return).
   const requestHandler = async (req: import('http').IncomingMessage, res: import('http').ServerResponse) => {
+    const url = URL.parse(req.url || '/', `http://${host}:${boundPort}`);
+    if (!url || !allowedPaths.has(url.pathname)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    if (expectedState !== undefined && url.searchParams.get('state') !== expectedState) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Invalid authorization state');
+      return;
+    }
+
     try {
-      const url = new URL(req.url || '/', `http://localhost:${boundPort}`);
-
-      if (!allowedPaths.has(url.pathname)) {
-        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('Not found');
-        return;
-      }
-
       const query: Record<string, string> = {};
       url.searchParams.forEach((value, key) => {
         query[key] = value;
@@ -146,7 +157,7 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
     const candidate = createHttpServer(requestHandler);
 
     try {
-      await tryBind(candidate, port);
+      await tryBind(candidate, port, host);
       // Bind succeeded — wire up the error handler for runtime errors
       // and propagate them to the callback promise.
       server = candidate;
@@ -174,16 +185,20 @@ export async function createCallbackServer(options?: CreateCallbackServerOptions
     throw new Error(`No available port found in range ${START_PORT}-${START_PORT + MAX_PORT_ATTEMPTS - 1}`);
   }
 
-  const callbackUrl = `http://localhost:${boundPort}`;
-
-  return {
-    promise: callbackPromise,
-    url: callbackUrl,
-    close: () => {
-      if (server) {
-        server.close();
-        server = null;
-      }
-    },
+  const callbackUrl = `http://${host}:${boundPort}`;
+  const close = () => {
+    signal?.removeEventListener('abort', onAbort);
+    if (server) {
+      server.close();
+      server.closeAllConnections();
+      server = null;
+    }
   };
+  const onAbort = () => {
+    close();
+    rejectCallback?.(signal?.reason);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+  return { promise: callbackPromise, url: callbackUrl, close };
 }

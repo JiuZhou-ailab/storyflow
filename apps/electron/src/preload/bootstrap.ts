@@ -41,6 +41,7 @@ import type { ConfirmDialogSpec, FileDialogSpec } from '@craft-agent/server-core
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig, RemoteServerConnectionInput } from '@craft-agent/core/types'
 import { CLIENT_AUTH_IPC_CHANNELS, MCP_MARKET_IPC_CHANNELS, RPC_CHANNELS, SKILLS_MARKET_IPC_CHANNELS, type ClientAuthState, type ElectronAPI } from '../shared/types'
+import { CHATGPT_PLAN_IPC } from '../shared/chatgpt-plan-ipc'
 
 // ---------------------------------------------------------------------------
 // Client interface — common surface for both RoutedClient and WsRpcClient
@@ -204,6 +205,15 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 ;(api as ElectronAPI).notifyShellInteractive = () => {
   ipcRenderer.send('renderer:shell-interactive')
 }
+Object.assign(api, {
+  getChatGptPlanStatus: () => isClientOnly
+    ? Promise.resolve({ available: false, connected: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.STATUS),
+  connectChatGptPlan: () => isClientOnly
+    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CONNECT),
+  cancelChatGptPlan: () => isClientOnly ? Promise.resolve() : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CANCEL),
+  disconnectChatGptPlan: () => isClientOnly
+    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.DISCONNECT),
+} satisfies Pick<ElectronAPI, 'getChatGptPlanStatus' | 'connectChatGptPlan' | 'cancelChatGptPlan' | 'disconnectChatGptPlan'>)
 
 // ---------------------------------------------------------------------------
 // Transport connection state logging (for remote connections)

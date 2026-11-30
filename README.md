@@ -220,6 +220,8 @@ bun run apps/cli/src/index.ts run --workspace-dir . "Inspect this repository"
 
 连接配置保存在用户配置和凭据存储中，不写入仓库源码。
 
+在本地桌面版的「设置 → AI → 连接」中，可以选择 **使用 ChatGPT 继续**，授权后用自己的 ChatGPT 套餐运行会话。推理请求从本机直接发送到 OpenAI；额度耗尽不会自动切换到付费 API。远程工作区、共享服务、自动化和外部消息入口不使用该连接。旧版 ChatGPT/Codex 连接与这项授权独立。
+
 ## 来源、技能和自动化
 
 - **Sources**：连接 MCP server、REST API、本地文件和服务集成等外部系统；Craft 全局默认保存在 `~/.craft-agent/sources/`（不再写入共享的 `~/.agents/`），工作区内同名配置可覆盖。

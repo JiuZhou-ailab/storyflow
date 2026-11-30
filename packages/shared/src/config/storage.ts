@@ -53,6 +53,7 @@ import type {
 // Import LLM connection types and constants
 import type { LlmConnection } from './llm-connections.ts';
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   getDefaultModelForConnection,
   getDefaultModelsForConnection,
   isManagedLlmConnectionSlug,
@@ -1747,6 +1748,8 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
   if (!config.llmConnections) return false;
   let changed = false;
   for (const connection of config.llmConnections) {
+    // Subscription model access is account-scoped; do not backfill from the API-key catalog.
+    if (connection.slug === CHATGPT_PLAN_CONNECTION_SLUG) continue;
     // Repair previously broken API-key migration first.
     if (shouldRepairPiApiKeyCodexProvider(connection)) {
       connection.piAuthProvider = 'openai';
