@@ -4,18 +4,20 @@
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getSessionFilePath, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
+import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
 import { registerSessionsHandlers } from '../handlers/rpc/sessions'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
+import { getPiTurnAnchor, loadPiTurnAnchors, requireSdkForkBranchAnchor, savePiTurnAnchor } from './pi-turn-anchors.ts'
 
 interface CapturedPerfMetric {
   name: string
@@ -318,6 +320,71 @@ describe('sendMessage durability', () => {
     expect(managed.messages.filter(message => message.role === 'assistant').map(message => message.content))
       .toEqual(['reply:first', 'reply:second'])
   })
+
+  it('keeps the old Pi branch anchor and hides the new branch action when replacement fails', async () => {
+    const managed = buildSession('anchor-replacement-failure')
+    const sessionPath = sm.getSessionPath(managed.id)!
+    const anchorPath = join(sessionPath, 'meta', 'pi-turn-anchors.json')
+    ;(sm as any).getOrCreateAgentLocked = async () => ({
+      getModel: () => 'test-model', setAllSources() {}, getSessionId: () => undefined, dispose() {},
+      async *chat(message: string) {
+        yield { type: 'text_complete', text: `reply:${message}`, turnId: message, sdkTurnAnchor: `pi:${message}` }
+        yield { type: 'complete' }
+      },
+    })
+    const completions: boolean[] = []
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'text_complete') completions.push(event.canBranch === true)
+    })
+
+    await sm.sendMessage(managed.id, 'old')
+    const oldReply = managed.messages.find(message => message.role === 'assistant')!
+    const previousIndex = readFileSync(anchorPath, 'utf-8')
+
+    const renameSync = fs.renameSync
+    const rename = spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (target === anchorPath) {
+        throw Object.assign(new Error('Pi anchor replacement failed'), { code: 'EIO' })
+      }
+      return renameSync(source, target)
+    })
+    try {
+      await sm.sendMessage(managed.id, 'new')
+      expect(rename.mock.calls.some(([, target]) => target === anchorPath)).toBe(true)
+    } finally {
+      rename.mockRestore()
+    }
+
+    expect(completions).toEqual([true, false])
+    expect(readFileSync(anchorPath, 'utf-8')).toBe(previousIndex)
+    const replies = (await sm.getSession(managed.id))!.messages.filter(message => message.role === 'assistant')
+    expect(replies.map(message => message.canBranch)).toEqual([true, false])
+    expect(requireSdkForkBranchAnchor({
+      branchFromSessionId: managed.id,
+      branchFromMessageId: oldReply.id,
+      branchFromSdkTurnId: getPiTurnAnchor(sessionPath, oldReply.id),
+    })).toBe('pi:old')
+    expect(getPiTurnAnchor(sessionPath, replies[1]!.id)).toBeUndefined()
+    await sm.flushSession(managed.id)
+    const storedReplies = loadStoredSession(tmpRoot, managed.id)!.messages.filter(message => message.type === 'assistant')
+    expect(storedReplies.map(message => message.canBranch)).toEqual([true, false])
+  })
+
+  it.each(['{"version":1,"anchors":{"old":"pi:old"', '{"version":1,"anchors":[]}'])(
+    'does not overwrite an invalid Pi anchor index (%s)',
+    invalidIndex => {
+      const sessionPath = join(tmpRoot, 'anchor-index')
+      const anchorDir = join(sessionPath, 'meta')
+      expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({})
+      mkdirSync(anchorDir, { recursive: true })
+      const anchorPath = join(anchorDir, 'pi-turn-anchors.json')
+      writeFileSync(anchorPath, invalidIndex)
+
+      expect(() => loadPiTurnAnchors(sessionPath)).toThrow('Invalid Pi turn anchor index')
+      expect(() => savePiTurnAnchor(sessionPath, 'new', 'pi:new')).toThrow('Invalid Pi turn anchor index')
+      expect(readFileSync(anchorPath, 'utf-8')).toBe(invalidIndex)
+    },
+  )
 
   it('releases send admission when preflight fails so the next send can run', async () => {
     const managed = buildSession('admission-preflight-failure')
