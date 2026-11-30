@@ -23,6 +23,8 @@ import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AccountSettingsProvider, type AppShellContextType } from '@/context/AppShellContext'
 import { ActivityRailFrame } from '@/components/app-shell/ActivityRailFrame'
+import { requestWallet, shouldGuideToWallet } from '@/components/account/wallet'
+import { walletAccountKey } from '../shared/wallet'
 import { getWhatsNewStartupAction } from '@/components/app-shell/whats-new-announcement'
 import {
   ProjectHubNavigationActions,
@@ -140,6 +142,7 @@ const SESSION_REFRESH_LOG_ID_LIMIT = 25
 const STARTUP_RPC_TIMEOUT_MS = 5000
 const SESSION_RPC_TIMEOUT_MS = 8000
 const WORKSPACE_SWITCH_RPC_TIMEOUT_MS = 5000
+const WALLET_PREFLIGHT_TIMEOUT_MS = 1_000
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -1561,6 +1564,19 @@ function AppContent() {
           toast.info('请先登录以使用 Storyflow 托管模型')
           return 'rejected' as const
         }
+        if (auth?.user) {
+          const wallet = await withTimeout(requestWallet({ kind: 'wallet' }, walletAccountKey(auth.user)), WALLET_PREFLIGHT_TIMEOUT_MS, 'wallet preflight')
+            .catch(() => null)
+          if (wallet?.ok && shouldGuideToWallet(wallet.data)) {
+            toast.info(t('settings.wallet.sendBlocked'), {
+              action: {
+                label: t('settings.wallet.open'),
+                onClick: () => navigate(routes.view.settings('profile')),
+              },
+            })
+            return 'rejected' as const
+          }
+        }
       }
 
       const hideUserMessage = sendOptions?.hideUserMessage === true
@@ -1743,6 +1759,7 @@ function AppContent() {
     workspaceDefaultLlmConnection,
     llmConnections,
     loadClientAuthState,
+    t,
   ])
 
   /**

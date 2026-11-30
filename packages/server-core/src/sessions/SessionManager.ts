@@ -115,6 +115,7 @@ import { isManagedAccessRefreshError } from '@craft-agent/shared/auth/managed-ac
 import {
   isManagedDefaultGatewayConnection,
   normalizeManagedDefaultGatewayAuthError,
+  readGatewayWalletErrorCode,
   presentManagedAccessRecovery,
   type ManagedAccessRenewal,
 } from './managed-gateway-auth-error'
@@ -4690,6 +4691,7 @@ export class SessionManager implements ISessionManager {
 
       // Surface quota/auth errors to the user — these indicate the main chat call will also fail
       const errorMsg = error instanceof Error ? error.message : String(error)
+      if (isManagedDefaultGatewayConnection(resolveManagedConnectionSlug(managed)) && readGatewayWalletErrorCode(errorMsg)) return
       if (
         this.sessions.get(managed.id) === managed
         && managed.runtimeState !== 'deleting'
@@ -4738,6 +4740,7 @@ export class SessionManager implements ISessionManager {
       errorDetails: typedError.details,
       errorOriginal: typedError.originalError,
       errorCanRetry: typedError.canRetry,
+      ...(typedError.actions.some(action => action.action === 'wallet') ? { errorActions: typedError.actions } : {}),
     }
     managed.messages.push(typedErrorMessage)
     // Send typed_error event with full structure for renderer to handle

@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
+import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 
 import * as storage from '@/lib/local-storage'
 import { Button } from '@/components/ui/button'
@@ -180,7 +181,7 @@ export interface FreeFormInputProps {
   /** Whether the session is currently processing */
   isProcessing?: boolean
   /** Callback when message is submitted (skillSlugs from slash-selected skill tokens) */
-  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => void
+  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => SessionSendResult | void | Promise<SessionSendResult | void>
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
   onStop?: (silent?: boolean) => void
   /** External ref for the input */
@@ -533,13 +534,12 @@ export function FreeFormInput({
   // Sync TO parent on blur/submit (debounced persistence)
   const [input, setInput] = React.useState(() => coerceInputText(inputValue))
   const [attachments, setAttachments] = React.useState<FileAttachment[]>(attachmentsValue ?? [])
+  const submitInFlight = React.useRef(false)
   const [dismissedSuggestionReplyId, setDismissedSuggestionReplyId] = React.useState<string>()
 
   // Ref to track current attachments for use in event handlers (avoids stale closure issues)
-  const attachmentsRef = React.useRef<FileAttachment[]>([])
-  React.useEffect(() => {
-    attachmentsRef.current = attachments
-  }, [attachments])
+  const attachmentsRef = React.useRef(attachments)
+  attachmentsRef.current = attachments
 
   // Seed from parent when `attachmentsValue` changes (e.g., switching sessions).
   // `skipPersistRef` tells the save effect below that the next `attachments` change
@@ -1363,12 +1363,12 @@ export function FreeFormInput({
   }
 
   // Submit message - backend handles queueing and interruption
-  const submitMessage = React.useCallback(() => {
+  const submitMessage = React.useCallback(async () => {
     const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
-    if (!hasContent || disabled || loadingCount > 0) return false
+    if (!hasContent || disabled || loadingCount > 0 || submitInFlight.current) return
 
     // Tutorial may disable sending to guide user through specific steps
-    if (disableSend) return false
+    if (disableSend) return
 
     // Parse all bracket mentions (skills from /, sources and files from @)
     const mentions = parseMentions(input, skillSlugs, sourceSlugs)
@@ -1384,11 +1384,23 @@ export function FreeFormInput({
 
     const attachmentSnapshot = attachments
 
-    onSubmit(
-      input.trim(),
-      attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
-      mentions.skills.length > 0 ? mentions.skills : undefined
-    )
+    submitInFlight.current = true
+    try {
+      const outcome = await onSubmit(
+        input.trim(),
+        attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
+        mentions.skills.length > 0 ? mentions.skills : undefined,
+      )
+      if (outcome === 'rejected') return
+    } catch (error) {
+      console.error('[FreeFormInput] Could not submit message:', error)
+      return
+    } finally {
+      submitInFlight.current = false
+    }
+
+    // A submission result must not clear text or attachments edited while it was pending.
+    if (inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
     setInput('')
     setAttachments([])
     // Clear draft immediately (cancel any pending debounced sync)
@@ -1401,9 +1413,7 @@ export function FreeFormInput({
     requestAnimationFrame(() => {
       richInputRef.current?.focus()
     })
-
-    return true
-  }, [input, attachments, followUpItems, disabled, disableSend, loadingCount, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir])
+  }, [input, attachments, followUpItems, disabled, disableSend, loadingCount, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {

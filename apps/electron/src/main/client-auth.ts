@@ -11,6 +11,8 @@ import {
   type NeonAuthIdentity,
 } from '@craft-agent/server-core/webui'
 import { createCallbackServer, type CallbackServer } from '@craft-agent/shared/auth/callback-server'
+import type { WalletRequest } from '@craft-agent/shared/billing'
+import { walletAccountKey, type WalletReply } from '../shared/wallet'
 import {
   ClientAuthTokenLifecycle,
   isClientModelAccessTokenFresh,
@@ -124,6 +126,7 @@ export interface ClientAuthBrokerClient {
   refreshModelAccessToken(input: ClientAuthBrokerTokenRefreshInput): Promise<ClientAuthBrokerTokenRefreshResult>
   issueSkillsMarketToken?(input: ClientAuthBrokerTokenRefreshInput): Promise<ClientAuthBrokerMarketTokenResult>
   issueToolAccessToken?(input: ClientAuthBrokerTokenRefreshInput): Promise<ClientAuthBrokerToolTokenResult>
+  requestWallet?(input: ClientAuthBrokerTokenRefreshInput, request: WalletRequest): Promise<WalletReply>
 }
 
 export interface ClientAuthState {
@@ -176,6 +179,7 @@ export interface ClientAuthService {
   ensureToolAccessToken(options?: { force?: boolean }): Promise<ClientAuthToolAccessTokenResult>
   /** Returns an ephemeral Market capability for authenticated reads and publication. The token is never persisted. */
   issueSkillsMarketAccessToken(): Promise<string>
+  requestWallet(request: WalletRequest, accountKey: string): Promise<WalletReply>
   signIn(input: ClientAuthSignInInput): Promise<ClientAuthUser>
   signUp(input: ClientAuthSignUpInput): Promise<ClientAuthSignUpResult>
   verifyEmailOtp(input: ClientAuthEmailOtpInput): Promise<void>
@@ -541,6 +545,28 @@ export function createClientAuthService(
           await clearRejectedSession(session, generation)
         }
         throw error
+      }
+    },
+
+    async requestWallet(request, accountKey): Promise<WalletReply> {
+      const session = currentSession
+      const appSessionToken = readEnv(session?.appSessionToken)
+      if (!session || !appSessionToken || !authBrokerUrl || !authBrokerClient?.requestWallet) {
+        return { ok: false, code: 'wallet_unavailable' }
+      }
+      // A stale renderer request must never operate on a different, newly signed-in account.
+      if (walletAccountKey(session.user) !== accountKey) return { ok: false, code: 'wallet_unavailable' }
+
+      const generation = tokenLifecycle.generation
+      try {
+        const result = await authBrokerClient.requestWallet({ brokerUrl: authBrokerUrl, appSessionToken }, request)
+        if (!tokenLifecycle.isCurrent(generation) || currentSession !== session) {
+          return { ok: false, code: 'wallet_unavailable' }
+        }
+        if (!result.ok && result.status === 401) await clearRejectedSession(session, generation)
+        return result
+      } catch {
+        return { ok: false, code: 'wallet_unavailable' }
       }
     },
 

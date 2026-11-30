@@ -39,6 +39,24 @@ const gatewayRejection = (status: number, body: Record<string, string>): TypedEr
   originalError: `${status} ${JSON.stringify(body)}`,
 })
 
+it('presents only wallet gateway denials with a Wallet action and does not renew access or offer turn retry', async () => {
+  const renew = neverRenew()
+  for (const walletCode of ['wallet_insufficient_balance', 'wallet_recharge_pending', 'wallet_jumeng_insufficient_balance', 'wallet_unavailable']) {
+    const envelope = JSON.stringify({ error: { code: walletCode, type: walletCode, message: 'provider detail', retryable: false } })
+    for (const raw of [`402 ${envelope}`, `got status: 402 ${JSON.stringify({ message: envelope })}`]) {
+      const error = { ...baseInvalidApiKeyError, originalError: raw }
+      expect(await normalizeManagedDefaultGatewayAuthError(error, 'storyflow-managed', renew)).toMatchObject({
+        code: 'billing_error', actions: [{ action: 'wallet' }], canRetry: false,
+        originalError: JSON.stringify({ code: walletCode }),
+      })
+      expect(await normalizeManagedDefaultGatewayAuthError(error, 'custom-provider', renew)).toBe(error)
+    }
+  }
+  const quota = { ...baseInvalidApiKeyError, code: 'billing_error' as const, originalError: '402 {"error":{"code":"insufficient_quota"}}' }
+  expect(await normalizeManagedDefaultGatewayAuthError(quota, 'storyflow-managed', renew)).toBe(quota)
+  expect(renew).not.toHaveBeenCalled()
+})
+
 type RenewalResult = { token: string; refreshed: boolean }
 type PendingRenewal = ReturnType<typeof pendingRenewal>
 
