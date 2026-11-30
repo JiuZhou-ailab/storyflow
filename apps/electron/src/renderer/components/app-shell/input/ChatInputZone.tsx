@@ -4,7 +4,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, Pencil, Trash2, X } from 'lucide-react'
+import { Clock, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { CHAT_LAYOUT } from '@craft-agent/ui'
 import { useSessionChatResources } from '@/context/AppShellContext'
@@ -18,7 +18,7 @@ import { InputContainer } from './InputContainer'
 import { InputErrorBoundary } from './InputErrorBoundary'
 import { WorkingDirectoryBadge } from './WorkingDirectoryBadge'
 
-export type QueuedInputMessage = Pick<Message, 'id' | 'content' | 'attachments'>
+export type QueuedInputMessage = Pick<Message, 'id' | 'content' | 'attachments' | 'isStoppedQueue'>
 
 interface ChatInputZoneProps {
   compactMode?: boolean
@@ -63,6 +63,7 @@ export function ChatInputZone({
   const { runtimeWorkspace, onOpenFreeConversations } = useSessionChatResources()
   const [autoOpenLabelId, setAutoOpenLabelId] = React.useState<string | null>(null)
   const queuedCount = queuedMessages.length
+  const hasActiveQueue = queuedMessages.some(message => !message.isStoppedQueue)
   const shouldShowOptionBadges = showOptionBadges ?? !compactMode
   const workspaceContext = !compactMode
     && runtimeWorkspace
@@ -142,8 +143,10 @@ export function ChatInputZone({
           aria-live="polite"
         >
           <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <Clock className="h-3 w-3 animate-pulse" aria-hidden="true" />
-            <span>{t('chat.queuedBadge')}</span>
+            {hasActiveQueue
+              ? <Clock className="h-3 w-3 animate-pulse" aria-hidden="true" />
+              : <RotateCcw className="h-3 w-3" aria-hidden="true" />}
+            <span>{hasActiveQueue ? t('chat.queuedBadge') : t('chat.restoreToInput')}</span>
             {queuedCount > 1 && <span className="text-muted-foreground/60">× {queuedCount}</span>}
           </div>
           <div className="max-h-24 space-y-1 overflow-y-auto">
@@ -154,6 +157,7 @@ export function ChatInputZone({
                   ? t('chat.filesCount', { count: message.attachments.length })
                   : t('chat.queuedBadge')
                 const label = text || fallback
+                const editLabel = message.isStoppedQueue ? t('chat.restoreToInput') : t('chat.editQueuedMessage')
 
                 return (
                   <div
@@ -166,11 +170,13 @@ export function ChatInputZone({
                       <button
                         type="button"
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
-                        aria-label={t('chat.editQueuedMessage')}
-                        title={t('chat.editQueuedMessage')}
+                        aria-label={editLabel}
+                        title={editLabel}
                         onClick={() => onEditQueuedMessage?.(message)}
                       >
-                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                        {message.isStoppedQueue
+                          ? <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          : <Pencil className="h-3 w-3" aria-hidden="true" />}
                       </button>
                     )}
                     {onRemoveQueuedMessage && (

@@ -3987,21 +3987,33 @@ export class SessionManager implements ISessionManager {
 
     getSessionLog().info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
-    // Collect queued message text for input restoration before clearing
-    const queuedTexts = managed.messageQueue.map(q => q.message)
-
-    // Collect queued message IDs so we can remove them from the messages array
-    // (they were added when sendMessage was called during processing)
-    const queuedMessageIds = new Set(
-      managed.messageQueue.map(q => q.messageId).filter((id): id is string => !!id)
-    )
-
-    // Clear queue - user explicitly stopped, don't process queued messages
+    const queue = managed.messageQueue
+    const queuedMessageIds = new Set(queue.map(entry => entry.messageId))
+    const queuedTexts = queue.map(entry => entry.message)
+    const stoppedQueue: Message[] = []
+    // Hold stopped messages in the transcript store until the desktop saves its draft.
+    // They are no longer eligible for dispatch, including after Host restart.
+    if (!silent && queue.some(entry => entry.storedAttachments?.length)) {
+      const messagesById = new Map(managed.messages.map(message => [message.id, message]))
+      for (const entry of queue) {
+        const queued = entry.messageId ? messagesById.get(entry.messageId) : undefined
+        stoppedQueue.push({
+          ...(queued ?? {
+            id: entry.messageId ?? generateMessageId(),
+            role: 'user',
+            content: entry.message,
+            timestamp: this.monotonic(),
+            attachments: entry.storedAttachments,
+          }),
+          isQueued: true,
+          isStoppedQueue: true,
+        })
+      }
+    }
     managed.messageQueue = []
-
-    // Remove queued user messages from the persisted messages array
-    if (queuedMessageIds.size > 0) {
-      managed.messages = managed.messages.filter(m => !queuedMessageIds.has(m.id))
+    if (queue.length > 0) {
+      managed.messages = managed.messages.filter(message => !queuedMessageIds.has(message.id))
+      managed.messages.push(...stoppedQueue)
     }
 
     // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
@@ -4032,8 +4044,8 @@ export class SessionManager implements ISessionManager {
         type: 'interrupted',
         sessionId,
         message: interruptedMessage,
-        // Include queued texts so the UI can restore them to the input field
-        ...(queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
+        ...(stoppedQueue.length > 0 ? { stoppedQueue }
+          : queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
       }, managed.workspace.id)
     } else {
       // Still send interrupted event but without the message (for UI state update)
@@ -4119,7 +4131,7 @@ export class SessionManager implements ISessionManager {
   async removeQueuedMessage(sessionId: string, messageId: string): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, async managed => {
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
-      if (queuedIndex < 0) {
+      if (queuedIndex < 0 && !managed.messages.some(message => message.id === messageId && message.isStoppedQueue)) {
         throw new Error(`Queued message ${messageId} not found`)
       }
 
@@ -4132,7 +4144,7 @@ export class SessionManager implements ISessionManager {
         throw error
       } finally {
         this.queuedMessagePublications.delete(managed)
-        // Stop restores the texts still queued after the removal settles.
+        // Stop restores the messages still queued after the removal settles.
         publication.resolve()
       }
 

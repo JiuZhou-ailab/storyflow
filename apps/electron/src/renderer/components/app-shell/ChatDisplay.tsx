@@ -54,13 +54,12 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type QueuedInputMessage, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
-import { readAttachmentBatch } from "./input/free-form-input-behavior"
+import { readQueuedAttachments } from "@/lib/queued-attachments"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
 import { useNavigationActions } from "@/contexts/NavigationContext"
 import { routes } from "@/lib/navigate"
 import { loadSendMessageKeySetting } from "@/lib/input-settings"
-import { CONTENT_PERSIST_CAP } from "@/lib/drafts"
 import { CHAT_LAYOUT } from "@craft-agent/ui"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
 import { resolveBranchNewPanelOption } from "./branching"
@@ -704,6 +703,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           id: message.id,
           content: message.content,
           attachments: message.attachments,
+          isStoppedQueue: message.isStoppedQueue,
         })
       } else {
         transcriptMessages.push(message)
@@ -1512,6 +1512,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   }, [session?.id])
 
   const handleEditQueuedMessage = useCallback(async (message: QueuedInputMessage) => {
+    if (message.isStoppedQueue && session?.id) {
+      window.dispatchEvent(new CustomEvent('craft:retry-stopped-message', {
+        detail: { sessionId: session.id, message },
+      }))
+      return
+    }
     const scope = queuedEditScopeRef.current
     if (!scope || scope.pending || !onInputChange) return
     if (message.attachments?.length && !onAttachmentsChange) return
@@ -1519,39 +1525,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     scope.pending = true
     let attachments: FileAttachment[] | undefined
     try {
-      let restoreError: Error | undefined
-      const restored = await readAttachmentBatch(message.attachments ?? [], async (attachment) => {
-        if (restoreError || queuedEditScopeRef.current !== scope) return null
-        try {
-          const original = attachment.representations?.find(item => item.kind === 'original')
-          const originalPath = original?.path ?? attachment.storedPath
-          if (!originalPath || attachment.size <= 0 || attachment.size > CONTENT_PERSIST_CAP) {
-            throw new Error('Invalid stored original')
-          }
-          const bytes = await window.electronAPI.readFileBinary(originalPath)
-          if (bytes.byteLength !== attachment.size) throw new Error('Stored original size changed')
-          if (original?.sha256) {
-            const digest = await crypto.subtle.digest('SHA-256', bytes)
-            if (new Uint8Array(digest).toHex() !== original.sha256) {
-              throw new Error('Stored original checksum changed')
-            }
-          }
-          return {
-            // A content-backed draft works even when the original is on a remote Host.
-            path: `queued-${attachment.id}`,
-            name: attachment.name,
-            type: attachment.type,
-            mimeType: attachment.mimeType,
-            size: bytes.byteLength,
-            base64: bytes.toBase64(),
-            thumbnailBase64: attachment.thumbnailBase64,
-          }
-        } catch (cause) {
-          restoreError ??= new Error(attachment.name, { cause })
-          return null
-        }
-      })
-      if (restoreError) throw restoreError
+      const restored = await readQueuedAttachments(message.attachments ?? [], () => queuedEditScopeRef.current === scope)
       if (queuedEditScopeRef.current !== scope) return
       attachments = restored
       // Leave the queue intact until every original can be used in the composer.
@@ -1571,7 +1545,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     } finally {
       scope.pending = false
     }
-  }, [onAttachmentsChange, onInputChange, removeQueuedMessage, t, textareaRef])
+  }, [onAttachmentsChange, onInputChange, removeQueuedMessage, session?.id, t, textareaRef])
 
   // Per-frame scroll compensation during input height animation
   // Only compensate when user is "stuck to bottom" - otherwise let them control their scroll position

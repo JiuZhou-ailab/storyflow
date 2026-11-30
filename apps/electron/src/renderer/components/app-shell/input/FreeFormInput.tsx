@@ -614,6 +614,7 @@ export function FreeFormInput({
     if (!onInputChange) return
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current)
     syncTimeoutRef.current = setTimeout(() => {
+      syncTimeoutRef.current = null
       onInputChange(value)
       prevInputValueRef.current = value
     }, 300) // Debounce 300ms
@@ -637,6 +638,20 @@ export function FreeFormInput({
       }
     }
   }, [onInputChange])
+
+  // Stop can restore the draft before the typing debounce has reached the parent.
+  React.useEffect(() => {
+    const flushDraft = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId: string }>).detail?.sessionId !== sessionId
+        || !syncTimeoutRef.current) return
+      clearTimeout(syncTimeoutRef.current)
+      syncTimeoutRef.current = null
+      prevInputValueRef.current = inputRef.current
+      onInputChange?.(inputRef.current)
+    }
+    window.addEventListener('craft:flush-input-draft', flushDraft)
+    return () => window.removeEventListener('craft:flush-input-draft', flushDraft)
+  }, [onInputChange, sessionId])
 
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const [loadingCount, setLoadingCount] = React.useState(0)

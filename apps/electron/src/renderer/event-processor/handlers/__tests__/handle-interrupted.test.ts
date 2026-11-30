@@ -3,7 +3,7 @@
 // pos: Guards live chat projection across interruption and queue handoff
 
 import { describe, expect, it } from 'bun:test'
-import { handleInterrupted, handleUserMessage } from '../session'
+import { handleComplete, handleInterrupted, handleUserMessage } from '../session'
 import { processEvent } from '../../processor'
 import type { SessionState, InterruptedEvent, UserMessageEvent } from '../../types'
 
@@ -49,6 +49,24 @@ describe('handleInterrupted (#616)', () => {
       ])
       // isProcessing cleared
       expect(next.state.session.isProcessing).toBe(false)
+    })
+
+    it('keeps stopped messages available for draft recovery across completion and a later stop', () => {
+      const queued = { id: 'queued', role: 'user' as const, content: '', isQueued: true, timestamp: 1 }
+      const stopped = { ...queued, isStoppedQueue: true }
+      const message = { id: 'stop-1', role: 'info' as const, content: 'Response interrupted', timestamp: 2 }
+      const next = handleInterrupted(makeState([queued]), {
+        type: 'interrupted', sessionId: 'session-1', message, stoppedQueue: [stopped],
+      })
+      expect(next.state.session.messages).toEqual([stopped, message])
+      expect(next.effects).toEqual([{ type: 'restore_stopped_queue', messages: [stopped] }])
+
+      const complete = handleComplete(next.state, { type: 'complete', sessionId: 'session-1' })
+      const laterStop = handleInterrupted(complete.state, {
+        type: 'interrupted', sessionId: 'session-1', message: { ...message, id: 'stop-2' },
+      })
+      expect(laterStop.state.session.messages).toContainEqual(stopped)
+      expect(laterStop.effects).toEqual([])
     })
 
     it('still works when no queued bubbles exist', () => {
