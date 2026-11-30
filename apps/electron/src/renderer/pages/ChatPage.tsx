@@ -257,14 +257,25 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     setInputValue(coerceInputText(getDraft(sessionId)))
   }, [getDraft, sessionId])
 
+  // Attachments draft state — hydrated async from persisted refs on session switch.
+  // `[]` is the safe default while hydration is in flight; FreeFormInput seeds its
+  // local state from this prop and swaps in the restored list when ready.
+  const [attachmentsValue, setAttachmentsValue] = React.useState<import('../../shared/types').FileAttachment[]>([])
+  const attachmentDraftRevision = React.useRef(0)
+
   // Explicit draft injections (rewind, deep link, queued-message restore).
   React.useEffect(() => {
     const handler = (e: Event) => {
-      const { sessionId: targetId, text } = (e as CustomEvent).detail ?? {}
+      const { sessionId: targetId, text, attachments } = (e as CustomEvent<{
+        sessionId: string
+        text: string
+        attachments?: import('../../shared/types').FileAttachment[]
+      }>).detail ?? {}
       if (targetId === sessionId) {
         const nextText = coerceInputText(text)
         setInputValue(nextText)
         inputValueRef.current = nextText
+        if (attachments?.length) setAttachmentsValue(current => [...current, ...attachments])
       }
     }
     window.addEventListener('craft:restore-input', handler)
@@ -280,18 +291,17 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     onInputChange(sessionId, nextText)
   }, [sessionId, onInputChange])
 
-  // Attachments draft state — hydrated async from persisted refs on session switch.
-  // `[]` is the safe default while hydration is in flight; FreeFormInput seeds its
-  // local state from this prop and swaps in the restored list when ready.
-  const [attachmentsValue, setAttachmentsValue] = React.useState<import('../../shared/types').FileAttachment[]>([])
-  const attachmentDraftRevision = React.useRef(0)
-
   React.useEffect(() => {
     let cancelled = false
     const revision = attachmentDraftRevision.current
     setAttachmentsValue([])
     hydrateDraftAttachments(sessionId).then((atts) => {
-      if (!cancelled && attachmentDraftRevision.current === revision) setAttachmentsValue(atts)
+      if (!cancelled && attachmentDraftRevision.current === revision) {
+        setAttachmentsValue(current => {
+          const paths = new Set(atts.map(attachment => attachment.path))
+          return [...atts, ...current.filter(attachment => !paths.has(attachment.path))]
+        })
+      }
     })
     return () => { cancelled = true }
   }, [sessionId, hydrateDraftAttachments])

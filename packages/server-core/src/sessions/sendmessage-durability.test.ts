@@ -500,6 +500,47 @@ describe('sendMessage durability', () => {
     }
   })
 
+  it('persists stopped attachment messages for recovery without replaying them on reload', async () => {
+    const managed = buildSession('stop-with-attachment')
+    const { entered, resume, chats } = blockFirstChat()
+    const original: StoredAttachment = {
+      id: 'pdf', name: 'queued.pdf', type: 'pdf', mimeType: 'application/pdf',
+      size: 120, storedPath: join(tmpRoot, 'queued.pdf'),
+    }
+    const first = sm.sendMessage(managed.id, 'first')
+    try {
+      await entered
+      await sendViaRpc(managed.id, '', { optimisticMessageId: 'queued-pdf' }, undefined, [original])
+      await sendViaRpc(managed.id, 'queued text', { optimisticMessageId: 'queued-text' })
+      const stoppedIds: string[] = []
+      sm.setEventSink((_channel, _target, event) => {
+        if (event?.type !== 'interrupted') return
+        for (const message of event.stoppedQueue ?? []) stoppedIds.push(message.id)
+      })
+
+      await sm.cancelProcessing(managed.id)
+      resume()
+      await first
+      expect(chats).toEqual(['first'])
+      expect(stoppedIds).toEqual(['queued-pdf', 'queued-text'])
+
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      await (sm as any).ensureMessagesLoaded(reloaded)
+      expect(reloaded.messageQueue).toEqual([])
+      const retained = reloaded.messages.filter(message => message.isStoppedQueue)
+      expect(retained.map(message => [message.id, message.content, message.attachments])).toEqual([
+        ['queued-pdf', '', [original]],
+        ['queued-text', 'queued text', undefined],
+      ])
+      await sm.removeQueuedMessage(managed.id, 'queued-pdf')
+      expect(readPersistedMessageIds(managed.id)).toContain('queued-text')
+      expect(readPersistedMessageIds(managed.id)).not.toContain('queued-pdf')
+    } finally {
+      resume()
+      await first
+    }
+  })
+
   it('cancels a queued send whose durable publication is still in progress', async () => {
     const managed = buildSession('stop-during-queue-write')
     const { entered, resume, chats } = blockFirstChat()

@@ -42,6 +42,7 @@ import { GLOBAL_SETTINGS_SUBPAGES, SettingsDialog } from '@/pages/settings/Setti
 import { navigate, routes, type NavigateOptions, type Route } from './lib/navigate'
 import { WINDOW_STARTUP_SOURCE_PARAM } from '../shared/routes'
 import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
+import { readQueuedAttachments } from './lib/queued-attachments'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
 import { getSessionsToRefreshAfterStaleReconnect } from './lib/reconnect-recovery'
@@ -956,6 +957,94 @@ function AppContent() {
     }
   }, [windowWorkspaceId, refreshLlmConnections])
 
+  const flushComposerDraft = useCallback((sessionId: string) => {
+    window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+  }, [])
+  const draftSaveTimeoutRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const stoppedQueueRestores = useRef(new Map<string, Promise<void>>())
+  const savedStoppedMessageIds = useRef(new Set<string>())
+  const restoreStoppedQueue = useCallback((sessionId: string, messages: Pick<Message, 'id' | 'content' | 'attachments'>[]) => {
+    const pending = stoppedQueueRestores.current.get(sessionId) ?? Promise.resolve()
+    const completed = pending.then(async () => {
+      const stoppedIds = new Set(store.get(sessionAtomFamily(sessionId))?.messages
+        .filter(message => message.isStoppedQueue).map(message => message.id))
+      const restoredMessages: typeof messages = []
+      const restoredAttachments: FileAttachment[] = []
+      const draftRefs: DraftAttachmentRef[] = []
+
+      for (const message of messages) {
+        if (!stoppedIds.has(message.id)) continue
+        if (!savedStoppedMessageIds.current.has(message.id)) {
+          try {
+            const attachments = await readQueuedAttachments(message.attachments ?? [])
+            const refs = attachments.map(attachment => {
+              const ref = toDraftRef(attachment)
+              if (!ref) throw new Error(attachment.name)
+              return ref
+            })
+            draftRefs.push(...refs)
+            restoredAttachments.push(...attachments)
+          } catch (error) {
+            toast.error(t('toast.failedToOpenFile'), {
+              description: error instanceof Error ? error.message : undefined,
+            })
+            continue
+          }
+        }
+        restoredMessages.push(message)
+      }
+      if (restoredMessages.length === 0) return
+
+      const newlyRestored = restoredMessages.filter(message => !savedStoppedMessageIds.current.has(message.id))
+      if (newlyRestored.length > 0) {
+        const text = newlyRestored.map(message => message.content).filter(Boolean).join('\n\n')
+        let existingDraft: SessionDraft | undefined
+        let nextDraft: SessionDraft
+        flushComposerDraft(sessionId)
+        do {
+          existingDraft = sessionDraftsRef.current.get(sessionId)
+          const draftText = coerceInputText(existingDraft?.text)
+          const existingAttachments = Array.isArray(existingDraft?.attachments) ? existingDraft.attachments : []
+          nextDraft = {
+            text: [draftText, text].filter(Boolean).join('\n\n'),
+            attachments: [...existingAttachments, ...draftRefs],
+          }
+          clearTimeout(draftSaveTimeoutRef.current.get(sessionId))
+          draftSaveTimeoutRef.current.delete(sessionId)
+          await window.electronAPI.setDraft(sessionId, nextDraft)
+          // If the user typed or attached a file during the write, merge into their latest draft.
+          flushComposerDraft(sessionId)
+        } while (sessionDraftsRef.current.get(sessionId) !== existingDraft)
+
+        sessionDraftsRef.current.set(sessionId, nextDraft)
+        for (const message of newlyRestored) savedStoppedMessageIds.current.add(message.id)
+        window.dispatchEvent(new CustomEvent('craft:restore-input', {
+          detail: { sessionId, text: nextDraft.text, attachments: restoredAttachments },
+        }))
+      }
+
+      for (const message of restoredMessages) {
+        await window.electronAPI.sessionCommand(sessionId, { type: 'removeQueuedMessage', messageId: message.id })
+        savedStoppedMessageIds.current.delete(message.id)
+      }
+    }).catch(error => {
+      console.error('[App] Failed to restore stopped messages:', error)
+      toast.error(t('toast.cannotSendRightNow'))
+    }).finally(() => {
+      if (stoppedQueueRestores.current.get(sessionId) === completed) stoppedQueueRestores.current.delete(sessionId)
+    })
+    stoppedQueueRestores.current.set(sessionId, completed)
+  }, [flushComposerDraft, store, t])
+
+  useEffect(() => {
+    const retry = (event: Event) => {
+      const { sessionId, message } = (event as CustomEvent<{ sessionId: string; message: Message }>).detail
+      restoreStoppedQueue(sessionId, [message])
+    }
+    window.addEventListener('craft:retry-stopped-message', retry)
+    return () => window.removeEventListener('craft:retry-stopped-message', retry)
+  }, [restoreStoppedQueue])
+
   // Listen for session events. Per-session atoms are the sole renderer source of truth;
   // text deltas bypass metadata projection while structural events update both views.
   useEffect(() => {
@@ -1008,7 +1097,12 @@ function AppContent() {
             setPendingCredentials(prevCreds => appendUniqueRequestForSession(prevCreds, sessionId, effect.request))
             break
           }
+          case 'restore_stopped_queue': {
+            restoreStoppedQueue(sessionId, effect.messages)
+            break
+          }
           case 'restore_input': {
+            if (eventType === 'interrupted') flushComposerDraft(sessionId)
             // Queued messages were removed from chat on abort — restore their text to the input field.
             // Append to existing draft (user may have started typing) rather than overwrite.
             const existingDraft = sessionDraftsRef.current.get(sessionId)
@@ -1159,6 +1253,8 @@ function AppContent() {
     }
   }, [
     processAgentEvent,
+    restoreStoppedQueue,
+    flushComposerDraft,
     trackSessionActivity,
     windowWorkspaceId,
     store,
@@ -1674,7 +1770,6 @@ function AppContent() {
   }, [reconcilePermissionModeState, t])
 
   // Handle input draft changes per session with debounced persistence
-  const draftSaveTimeoutRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   // Cleanup draft save timers on unmount to prevent memory leaks
   useEffect(() => {

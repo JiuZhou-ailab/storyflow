@@ -109,7 +109,7 @@ export function handleComplete(
       && message.toolStatus !== 'completed'
       && message.toolStatus !== 'error'
       && !(message.isBackground && message.taskId)  // Don't force-complete genuine background tasks
-    const shouldClearQueuedUser = message.role === 'user' && message.isQueued
+    const shouldClearQueuedUser = message.role === 'user' && message.isQueued && !message.isStoppedQueue
       && !pendingQueuedMessageIds?.has(message.id)
     const turnMetrics = turnMetricsByMessageId?.get(message.id)
     const shouldUpdateTurnMetrics = turnMetrics !== undefined && message.turnMetrics !== turnMetrics
@@ -347,8 +347,9 @@ export function handleInfo(
  * Two distinct shapes:
  * - **User-initiated stop** (`event.message` present): user clicked the Stop
  *   button. We render the "Response interrupted" notice, drop queued user
- *   bubbles, and restore their text to the input field so the user can edit
- *   and re-send.
+ *   bubbles, and restore their content to the input field so the user can edit
+ *   and re-send. Stopped messages with attachments remain recoverable until
+ *   the draft is saved.
  * - **Silent redirect** (`event.message` absent): the agent aborted internally
  *   so a new message could be processed. The backend's `processNextQueuedMessage`
  *   will auto-replay queued messages — we must NOT remove the queued bubbles
@@ -362,6 +363,7 @@ export function handleInterrupted(
   const { session } = state
   const effects: Effect[] = []
   const isUserInitiated = !!event.message
+  const stoppedIds = new Set(event.stoppedQueue?.map(message => message.id))
 
   // Clear transient streaming state (isPending, isStreaming) and mark running tools as interrupted
   // These fields are not persisted, so this matches the state after a reload
@@ -371,7 +373,7 @@ export function handleInterrupted(
     if (message.role === 'status') continue
     // Only drop queued bubbles when the user explicitly stopped — silent
     // redirects auto-replay them so they must remain visible (#616).
-    if (isUserInitiated && message.isQueued) continue
+    if (isUserInitiated && message.isQueued && (!message.isStoppedQueue || stoppedIds.has(message.id))) continue
     // Mark running tools as interrupted
     if (isRunningToolMessage(message)) {
       updatedMessages.push({ ...message, toolStatus: 'error' as const, toolResult: 'Interrupted', isError: true })
@@ -387,13 +389,15 @@ export function handleInterrupted(
 
   // Only add the "Response interrupted" message if provided (not a silent redirect)
   const messages = event.message
-    ? [...updatedMessages, event.message]
+    ? [...updatedMessages, ...(event.stoppedQueue ?? []), event.message]
     : updatedMessages
 
-  // Restore queued message text to the input field — only on user-initiated
+  // Restore queued content to the input field — only on user-initiated
   // stops. Silent redirects keep the bubble in chat and rely on the backend's
   // auto-replay (#616).
-  if (isUserInitiated && event.queuedMessages && event.queuedMessages.length > 0) {
+  if (isUserInitiated && event.stoppedQueue?.length) {
+    effects.push({ type: 'restore_stopped_queue', messages: event.stoppedQueue })
+  } else if (isUserInitiated && event.queuedMessages?.length) {
     effects.push({
       type: 'restore_input',
       text: event.queuedMessages.join('\n\n'),

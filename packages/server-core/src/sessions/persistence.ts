@@ -316,7 +316,7 @@ export class SessionPersistence {
   recoverOrphanedQueuedMessages(managed: ManagedSession): void {
     const queuedMessageIds = new Set(managed.messageQueue.map(message => message.messageId))
     const orphanedQueued = managed.messages.filter(m =>
-      m.role === 'user' && m.isQueued === true && !queuedMessageIds.has(m.id)
+      m.role === 'user' && m.isQueued === true && !m.isStoppedQueue && !queuedMessageIds.has(m.id)
     )
     if (orphanedQueued.length > 0) {
       getSessionLog().info(`Recovering ${orphanedQueued.length} queued message(s) for session ${managed.id}`)
@@ -420,7 +420,7 @@ export class SessionPersistence {
     // before changing the store or releasing ownership.
     await this.commitQueuedMessageWrite(managed, removeMessage, () => {
       removeMessage(managed.messages)
-      managed.messageQueue.splice(queuedIndex, 1)
+      if (queuedIndex >= 0) managed.messageQueue.splice(queuedIndex, 1)
     }, { allowInvalidating: true })
   }
 

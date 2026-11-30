@@ -1,5 +1,5 @@
 // input: Built Electron app, isolated Project, and a paused loopback model
-// output: Queued-message edit, resend, and attachment-read failure assertions
+// output: Queued-message edit, Stop, resend, and attachment-read failure assertions
 // pos: Desktop regression check through the composer and real Session Host
 
 import assert from 'node:assert/strict'
@@ -53,7 +53,7 @@ try {
 
   const composer = `document.querySelector('[data-tutorial="chat-input"][contenteditable="true"]')`
   const editButtons = `document.querySelectorAll('button[aria-label="编辑排队消息"],button[aria-label="Edit queued message"]')`
-  const preview = (name: string) => `(${composer})?.closest('form')?.querySelector('img[alt="${name}"]')`
+  const preview = (name: string) => `(${composer})?.closest('form')?.querySelector('img[alt="${name}"],span[title="${name}"]')`
   const getQueued = async (expectedSize: number) => {
     // The renderer can show the optimistic queue row before the Host commits it.
     const deadline = Date.now() + 5_000
@@ -77,15 +77,16 @@ try {
       await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, live.sid)
     }
   }
-  const dropImages = async (...names: string[]) => {
-    await callOn(live, `function(png, names) {
-      const bytes = Uint8Array.fromBase64(png);
+  const dropFiles = async (base64: string, type: string, ...names: string[]) => {
+    await callOn(live, `function(base64, type, names) {
+      const bytes = Uint8Array.fromBase64(base64);
       const dataTransfer = new DataTransfer();
-      for (const name of names) dataTransfer.items.add(new File([bytes], name, { type: 'image/png' }));
+      for (const name of names) dataTransfer.items.add(new File([bytes], name, { type }));
       (${composer}).dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
-    }`, [png, names])
+    }`, [base64, type, names])
     for (const name of names) await waitFor(live, preview(name))
   }
+  const dropImages = (...names: string[]) => dropFiles(png, 'image/png', ...names)
   const waitForQueueSize = (size: number) => waitFor(live, `${editButtons}.length === ${size}`)
 
   await waitFor(live, `(${composer}) && !document.querySelector('.z-splash')`)
@@ -144,6 +145,138 @@ try {
   assert.deepEqual((await getQueued(2))[1], missing)
   assert.equal(await evalOn(live, `(${composer}).textContent === '' && !${preview('with-text.png')} && !${preview('missing.png')}`), true)
   console.log('PASS: one missing original keeps the whole queued message and leaves the composer untouched')
+
+  for (const message of await getQueued(2)) {
+    await callOn(live, `function(id, messageId) {
+      return window.electronAPI.sessionCommand(id, { type: 'removeQueuedMessage', messageId })
+    }`, [sessionId, message.id])
+  }
+  await waitForQueueSize(0)
+
+  const stopButton = `document.querySelector('button[aria-label="停止回复"],button[aria-label="Stop response"]')`
+  const stop = async () => {
+    await waitFor(live, stopButton)
+    await evalOn(live, `(${stopButton}).click()`)
+    await waitFor(live, `!${stopButton}`)
+  }
+  const stopWithDraft = async () => {
+    await evalOn(live, `(${composer}).focus()`)
+    for (let press = 0; press < 2; press++) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await live.cdp.send('Input.dispatchKeyEvent', {
+          type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+        }, live.sid)
+      }
+    }
+  }
+  const waitForHostIdle = async () => {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const processing = await callOn<boolean>(live, `async function(id) {
+        const session = await window.electronAPI.getSessionMessages(id)
+        return session.isProcessing
+      }`, [sessionId])
+      if (!processing) return
+      await Bun.sleep(50)
+    }
+    throw new Error('Expected Stop to finish on the Host')
+  }
+  const capture = async (name: string) => {
+    const directory = process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR
+    if (!directory) return
+    const { data } = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
+    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, 'base64'))
+  }
+  // A small valid PDF for the same file-only path described in #190.
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+    return offset
+  })
+  const xref = pdf.length
+  pdf += 'xref\n0 4\n0000000000 65535 f \n'
+  pdf += offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')
+  pdf += `trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n${xref}\n%%EOF\n`
+
+  await dropFiles(Buffer.from(pdf).toString('base64'), 'application/pdf', 'attachment-only.pdf')
+  await send()
+  const [queuedPdf] = await getQueued(1)
+  assert.equal(queuedPdf?.content, '')
+  assert.equal(queuedPdf?.attachments?.[0]?.name, 'attachment-only.pdf')
+  await stop()
+  try {
+    await waitFor(live, preview('attachment-only.pdf'), 5_000, 'Stop restores an attachment-only PDF')
+  } finally {
+    await capture('attachment-only')
+  }
+  assert.equal(await evalOn(live, `(${composer}).textContent`), '')
+  await getQueued(0)
+  await waitForHostIdle()
+  await send()
+  await waitFor(live, stopButton)
+  const resentPdf = await callOn<Message | undefined>(live, `async function(id) {
+    const session = await window.electronAPI.getSessionMessages(id)
+    return session.messages.findLast(message => message.role === 'user')
+  }`, [sessionId])
+  assert.notEqual(resentPdf?.id, queuedPdf.id)
+  assert.equal(resentPdf?.attachments?.[0]?.name, 'attachment-only.pdf')
+  assert.equal(readFileSync(resentPdf.attachments![0]!.storedPath, 'utf8'), pdf)
+  console.log('PASS: Stop restores an attachment-only PDF and resends identical bytes')
+
+  await typeText('第一条排队正文')
+  await dropImages('first-queued.png')
+  await send()
+  await typeText('第二条排队正文')
+  await dropImages('second-queued.png')
+  await send()
+  await getQueued(2)
+  await typeText('现有草稿')
+  await dropImages('draft.png')
+  await stopWithDraft()
+  await waitFor(live, `${preview('first-queued.png')} && ${preview('second-queued.png')}`)
+  assert.equal(await evalOn(live, `(${composer}).innerText.trim().replace(/\\n+/g, '|')`),
+    '现有草稿|第一条排队正文|第二条排队正文')
+  assert.deepEqual(await evalOn(live, `Array.from((${composer}).closest('form').querySelectorAll('img[alt$=".png"]'), img => img.alt)`),
+    ['draft.png', 'first-queued.png', 'second-queued.png'])
+  await getQueued(0)
+  await waitForHostIdle()
+  await capture('multiple-and-draft')
+  console.log('PASS: Stop appends both queued messages and attachments after the existing draft')
+
+  await send()
+  await waitFor(live, stopButton)
+  await typeText('可重试的排队正文')
+  await dropImages('stop-missing.png')
+  await send()
+  const [failed] = await getQueued(1)
+  const failedPath = failed!.attachments![0]!.storedPath
+  unlinkSync(failedPath)
+  await typeText('保留现有草稿')
+  await stopWithDraft()
+  await waitForAttachmentError('stop-missing.png')
+  const [retained] = await getQueued(1)
+  assert.equal(retained?.id, failed?.id)
+  assert.equal(retained?.isStoppedQueue, true)
+  assert.equal(retained?.content, '可重试的排队正文')
+  assert.deepEqual(retained?.attachments, failed?.attachments)
+  await waitForHostIdle()
+  const retryButton = `document.querySelector('button[aria-label="放入输入框"],button[aria-label="Place in input"]')`
+  await waitFor(live, retryButton)
+  assert.equal(await evalOn(live, `(${composer}).textContent`), '保留现有草稿')
+  await capture('read-failure')
+  writeFileSync(failedPath, Buffer.from(png, 'base64'))
+  await evalOn(live, `(${retryButton}).click()`)
+  await waitFor(live, `${preview('stop-missing.png')} && !${retryButton}`)
+  assert.equal(await evalOn(live, `(${composer}).innerText.trim().replace(/\\n+/g, '|')`),
+    '保留现有草稿|可重试的排队正文')
+  await getQueued(0)
+  console.log('PASS: Stop reports a missing original, retains the unsent message, and retries into the existing draft')
 } catch (error) {
   console.error(app?.processLines.slice(-20).join('\n'))
   throw error
