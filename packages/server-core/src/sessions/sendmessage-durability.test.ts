@@ -705,18 +705,18 @@ describe('sendMessage durability', () => {
         expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
         expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop')?.isStoppedQueue)
           .toBeUndefined()
+
+        // Keep the disk full through completion's retry. The queue must stay
+        // available for recovery once a later Stop or send can write again.
+        resume()
+        await first
+        expect(managed.isProcessing).toBe(false)
+        expect(replay).not.toHaveBeenCalled()
+        expect(chats).toEqual(['first'])
+        expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
       } finally {
         writer.mockRestore()
       }
-
-      // Disk writes recover before generation cleanup. Its successful write
-      // still must not make the failed Stop's queue eligible for replay.
-      resume()
-      await first
-      expect(managed.isProcessing).toBe(false)
-      expect(replay).not.toHaveBeenCalled()
-      expect(chats).toEqual(['first'])
-      expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
 
       if (retry === 'another Stop') {
         await cancel()
@@ -733,6 +733,62 @@ describe('sendMessage durability', () => {
       resume()
       await first
       replay.mockRestore()
+    }
+  })
+
+  it('does not replay a stopped queue on restart when completion writes after a failed Stop write', async () => {
+    const managed = buildSession('stop-write-restart')
+    const { entered, resume } = blockFirstChat()
+    const attachment: StoredAttachment = {
+      id: 'pdf', name: 'queued.pdf', type: 'pdf', mimeType: 'application/pdf',
+      size: 120, storedPath: join(tmpRoot, 'queued.pdf'),
+    }
+    let stoppedInStatusSnapshot: boolean | undefined
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'session_status_changed') {
+        stoppedInStatusSnapshot = loadStoredSession(tmpRoot, managed.id)?.messages
+          .find(message => message.id === 'stopped-pdf')?.isStoppedQueue
+      }
+    })
+    const first = sm.sendMessage(managed.id, 'first')
+    try {
+      await entered
+      await sendViaRpc(managed.id, 'review the PDF', { optimisticMessageId: 'stopped-pdf' }, undefined, [attachment])
+      const writer = injectDiskFull(() => true)
+      try {
+        const cancel = rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!
+        await expect(cancel(rpcContext, managed.id)).rejects.toThrow('ENOSPC')
+      } finally {
+        writer.mockRestore()
+      }
+
+      // Storage recovers for completion. Simulate exit before another Stop or send.
+      // Mini mode also writes a status snapshot before committing the final turn.
+      managed.systemPromptPreset = 'mini'
+      resume()
+      await first
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.some(message => message.content === 'reply:first')).toBe(true)
+
+      const restoredManager = new SessionManager((_workspaceId, session) => session.workspace)
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      restoredManager['sessions'].set(managed.id, reloaded)
+      const replay = spyOn(restoredManager as any, 'processNextQueuedMessage').mockImplementation(() => {})
+      try {
+        const restored = await restoredManager.getSession(managed.id)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replay).not.toHaveBeenCalled()
+        expect(stoppedInStatusSnapshot).toBe(true)
+        expect(reloaded.messageQueue).toEqual([])
+        expect(restored?.messages.find(message => message.id === 'stopped-pdf')).toMatchObject({
+          content: 'review the PDF', attachments: [attachment], isStoppedQueue: true,
+        })
+      } finally {
+        replay.mockRestore()
+        restoredManager.cleanup()
+      }
+    } finally {
+      resume()
+      await first
     }
   })
 

@@ -3299,7 +3299,11 @@ export class SessionManager implements ISessionManager {
     try {
     releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
 
-    if (this.unsavedSessionSnapshots.has(managed) && !this.failedQueueStops.has(managed)) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (this.failedQueueStops.has(managed)) {
+      await this.cancelProcessing(sessionId)
+    } else if (this.unsavedSessionSnapshots.has(managed)) {
       // Replace the failed persistence tail from live state, which still owns
       // completed replies and excludes any rejected queued send.
       this.persistSession(managed)
@@ -3323,7 +3327,6 @@ export class SessionManager implements ISessionManager {
       throw new Error('Conversation rewind is committing; retry this message')
     }
 
-    let publication: Promise<void> | undefined
     while ((publication = this.queuedMessagePublications.get(managed))) await publication
     if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
 
@@ -4038,18 +4041,21 @@ export class SessionManager implements ISessionManager {
       content: 'Response interrupted',
       timestamp: this.monotonic(),
     }
-    if (queue.length > 0) {
+    const retrying = this.failedQueueStops.has(managed)
+    if (queue.length > 0 || retrying) {
       try {
         await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
         this.unsavedSessionSnapshots.delete(managed)
       } catch (error) {
         this.unsavedSessionSnapshots.add(managed)
         this.failedQueueStops.set(managed, { silent })
-        this.sendEvent({
-          type: 'error',
-          sessionId,
-          error: 'Could not save the stopped queue. Your queued messages are still in memory. Check available disk space and try sending again to recover them.',
-        }, managed.workspace.id)
+        if (!retrying) {
+          this.sendEvent({
+            type: 'error',
+            sessionId,
+            error: 'Could not save the stopped queue. Your queued messages are still in memory. Check available disk space and try sending again to recover them.',
+          }, managed.workspace.id)
+        }
         throw error
       }
     } else if (interruptedMessage) {
@@ -4287,8 +4293,15 @@ export class SessionManager implements ISessionManager {
           getSessionLog().info(`Applying deferred external metadata for session ${sessionId} after processing stop`)
           this.applyExternalSessionMetadata(managed, pendingHeader)
         }
-        this.persistSession(managed)
-        await this.flushSession(sessionId)
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        if (!this.failedQueueStops.has(managed)) {
+          this.persistSession(managed)
+          await this.flushSession(sessionId)
+          while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        }
+        // Retry the queue transition with the final transcript. An ordinary
+        // completion snapshot would leave the stopped messages replayable on restart.
+        if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
         this.unsavedSessionSnapshots.delete(managed)
         saved = true
       } catch (error) {
