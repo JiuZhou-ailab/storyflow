@@ -1,31 +1,36 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { WalletEntriesPage, WalletTopup, WalletView } from '@craft-agent/shared/billing'
+import { toast } from 'sonner'
+import type { WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
 import { MANAGED_MODEL_CATALOG, getManagedDynamicModel } from '@config/managed-model-catalog'
 import { getModelDisplayName } from '@config/models'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SettingsCard, SettingsCardContent, SettingsSection, SettingsToggle } from '@/components/settings'
 import * as storage from '@/lib/local-storage'
-import { isWalletTopupAmount, isWalletTopupId, MAX_WALLET_TOPUP } from '../../../shared/wallet'
+import { isWalletTopupAmount, isWalletTopupId } from '../../../shared/wallet'
 import { formatWalletPoints, isWalletDisabled, requestWallet } from './wallet'
+import './WalletSettingsSections.css'
 
 type TopupIntent = { amount: string; requestId: string; id?: string }
 type WalletLoad = { status: 'loading' | 'disabled' | 'unavailable' } | { status: 'ready'; view: WalletView }
 type JumengBalance = { status: 'loading' | 'unavailable' } | { status: 'ready'; balance: string }
 
+const RECHARGE_SUCCESS_MS = 1200
+
 export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [load, setLoad] = useState<WalletLoad>({ status: 'loading' })
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>()
+  const [delayed, setDelayed] = useState(false)
+  const [succeeded, setSucceeded] = useState(false)
   const [jumengBalance, setJumengBalance] = useState<JumengBalance>({ status: 'loading' })
   const [amount, setAmount] = useState('')
   const [intent, setIntent] = useState(() => readIntent(accountKey))
   const [ledgerVersion, setLedgerVersion] = useState(0)
   const wallet = load.status === 'ready' ? load.view : null
   const isBound = wallet?.jumeng != null
-  const points = (value: string) => t('settings.wallet.points', { amount: formatWalletPoints(value, i18n.language) })
+  const controlsBusy = busy || intent !== null
 
   const refreshWallet = useCallback(async (signal?: AbortSignal) => {
     const result = await requestWallet({ kind: 'wallet' }, accountKey)
@@ -51,90 +56,116 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
     return () => controller.abort()
   }, [accountKey, isBound, ledgerVersion])
 
+  useEffect(() => {
+    if (!intent) return
+    let active = intent
+    let stopped = false
+    let timer: number | undefined
+    let checks = 0
+
+    async function checkRecharge() {
+      const result = active.id
+        ? await requestWallet({ kind: 'topup', id: active.id }, accountKey)
+        : await requestWallet({ kind: 'createTopup', amount: active.amount, requestId: active.requestId }, accountKey)
+      if (stopped) return
+
+      // Keep the original client request ID even if the creation response went missing.
+      const persistProgress = (next: TopupIntent) => {
+        if (readIntent(accountKey)?.requestId === active.requestId) {
+          storage.set(storage.KEYS.walletTopupIntent, next, accountKey)
+        }
+        active = next
+      }
+      const finish = () => {
+        if (readIntent(accountKey)?.requestId === active.requestId) storage.remove(storage.KEYS.walletTopupIntent, accountKey)
+        setAmount(active.amount)
+        setIntent(null)
+        setDelayed(false)
+      }
+      if (result.ok && result.data.status !== 'pending') {
+        if (result.data.status === 'succeeded') {
+          setSucceeded(true)
+          const updated = await requestWallet({ kind: 'wallet' }, accountKey)
+          if (stopped) return
+          if (updated.ok) setLoad({ status: 'ready', view: updated.data })
+          setLedgerVersion(version => version + 1)
+        } else {
+          if (result.data.failureCode === 'wallet_jumeng_insufficient_balance') {
+            toast.error(t('settings.wallet.jumengInsufficient'), { description: t('settings.wallet.jumengInsufficientAction') })
+          } else {
+            toast.error(t('settings.wallet.rechargeFailed'))
+          }
+        }
+        finish()
+        return
+      }
+      if (!result.ok && (result.code === 'wallet_jumeng_unbound' || result.code === 'wallet_invalid_request'
+        || result.code === 'wallet_topup_conflict')) {
+        toast.error(t(result.code === 'wallet_jumeng_unbound' ? 'settings.wallet.unbound' : 'settings.wallet.rechargeFailed'))
+        finish()
+        return
+      }
+      if (result.ok && result.data.id !== active.id) {
+        persistProgress({ ...active, id: result.data.id })
+      } else if (!result.ok && result.code === 'wallet_topup_not_found' && active.id) {
+        persistProgress({ amount: active.amount, requestId: active.requestId })
+      }
+      if (checks >= 4) setDelayed(true)
+      const delay = Math.min(1000 * 2 ** checks, 30_000)
+      checks += 1
+      timer = window.setTimeout(() => void checkRecharge(), delay)
+    }
+
+    void checkRecharge()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [accountKey, intent, t])
+
+  useEffect(() => {
+    if (!succeeded) return
+    const timer = window.setTimeout(() => setSucceeded(false), RECHARGE_SUCCESS_MS)
+    return () => window.clearTimeout(timer)
+  }, [succeeded])
+
   async function refresh() {
+    if (controlsBusy) return
     setBusy(true)
-    setNotice(undefined)
     await refreshWallet()
     setLedgerVersion(version => version + 1)
     setBusy(false)
   }
 
   async function changeAutoTopup(enabled: boolean) {
+    if (controlsBusy) return
     setBusy(true)
-    setNotice(undefined)
     const result = await requestWallet({ kind: 'autoTopup', enabled }, accountKey)
     if (result.ok) setLoad({ status: 'ready', view: result.data })
-    else setNotice({ text: t('settings.wallet.preferenceUnavailable'), error: true })
+    else toast.error(t('settings.wallet.preferenceUnavailable'))
     setBusy(false)
   }
 
-  async function recharge(event: FormEvent) {
+  function recharge(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
-    const entered = amount.trim()
-    let active = readIntent(accountKey) ?? intent
-    if (!active) {
-      if (load.status !== 'ready' || !load.view.jumeng || !isWalletTopupAmount(entered)) return
-      active = { amount: entered, requestId: crypto.randomUUID() }
-      storage.set(storage.KEYS.walletTopupIntent, active, accountKey)
-      if (readIntent(accountKey)?.requestId !== active.requestId) {
-        setNotice({ text: t('settings.wallet.cannotSaveRecharge'), error: true })
+    if (controlsBusy || !wallet?.jumeng || !isWalletTopupAmount(amount)) return
+    const existing = readIntent(accountKey)
+    const next = existing ?? { amount, requestId: crypto.randomUUID() }
+    if (!existing) {
+      storage.set(storage.KEYS.walletTopupIntent, next, accountKey)
+      if (readIntent(accountKey)?.requestId !== next.requestId) {
+        toast.error(t('settings.wallet.cannotSaveRecharge'))
         return
       }
     }
-    setIntent(active)
-    setBusy(true)
-    setNotice(undefined)
-    const result = active.id
-      ? await requestWallet({ kind: 'topup', id: active.id }, accountKey)
-      : await requestWallet({ kind: 'createTopup', amount: active.amount, requestId: active.requestId }, accountKey)
-
-    if (!result.ok) {
-      if (result.code === 'wallet_jumeng_unbound' || result.code === 'wallet_invalid_request' || result.code === 'wallet_topup_conflict') {
-        if (readIntent(accountKey)?.requestId === active.requestId) storage.remove(storage.KEYS.walletTopupIntent, accountKey)
-        setIntent(null)
-        setNotice({ text: t(result.code === 'wallet_jumeng_unbound' ? 'settings.wallet.unbound' : 'settings.wallet.rechargeFailed'), error: true })
-      } else {
-        if (result.code === 'wallet_topup_not_found') {
-          const unknown = { amount: active.amount, requestId: active.requestId }
-          storage.set(storage.KEYS.walletTopupIntent, unknown, accountKey)
-          setIntent(unknown)
-        }
-        setNotice({ text: t('settings.wallet.rechargeUnknown'), error: true })
-      }
-    } else if (result.data.status === 'pending') {
-      const pending = { ...active, id: result.data.id }
-      storage.set(storage.KEYS.walletTopupIntent, pending, accountKey)
-      setIntent(pending)
-      setNotice({ text: t('settings.wallet.rechargePending') })
-    } else {
-      if (readIntent(accountKey)?.requestId === active.requestId) storage.remove(storage.KEYS.walletTopupIntent, accountKey)
-      setIntent(null)
-      setAmount(active.amount)
-      setNotice(result.data.status === 'succeeded'
-        ? { text: t('settings.wallet.rechargeSucceeded', { amount: points(result.data.creditedAmount ?? result.data.amount) }) }
-        : { text: failureMessage(result.data), error: true })
-      const updated = await requestWallet({ kind: 'wallet' }, accountKey)
-      if (updated.ok) setLoad({ status: 'ready', view: updated.data })
-      setLedgerVersion(version => version + 1)
-    }
-    setBusy(false)
+    setSucceeded(false)
+    setIntent(next)
   }
-
-  function failureMessage(topup: WalletTopup) {
-    if (topup.failureCode === 'wallet_jumeng_insufficient_balance') return t('settings.wallet.jumengInsufficient')
-    return t('settings.wallet.rechargeFailed')
-  }
-
-  const alert = notice ?? (intent ? {
-    text: intent.id ? t('settings.wallet.rechargePending') : t('settings.wallet.rechargeUnknown'),
-    error: !intent.id,
-  } : undefined)
   return (
     <>
       <SettingsSection
         title={t('settings.wallet.balance')}
-        action={load.status !== 'loading' && <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={busy}>{t('common.reload')}</Button>}
+        action={load.status !== 'loading' && <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={controlsBusy}>{t('common.reload')}</Button>}
       >
         <SettingsCard divided={false}>
           {wallet && (
@@ -175,7 +206,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
               </SettingsCardContent>
               <SettingsToggle
                 checked={wallet.autoTopup}
-                disabled={busy}
+                disabled={controlsBusy}
                 label={t('settings.wallet.autoTopup')}
                 description={t('settings.wallet.autoTopupDescription')}
                 onCheckedChange={enabled => void changeAutoTopup(enabled)}
@@ -189,17 +220,38 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
               <form onSubmit={recharge} className="flex flex-wrap items-end gap-2">
                 <label className="grid gap-1 text-sm">
                   {t('settings.wallet.rechargeAmount')}
-                  <Input className="w-40 tabular-nums" inputMode="numeric" value={intent?.amount ?? amount} maxLength={7}
-                    onChange={event => setAmount(event.target.value)} disabled={busy || !!intent} />
+                  <Input
+                    className="w-40 rounded-none border-x-0 border-t-0 border-b border-border bg-transparent px-0 tabular-nums shadow-none"
+                    inputMode="numeric" value={intent?.amount ?? amount} disabled={controlsBusy}
+                    aria-invalid={amount !== '' && !isWalletTopupAmount(amount)}
+                    onChange={event => {
+                      const next = event.target.value
+                      // Reject the whole edit rather than converting a pasted decimal into a larger amount.
+                      setAmount(/^\d{0,7}$/.test(next) ? next : '')
+                    }}
+                  />
                 </label>
-                <Button type="submit" disabled={busy || (!intent && !isWalletTopupAmount(amount.trim()))}>
-                  {!intent && <JumengPointsIcon onPrimary />}
-                  {intent ? t('settings.wallet.checkRecharge') : t('settings.wallet.recharge')}
+                <Button
+                  type="submit" className="relative min-w-24 overflow-hidden data-[success]:opacity-100"
+                  disabled={controlsBusy || !isWalletTopupAmount(amount)} aria-busy={intent !== null}
+                  data-success={succeeded || undefined}
+                >
+                  <JumengPointsIcon onPrimary />
+                  {t(intent && !succeeded ? 'settings.wallet.recharging' : 'settings.wallet.recharge')}
+                  {succeeded && (
+                    <span aria-hidden="true" className="wallet-recharge-sweep pointer-events-none absolute inset-0 grid place-items-center bg-background text-foreground">
+                      <span className="wallet-recharge-petals">
+                        <JumengPointsIcon /><JumengPointsIcon /><JumengPointsIcon /><JumengPointsIcon />
+                      </span>
+                      <span className="relative">{t('settings.wallet.rechargeSucceeded')}</span>
+                    </span>
+                  )}
                 </Button>
-                {!intent && <p className="w-full text-xs text-muted-foreground">{t('settings.wallet.rechargeRange', { limit: new Intl.NumberFormat(i18n.language).format(MAX_WALLET_TOPUP) })}</p>}
+                <span role="status" className={delayed && !succeeded ? 'self-center text-sm text-muted-foreground' : 'sr-only'}>
+                  {succeeded ? t('settings.wallet.rechargeSucceeded') : delayed ? t('settings.wallet.rechargeUnknown') : ''}
+                </span>
               </form>
             )}
-            {alert && <p className={`mt-2 text-sm ${alert.error ? 'text-destructive' : 'text-muted-foreground'}`} role={alert.error ? 'alert' : 'status'}>{alert.text}</p>}
           </SettingsCardContent>
         </SettingsCard>
       </SettingsSection>
