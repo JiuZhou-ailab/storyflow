@@ -216,7 +216,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
                 <label className="grid gap-1 text-sm">
                   {t('settings.wallet.rechargeAmount')}
                   <Input
-                    className="w-40 rounded-none border-x-0 border-t-0 border-b border-border bg-transparent px-0 tabular-nums shadow-none"
+                    className="w-40 rounded-[10px] bg-foreground/[0.055] px-3 font-medium tabular-nums enabled:hover:bg-foreground/[0.08]"
                     inputMode="numeric" value={intent?.amount ?? amount} disabled={controlsBusy}
                     aria-invalid={amount !== '' && !isWalletTopupAmount(amount)}
                     onChange={event => {
@@ -356,7 +356,8 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
       <SettingsCard divided={false}>
         {page?.data.items.length ? (
           <div className="relative" aria-busy={changingPage}>
-            <div ref={tableViewport} className="max-h-96 overflow-auto">
+            {/* Keep the absolutely positioned screen-reader amounts inside the scrolling viewport. */}
+            <div ref={tableViewport} className="relative max-h-96 overflow-auto">
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 bg-background text-muted-foreground">
                   <tr>
