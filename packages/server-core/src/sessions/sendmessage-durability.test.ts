@@ -2,13 +2,13 @@
 // output: Regression coverage for durable messages, compatible leases, exclusive mutations, and deletion tombstones
 // pos: Guards send acceptance and runtime ownership across concurrent session operations
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import * as fs from 'node:fs'
 import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
-import type { StoredAttachment } from '@craft-agent/core/types'
+import type { Message, StoredAttachment } from '@craft-agent/core/types'
 import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
@@ -567,7 +567,7 @@ describe('sendMessage durability', () => {
     }
   })
 
-  it('persists stopped attachment messages for recovery without replaying them on reload', async () => {
+  it('recovers stopped attachment messages after the Stop RPC without waiting for generation cleanup', async () => {
     const managed = buildSession('stop-with-attachment')
     const { entered, resume, chats } = blockFirstChat()
     const original: StoredAttachment = {
@@ -577,28 +577,44 @@ describe('sendMessage durability', () => {
     const first = sm.sendMessage(managed.id, 'first')
     try {
       await entered
-      await sendViaRpc(managed.id, '', { optimisticMessageId: 'queued-pdf' }, undefined, [original])
+      await sendViaRpc(managed.id, 'read this PDF', { optimisticMessageId: 'queued-pdf' }, undefined, [original])
       await sendViaRpc(managed.id, 'queued text', { optimisticMessageId: 'queued-text' })
       const stoppedIds: string[] = []
+      let stoppedIdsOnDiskAtEvent: string[] | undefined
       sm.setEventSink((_channel, _target, event) => {
         if (event?.type !== 'interrupted') return
         for (const message of event.stoppedQueue ?? []) stoppedIds.push(message.id)
+        stoppedIdsOnDiskAtEvent = loadStoredSession(tmpRoot, managed.id)?.messages
+          .filter(message => message.isStoppedQueue).map(message => message.id)
       })
 
-      await sm.cancelProcessing(managed.id)
+      await rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
+      expect(managed.isProcessing).toBe(true)
+      expect(chats).toEqual(['first'])
+
+      const restoredManager = new SessionManager((_workspaceId, session) => session.workspace)
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      restoredManager['sessions'].set(managed.id, reloaded)
+      const replay = spyOn(restoredManager as any, 'processNextQueuedMessage').mockImplementation(() => {})
+      try {
+        const restored = await restoredManager.getSession(managed.id)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replay).not.toHaveBeenCalled()
+        expect(reloaded.messageQueue).toEqual([])
+        const retained = restored?.messages.filter(message => message.isStoppedQueue)
+        expect(retained?.map(message => [message.id, message.content, message.attachments])).toEqual([
+          ['queued-pdf', 'read this PDF', [original]],
+          ['queued-text', 'queued text', undefined],
+        ])
+        expect(stoppedIds).toEqual(['queued-pdf', 'queued-text'])
+        expect(stoppedIdsOnDiskAtEvent).toEqual(stoppedIds)
+      } finally {
+        replay.mockRestore()
+        restoredManager.cleanup()
+      }
+
       resume()
       await first
-      expect(chats).toEqual(['first'])
-      expect(stoppedIds).toEqual(['queued-pdf', 'queued-text'])
-
-      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
-      await (sm as any).ensureMessagesLoaded(reloaded)
-      expect(reloaded.messageQueue).toEqual([])
-      const retained = reloaded.messages.filter(message => message.isStoppedQueue)
-      expect(retained.map(message => [message.id, message.content, message.attachments])).toEqual([
-        ['queued-pdf', '', [original]],
-        ['queued-text', 'queued text', undefined],
-      ])
       await sm.removeQueuedMessage(managed.id, 'queued-pdf')
       expect(readPersistedMessageIds(managed.id)).toContain('queued-text')
       expect(readPersistedMessageIds(managed.id)).not.toContain('queued-pdf')
@@ -614,9 +630,9 @@ describe('sendMessage durability', () => {
     const writing = Promise.withResolvers<void>()
     const finishWrite = Promise.withResolvers<void>()
     const completionQueued = Promise.withResolvers<void>()
-    const queuedTexts: string[] = []
+    const stoppedMessages: string[] = []
     sm.setEventSink((_channel, _target, event) => {
-      if (event?.type === 'interrupted') queuedTexts.push(...(event.queuedMessages ?? []))
+      if (event?.type === 'interrupted') stoppedMessages.push(...(event.stoppedQueue ?? []).map((message: Message) => message.content))
     })
     const first = sm.sendMessage(managed.id, 'first')
     await entered
@@ -645,10 +661,11 @@ describe('sendMessage durability', () => {
       await lease.waitForAgentRuntimeLeases(managed.id)
       expect(replay).not.toHaveBeenCalled()
       expect(chats).toEqual(['first'])
-      expect(queuedTexts).toEqual(['cancel this'])
+      expect(stoppedMessages).toEqual(['cancel this'])
       expect(managed.messageQueue).toEqual([])
       expect(managed.stopRequested).toBe(false)
-      expect(readPersistedMessageIds(managed.id)).not.toContain('cancel-this')
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'cancel-this'))
+        .toMatchObject({ content: 'cancel this', isStoppedQueue: true })
     } finally {
       resume()
       finishWrite.resolve()
@@ -656,6 +673,40 @@ describe('sendMessage durability', () => {
       replay.mockRestore()
       admission.mockRestore()
       writer.mockRestore()
+    }
+  })
+
+  it('keeps the queue available to retry Stop if its write fails', async () => {
+    const managed = buildSession('stop-write-enospc')
+    const { entered, resume } = blockFirstChat()
+    const interrupted = mock(() => {})
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'interrupted') interrupted()
+    })
+    const first = sm.sendMessage(managed.id, 'first')
+    const cancel = () => rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
+    try {
+      await entered
+      await sendViaRpc(managed.id, 'retry stop', { optimisticMessageId: 'retry-stop' })
+      const writer = injectDiskFull(() => true)
+      try {
+        await expect(cancel()).rejects.toThrow('ENOSPC')
+        expect(interrupted).not.toHaveBeenCalled()
+        expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
+        expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop')?.isStoppedQueue)
+          .toBeUndefined()
+      } finally {
+        writer.mockRestore()
+      }
+
+      await cancel()
+      expect(interrupted).toHaveBeenCalledTimes(1)
+      expect(managed.messageQueue).toEqual([])
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop'))
+        .toMatchObject({ content: 'retry stop', isStoppedQueue: true })
+    } finally {
+      resume()
+      await first
     }
   })
 
