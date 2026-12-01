@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "A Jumeng-egyenleg lekérdezése sikertelen. Próbáld újra később.",
   "settings.wallet.ledger": "Tárcaműveletek",
   "settings.wallet.ledgerUnavailable": "A tárcaműveletek nem tölthetők be.",
-  "settings.wallet.loadMore": "Továbbiak betöltése",
   "settings.wallet.manualEntry": "Kézi feltöltés",
   "settings.wallet.modelEntry": "Modellhasználat",
   "settings.wallet.open": "Tárca megnyitása",

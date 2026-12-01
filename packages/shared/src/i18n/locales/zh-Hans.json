@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "无法查询剧梦余额，请稍后再试。",
   "settings.wallet.ledger": "钱包明细",
   "settings.wallet.ledgerUnavailable": "无法加载钱包明细。",
-  "settings.wallet.loadMore": "加载更多",
   "settings.wallet.manualEntry": "手动充值",
   "settings.wallet.modelEntry": "模型消费",
   "settings.wallet.open": "打开钱包",

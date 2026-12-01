@@ -16,6 +16,7 @@ const MAX_TOPUP = 9_007_199
 const USAGE_LIFETIME = 24 * 60 * 60 * 1000
 const LATE_HEADERS = 20 * 60 * 1000
 const MAX_DEBIT_ATTEMPTS = 12
+const LEDGER_PAGE_SIZE = 50
 const ID = /^[a-zA-Z0-9_-]{1,80}$/
 
 function database(env: BillingEnv): Database {
@@ -275,12 +276,13 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
           return walletError('wallet_invalid_cursor', 400)
         }
         const { results } = await db.prepare(`SELECT id, kind, amount_units, balance_after_units, model, created_at FROM billing_entries
-          WHERE subject = ? AND id < ? ORDER BY id DESC LIMIT 31`).bind(subject, cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor))
+          WHERE subject = ? AND id < ? ORDER BY id DESC LIMIT ?`)
+          .bind(subject, cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor), LEDGER_PAGE_SIZE + 1)
           .all<{ id: number; kind: WalletEntriesPage['items'][number]['kind']; amount_units: number; balance_after_units: number; model: string | null; created_at: number }>()
         const view: WalletEntriesPage = {
-          items: results.slice(0, 30).map(row => ({ id: String(row.id), kind: row.kind, amount: formatUnits(row.amount_units),
+          items: results.slice(0, LEDGER_PAGE_SIZE).map(row => ({ id: String(row.id), kind: row.kind, amount: formatUnits(row.amount_units),
             balanceAfter: formatUnits(row.balance_after_units), ...(row.model ? { model: row.model } : {}), createdAt: row.created_at })),
-          nextCursor: results.length === 31 ? String(results[29]!.id) : null,
+          nextCursor: results.length > LEDGER_PAGE_SIZE ? String(results[LEDGER_PAGE_SIZE - 1]!.id) : null,
         }
         return Response.json(view, { headers })
       }

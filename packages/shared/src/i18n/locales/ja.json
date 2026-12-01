@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "Jumeng の残高を確認できませんでした。しばらくしてから再試行してください。",
   "settings.wallet.ledger": "ウォレット利用履歴",
   "settings.wallet.ledgerUnavailable": "ウォレットの利用履歴を読み込めませんでした。",
-  "settings.wallet.loadMore": "もっと見る",
   "settings.wallet.manualEntry": "手動チャージ",
   "settings.wallet.modelEntry": "モデル利用",
   "settings.wallet.open": "ウォレットを開く",

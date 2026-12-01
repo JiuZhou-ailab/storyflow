@@ -135,5 +135,50 @@ try {
       ['manual_topup', '10', '20'], ['manual_topup', '10', '10'], ['auto_topup', '3', '0'], ['model_usage', '-3', '-3'],
       ['model_usage', '-0.874999877', '0'], ['auto_topup', '5', '0.874999877'], ['model_usage', '-4.125000123', '-4.125000123'],
     ])
+
+    // Even when a retry is due, status reads never advance the order or call pointDeduct.
+    dropDebitResponse = true
+    const submit = () => http('wallet/topups', 'POST', renewed, { requestId: 'manual-read-only', amount: '2' })
+    const pending = await (await submit()).json() as WalletTopup
+    assert.equal(pending.status, 'pending')
+    const attemptsBeforeReads = debitAttempts.length
+    databaseClock += 60_001
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const status = await http(`wallet/topups/${pending.id}`, 'GET', renewed)
+      assert.equal(status.status, 202)
+      assert.deepEqual(await status.json(), pending)
+      const view = await (await http('wallet', 'GET', renewed)).json() as WalletView
+      assert.equal(view.balance, '20')
+      assert.equal(view.pendingTopup, true)
+    }
+    assert.equal(debitAttempts.length, attemptsBeforeReads)
+    assert.equal((await (await submit()).json() as WalletTopup).status, 'succeeded')
+    assert.equal(debitAttempts[attemptsBeforeReads], debitAttempts[attemptsBeforeReads - 1])
+    assert.equal(jumengBalance, 10)
+
+    const seedEntries = (prefix: string, count: number) => db.prepare(`WITH RECURSIVE seq(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?
+    ) INSERT INTO billing_entries(subject, kind, origin_id, amount_units, balance_after_units, created_at)
+      SELECT ?, 'model_usage', ? || n, 0, 22000000000, ? FROM seq`)
+      .bind(count, owner.subject, prefix, databaseClock).run()
+    await seedEntries('page-entry-', 97)
+    const entries = async (cursor?: string) => {
+      const response = await http(`wallet/entries${cursor ? `?cursor=${cursor}` : ''}`, 'GET', renewed)
+      assert.equal(response.status, 200)
+      return await response.json() as WalletEntriesPage
+    }
+    const page1 = await entries()
+    assert.equal(page1.items.length, 50)
+    assert.equal(page1.nextCursor, page1.items.at(-1)!.id)
+    // A new entry must not displace or duplicate rows from the continuation.
+    await seedEntries('new-after-page-one-', 1)
+    const page2 = await entries(page1.nextCursor!)
+    const page3 = await entries(page2.nextCursor!)
+    assert.equal(page2.items.length, 50)
+    assert.equal(page3.items.length, 5)
+    assert.equal(page3.nextCursor, null)
+    const ids = [...page1.items, ...page2.items, ...page3.items].map(entry => Number(entry.id))
+    assert.equal(new Set(ids).size, 105)
+    assert.deepEqual(ids, [...ids].sort((a, b) => b - a))
   } finally { Date.now = now }
 } finally { await mf.dispose() }

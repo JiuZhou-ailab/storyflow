@@ -1386,7 +1386,6 @@
   "settings.wallet.jumengUnavailable": "Nie udało się sprawdzić salda Jumeng. Spróbuj ponownie później.",
   "settings.wallet.ledger": "Historia portfela",
   "settings.wallet.ledgerUnavailable": "Nie udało się wczytać historii portfela.",
-  "settings.wallet.loadMore": "Wczytaj więcej",
   "settings.wallet.manualEntry": "Ręczne doładowanie",
   "settings.wallet.modelEntry": "Użycie modelu",
   "settings.wallet.open": "Otwórz portfel",

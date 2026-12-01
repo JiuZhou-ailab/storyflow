@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
@@ -14,7 +14,7 @@ import './WalletSettingsSections.css'
 
 type TopupIntent = { amount: string; requestId: string; id?: string }
 type WalletLoad = { status: 'loading' | 'disabled' | 'unavailable' } | { status: 'ready'; view: WalletView }
-type JumengBalance = { status: 'loading' | 'unavailable' } | { status: 'ready'; balance: string }
+type JumengBalance = { status: 'loading' | 'unavailable' } | { status: 'ready'; balance: string; stale?: boolean }
 
 const RECHARGE_SUCCESS_MS = 1200
 
@@ -35,8 +35,12 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
   const refreshWallet = useCallback(async (signal?: AbortSignal) => {
     const result = await requestWallet({ kind: 'wallet' }, accountKey)
     if (signal?.aborted) return
-    setLoad(result.ok ? { status: 'ready', view: result.data }
-      : { status: isWalletDisabled(result) ? 'disabled' : 'unavailable' })
+    setLoad(previous => {
+      if (result.ok) return { status: 'ready', view: result.data }
+      if (isWalletDisabled(result)) return { status: 'disabled' }
+      return previous.status === 'ready' ? previous : { status: 'unavailable' }
+    })
+    return result
   }, [accountKey])
 
   useEffect(() => {
@@ -46,12 +50,15 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
   }, [refreshWallet])
 
   useEffect(() => {
-    if (!isBound) return
+    if (!isBound) {
+      setJumengBalance({ status: 'loading' })
+      return
+    }
     const controller = new AbortController()
-    setJumengBalance({ status: 'loading' })
     void requestWallet({ kind: 'jumeng' }, accountKey).then(result => {
       if (controller.signal.aborted) return
-      setJumengBalance(result.ok ? { status: 'ready', balance: result.data.balance } : { status: 'unavailable' })
+      setJumengBalance(previous => result.ok ? { status: 'ready', balance: result.data.balance }
+        : previous.status === 'ready' ? { ...previous, stale: true } : { status: 'unavailable' })
     })
     return () => controller.abort()
   }, [accountKey, isBound, ledgerVersion])
@@ -108,6 +115,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
       if (result.ok && result.data.id !== active.id) {
         persistProgress({ ...active, id: result.data.id })
       } else if (!result.ok && result.code === 'wallet_topup_not_found' && active.id) {
+        // The status GET is read-only. If the order is missing, the next action is a separate POST with the original key.
         persistProgress({ amount: active.amount, requestId: active.requestId })
       }
       if (checks >= 4) setDelayed(true)
@@ -132,7 +140,8 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
   async function refresh() {
     if (controlsBusy) return
     setBusy(true)
-    await refreshWallet()
+    const result = await refreshWallet()
+    if (wallet && result && !result.ok && !isWalletDisabled(result)) toast.error(t('settings.wallet.unavailable'))
     setLedgerVersion(version => version + 1)
     setBusy(false)
   }
@@ -190,7 +199,12 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
                     <dt className="text-sm text-muted-foreground">{t('settings.wallet.jumengBalance')}</dt>
                     <dd className="mt-1" role="status">
                       {wallet.jumeng && jumengBalance.status === 'ready' ? (
-                        <span className="text-xl font-semibold"><WalletPointsAmount value={jumengBalance.balance} /></span>
+                        <span className="text-xl font-semibold">
+                          <WalletPointsAmount value={jumengBalance.balance} />
+                          {jumengBalance.stale && <span className="ml-2 text-xs text-destructive" title={t('settings.wallet.jumengUnavailable')}>
+                            <span aria-hidden="true">!</span><span className="sr-only">{t('settings.wallet.jumengUnavailable')}</span>
+                          </span>}
+                        </span>
                       ) : (
                         <span className="text-sm text-muted-foreground">
                           {!wallet.jumeng || jumengBalance.status === 'unavailable' ? '—' : t('common.loading')}
@@ -237,7 +251,12 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
                   data-success={succeeded || undefined}
                 >
                   <JumengPointsIcon onPrimary />
-                  {t(intent && !succeeded ? 'settings.wallet.recharging' : 'settings.wallet.recharge')}
+                  <span className="grid">
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1">{t('settings.wallet.recharging')}</span>
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1">{t('settings.wallet.rechargeSucceeded')}</span>
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1">{t('settings.wallet.recharge')}</span>
+                    <span className="col-start-1 row-start-1">{t(intent && !succeeded ? 'settings.wallet.recharging' : 'settings.wallet.recharge')}</span>
+                  </span>
                   {succeeded && (
                     <span aria-hidden="true" className="wallet-recharge-sweep pointer-events-none absolute inset-0 grid place-items-center bg-background text-foreground">
                       <span className="wallet-recharge-petals">
@@ -255,7 +274,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
           </SettingsCardContent>
         </SettingsCard>
       </SettingsSection>
-      {wallet && <WalletLedger key={ledgerVersion} accountKey={accountKey} />}
+      {wallet && <WalletLedger accountKey={accountKey} refreshVersion={ledgerVersion} />}
     </>
   )
 }
@@ -296,31 +315,51 @@ function readIntent(accountKey: string): TopupIntent | null {
   return intent
 }
 
-function WalletLedger({ accountKey }: { accountKey: string }) {
+// Only display a bounded window of pages for which the server has supplied a cursor.
+const LEDGER_PAGE_WINDOW = 10
+
+function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refreshVersion: number }) {
   const { t, i18n } = useTranslation()
-  const [page, setPage] = useState<WalletEntriesPage | null>(null)
+  const [target, setTarget] = useState<{ index: number; cursor?: string }>({ index: 0 })
+  const [page, setPage] = useState<{ index: number; data: WalletEntriesPage } | null>(null)
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
+  const [retry, setRetry] = useState(0)
   const [busy, setBusy] = useState(true)
   const [failed, setFailed] = useState(false)
-
-  const loadPage = useCallback(async (cursor?: string, signal?: AbortSignal) => {
-    setBusy(true)
-    setFailed(false)
-    const result = await requestWallet({ kind: 'entries', cursor }, accountKey)
-    if (signal?.aborted) return
-    if (result.ok) {
-      const next = result.data
-      setPage(previous => cursor && previous
-        ? { ...next, items: [...previous.items, ...next.items] }
-        : next)
-    } else setFailed(true)
-    setBusy(false)
-  }, [accountKey])
+  const tableViewport = useRef<HTMLDivElement>(null)
+  const pageIndex = page?.index
 
   useEffect(() => {
     const controller = new AbortController()
-    void loadPage(undefined, controller.signal)
+    setBusy(true)
+    setFailed(false)
+    void requestWallet({ kind: 'entries', cursor: target.cursor }, accountKey).then(result => {
+      if (controller.signal.aborted) return
+      if (result.ok) {
+        setPage({ index: target.index, data: result.data })
+        setCursors(known => {
+          const next = result.data.nextCursor ?? undefined
+          if (known[target.index + 1] === next) return known
+          // New entries can move the page boundary. Discard later cursors derived from the old one.
+          const preceding = known.slice(0, target.index + 1)
+          if (next !== undefined) preceding.push(next)
+          return preceding
+        })
+      } else {
+        setFailed(true)
+      }
+      setBusy(false)
+    })
     return () => controller.abort()
-  }, [loadPage])
+  }, [accountKey, refreshVersion, retry, target])
+
+  useLayoutEffect(() => {
+    if (tableViewport.current) tableViewport.current.scrollTop = 0
+  }, [pageIndex])
+
+  const firstVisible = Math.max(0, Math.min((pageIndex ?? 0) + 2, cursors.length) - LEDGER_PAGE_WINDOW)
+  const number = new Intl.NumberFormat(i18n.language)
+  const openPage = (index: number) => setTarget({ index, cursor: cursors[index] })
 
   const entryLabels = {
     manual_topup: t('settings.wallet.manualEntry'),
@@ -331,10 +370,10 @@ function WalletLedger({ accountKey }: { accountKey: string }) {
   return (
     <SettingsSection title={t('settings.wallet.ledger')} className="mt-5">
       <SettingsCard divided={false}>
-        {page?.items.length ? (
-          <div className="overflow-x-auto">
+        {page?.data.items.length ? (
+          <div ref={tableViewport} className="max-h-96 overflow-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-muted-foreground">
+              <thead className="sticky top-0 bg-background text-muted-foreground">
                 <tr>
                   <th scope="col" className="px-4 py-2 font-normal">{t('settings.wallet.entry')}</th>
                   <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.change')}</th>
@@ -342,7 +381,7 @@ function WalletLedger({ accountKey }: { accountKey: string }) {
                 </tr>
               </thead>
               <tbody>
-                {page.items.map(entry => (
+                {page.data.items.map(entry => (
                   <tr key={entry.id} className="border-t border-border/60">
                     <td className="px-4 py-2">
                       <div>{entryLabels[entry.kind]}{entry.model && (
@@ -359,17 +398,32 @@ function WalletLedger({ accountKey }: { accountKey: string }) {
             </table>
           </div>
         ) : page && <SettingsCardContent className="px-4 py-3 text-sm text-muted-foreground">{t('settings.wallet.emptyLedger')}</SettingsCardContent>}
-        {(busy || failed || page?.nextCursor) && (
+        {!page && busy && (
           <SettingsCardContent className="px-4 py-3 text-sm">
-            {busy ? <p role="status">{t('common.loading')}</p> : (
-              <>
-                {failed && <p className="mb-2 text-destructive" role="alert">{t('settings.wallet.ledgerUnavailable')}</p>}
-                <Button size="sm" variant="outline" onClick={() => void loadPage(page?.nextCursor ?? undefined)}>
-                  {failed ? t('common.retry') : t('settings.wallet.loadMore')}
-                </Button>
-              </>
-            )}
+            <p role="status">{t('common.loading')}</p>
           </SettingsCardContent>
+        )}
+        {failed && (
+          <SettingsCardContent className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm">
+            <p className="text-destructive" role="alert">{t('settings.wallet.ledgerUnavailable')}</p>
+            <Button size="sm" variant="outline" onClick={() => setRetry(attempt => attempt + 1)}>{t('common.retry')}</Button>
+          </SettingsCardContent>
+        )}
+        {page && pageIndex !== undefined && cursors.length > 1 && (
+          <nav className="flex flex-wrap items-center gap-1 px-4 py-3" aria-label={t('settings.wallet.ledger')} aria-busy={busy}>
+            <Button size="sm" variant="ghost" disabled={busy || pageIndex === 0} onClick={() => openPage(pageIndex - 1)}>{t('table.previousPage')}</Button>
+            {cursors.slice(firstVisible, firstVisible + LEDGER_PAGE_WINDOW).map((_cursor, offset) => {
+              const index = firstVisible + offset
+              return (
+                <Button key={index} size="sm" variant={index === pageIndex ? 'secondary' : 'ghost'}
+                  className="min-w-8 px-1.5 tabular-nums" aria-current={index === pageIndex ? 'page' : undefined}
+                  disabled={busy} onClick={() => { if (index !== pageIndex) openPage(index) }}>
+                  {number.format(index + 1)}
+                </Button>
+              )
+            })}
+            <Button size="sm" variant="ghost" disabled={busy || page.data.nextCursor === null} onClick={() => openPage(pageIndex + 1)}>{t('table.nextPage')}</Button>
+          </nav>
         )}
       </SettingsCard>
     </SettingsSection>

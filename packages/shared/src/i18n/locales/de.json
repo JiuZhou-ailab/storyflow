@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "Das Jumeng-Guthaben konnte nicht abgefragt werden. Versuche es später erneut.",
   "settings.wallet.ledger": "Wallet-Aktivitäten",
   "settings.wallet.ledgerUnavailable": "Die Wallet-Aktivitäten konnten nicht geladen werden.",
-  "settings.wallet.loadMore": "Mehr laden",
   "settings.wallet.manualEntry": "Manuelle Aufladung",
   "settings.wallet.modelEntry": "Modellnutzung",
   "settings.wallet.open": "Wallet öffnen",

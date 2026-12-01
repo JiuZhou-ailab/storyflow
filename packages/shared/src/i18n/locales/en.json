@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "The Jumeng balance could not be checked. Try again later.",
   "settings.wallet.ledger": "Wallet activity",
   "settings.wallet.ledgerUnavailable": "Wallet activity could not be loaded.",
-  "settings.wallet.loadMore": "Load more",
   "settings.wallet.manualEntry": "Manual recharge",
   "settings.wallet.modelEntry": "Model usage",
   "settings.wallet.open": "Open Wallet",

@@ -1384,7 +1384,6 @@
   "settings.wallet.jumengUnavailable": "No se pudo consultar el saldo de Jumeng. Inténtalo más tarde.",
   "settings.wallet.ledger": "Actividad del monedero",
   "settings.wallet.ledgerUnavailable": "No se pudo cargar la actividad del monedero.",
-  "settings.wallet.loadMore": "Cargar más",
   "settings.wallet.manualEntry": "Recarga manual",
   "settings.wallet.modelEntry": "Uso de modelos",
   "settings.wallet.open": "Abrir monedero",
