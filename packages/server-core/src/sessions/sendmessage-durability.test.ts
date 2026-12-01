@@ -9,6 +9,7 @@ import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import type { Message, StoredAttachment } from '@craft-agent/core/types'
+import { AbortReason } from '@craft-agent/shared/agent'
 import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
@@ -676,22 +677,31 @@ describe('sendMessage durability', () => {
     }
   })
 
-  it('keeps the queue available to retry Stop if its write fails', async () => {
+  it.each(['another Stop', 'the next send'] as const)('aborts generation and saves the failed Stop queue on %s', async retry => {
     const managed = buildSession('stop-write-enospc')
-    const { entered, resume } = blockFirstChat()
+    const { entered, resume, chats } = blockFirstChat()
     const interrupted = mock(() => {})
+    const forceAbort = mock((_reason: AbortReason) => {})
+    const replay = spyOn(sm as any, 'processNextQueuedMessage').mockImplementation(() => {})
+    const errors: string[] = []
     sm.setEventSink((_channel, _target, event) => {
       if (event?.type === 'interrupted') interrupted()
+      if (event?.type === 'error') errors.push(event.error)
     })
     const first = sm.sendMessage(managed.id, 'first')
     const cancel = () => rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
     try {
       await entered
+      managed.agent = { forceAbort, dispose() {} } as never
       await sendViaRpc(managed.id, 'retry stop', { optimisticMessageId: 'retry-stop' })
       const writer = injectDiskFull(() => true)
       try {
         await expect(cancel()).rejects.toThrow('ENOSPC')
+        expect(forceAbort).toHaveBeenCalledTimes(1)
+        expect(forceAbort).toHaveBeenCalledWith(AbortReason.UserStop)
+        expect(managed.stopRequested).toBe(true)
         expect(interrupted).not.toHaveBeenCalled()
+        expect(errors).toEqual([expect.stringContaining('Could not save the stopped queue')])
         expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
         expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop')?.isStoppedQueue)
           .toBeUndefined()
@@ -699,14 +709,30 @@ describe('sendMessage durability', () => {
         writer.mockRestore()
       }
 
-      await cancel()
+      // Disk writes recover before generation cleanup. Its successful write
+      // still must not make the failed Stop's queue eligible for replay.
+      resume()
+      await first
+      expect(managed.isProcessing).toBe(false)
+      expect(replay).not.toHaveBeenCalled()
+      expect(chats).toEqual(['first'])
+      expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
+
+      if (retry === 'another Stop') {
+        await cancel()
+      } else {
+        await sm.sendMessage(managed.id, 'new message')
+        expect(chats).toEqual(['first', 'new message'])
+      }
       expect(interrupted).toHaveBeenCalledTimes(1)
+      expect(forceAbort).toHaveBeenCalledTimes(1)
       expect(managed.messageQueue).toEqual([])
       expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop'))
         .toMatchObject({ content: 'retry stop', isStoppedQueue: true })
     } finally {
       resume()
       await first
+      replay.mockRestore()
     }
   })
 
