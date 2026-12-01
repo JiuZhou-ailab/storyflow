@@ -46,7 +46,7 @@ export function handleErrorMessageAction(
   }
 
   if (action.action === 'wallet') {
-    onOpenSettings('profile')
+    onOpenSettings('wallet')
     return
   }
 

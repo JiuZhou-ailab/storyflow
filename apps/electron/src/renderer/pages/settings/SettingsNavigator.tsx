@@ -40,6 +40,7 @@ const PRIMARY_SETTINGS_SUBPAGES: readonly SettingsSubpage[] = [
   'profile',
   'usage',
   'ai',
+  'wallet',
   'appearance',
   'input',
   'shortcuts',

@@ -11,6 +11,7 @@
  * across the settings UI.
  */
 
+import { Wallet } from 'lucide-react'
 import type { SettingsSubpage } from '../../../shared/types'
 
 type IconProps = { className?: string }
@@ -227,6 +228,7 @@ export const SETTINGS_ICONS: Record<SettingsSubpage, React.ComponentType<IconPro
   profile: PreferencesIcon,
   usage: UsageSettingsIcon,
   ai: AiSettingsIcon,
+  wallet: Wallet,
   appearance: AppearanceIcon,
   input: InputIcon,
   workspace: WorkspaceIcon,

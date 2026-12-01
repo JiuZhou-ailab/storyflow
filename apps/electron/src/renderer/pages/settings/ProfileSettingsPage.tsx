@@ -5,18 +5,12 @@
 import { useTranslation } from 'react-i18next'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { AccountSettingsSection } from '@/components/account'
-import { WalletSettingsSections } from '@/components/account/WalletSettingsSections'
-import { useAccountSettings } from '@/context/AppShellContext'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
-import { walletAccountKey } from '../../../shared/wallet'
 
 export default function ProfileSettingsPage() {
   const { t } = useTranslation()
-  const { clientAuthState } = useAccountSettings()
-  const user = clientAuthState?.user
-  const accountKey = user ? walletAccountKey(user) : null
 
   return (
     <div className="flex h-full flex-col">
@@ -25,7 +19,6 @@ export default function ProfileSettingsPage() {
         <ScrollArea className="h-full">
           <div className="mx-auto max-w-3xl px-5 py-5">
             <AccountSettingsSection />
-            {accountKey && <div className="mt-5"><WalletSettingsSections key={accountKey} accountKey={accountKey} /></div>}
           </div>
         </ScrollArea>
       </div>

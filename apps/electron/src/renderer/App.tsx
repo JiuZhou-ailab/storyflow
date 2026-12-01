@@ -1571,7 +1571,7 @@ function AppContent() {
             toast.info(t('settings.wallet.sendBlocked'), {
               action: {
                 label: t('settings.wallet.open'),
-                onClick: () => navigate(routes.view.settings('profile')),
+                onClick: () => navigate(routes.view.settings('wallet')),
               },
             })
             return 'rejected' as const
