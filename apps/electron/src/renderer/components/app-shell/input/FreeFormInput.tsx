@@ -57,6 +57,7 @@ import {
 import { cn } from '@/lib/utils'
 import { coerceInputText } from '@/lib/input-text'
 import { loadSendMessageKeySetting } from '@/lib/input-settings'
+import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { isMac } from '@/lib/platform'
 import { applySmartTypography } from '@/lib/smart-typography'
 import { AttachmentPreview } from '../AttachmentPreview'
@@ -416,12 +417,20 @@ export function FreeFormInput({
       ))
   }, [llmConnections])
 
+  // Effective connection: canonical fallback chain (session → workspace default → global default → first)
+  const effectiveConnection = resolveEffectiveConnectionSlug(currentConnection, workspaceDefaultConnection, llmConnections)
+  const isManagedEffectiveConnection = !!effectiveConnection
+    && isManagedLlmConnectionSlug(effectiveConnection)
+
   // Get display name for current model (full name, not short name)
   const currentModelDisplayName = React.useMemo(() => {
     const modelToDisplay = connectionDefaultModel ?? currentModel
     const model = availableModels.find(m =>
       typeof m === 'string' ? m === modelToDisplay : m.id === modelToDisplay
     )
+    if (isManagedEffectiveConnection) {
+      return getManagedModelDisplayName(modelToDisplay, typeof model === 'object' ? model.name : undefined)
+    }
     if (!model) {
       // Fallback: use helper function to format unknown model IDs nicely
       return stripPiPrefixForDisplay(getModelDisplayName(modelToDisplay))
@@ -431,7 +440,7 @@ export function FreeFormInput({
     // promotions) may lack `name`. Fall back to the id so the trigger button
     // never goes blank.
     return model.name ?? stripPiPrefixForDisplay(model.id)
-  }, [availableModels, currentModel, connectionDefaultModel])
+  }, [availableModels, currentModel, connectionDefaultModel, isManagedEffectiveConnection])
 
   const contextUsage = React.useMemo(() => resolveContextUsage({
     contextTokens: contextStatus?.contextTokens,
@@ -467,11 +476,6 @@ export function FreeFormInput({
     if (!currentConnection) return null
     return llmConnections.find(c => c.slug === currentConnection) ?? null
   }, [llmConnections, currentConnection])
-
-  // Effective connection: canonical fallback chain (session → workspace default → global default → first)
-  const effectiveConnection = resolveEffectiveConnectionSlug(currentConnection, workspaceDefaultConnection, llmConnections)
-  const isManagedEffectiveConnection = !!effectiveConnection
-    && isManagedLlmConnectionSlug(effectiveConnection)
 
   // Effective connection details (with fallbacks) for model list
   // Unlike currentConnectionDetails which is null when no explicit connection is set,

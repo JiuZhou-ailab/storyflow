@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAtomValue } from 'jotai'
 import { toast } from 'sonner'
 import type { WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
-import { MANAGED_MODEL_CATALOG, getManagedDynamicModel } from '@config/managed-model-catalog'
-import { getModelDisplayName } from '@config/models'
+import { isManagedLlmConnectionSlug } from '@config/llm-connections'
+import { llmConnectionsAtom } from '@/atoms/llm-connections'
+import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SettingsCard, SettingsCardContent, SettingsSection, SettingsToggle } from '@/components/settings'
@@ -343,6 +345,19 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
   const firstVisible = Math.max(0, Math.min((pageIndex ?? 0) + 2, cursors.length) - LEDGER_PAGE_WINDOW)
   const number = new Intl.NumberFormat(i18n.language)
   const openPage = (index: number) => setTarget({ index, cursor: cursors[index] })
+  const connections = useAtomValue(llmConnectionsAtom)
+  const managedModelNames = useMemo(() => {
+    const names = new Map<string, string>()
+    for (const connection of connections) {
+      if (!isManagedLlmConnectionSlug(connection.slug)) continue
+      for (const model of connection.models ?? []) {
+        if (typeof model !== 'string' && model.name?.trim() && !names.has(model.id)) {
+          names.set(model.id, model.name)
+        }
+      }
+    }
+    return names
+  }, [connections])
 
   const entryLabels = {
     manual_topup: t('settings.wallet.manualEntry'),
@@ -356,9 +371,9 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
         {page?.data.items.length ? (
           <div className="relative" aria-busy={changingPage}>
             {/* Keep the absolutely positioned screen-reader amounts inside the scrolling viewport. */}
-            <div ref={tableViewport} className="relative max-h-96 overflow-auto">
+            <div ref={tableViewport} className="relative isolate max-h-96 overflow-auto">
               <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 bg-background text-muted-foreground">
+                <thead className="sticky top-0 z-10 bg-background text-muted-foreground">
                   <tr>
                     <th scope="col" className="px-4 py-2 font-normal">{t('settings.wallet.entry')}</th>
                     <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.change')}</th>
@@ -370,8 +385,7 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
                     <tr key={entry.id} className="border-t border-border/60">
                       <td className="px-4 py-2">
                         <div>{entryLabels[entry.kind]}{entry.model && (
-                          <span title={entry.model}> · {MANAGED_MODEL_CATALOG.find(model => model.id === entry.model)?.name
-                            ?? getManagedDynamicModel(entry.model)?.name ?? getModelDisplayName(entry.model)}</span>
+                          <span title={entry.model}> · {getManagedModelDisplayName(entry.model, managedModelNames.get(entry.model))}</span>
                         )}</div>
                         <div className="text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString(i18n.language)}</div>
                       </td>
