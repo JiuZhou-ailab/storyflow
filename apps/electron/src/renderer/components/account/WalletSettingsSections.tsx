@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
@@ -32,22 +32,15 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
   const isBound = wallet?.jumeng != null
   const controlsBusy = busy || intent !== null
 
-  const refreshWallet = useCallback(async (signal?: AbortSignal) => {
-    const result = await requestWallet({ kind: 'wallet' }, accountKey)
-    if (signal?.aborted) return
-    setLoad(previous => {
-      if (result.ok) return { status: 'ready', view: result.data }
-      if (isWalletDisabled(result)) return { status: 'disabled' }
-      return previous.status === 'ready' ? previous : { status: 'unavailable' }
-    })
-    return result
-  }, [accountKey])
-
   useEffect(() => {
     const controller = new AbortController()
-    void refreshWallet(controller.signal)
+    void requestWallet({ kind: 'wallet' }, accountKey).then(result => {
+      if (controller.signal.aborted) return
+      setLoad(result.ok ? { status: 'ready', view: result.data }
+        : { status: isWalletDisabled(result) ? 'disabled' : 'unavailable' })
+    })
     return () => controller.abort()
-  }, [refreshWallet])
+  }, [accountKey])
 
   useEffect(() => {
     if (!isBound) {
@@ -137,15 +130,6 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
     return () => window.clearTimeout(timer)
   }, [succeeded])
 
-  async function refresh() {
-    if (controlsBusy) return
-    setBusy(true)
-    const result = await refreshWallet()
-    if (wallet && result && !result.ok && !isWalletDisabled(result)) toast.error(t('settings.wallet.unavailable'))
-    setLedgerVersion(version => version + 1)
-    setBusy(false)
-  }
-
   async function changeAutoTopup(enabled: boolean) {
     if (controlsBusy) return
     setBusy(true)
@@ -172,10 +156,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
   }
   return (
     <>
-      <SettingsSection
-        title={t('settings.wallet.balance')}
-        action={load.status !== 'loading' && <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={controlsBusy}>{t('common.reload')}</Button>}
-      >
+      <SettingsSection title={t('settings.wallet.balance')}>
         <SettingsCard divided={false}>
           {wallet && (
             <>
@@ -328,6 +309,9 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
   const [failed, setFailed] = useState(false)
   const tableViewport = useRef<HTMLDivElement>(null)
   const pageIndex = page?.index
+  // Background refresh keeps the current rows; only explicit page changes show placeholders.
+  const changingPage = page !== null && target.index !== page.index && !failed
+  const paginationBusy = busy || changingPage
 
   useEffect(() => {
     const controller = new AbortController()
@@ -371,33 +355,37 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
     <SettingsSection title={t('settings.wallet.ledger')} className="mt-5">
       <SettingsCard divided={false}>
         {page?.data.items.length ? (
-          <div ref={tableViewport} className="max-h-96 overflow-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="sticky top-0 bg-background text-muted-foreground">
-                <tr>
-                  <th scope="col" className="px-4 py-2 font-normal">{t('settings.wallet.entry')}</th>
-                  <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.change')}</th>
-                  <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.balance')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {page.data.items.map(entry => (
-                  <tr key={entry.id} className="border-t border-border/60">
-                    <td className="px-4 py-2">
-                      <div>{entryLabels[entry.kind]}{entry.model && (
-                        <span title={entry.model}> · {MANAGED_MODEL_CATALOG.find(model => model.id === entry.model)?.name
-                          ?? getManagedDynamicModel(entry.model)?.name ?? getModelDisplayName(entry.model)}</span>
-                      )}</div>
-                      <div className="text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString(i18n.language)}</div>
-                    </td>
-                    <td className="px-4 py-2 text-right"><WalletPointsAmount value={entry.amount} /></td>
-                    <td className="px-4 py-2 text-right"><WalletPointsAmount value={entry.balanceAfter} /></td>
+          <div className="relative" aria-busy={changingPage}>
+            <div ref={tableViewport} className="max-h-96 overflow-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="sticky top-0 bg-background text-muted-foreground">
+                  <tr>
+                    <th scope="col" className="px-4 py-2 font-normal">{t('settings.wallet.entry')}</th>
+                    <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.change')}</th>
+                    <th scope="col" className="px-4 py-2 text-right font-normal">{t('settings.wallet.balance')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className={changingPage ? 'invisible' : undefined} aria-hidden={changingPage || undefined}>
+                  {page.data.items.map(entry => (
+                    <tr key={entry.id} className="border-t border-border/60">
+                      <td className="px-4 py-2">
+                        <div>{entryLabels[entry.kind]}{entry.model && (
+                          <span title={entry.model}> · {MANAGED_MODEL_CATALOG.find(model => model.id === entry.model)?.name
+                            ?? getManagedDynamicModel(entry.model)?.name ?? getModelDisplayName(entry.model)}</span>
+                        )}</div>
+                        <div className="text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString(i18n.language)}</div>
+                      </td>
+                      <td className="px-4 py-2 text-right"><WalletPointsAmount value={entry.amount} /></td>
+                      <td className="px-4 py-2 text-right"><WalletPointsAmount value={entry.balanceAfter} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {changingPage && <WalletLedgerSkeleton />}
           </div>
         ) : page && <SettingsCardContent className="px-4 py-3 text-sm text-muted-foreground">{t('settings.wallet.emptyLedger')}</SettingsCardContent>}
+        {changingPage && <p role="status" className="sr-only">{t('common.loading')}</p>}
         {!page && busy && (
           <SettingsCardContent className="px-4 py-3 text-sm">
             <p role="status">{t('common.loading')}</p>
@@ -410,22 +398,45 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
           </SettingsCardContent>
         )}
         {page && pageIndex !== undefined && cursors.length > 1 && (
-          <nav className="flex flex-wrap items-center gap-1 px-4 py-3" aria-label={t('settings.wallet.ledger')} aria-busy={busy}>
-            <Button size="sm" variant="ghost" disabled={busy || pageIndex === 0} onClick={() => openPage(pageIndex - 1)}>{t('table.previousPage')}</Button>
+          <nav className="flex flex-wrap items-center gap-1 px-4 py-3" aria-label={t('settings.wallet.ledger')} aria-busy={paginationBusy}>
+            <Button size="sm" variant="ghost" disabled={paginationBusy || pageIndex === 0} onClick={() => openPage(pageIndex - 1)}>{t('table.previousPage')}</Button>
             {cursors.slice(firstVisible, firstVisible + LEDGER_PAGE_WINDOW).map((_cursor, offset) => {
               const index = firstVisible + offset
               return (
                 <Button key={index} size="sm" variant={index === pageIndex ? 'secondary' : 'ghost'}
                   className="min-w-8 px-1.5 tabular-nums" aria-current={index === pageIndex ? 'page' : undefined}
-                  disabled={busy} onClick={() => { if (index !== pageIndex) openPage(index) }}>
+                  disabled={paginationBusy} onClick={() => { if (index !== pageIndex) openPage(index) }}>
                   {number.format(index + 1)}
                 </Button>
               )
             })}
-            <Button size="sm" variant="ghost" disabled={busy || page.data.nextCursor === null} onClick={() => openPage(pageIndex + 1)}>{t('table.nextPage')}</Button>
+            <Button size="sm" variant="ghost" disabled={paginationBusy || page.data.nextCursor === null} onClick={() => openPage(pageIndex + 1)}>{t('table.nextPage')}</Button>
           </nav>
         )}
       </SettingsCard>
     </SettingsSection>
+  )
+}
+
+const LEDGER_PLACEHOLDER_WIDTHS = [
+  ['w-28', 'w-20'], ['w-40', 'w-14'], ['w-24', 'w-24'], ['w-36', 'w-16'],
+  ['w-32', 'w-20'], ['w-24', 'w-14'], ['w-36', 'w-24'],
+] as const
+
+function WalletLedgerSkeleton() {
+  const bar = 'block max-w-full rounded-full bg-foreground/[0.08]'
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-9 bottom-0 overflow-hidden motion-safe:animate-pulse">
+      {LEDGER_PLACEHOLDER_WIDTHS.map(([label, amount], index) => (
+        <div key={label + amount} className="grid h-[53px] grid-cols-[minmax(0,1fr)_22%_22%] items-center gap-3 border-t border-border/60 px-4">
+          <div className="min-w-0 space-y-1.5">
+            <span className={`${bar} h-2.5 ${label}`} />
+            <span className="block h-2 w-20 max-w-full rounded-full bg-foreground/[0.045]" />
+          </div>
+          <span className={`${bar} h-2.5 ${amount} justify-self-end`} />
+          <span className={`${bar} h-2.5 ${index % 2 === 0 ? 'w-24' : 'w-20'} justify-self-end`} />
+        </div>
+      ))}
+    </div>
   )
 }
