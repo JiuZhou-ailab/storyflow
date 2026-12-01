@@ -3321,6 +3321,9 @@ export class SessionManager implements ISessionManager {
       throw new Error('Conversation rewind is committing; retry this message')
     }
 
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
 
@@ -3979,21 +3982,36 @@ export class SessionManager implements ISessionManager {
       return // Not processing, nothing to cancel
     }
     const generation = managed.processingGeneration
-    const publication = this.queuedMessagePublications.get(managed)
-    if (publication) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) {
       await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
     }
 
+    // Reserve publication before completion can dispatch the queue. Completion
+    // may already be waiting for send admission behind the last queued write.
+    const release = this.beginSessionOperationLease(managed)
+    const stopPublication = Promise.withResolvers<void>()
+    this.queuedMessagePublications.set(managed, stopPublication.promise)
+    try {
+      await this.commitStop(managed, generation, silent)
+    } finally {
+      this.queuedMessagePublications.delete(managed)
+      stopPublication.resolve()
+      release()
+    }
+  }
+
+  private async commitStop(managed: ManagedSession, generation: number, silent: boolean): Promise<void> {
+    const sessionId = managed.id
     getSessionLog().info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
     const queue = managed.messageQueue
-    const queuedMessageIds = new Set(queue.map(entry => entry.messageId))
     const queuedTexts = queue.map(entry => entry.message)
     const stoppedQueue: Message[] = []
     // Hold stopped messages in the transcript store until the desktop saves its draft.
     // They are no longer eligible for dispatch, including after Host restart.
-    if (!silent && queue.some(entry => entry.storedAttachments?.length)) {
+    if (!silent && queue.length > 0) {
       const messagesById = new Map(managed.messages.map(message => [message.id, message]))
       for (const entry of queue) {
         const queued = entry.messageId ? messagesById.get(entry.messageId) : undefined
@@ -4010,10 +4028,22 @@ export class SessionManager implements ISessionManager {
         })
       }
     }
-    managed.messageQueue = []
+    const interruptedMessage: Message | undefined = silent ? undefined : {
+      id: generateMessageId(),
+      role: 'info',
+      content: 'Response interrupted',
+      timestamp: this.monotonic(),
+    }
     if (queue.length > 0) {
-      managed.messages = managed.messages.filter(message => !queuedMessageIds.has(message.id))
-      managed.messages.push(...stoppedQueue)
+      try {
+        await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
+        this.unsavedSessionSnapshots.delete(managed)
+      } catch (error) {
+        this.unsavedSessionSnapshots.add(managed)
+        throw error
+      }
+    } else if (interruptedMessage) {
+      managed.messages.push(interruptedMessage)
     }
 
     // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
@@ -4032,20 +4062,12 @@ export class SessionManager implements ISessionManager {
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
     // Silent mode is used when redirecting (sending new message while processing)
-    if (!silent) {
-      const interruptedMessage: Message = {
-        id: generateMessageId(),
-        role: 'info',
-        content: 'Response interrupted',
-        timestamp: this.monotonic(),
-      }
-      managed.messages.push(interruptedMessage)
+    if (interruptedMessage) {
       this.sendEvent({
         type: 'interrupted',
         sessionId,
         message: interruptedMessage,
-        ...(stoppedQueue.length > 0 ? { stoppedQueue }
-          : queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
+        ...(stoppedQueue.length > 0 ? { stoppedQueue } : {}),
       }, managed.workspace.id)
     } else {
       // Still send interrupted event but without the message (for UI state update)
@@ -4165,6 +4187,8 @@ export class SessionManager implements ISessionManager {
       // A replay must retain ownership of its staged head until the write settles.
       const release = await this.agentLease.acquireSendAdmission(sessionId)
       try {
+        let publication: Promise<void> | undefined
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
         await work(managed)
       } finally {
         release()
@@ -4239,6 +4263,8 @@ export class SessionManager implements ISessionManager {
       // Keep accepting queued sends during async cleanup above, then serialize
       // the final snapshot and replay decision with send admission.
       releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
+      let publication: Promise<void> | undefined
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
       let saved = false
       try {
@@ -4262,11 +4288,14 @@ export class SessionManager implements ISessionManager {
         getSessionLog().error(`Failed to save completed turn for session ${sessionId}:`, error)
       }
 
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
-      // Stop may have cleared a queued send while completion awaited admission.
+      // Stop can also begin during the completion write. Let it publish before
+      // deciding whether the remaining queue is eligible for replay.
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
       this.setProcessing(managed, false)
+      saved &&= !this.unsavedSessionSnapshots.has(managed)
       if (saved && managed.messageQueue.length > 0) {
         // Has queued messages - process next
         this.processNextQueuedMessage(sessionId)

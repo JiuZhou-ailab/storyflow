@@ -1,5 +1,5 @@
 // input: Session registry access, disk session stores, Host execute grants, boot-service hooks, and a queue-recovery callback
-// output: Startup gating, lazy hydration, debounced writes, and durable queued-message acceptance, removal, and replay
+// output: Startup gating, lazy hydration, debounced writes, and durable queued-message transitions
 // pos: Persistence subdomain under the SessionManager facade; owns initGate and message-loading dedup state
 
 import { mkdirSync } from 'node:fs'
@@ -421,6 +421,25 @@ export class SessionPersistence {
     await this.commitQueuedMessageWrite(managed, removeMessage, () => {
       removeMessage(managed.messages)
       if (queuedIndex >= 0) managed.messageQueue.splice(queuedIndex, 1)
+    }, { allowInvalidating: true })
+  }
+
+  /** Atomically replace the active queue with the messages retained for draft recovery. */
+  async commitQueueStop(managed: ManagedSession, stoppedQueue: Message[], interruptedMessage?: Message): Promise<void> {
+    const queuedIds = new Set(managed.messageQueue.map(entry => entry.messageId))
+    const replacements = interruptedMessage ? [...stoppedQueue, interruptedMessage] : stoppedQueue
+    function replaceQueue<T extends Pick<Message, 'id'>>(messages: T[], retained: T[]): void {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (queuedIds.has(messages[index]?.id)) messages.splice(index, 1)
+      }
+      messages.push(...retained)
+    }
+
+    await this.commitQueuedMessageWrite(managed, messages => {
+      replaceQueue(messages, replacements.map(messageToStored))
+    }, () => {
+      replaceQueue(managed.messages, replacements)
+      managed.messageQueue = []
     }, { allowInvalidating: true })
   }
 
