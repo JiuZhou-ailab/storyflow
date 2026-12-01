@@ -9,6 +9,7 @@ import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import type { Message, StoredAttachment } from '@craft-agent/core/types'
+import { AbortReason } from '@craft-agent/shared/agent'
 import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
@@ -676,34 +677,115 @@ describe('sendMessage durability', () => {
     }
   })
 
-  it('keeps the queue available to retry Stop if its write fails', async () => {
+  it.each(['another Stop', 'the next send'] as const)('aborts generation and saves the failed Stop queue on %s', async retry => {
     const managed = buildSession('stop-write-enospc')
-    const { entered, resume } = blockFirstChat()
+    const { entered, resume, chats } = blockFirstChat()
     const interrupted = mock(() => {})
+    const forceAbort = mock((_reason: AbortReason) => {})
+    const replay = spyOn(sm as any, 'processNextQueuedMessage').mockImplementation(() => {})
+    const errors: string[] = []
     sm.setEventSink((_channel, _target, event) => {
       if (event?.type === 'interrupted') interrupted()
+      if (event?.type === 'error') errors.push(event.error)
     })
     const first = sm.sendMessage(managed.id, 'first')
     const cancel = () => rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
     try {
       await entered
+      managed.agent = { forceAbort, dispose() {} } as never
       await sendViaRpc(managed.id, 'retry stop', { optimisticMessageId: 'retry-stop' })
       const writer = injectDiskFull(() => true)
       try {
         await expect(cancel()).rejects.toThrow('ENOSPC')
+        expect(forceAbort).toHaveBeenCalledTimes(1)
+        expect(forceAbort).toHaveBeenCalledWith(AbortReason.UserStop)
+        expect(managed.stopRequested).toBe(true)
         expect(interrupted).not.toHaveBeenCalled()
+        expect(errors).toEqual([expect.stringContaining('Could not save the stopped queue')])
         expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
         expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop')?.isStoppedQueue)
           .toBeUndefined()
+
+        // Keep the disk full through completion's retry. The queue must stay
+        // available for recovery once a later Stop or send can write again.
+        resume()
+        await first
+        expect(managed.isProcessing).toBe(false)
+        expect(replay).not.toHaveBeenCalled()
+        expect(chats).toEqual(['first'])
+        expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
       } finally {
         writer.mockRestore()
       }
 
-      await cancel()
+      if (retry === 'another Stop') {
+        await cancel()
+      } else {
+        await sm.sendMessage(managed.id, 'new message')
+        expect(chats).toEqual(['first', 'new message'])
+      }
       expect(interrupted).toHaveBeenCalledTimes(1)
+      expect(forceAbort).toHaveBeenCalledTimes(1)
       expect(managed.messageQueue).toEqual([])
       expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop'))
         .toMatchObject({ content: 'retry stop', isStoppedQueue: true })
+    } finally {
+      resume()
+      await first
+      replay.mockRestore()
+    }
+  })
+
+  it('does not replay a stopped queue on restart when completion writes after a failed Stop write', async () => {
+    const managed = buildSession('stop-write-restart')
+    const { entered, resume } = blockFirstChat()
+    const attachment: StoredAttachment = {
+      id: 'pdf', name: 'queued.pdf', type: 'pdf', mimeType: 'application/pdf',
+      size: 120, storedPath: join(tmpRoot, 'queued.pdf'),
+    }
+    let stoppedInStatusSnapshot: boolean | undefined
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'session_status_changed') {
+        stoppedInStatusSnapshot = loadStoredSession(tmpRoot, managed.id)?.messages
+          .find(message => message.id === 'stopped-pdf')?.isStoppedQueue
+      }
+    })
+    const first = sm.sendMessage(managed.id, 'first')
+    try {
+      await entered
+      await sendViaRpc(managed.id, 'review the PDF', { optimisticMessageId: 'stopped-pdf' }, undefined, [attachment])
+      const writer = injectDiskFull(() => true)
+      try {
+        const cancel = rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!
+        await expect(cancel(rpcContext, managed.id)).rejects.toThrow('ENOSPC')
+      } finally {
+        writer.mockRestore()
+      }
+
+      // Storage recovers for completion. Simulate exit before another Stop or send.
+      // Mini mode also writes a status snapshot before committing the final turn.
+      managed.systemPromptPreset = 'mini'
+      resume()
+      await first
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.some(message => message.content === 'reply:first')).toBe(true)
+
+      const restoredManager = new SessionManager((_workspaceId, session) => session.workspace)
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      restoredManager['sessions'].set(managed.id, reloaded)
+      const replay = spyOn(restoredManager as any, 'processNextQueuedMessage').mockImplementation(() => {})
+      try {
+        const restored = await restoredManager.getSession(managed.id)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replay).not.toHaveBeenCalled()
+        expect(stoppedInStatusSnapshot).toBe(true)
+        expect(reloaded.messageQueue).toEqual([])
+        expect(restored?.messages.find(message => message.id === 'stopped-pdf')).toMatchObject({
+          content: 'review the PDF', attachments: [attachment], isStoppedQueue: true,
+        })
+      } finally {
+        replay.mockRestore()
+        restoredManager.cleanup()
+      }
     } finally {
       resume()
       await first

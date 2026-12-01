@@ -67,6 +67,9 @@ export class SessionPersistence {
   private queuedRecoveryScheduled = new Set<string>()
   // A live session still owes its deferred write when invalidation ownership changes epochs.
   private deferredInvalidationWrites = new WeakSet<ManagedSession>()
+  // Writes during a Stop, including after a failed attempt, must not save
+  // stopped messages as eligible for dispatch.
+  private readonly queueStopSnapshots = new WeakMap<ManagedSession, (messages: StoredSession['messages']) => void>()
   private queuedMessageWrites = new WeakMap<ManagedSession, {
     committed: Promise<boolean>
     project: (messages: StoredSession['messages']) => void
@@ -427,20 +430,32 @@ export class SessionPersistence {
   /** Atomically replace the active queue with the messages retained for draft recovery. */
   async commitQueueStop(managed: ManagedSession, stoppedQueue: Message[], interruptedMessage?: Message): Promise<void> {
     const queuedIds = new Set(managed.messageQueue.map(entry => entry.messageId))
+    const stoppedIds = new Set(stoppedQueue.map(message => message.id))
     const replacements = interruptedMessage ? [...stoppedQueue, interruptedMessage] : stoppedQueue
-    function replaceQueue<T extends Pick<Message, 'id'>>(messages: T[], retained: T[]): void {
+    function removeQueued<T extends Pick<Message, 'id'>>(messages: T[]): void {
       for (let index = messages.length - 1; index >= 0; index--) {
         if (queuedIds.has(messages[index]?.id)) messages.splice(index, 1)
       }
-      messages.push(...retained)
     }
 
+    this.queueStopSnapshots.set(managed, messages => {
+      if (!interruptedMessage) {
+        removeQueued(messages)
+      } else {
+        for (const message of messages) {
+          if (stoppedIds.has(message.id)) message.isStoppedQueue = true
+        }
+      }
+    })
     await this.commitQueuedMessageWrite(managed, messages => {
-      replaceQueue(messages, replacements.map(messageToStored))
+      removeQueued(messages)
+      messages.push(...replacements.map(messageToStored))
     }, () => {
-      replaceQueue(managed.messages, replacements)
+      removeQueued(managed.messages)
+      managed.messages.push(...replacements)
       managed.messageQueue = []
     }, { allowInvalidating: true })
+    this.queueStopSnapshots.delete(managed)
   }
 
   private async commitQueuedMessageWrite(
@@ -469,13 +484,14 @@ export class SessionPersistence {
   }
 
   private snapshot(managed: ManagedSession, messages: readonly Message[]): StoredSession {
-    const persistableMessages = messages.filter(m => m.role !== 'status')
+    const persistableMessages = messages.filter(m => m.role !== 'status').map(messageToStored)
+    this.queueStopSnapshots.get(managed)?.(persistableMessages)
     return {
       ...pickSessionFields(managed),
       workspaceRootPath: managed.workspace.rootPath,
       createdAt: managed.createdAt ?? Date.now(),
       lastUsedAt: Date.now(),
-      messages: persistableMessages.map(messageToStored),
+      messages: persistableMessages,
       tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
     } as StoredSession
   }
