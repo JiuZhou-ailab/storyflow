@@ -221,8 +221,7 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
                     aria-invalid={amount !== '' && !isWalletTopupAmount(amount)}
                     onChange={event => {
                       const next = event.target.value
-                      // Reject the whole edit rather than converting a pasted decimal into a larger amount.
-                      setAmount(/^\d{0,7}$/.test(next) ? next : '')
+                      if (/^[0-9]{0,7}$/.test(next)) setAmount(next)
                     }}
                   />
                 </label>
