@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "Variación",
   "settings.wallet.emptyLedger": "Todavía no hay actividad en el monedero.",
   "settings.wallet.entry": "Actividad",
-  "settings.wallet.feishuBinding": "Si el monedero de Storyflow está habilitado, al iniciar sesión se vincula automáticamente una cuenta de Jumeng con tu número de teléfono verificado de Feishu. La recarga automática está activada por defecto y se puede desactivar en los ajustes del monedero.",
   "settings.wallet.insufficient": "El saldo de tu monedero de Storyflow es insuficiente. Consulta el saldo o recarga antes de volver a enviar.",
   "settings.wallet.jumengAccount": "Cuenta de Jumeng vinculada: {{name}}",
   "settings.wallet.jumengBalance": "Saldo de Jumeng",

@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "Änderung",
   "settings.wallet.emptyLedger": "Noch keine Wallet-Aktivitäten.",
   "settings.wallet.entry": "Aktivität",
-  "settings.wallet.feishuBinding": "Wenn die Storyflow Wallet aktiviert ist, wird beim Anmelden anhand deiner verifizierten Feishu-Telefonnummer automatisch ein Jumeng-Konto verknüpft. Automatische Aufladungen sind standardmäßig aktiviert und können in den Wallet-Einstellungen deaktiviert werden.",
   "settings.wallet.insufficient": "Dein Storyflow-Wallet-Guthaben ist zu niedrig. Prüfe es oder lade die Wallet auf, bevor du erneut sendest.",
   "settings.wallet.jumengAccount": "Verknüpftes Jumeng-Konto: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng-Guthaben",

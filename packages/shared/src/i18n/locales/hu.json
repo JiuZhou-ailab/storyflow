@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "Változás",
   "settings.wallet.emptyLedger": "Még nincsenek tárcaműveletek.",
   "settings.wallet.entry": "Művelet",
-  "settings.wallet.feishuBinding": "Ha a Storyflow-tárca engedélyezve van, a bejelentkezéskor a hitelesített Feishu-telefonszámod alapján automatikusan összekapcsoljuk a Jumeng-fiókodat. Az automatikus feltöltés alapértelmezésben be van kapcsolva, a tárca beállításaiban kikapcsolható.",
   "settings.wallet.insufficient": "A Storyflow-tárca egyenlege túl alacsony. Újraküldés előtt ellenőrizd vagy töltsd fel.",
   "settings.wallet.jumengAccount": "Kapcsolt Jumeng-fiók: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng-egyenleg",

@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "Change",
   "settings.wallet.emptyLedger": "No wallet activity yet.",
   "settings.wallet.entry": "Activity",
-  "settings.wallet.feishuBinding": "If Storyflow Wallet is enabled, signing in automatically matches and links a Jumeng account using your verified Feishu phone number. Automatic recharge is on by default and can be turned off in Wallet settings.",
   "settings.wallet.insufficient": "Your Storyflow wallet balance is too low. Check your balance or recharge before sending again.",
   "settings.wallet.jumengAccount": "Linked Jumeng account: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng balance",

@@ -3,7 +3,6 @@
 // pos: Renderer authentication UI used at managed capability boundaries
 
 import { useEffect, useState, type FormEvent } from 'react'
-import { useTranslation } from 'react-i18next'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   AlertCircle,
@@ -40,7 +39,6 @@ export function ClientSignInForm({
   onSignedIn: () => Promise<void>
   presentation?: 'standalone' | 'settings'
 }) {
-  const { t } = useTranslation()
   const [identifier, setIdentifier] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
@@ -443,10 +441,6 @@ export function ClientSignInForm({
                         : <MessageSquareText className="size-4" />}
                       使用飞书登录
                     </Button>
-                    <p className="text-xs leading-5 text-muted-foreground">
-                      {t('settings.wallet.feishuBinding')}
-                    </p>
-
                     <AnimatePresence initial={false}>
                       {feishuSubmitting ? (
                         <motion.div

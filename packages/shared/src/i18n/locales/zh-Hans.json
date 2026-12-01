@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "变动",
   "settings.wallet.emptyLedger": "暂无钱包明细。",
   "settings.wallet.entry": "明细",
-  "settings.wallet.feishuBinding": "如果 Storyflow 钱包已启用，登录时会用飞书验证的手机号自动匹配并绑定剧梦账号。自动充值默认开启，可在钱包设置中关闭。",
   "settings.wallet.insufficient": "Storyflow 钱包余额不足。请查询余额或充值后再发送。",
   "settings.wallet.jumengAccount": "已绑定剧梦账号：{{name}}",
   "settings.wallet.jumengBalance": "剧梦余额",

@@ -1375,7 +1375,6 @@
   "settings.wallet.change": "増減",
   "settings.wallet.emptyLedger": "ウォレットの利用履歴はまだありません。",
   "settings.wallet.entry": "取引",
-  "settings.wallet.feishuBinding": "Storyflow ウォレットが有効な場合、サインイン時に Feishu で確認済みの電話番号を使って Jumeng アカウントが自動的に連携されます。自動チャージは初期設定で有効ですが、ウォレット設定から無効にできます。",
   "settings.wallet.insufficient": "Storyflow ウォレットの残高が不足しています。再送信の前に残高を確認するか、チャージしてください。",
   "settings.wallet.jumengAccount": "連携済みの Jumeng アカウント：{{name}}",
   "settings.wallet.jumengBalance": "Jumeng 残高",

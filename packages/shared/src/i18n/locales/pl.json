@@ -1377,7 +1377,6 @@
   "settings.wallet.change": "Zmiana",
   "settings.wallet.emptyLedger": "Brak aktywności w portfelu.",
   "settings.wallet.entry": "Operacja",
-  "settings.wallet.feishuBinding": "Jeśli portfel Storyflow jest włączony, podczas logowania automatycznie łączymy konto Jumeng na podstawie zweryfikowanego numeru telefonu Feishu. Automatyczne doładowanie jest domyślnie włączone i można je wyłączyć w ustawieniach portfela.",
   "settings.wallet.insufficient": "Saldo portfela Storyflow jest za niskie. Sprawdź je lub doładuj portfel przed ponownym wysłaniem.",
   "settings.wallet.jumengAccount": "Połączone konto Jumeng: {{name}}",
   "settings.wallet.jumengBalance": "Saldo Jumeng",
