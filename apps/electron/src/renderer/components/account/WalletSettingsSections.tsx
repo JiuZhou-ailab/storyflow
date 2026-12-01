@@ -141,7 +141,14 @@ export function WalletSettingsSections({ accountKey }: { accountKey: string }) {
             <>
               <SettingsCardContent className="space-y-2 px-4 py-3">
                 {wallet.jumeng
-                  ? <p className="text-sm">{t('settings.wallet.jumengAccount', wallet.jumeng)}</p>
+                  ? (
+                    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
+                      <span>{t('settings.wallet.jumengAccount', { name: wallet.jumeng.name })}</span>
+                      <bdi dir="ltr" className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                        {wallet.jumeng.phoneMasked.replace(/\*+/g, mask => `\u2009${'•'.repeat(mask.length)}\u2009`).trim()}
+                      </bdi>
+                    </p>
+                  )
                   : <p className="text-sm text-muted-foreground">{t('settings.wallet.unbound')}</p>}
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-border/60 pt-3">
                   <div className="min-w-0">
