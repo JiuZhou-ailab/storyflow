@@ -689,7 +689,7 @@ echo ""
 // ---------------------------------------------------------------------------
 
 function createDockerFiles(config: ServerBuildConfig): void {
-  const { outputDir, version } = config;
+  const { outputDir } = config;
 
   const dockerfile = `FROM oven/bun:1.3-slim
 
@@ -717,8 +717,14 @@ EXPOSE 9100
 ENTRYPOINT ["/app/bin/craft-server"]
 `;
   writeFileSync(join(outputDir, 'Dockerfile'), dockerfile);
+  writeFileSync(join(outputDir, '.dockerignore'), 'certs/\n');
 
-  const dockerCompose = `version: "3.8"
+  const dockerCompose = `# Put the TLS certificate and key in ./certs/cert.pem and ./certs/key.pem.
+# For local development, generate them from the distribution directory:
+#   mkdir -p certs
+#   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost \\
+#     -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout certs/key.pem -out certs/cert.pem
+# Set CRAFT_SERVER_TOKEN before running docker compose up --build.
 services:
   craft-server:
     build: .
@@ -727,13 +733,11 @@ services:
     environment:
       - CRAFT_SERVER_TOKEN=\${CRAFT_SERVER_TOKEN:?Set CRAFT_SERVER_TOKEN}
       - CRAFT_RPC_PORT=9100
-      # TLS — uncomment to enable wss://
-      # - CRAFT_RPC_TLS_CERT=/certs/cert.pem
-      # - CRAFT_RPC_TLS_KEY=/certs/key.pem
+      - CRAFT_RPC_TLS_CERT=/certs/cert.pem
+      - CRAFT_RPC_TLS_KEY=/certs/key.pem
     volumes:
       - craft-data:/root/.craft-agent
-      # TLS — mount cert directory
-      # - ./certs:/certs:ro
+      - ./certs:/certs:ro
     restart: unless-stopped
 
 volumes:
