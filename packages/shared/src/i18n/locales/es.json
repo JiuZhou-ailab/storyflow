@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "Vuelve a iniciar sesión",
   "errors.managedAccessUnavailable": "Storyflow no pudo confirmar tu acceso a los modelos gestionados porque el servicio de acceso no está disponible o no se puede contactar. Sigues con la sesión iniciada. Revisa tu conexión o espera unos minutos y vuelve a enviar tu mensaje.",
   "errors.managedAccessUnavailableTitle": "Servicio de acceso no disponible temporalmente",
+  "errors.piSubprocessWindowsHint": "Comprueba si el Control inteligente de aplicaciones o tu antivirus ha bloqueado este programa.",
   "errors.pleaseReload": "Por favor recarga la página. El error ha sido reportado.",
   "errors.restartAppReported": "Reinicia la app. El error ha sido reportado.",
   "errors.retryLoadingSessions": "Reintentar cargar sesiones",

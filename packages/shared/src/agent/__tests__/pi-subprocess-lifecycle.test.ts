@@ -196,6 +196,30 @@ describe('Pi abort settlement deadline', () => {
 });
 
 describe('Pi subprocess lifecycle', () => {
+  it('reports the executable and original synchronous spawn error on each chat attempt', async () => {
+    const executable = join(fixtureDir, 'pi-agent-server.exe');
+    const agent = new PiAgent({
+      ...createConfig(executable),
+      // A NUL in a spawn option makes child_process.spawn throw synchronously on every OS.
+      envOverrides: { PI_STARTUP_TEST: 'invalid\0value' },
+    });
+    try {
+      for (const prompt of ['first message', 'retry']) {
+        const events = [];
+        for await (const event of agent.chat(prompt)) events.push(event);
+        expect(events).toContainEqual({
+          type: 'error',
+          message: expect.stringContaining(`Pi subprocess failed to start: "${executable}"`),
+        });
+        expect(events).toContainEqual({
+          type: 'error',
+          message: expect.stringMatching(/options\.env\['PI_STARTUP_TEST'\].*null bytes/),
+        });
+        expect(events).toContainEqual({ type: 'complete' });
+      }
+    } finally { agent.destroy(); }
+  });
+
   it('times out a silent child and starts a fresh child on the next query', async () => {
     const server = join(fixtureDir, 'timeout-then-ready.js');
     writeFileSync(server, `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);`);

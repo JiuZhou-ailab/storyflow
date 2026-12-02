@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "Zaloguj się ponownie",
   "errors.managedAccessUnavailable": "Storyflow nie mógł potwierdzić dostępu do zarządzanych modeli, ponieważ usługa dostępu jest niedostępna lub nie można się z nią połączyć. Nadal jesteś zalogowany. Sprawdź połączenie lub odczekaj kilka minut, a potem wyślij wiadomość ponownie.",
   "errors.managedAccessUnavailableTitle": "Usługa dostępu jest chwilowo niedostępna",
+  "errors.piSubprocessWindowsHint": "Sprawdź, czy inteligentna kontrola aplikacji lub oprogramowanie antywirusowe zablokowały ten program.",
   "errors.pleaseReload": "Odśwież stronę. Błąd został zgłoszony.",
   "errors.restartAppReported": "Uruchom aplikację ponownie. Błąd został zgłoszony.",
   "errors.retryLoadingSessions": "Spróbuj ponownie załadować sesje",
