@@ -11,6 +11,7 @@ export interface DocumentState {
   readOnly: boolean
   saving: boolean
   error: string | null
+  saveFailure?: { content: string; message: string }
   snapshotError?: string
   conflict: boolean
 }
@@ -48,7 +49,10 @@ export function releaseDocument(model: DocumentModel) {
   }
 }
 export function updateDocument(model: DocumentModel, change: Partial<DocumentState>) {
-  if (change.content !== undefined && change.content !== model.state.content) model.generation += 1
+  if (change.content !== undefined && change.content !== model.state.content) {
+    model.generation += 1
+    change = { saveFailure: undefined, ...change }
+  }
   model.state = { ...model.state, ...change }
   for (const listener of model.listeners) listener()
 }
@@ -63,7 +67,7 @@ export async function reloadDocument(model: DocumentModel) {
       return
     }
     model.format = result.format
-    updateDocument(model, { content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, conflict: false })
+    updateDocument(model, { content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, saveFailure: undefined, conflict: false })
   } catch (error) {
     if (generation === model.generation) updateDocument(model, { loading: false, readOnly: dirtyDocument(model) ? model.state.readOnly : true, error: String(error).includes('ENOENT') ? 'missing' : String(error) })
   }
@@ -84,9 +88,12 @@ export async function saveDocument(model: DocumentModel): Promise<boolean> {
         updateDocument(model, { conflict: true, error: result.status })
         return false
       }
-      updateDocument(model, { baseline: content, version: result.version, conflict: false })
+      updateDocument(model, { baseline: content, version: result.version, saveFailure: undefined, conflict: false })
       return true
-    } catch (error) { updateDocument(model, { error: String(error) }); return false }
+    } catch (error) {
+      if (dirtyDocument(model)) updateDocument(model, { saveFailure: { content, message: String(error) } })
+      return false
+    }
     finally { updateDocument(model, { saving: false }); model.savePromise = undefined }
   })()
   model.savePromise = task
