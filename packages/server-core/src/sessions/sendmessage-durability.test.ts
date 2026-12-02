@@ -3,7 +3,7 @@
 // pos: Guards send acceptance and runtime ownership across concurrent session operations
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import * as fs from 'node:fs'
 import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
@@ -14,6 +14,7 @@ import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/pro
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
+import * as workspaces from '@craft-agent/shared/workspaces'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
 import { registerSessionsHandlers } from '../handlers/rpc/sessions'
@@ -75,6 +76,7 @@ describe('sendMessage durability', () => {
     const workspace = {
       id: 'ws_test',
       name: 'Test Workspace',
+      slug: 'test-workspace',
       rootPath: realpathSync(tmpRoot),
       directoryConfigId: 'directory-test',
       createdAt: Date.now(),
@@ -372,9 +374,10 @@ describe('sendMessage durability', () => {
   })
 
   it.each(['{"version":1,"anchors":{"old":"pi:old"', '{"version":1,"anchors":[]}'])(
-    'does not overwrite an invalid Pi anchor index (%s)',
-    invalidIndex => {
-      const sessionPath = join(tmpRoot, 'anchor-index')
+    'branches from a new Pi reply after backing up an invalid anchor index (%s)',
+    async invalidIndex => {
+      const managed = buildSession('anchor-index-recovery')
+      const sessionPath = sm.getSessionPath(managed.id)!
       const anchorDir = join(sessionPath, 'meta')
       expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({})
       mkdirSync(anchorDir, { recursive: true })
@@ -382,10 +385,85 @@ describe('sendMessage durability', () => {
       writeFileSync(anchorPath, invalidIndex)
 
       expect(() => loadPiTurnAnchors(sessionPath)).toThrow('Invalid Pi turn anchor index')
-      expect(() => savePiTurnAnchor(sessionPath, 'new', 'pi:new')).toThrow('Invalid Pi turn anchor index')
       expect(readFileSync(anchorPath, 'utf-8')).toBe(invalidIndex)
+
+      ;(sm as any).getOrCreateAgentLocked = async () => ({
+        getModel: () => 'test-model', setAllSources() {}, getSessionId: () => 'pi:session', dispose() {},
+        async ensureBranchReady() {},
+        async *chat(message: string) {
+          yield { type: 'text_complete', text: `reply:${message}`, turnId: message, sdkTurnAnchor: `pi:${message}` }
+          yield { type: 'complete' }
+        },
+      })
+      await sm.sendMessage(managed.id, 'first')
+      await sm.sendMessage(managed.id, 'second')
+      const replies = (await sm.getSession(managed.id))!.messages.filter(message => message.role === 'assistant')
+
+      const workspace = spyOn(workspaces, 'resolveRuntimeWorkspaceById').mockReturnValue(managed.workspace)
+      try {
+        const branch = await rpcHandlers().get(RPC_CHANNELS.sessions.CREATE)!(rpcContext, managed.workspace.id, {
+          workingDirectory: 'none',
+          branchFromSessionId: managed.id,
+          branchFromMessageId: replies[0]!.id,
+        })
+        const storedBranch = loadStoredSession(tmpRoot, branch.id)!
+        expect(storedBranch.branchFromSdkSessionId).toBe('pi:session')
+        expect(storedBranch.branchFromSdkTurnId).toBe('pi:first')
+        expect(storedBranch.messages.map(message => message.content)).toEqual(['first', 'reply:first'])
+      } finally {
+        workspace.mockRestore()
+      }
+
+      expect(replies.map(message => message.canBranch)).toEqual([true, true])
+      expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({
+        [replies[0]!.id]: 'pi:first',
+        [replies[1]!.id]: 'pi:second',
+      })
+      const backups = readdirSync(anchorDir).filter(name => name.startsWith('pi-turn-anchors.json.corrupt-'))
+      expect(backups).toHaveLength(1)
+      expect(readFileSync(join(anchorDir, backups[0]!), 'utf-8')).toBe(invalidIndex)
     },
   )
+
+  it('propagates Pi anchor index read failures without moving the path', () => {
+    const sessionPath = join(tmpRoot, 'anchor-read-failure')
+    const anchorDir = join(sessionPath, 'meta')
+    mkdirSync(join(anchorDir, 'pi-turn-anchors.json'), { recursive: true })
+
+    expect(() => savePiTurnAnchor(sessionPath, 'new', 'pi:new')).toThrow(/EISDIR/)
+    expect(readdirSync(anchorDir)).toEqual(['pi-turn-anchors.json'])
+  })
+
+  it.each(['backup', 'replacement'])('preserves the invalid Pi anchor index when %s fails', phase => {
+    const sessionPath = join(tmpRoot, 'anchor-recovery-failure')
+    const anchorDir = join(sessionPath, 'meta')
+    const anchorPath = join(anchorDir, 'pi-turn-anchors.json')
+    const invalidIndex = '{"version":1,'
+    mkdirSync(anchorDir, { recursive: true })
+    writeFileSync(anchorPath, invalidIndex)
+
+    const renameSync = fs.renameSync
+    const failure = Object.assign(new Error('Pi anchor recovery rename failed'), { code: 'EIO' })
+    const rename = spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (phase === 'backup' ? source === anchorPath : target === anchorPath) throw failure
+      return renameSync(source, target)
+    })
+    try {
+      expect(() => savePiTurnAnchor(sessionPath, 'failed', 'pi:failed')).toThrow(failure)
+    } finally {
+      rename.mockRestore()
+    }
+
+    const [original] = readdirSync(anchorDir)
+    expect(original).toMatch(phase === 'backup' ? /^pi-turn-anchors\.json$/ : /^pi-turn-anchors\.json\.corrupt-/)
+    expect(readFileSync(join(anchorDir, original!), 'utf-8')).toBe(invalidIndex)
+
+    savePiTurnAnchor(sessionPath, 'new', 'pi:new')
+    expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({ new: 'pi:new' })
+    const backups = readdirSync(anchorDir).filter(name => name.startsWith('pi-turn-anchors.json.corrupt-'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(anchorDir, backups[0]!), 'utf-8')).toBe(invalidIndex)
+  })
 
   it('releases send admission when preflight fails so the next send can run', async () => {
     const managed = buildSession('admission-preflight-failure')
