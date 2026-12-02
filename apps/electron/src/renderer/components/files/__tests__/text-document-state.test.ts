@@ -57,6 +57,39 @@ describe('text document lifecycle', () => {
     expect(dirtyDocument(model)).toBe(false)
   })
 
+  it('tracks the draft sent to a failed write and lets the user retry', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    const failure = Promise.withResolvers<never>()
+    const { saveTextDocument } = installApi()
+    saveTextDocument.mockImplementationOnce(() => failure.promise)
+    const model = await loadedModel('/p/save-failure.md')
+
+    try {
+      updateDocument(model, { content: 'first draft' })
+      const saving = saveDocument(model)
+      updateDocument(model, { content: 'newer draft' })
+      failure.reject(new Error('ENOSPC'))
+
+      expect(await saving).toBe(false)
+      expect(model.state.saveFailure).toEqual({ content: 'first draft', message: 'Error: ENOSPC' })
+      expect(model.state.content).toBe('newer draft')
+      expect(model.state.conflict).toBe(false)
+      expect(disk.content).toBe('saved')
+
+      saveTextDocument.mockImplementationOnce(async () => { throw new Error('ENOSPC') })
+      expect(await saveDocument(model)).toBe(false)
+      await reloadDocument(model)
+      expect(model.state.saveFailure?.content).toBe('newer draft')
+      expect(await saveDocument(model)).toBe(true)
+      expect(disk.content).toBe('newer draft')
+      expect(model.state.saveFailure).toBeUndefined()
+      expect(dirtyDocument(model)).toBe(false)
+    } finally {
+      updateDocument(model, { content: model.state.baseline })
+      releaseDocument(model)
+    }
+  })
+
   it('keeps the buffer and never overwrites when disk changed under it', async () => {
     disk = { content: 'a', version: 'v0' }
     installApi()
