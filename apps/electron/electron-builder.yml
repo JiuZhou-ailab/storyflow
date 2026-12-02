@@ -2,7 +2,7 @@ appId: com.lukilabs.craft-agent
 productName: Storyflow
 copyright: Copyright © 2026 Craft Docs Ltd.
 
-electronVersion: "39.2.7"
+electronVersion: "39.8.10"
 # Mirrors the product catalog; the regression check rejects missing new languages.
 # Chromium falls back to English for unsupported system locales.
 electronLanguages: [en-US, en-GB, es, zh-CN, ja, hu, de, pl]
