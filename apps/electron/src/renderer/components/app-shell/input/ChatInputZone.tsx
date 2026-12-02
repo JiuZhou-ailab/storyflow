@@ -11,6 +11,8 @@ import { useSessionChatResources } from '@/context/AppShellContext'
 import { flattenLabels, type LabelConfig } from '@craft-agent/shared/labels'
 import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { Message } from '../../../../shared/types'
 import type { SessionStatus } from '@/config/session-status-config'
 import { ActiveOptionBadges } from '../ActiveOptionBadges'
@@ -62,6 +64,11 @@ export function ChatInputZone({
   const { t } = useTranslation()
   const { runtimeWorkspace, onOpenFreeConversations } = useSessionChatResources()
   const [autoOpenLabelId, setAutoOpenLabelId] = React.useState<string | null>(null)
+  const [pendingEdit, setPendingEdit] = React.useState<{ sessionId: string; messageId: string } | null>(null)
+  const editTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const messageToEdit = pendingEdit?.sessionId === sessionId
+    ? queuedMessages.find(message => message.id === pendingEdit.messageId && !message.isStoppedQueue)
+    : undefined
   const queuedCount = queuedMessages.length
   const hasActiveQueue = queuedMessages.some(message => !message.isStoppedQueue)
   const shouldShowOptionBadges = showOptionBadges ?? !compactMode
@@ -80,6 +87,24 @@ export function ChatInputZone({
     inputProps.onInputChange?.('')
     inputProps.onAttachmentsChange?.([])
   }, [inputProps])
+
+  const editQueuedMessage = (message: QueuedInputMessage) => {
+    if (!message.isStoppedQueue) {
+      window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+    }
+    onEditQueuedMessage?.(message)
+  }
+
+  const handleQueuedEditClick = (message: QueuedInputMessage, trigger: HTMLButtonElement) => {
+    // Read the editor directly because text sync to the parent is debounced.
+    const draftText = inputProps.textareaRef?.current?.value ?? inputProps.inputValue
+    if (!message.isStoppedQueue && (draftText || inputProps.attachmentsValue?.length)) {
+      editTriggerRef.current = trigger
+      setPendingEdit({ sessionId, messageId: message.id })
+      return
+    }
+    editQueuedMessage(message)
+  }
 
   const handleLabelAdd = React.useCallback((labelId: string) => {
     const current = sessionLabels || []
@@ -172,7 +197,7 @@ export function ChatInputZone({
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
                         aria-label={editLabel}
                         title={editLabel}
-                        onClick={() => onEditQueuedMessage?.(message)}
+                        onClick={event => handleQueuedEditClick(message, event.currentTarget)}
                       >
                         {message.isStoppedQueue
                           ? <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -197,6 +222,35 @@ export function ChatInputZone({
           </div>
         </div>
       )}
+
+      <Dialog open={!!messageToEdit} onOpenChange={open => { if (!open) setPendingEdit(null) }}>
+        <DialogContent
+          size="sm"
+          showCloseButton={false}
+          onCloseAutoFocus={event => {
+            if (editTriggerRef.current?.isConnected) {
+              event.preventDefault()
+              editTriggerRef.current.focus()
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t('chat.replaceDraftTitle')}</DialogTitle>
+            <DialogDescription>{t('chat.replaceDraftDescription')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingEdit(null)}>
+              {t('chat.keepDraft')}
+            </Button>
+            <Button type="button" variant="destructive" onClick={() => {
+              setPendingEdit(null)
+              if (messageToEdit) editQueuedMessage(messageToEdit)
+            }}>
+              {t('chat.replaceDraft')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <InputErrorBoundary
         sessionId={sessionId}

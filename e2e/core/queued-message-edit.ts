@@ -88,6 +88,12 @@ try {
   }
   const dropImages = (...names: string[]) => dropFiles(png, 'image/png', ...names)
   const waitForQueueSize = (size: number) => waitFor(live, `${editButtons}.length === ${size}`)
+  const capture = async (name: string) => {
+    const directory = process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR
+    if (!directory) return
+    const { data } = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
+    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, 'base64'))
+  }
 
   await waitFor(live, `(${composer}) && !document.querySelector('.z-splash')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
@@ -116,10 +122,58 @@ try {
   await dropImages('with-text.png')
   await send()
   await waitForQueueSize(2)
-  await getQueued(2)
-  await evalOn(live, `${editButtons}[1].click()`)
+  const queuedBeforeEdit = await getQueued(2)
+  const keepDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(保留草稿|Keep draft)$/.test(button.textContent))`
+  const replaceDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(替换草稿|Replace draft)$/.test(button.textContent))`
+  const openDraftConfirmation = async () => {
+    await evalOn(live, `${editButtons}[1].click()`)
+    await waitFor(live, `(${keepDraft})?.closest('[role="dialog"]')?.dataset.state === 'open'`)
+  }
+  const waitForDraftConfirmationClosed = () => waitFor(live, `!(${keepDraft})`)
+
+  await typeText('仅正文的草稿')
+  await openDraftConfirmation()
+  for (const type of ['keyDown', 'keyUp']) {
+    await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, live.sid)
+  }
+  await waitForDraftConfirmationClosed()
+  assert.equal(await evalOn(live, `(${composer}).textContent`), '仅正文的草稿')
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: a text-only draft prompts before editing and Escape preserves it')
+
+  await evalOn(live, `(${composer}).focus(); window.getSelection().selectAllChildren(${composer})`)
+  for (const type of ['keyDown', 'keyUp']) {
+    await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
+  }
+  await waitFor(live, `(${composer}).textContent === ''`)
+  await dropImages('draft.png')
+  await openDraftConfirmation()
+  assert.equal(await evalOn(live, `document.activeElement === (${keepDraft})`), true)
+  await evalOn(live, `(${keepDraft}).click()`)
+  await waitForDraftConfirmationClosed()
+  assert.equal(await evalOn(live, `Boolean(${preview('draft.png')}) && (${composer}).textContent === ''`), true)
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: an attachment-only draft prompts before editing and can be kept')
+
+  await typeText('下一条草稿')
+  await openDraftConfirmation()
+  await waitFor(live, `(${composer}).textContent === '下一条草稿' && Boolean(${preview('draft.png')})`)
+  if (process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR) {
+    await Bun.sleep(250) // Let the dialog finish its entrance animation before capture.
+    await capture('queued-edit-confirmation')
+  }
+  await evalOn(live, `(${keepDraft}).click()`)
+  await waitForDraftConfirmationClosed()
+  await waitFor(live, `document.activeElement === ${editButtons}[1]`)
+  assert.equal(await evalOn(live, `(${composer}).textContent === '下一条草稿' && Boolean(${preview('draft.png')})`), true)
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: keeping a draft preserves its text, attachment and queue, and returns focus to Edit')
+
+  await openDraftConfirmation()
+  await evalOn(live, `(${replaceDraft}).click()`)
   await waitFor(live, `${preview('with-text.png')} && (${composer}).textContent === '正文与附件' && ${editButtons}.length === 1`)
-  console.log('PASS: edit restores both text and attachment')
+  assert.equal(await evalOn(live, `Boolean(${preview('draft.png')})`), false)
+  console.log('PASS: confirming replacement restores the queue text and attachment and clears the previous draft')
 
   await dropImages('missing.png')
   await send()
@@ -180,12 +234,6 @@ try {
       await Bun.sleep(50)
     }
     throw new Error('Expected Stop to finish on the Host')
-  }
-  const capture = async (name: string) => {
-    const directory = process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR
-    if (!directory) return
-    const { data } = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
-    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, 'base64'))
   }
   // A small valid PDF for the same file-only path described in #190.
   const objects = [
