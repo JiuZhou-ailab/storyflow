@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "需要重新登录",
   "errors.managedAccessUnavailable": "访问服务暂时不可用或无法连接，Storyflow 无法确认你的托管模型访问权限。你仍处于登录状态。请检查网络，或等几分钟后再发送一次消息。",
   "errors.managedAccessUnavailableTitle": "访问服务暂时不可用",
+  "errors.piSubprocessWindowsHint": "请检查 Windows 智能应用控制或杀毒软件是否拦截了该程序。",
   "errors.pleaseReload": "请重新加载页面。错误已被报告。",
   "errors.restartAppReported": "请重启应用。错误已被报告。",
   "errors.retryLoadingSessions": "重试加载会话",

@@ -57,6 +57,7 @@ import { type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
 // ============================================================
 
 import { PiAgentToolHost } from './pi-agent-tool-host.ts';
+import { PiSubprocessStartError } from './pi-agent-transport.ts';
 export { PI_BACKEND_SESSION_TOOL_NAMES } from './pi-agent-transport.ts';
 
 /** Storyflow Product Host projection over the single Pi AgentSession runtime. */
@@ -229,9 +230,10 @@ export class PiAgent extends PiAgentToolHost {
       }
 
       const errorObj = error instanceof Error ? error : new Error(String(error));
-      const typedError = this.parsePiError(errorObj);
+      // Executable paths and local startup errors can contain provider error keywords.
+      const typedError = errorObj instanceof PiSubprocessStartError ? undefined : this.parsePiError(errorObj);
 
-      if (typedError.code !== 'unknown_error') {
+      if (typedError && typedError.code !== 'unknown_error') {
         yield { type: 'typed_error', error: typedError };
       } else {
         yield { type: 'error', message: errorObj.message };

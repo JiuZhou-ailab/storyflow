@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "Erneut anmelden",
   "errors.managedAccessUnavailable": "Storyflow konnte deinen Zugriff auf verwaltete Modelle nicht bestätigen, weil der Zugriffsdienst nicht verfügbar oder nicht erreichbar ist. Du bleibst angemeldet. Prüfe deine Verbindung oder warte ein paar Minuten und sende deine Nachricht dann erneut.",
   "errors.managedAccessUnavailableTitle": "Zugriffsdienst vorübergehend nicht verfügbar",
+  "errors.piSubprocessWindowsHint": "Prüfe, ob die intelligente App-Steuerung oder deine Antivirensoftware dieses Programm blockiert hat.",
   "errors.pleaseReload": "Bitte lade die Seite neu. Der Fehler wurde gemeldet.",
   "errors.restartAppReported": "Bitte starten Sie die App neu. Der Fehler wurde gemeldet.",
   "errors.retryLoadingSessions": "Sitzungen erneut laden",

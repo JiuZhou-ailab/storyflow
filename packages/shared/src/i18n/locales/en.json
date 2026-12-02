@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "Sign in again",
   "errors.managedAccessUnavailable": "Storyflow couldn't confirm your managed model access because the access service is unavailable or unreachable. You're still signed in. Check your connection or wait a few minutes, then send your message again.",
   "errors.managedAccessUnavailableTitle": "Access service temporarily unavailable",
+  "errors.piSubprocessWindowsHint": "Check whether Smart App Control or your antivirus software blocked this program.",
   "errors.pleaseReload": "Please reload the page. The error has been reported.",
   "errors.restartAppReported": "Please restart the app. The error has been reported.",
   "errors.retryLoadingSessions": "Retry loading sessions",

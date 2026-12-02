@@ -635,6 +635,7 @@
   "errors.managedAccessSignInTitle": "Jelentkezz be újra",
   "errors.managedAccessUnavailable": "A Storyflow nem tudta megerősíteni a felügyelt modellekhez való hozzáférésedet, mert a hozzáférési szolgáltatás nem érhető el. Továbbra is be vagy jelentkezve. Ellenőrizd a kapcsolatot, vagy várj néhány percet, majd küldd el újra az üzenetedet.",
   "errors.managedAccessUnavailableTitle": "A hozzáférési szolgáltatás átmenetileg nem érhető el",
+  "errors.piSubprocessWindowsHint": "Ellenőrizd, hogy az intelligens alkalmazásvezérlés vagy a víruskereső letiltotta-e ezt a programot.",
   "errors.pleaseReload": "Kérjük, töltsd újra az oldalt. A hiba jelentve lett.",
   "errors.restartAppReported": "Indítsd újra az alkalmazást. A hibát jelentettük.",
   "errors.retryLoadingSessions": "Munkamenetek újratöltése",
