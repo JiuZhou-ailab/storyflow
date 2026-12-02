@@ -2,14 +2,14 @@
 # =============================================================================
 # Docker smoke test for Storyflow Server
 #
-# Starts the container, waits for the server to become ready, then runs
-# --validate-server via the CLI against it. Cleans up on exit.
+# Starts the container, checks its startup logs, and validates RPC via the CLI
+# when Bun is available. Cleans up on exit.
 #
 # Usage:
 #   bash scripts/docker-smoke-test.sh <image:tag>
 #
 # Environment:
-#   ANTHROPIC_API_KEY   — required for full --validate-server checks
+#   ANTHROPIC_API_KEY   — enables full --validate-server checks (also LLM_API_KEY)
 #   STITCH_API_KEY      — optional, enables additional checks
 #   SMOKE_TEST_TIMEOUT  — seconds to wait for server ready (default: 30)
 # =============================================================================
@@ -24,7 +24,9 @@ PORT=9100
 cleanup() {
   echo ""
   echo "=== Cleaning up ==="
-  docker logs "$CONTAINER_NAME" 2>/dev/null || true
+  local logs
+  logs=$(docker logs "$CONTAINER_NAME" 2>&1) || true
+  printf '%s\n' "${logs//"$TOKEN"/[redacted]}"
   docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -36,14 +38,15 @@ echo "  Port:      $PORT"
 echo ""
 
 # --- Start the container ---
+# The server listens on the container interface, with the port published only on host loopback.
 echo "[1/3] Starting container..."
 docker run -d \
   --name "$CONTAINER_NAME" \
-  -p "$PORT:9100" \
+  -p "127.0.0.1:$PORT:9100" \
   -e "CRAFT_SERVER_TOKEN=$TOKEN" \
   -e "CRAFT_RPC_HOST=0.0.0.0" \
   -e "CRAFT_RPC_PORT=9100" \
-  "$IMAGE"
+  "$IMAGE" --allow-insecure-bind
 
 # --- Wait for server ready ---
 echo "[2/3] Waiting for server to be ready (timeout: ${TIMEOUT}s)..."
@@ -53,13 +56,11 @@ while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
   # Check if container is still running
   if ! docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null | grep -q true; then
     echo "ERROR: Container exited unexpectedly"
-    echo "--- Container logs ---"
-    docker logs "$CONTAINER_NAME" 2>&1 || true
     exit 1
   fi
 
-  # Check for the ready indicator in logs
-  if docker logs "$CONTAINER_NAME" 2>&1 | grep -q "CRAFT_SERVER_URL="; then
+  # Use the URL as the ready indicator and the token supplied above for auth.
+  if LOGS=$(docker logs "$CONTAINER_NAME" 2>&1) && grep -q '^CRAFT_SERVER_URL=' <<< "$LOGS"; then
     READY=true
     break
   fi
@@ -70,24 +71,22 @@ done
 
 if [ "$READY" != "true" ]; then
   echo "ERROR: Server did not become ready within ${TIMEOUT}s"
-  echo "--- Container logs ---"
-  docker logs "$CONTAINER_NAME" 2>&1 || true
   exit 1
 fi
 
 echo "  Server is ready!"
 
-# --- Run validate-server ---
-echo "[3/3] Running --validate-server..."
+# --- Validate the running server ---
+echo "[3/3] Checking server connectivity..."
 SERVER_URL="ws://127.0.0.1:$PORT"
 
-# If we have bun and the CLI available (CI environment), run full validation
 if command -v bun &>/dev/null && [ -f "apps/cli/src/index.ts" ]; then
-  bun run apps/cli/src/index.ts \
-    --validate-server \
-    --url "$SERVER_URL" \
-    --token "$TOKEN" \
-    --no-spinner
+  CLI_ARGS=(--url "$SERVER_URL" --token "$TOKEN")
+  if [[ -n "${ANTHROPIC_API_KEY:-}${LLM_API_KEY:-}${LLM_PROVIDER:-}" ]]; then
+    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" --validate-server --no-spinner
+  else
+    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" invoke system:versions
+  fi
 else
   # Fallback: basic connectivity check with a WebSocket ping
   echo "  CLI not available, running basic connectivity check..."
@@ -109,6 +108,12 @@ else
       echo "  WARN: No connectivity tool available, relying on container-running check only"
     fi
   }
+fi
+
+LOGS=$(docker logs "$CONTAINER_NAME" 2>&1)
+if [[ "$LOGS" == *"$TOKEN"* ]]; then
+  echo "ERROR: Container logs include the RPC token"
+  exit 1
 fi
 
 echo ""
