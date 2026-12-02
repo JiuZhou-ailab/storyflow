@@ -2,15 +2,15 @@
 # =============================================================================
 # Docker smoke test for Storyflow Server
 #
-# Starts the container, waits for the server to become ready, then runs
-# --validate-server via the CLI against it. Cleans up on exit.
+# Starts the container and waits for a secure WebSocket connection.
+# Runs CLI validation when the CLI and an API key are available.
 #
 # Usage:
 #   bash scripts/docker-smoke-test.sh <image:tag>
 # Requires OpenSSL and Bun or Node.js with a built-in WebSocket client.
 #
 # Environment:
-#   ANTHROPIC_API_KEY   — required for full --validate-server checks
+#   ANTHROPIC_API_KEY or LLM_API_KEY — enables full --validate-server checks
 #   STITCH_API_KEY      — optional, enables additional checks
 #   SMOKE_TEST_TIMEOUT  — seconds to wait for server ready (default: 30)
 # =============================================================================
@@ -104,15 +104,17 @@ fi
 
 echo "  WebSocket connected successfully to $SERVER_URL"
 
-# --- Run validate-server ---
-# If we have bun and the CLI available (CI environment), run full validation
-if command -v bun &>/dev/null && [ -f "apps/cli/src/index.ts" ]; then
-  echo "[3/3] Running --validate-server..."
-  bun run apps/cli/src/index.ts \
-    --validate-server \
-    --url "$SERVER_URL" \
-    --token "$TOKEN" \
-    --no-spinner
+# --- Validate over RPC when the CLI is available ---
+if [ "$WS_RUNTIME" = "bun" ] && [ -f "apps/cli/src/index.ts" ]; then
+  CLI_ARGS=(--url "$SERVER_URL" --token "$TOKEN")
+  if [ -n "${LLM_API_KEY:-${ANTHROPIC_API_KEY:-}}" ]; then
+    echo "[3/3] Running --validate-server..."
+    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" \
+      --validate-server --workspace-dir "/tmp/$CONTAINER_NAME" --no-spinner
+  else
+    echo "[3/3] Checking authenticated RPC..."
+    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" workspaces --json >/dev/null
+  fi
 else
   echo "[3/3] CLI not available; WebSocket connectivity check complete."
 fi
