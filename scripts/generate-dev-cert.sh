@@ -14,11 +14,12 @@ OUT_DIR="${1:-certs}"
 mkdir -p "$OUT_DIR"
 
 openssl req -x509 \
-  -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  -newkey rsa:2048 \
   -keyout "$OUT_DIR/key.pem" \
   -out "$OUT_DIR/cert.pem" \
   -days 365 -nodes \
-  -subj "/CN=craft-agent-dev" \
+  -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
   2>/dev/null
 
 echo "Generated self-signed TLS certificate:"

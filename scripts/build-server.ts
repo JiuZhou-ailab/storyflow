@@ -54,7 +54,6 @@ import {
   type Platform,
   type Arch,
   type BuildConfig,
-  BUN_VERSION,
   UV_VERSION,
   downloadBun,
   downloadUv,
@@ -67,6 +66,9 @@ import {
 // ---------------------------------------------------------------------------
 
 type ServerPlatform = 'darwin' | 'linux';
+
+// Bun 1.3.9's Linux recursive watcher errors when it sees the Host lease socket.
+const SERVER_BUN_VERSION = 'bun-v1.3.14';
 
 interface ServerBuildConfig {
   platform: ServerPlatform;
@@ -227,7 +229,6 @@ async function downloadBunForServer(config: ServerBuildConfig): Promise<void> {
     return;
   }
 
-  // Download to electron's vendor dir using shared helper, then copy
   const buildConfig: BuildConfig = {
     platform,
     arch,
@@ -237,16 +238,7 @@ async function downloadBunForServer(config: ServerBuildConfig): Promise<void> {
     rootDir: config.rootDir,
     electronDir: config.electronDir,
   };
-  await downloadBun(buildConfig);
-
-  const electronBunPath = join(config.electronDir, 'vendor', 'bun', 'bun');
-  if (!existsSync(electronBunPath)) {
-    throw new Error(`Bun binary not found after download at ${electronBunPath}`);
-  }
-
-  mkdirSync(runtimeDir, { recursive: true });
-  copyFileSync(electronBunPath, bunDest);
-  await $`chmod +x ${bunDest}`.quiet();
+  await downloadBun(buildConfig, { version: SERVER_BUN_VERSION, outputDir: runtimeDir });
   console.log(`  Bun runtime installed (${(lstatSync(bunDest).size / 1024 / 1024).toFixed(1)} MB)`);
 }
 
@@ -689,7 +681,7 @@ echo ""
 // ---------------------------------------------------------------------------
 
 function createDockerFiles(config: ServerBuildConfig): void {
-  const { outputDir, version } = config;
+  const { outputDir } = config;
 
   const dockerfile = `FROM oven/bun:1.3-slim
 
@@ -717,8 +709,14 @@ EXPOSE 9100
 ENTRYPOINT ["/app/bin/craft-server"]
 `;
   writeFileSync(join(outputDir, 'Dockerfile'), dockerfile);
+  writeFileSync(join(outputDir, '.dockerignore'), 'certs/\n');
 
-  const dockerCompose = `version: "3.8"
+  const dockerCompose = `# Put the TLS certificate and key in ./certs/cert.pem and ./certs/key.pem.
+# For local development, generate them from the distribution directory:
+#   mkdir -p certs
+#   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost \\
+#     -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout certs/key.pem -out certs/cert.pem
+# Set CRAFT_SERVER_TOKEN before running docker compose up --build.
 services:
   craft-server:
     build: .
@@ -727,13 +725,11 @@ services:
     environment:
       - CRAFT_SERVER_TOKEN=\${CRAFT_SERVER_TOKEN:?Set CRAFT_SERVER_TOKEN}
       - CRAFT_RPC_PORT=9100
-      # TLS — uncomment to enable wss://
-      # - CRAFT_RPC_TLS_CERT=/certs/cert.pem
-      # - CRAFT_RPC_TLS_KEY=/certs/key.pem
+      - CRAFT_RPC_TLS_CERT=/certs/cert.pem
+      - CRAFT_RPC_TLS_KEY=/certs/key.pem
     volumes:
       - craft-data:/root/.craft-agent
-      # TLS — mount cert directory
-      # - ./certs:/certs:ro
+      - ./certs:/certs:ro
     restart: unless-stopped
 
 volumes:
@@ -814,7 +810,7 @@ async function main(): Promise<void> {
   mkdirSync(outputDir, { recursive: true });
 
   // Step 2: Download Bun runtime
-  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION}...`);
+  console.log(`\n[2/8] Downloading Bun ${SERVER_BUN_VERSION}...`);
   await downloadBunForServer(config);
 
   // Step 3: Download uv
@@ -832,7 +828,7 @@ async function main(): Promise<void> {
     rootDir,
     electronDir,
   };
-  buildPiAgentServer(buildConfig);
+  buildPiAgentServer(buildConfig, join(outputDir, 'vendor', 'bun', 'bun'));
 
   // Build the WhatsApp worker bundle. Must happen before copyWorkspacePackages
   // so dist/worker.cjs exists when we copy the messaging-whatsapp-worker package.

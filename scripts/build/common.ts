@@ -141,23 +141,26 @@ export async function verifySha256(filePath: string, expectedHash: string): Prom
  * Download and verify Bun binary
  * Uses curl for downloads (more reliable in CI than fetch + Bun.write)
  */
-export async function downloadBun(config: BuildConfig): Promise<void> {
+export async function downloadBun(
+  config: BuildConfig,
+  { version = BUN_VERSION, outputDir }: { version?: string; outputDir?: string } = {},
+): Promise<void> {
   const { platform, arch, electronDir } = config;
   const bunDownload = getBunDownloadName(platform, arch);
-  const vendorDir = join(electronDir, 'vendor', 'bun');
+  const vendorDir = outputDir ?? join(electronDir, 'vendor', 'bun');
 
-  console.log(`Downloading Bun ${BUN_VERSION} for ${platform}-${arch}...`);
+  console.log(`Downloading Bun ${version} for ${platform}-${arch}...`);
 
   // Create vendor directory
   mkdirSync(vendorDir, { recursive: true });
 
   // Create temp directory
-  const tempDir = join(electronDir, '.bun-download-temp');
+  const tempDir = outputDir ? join(outputDir, '.download-temp') : join(electronDir, '.bun-download-temp');
   mkdirSync(tempDir, { recursive: true });
 
   try {
-    const zipUrl = `https://github.com/oven-sh/bun/releases/download/${BUN_VERSION}/${bunDownload}.zip`;
-    const checksumUrl = `https://github.com/oven-sh/bun/releases/download/${BUN_VERSION}/SHASUMS256.txt`;
+    const zipUrl = `https://github.com/oven-sh/bun/releases/download/${version}/${bunDownload}.zip`;
+    const checksumUrl = `https://github.com/oven-sh/bun/releases/download/${version}/SHASUMS256.txt`;
 
     // Download files using curl (more reliable in CI than fetch + Bun.write)
     const zipPath = join(tempDir, `${bunDownload}.zip`);
@@ -435,7 +438,7 @@ export function copyPiAgentServer(config: BuildConfig): void {
  * Build the Pi agent server.
  * Shared across all platforms to avoid drift.
  */
-export function buildPiAgentServer(config: BuildConfig): void {
+export function buildPiAgentServer(config: BuildConfig, compileExecutablePath?: string): void {
   const { rootDir, platform, arch } = config;
 
   const piDir = join(rootDir, 'packages', 'pi-agent-server');
@@ -457,6 +460,7 @@ export function buildPiAgentServer(config: BuildConfig): void {
           ...process.env,
           CRAFT_BUILD_PLATFORM: platform,
           CRAFT_BUILD_ARCH: arch,
+          ...(compileExecutablePath ? { CRAFT_BUN: compileExecutablePath } : {}),
         },
       },
     );
