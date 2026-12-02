@@ -54,7 +54,6 @@ import {
   type Platform,
   type Arch,
   type BuildConfig,
-  BUN_VERSION,
   UV_VERSION,
   downloadBun,
   downloadUv,
@@ -67,6 +66,9 @@ import {
 // ---------------------------------------------------------------------------
 
 type ServerPlatform = 'darwin' | 'linux';
+
+// Bun 1.3.9's Linux recursive watcher errors when it sees the Host lease socket.
+const SERVER_BUN_VERSION = 'bun-v1.3.14';
 
 interface ServerBuildConfig {
   platform: ServerPlatform;
@@ -227,7 +229,6 @@ async function downloadBunForServer(config: ServerBuildConfig): Promise<void> {
     return;
   }
 
-  // Download to electron's vendor dir using shared helper, then copy
   const buildConfig: BuildConfig = {
     platform,
     arch,
@@ -237,16 +238,7 @@ async function downloadBunForServer(config: ServerBuildConfig): Promise<void> {
     rootDir: config.rootDir,
     electronDir: config.electronDir,
   };
-  await downloadBun(buildConfig);
-
-  const electronBunPath = join(config.electronDir, 'vendor', 'bun', 'bun');
-  if (!existsSync(electronBunPath)) {
-    throw new Error(`Bun binary not found after download at ${electronBunPath}`);
-  }
-
-  mkdirSync(runtimeDir, { recursive: true });
-  copyFileSync(electronBunPath, bunDest);
-  await $`chmod +x ${bunDest}`.quiet();
+  await downloadBun(buildConfig, { version: SERVER_BUN_VERSION, outputDir: runtimeDir });
   console.log(`  Bun runtime installed (${(lstatSync(bunDest).size / 1024 / 1024).toFixed(1)} MB)`);
 }
 
@@ -818,7 +810,7 @@ async function main(): Promise<void> {
   mkdirSync(outputDir, { recursive: true });
 
   // Step 2: Download Bun runtime
-  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION}...`);
+  console.log(`\n[2/8] Downloading Bun ${SERVER_BUN_VERSION}...`);
   await downloadBunForServer(config);
 
   // Step 3: Download uv
@@ -836,7 +828,7 @@ async function main(): Promise<void> {
     rootDir,
     electronDir,
   };
-  buildPiAgentServer(buildConfig);
+  buildPiAgentServer(buildConfig, join(outputDir, 'vendor', 'bun', 'bun'));
 
   // Build the WhatsApp worker bundle. Must happen before copyWorkspacePackages
   // so dist/worker.cjs exists when we copy the messaging-whatsapp-worker package.
