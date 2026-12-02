@@ -14,10 +14,10 @@ import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/pro
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
-import * as workspaces from '@craft-agent/shared/workspaces'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
 import { registerSessionsHandlers } from '../handlers/rpc/sessions'
+import { runIsolatedJson } from './isolated-test-runner'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 import { getPiTurnAnchor, loadPiTurnAnchors, requireSdkForkBranchAnchor, savePiTurnAnchor } from './pi-turn-anchors.ts'
 
@@ -76,7 +76,6 @@ describe('sendMessage durability', () => {
     const workspace = {
       id: 'ws_test',
       name: 'Test Workspace',
-      slug: 'test-workspace',
       rootPath: realpathSync(tmpRoot),
       directoryConfigId: 'directory-test',
       createdAt: Date.now(),
@@ -375,50 +374,71 @@ describe('sendMessage durability', () => {
 
   it.each(['{"version":1,"anchors":{"old":"pi:old"', '{"version":1,"anchors":[]}'])(
     'branches from a new Pi reply after backing up an invalid anchor index (%s)',
-    async invalidIndex => {
-      const managed = buildSession('anchor-index-recovery')
-      const sessionPath = sm.getSessionPath(managed.id)!
-      const anchorDir = join(sessionPath, 'meta')
-      expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({})
-      mkdirSync(anchorDir, { recursive: true })
-      const anchorPath = join(anchorDir, 'pi-turn-anchors.json')
-      writeFileSync(anchorPath, invalidIndex)
+    invalidIndex => {
+      const hostDir = join(tmpRoot, 'host')
+      const projectRoot = realpathSync(tmpRoot)
+      mkdirSync(hostDir)
+      writeFileSync(join(hostDir, 'config-defaults.json'), JSON.stringify({
+        workspaceDefaults: { permissionMode: 'ask', thinkingLevel: 'think' },
+      }))
+      writeFileSync(join(hostDir, 'config.json'), JSON.stringify({
+        workspaces: [{
+          id: rpcContext.workspaceId, name: 'Test Workspace', rootPath: projectRoot,
+          directoryConfigId: 'directory-test', createdAt: 1,
+        }],
+      }))
 
-      expect(() => loadPiTurnAnchors(sessionPath)).toThrow('Invalid Pi turn anchor index')
-      expect(readFileSync(anchorPath, 'utf-8')).toBe(invalidIndex)
+      const { sessionPath, branchId, replies } = runIsolatedJson<{
+        sessionPath: string
+        branchId: string
+        replies: Array<Pick<Message, 'id' | 'canBranch'>>
+      }>(hostDir, 'RESULT', `
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        import { SessionManager } from ${JSON.stringify(import.meta.resolve('./SessionManager.ts'))};
+        import { registerSessionsHandlers } from ${JSON.stringify(import.meta.resolve('../handlers/rpc/sessions.ts'))};
+        import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
 
-      ;(sm as any).getOrCreateAgentLocked = async () => ({
-        getModel: () => 'test-model', setAllSources() {}, getSessionId: () => 'pi:session', dispose() {},
-        async ensureBranchReady() {},
-        async *chat(message: string) {
-          yield { type: 'text_complete', text: `reply:${message}`, turnId: message, sdkTurnAnchor: `pi:${message}` }
-          yield { type: 'complete' }
-        },
-      })
-      await sm.sendMessage(managed.id, 'first')
-      await sm.sendMessage(managed.id, 'second')
-      const replies = (await sm.getSession(managed.id))!.messages.filter(message => message.role === 'assistant')
+        const manager = new SessionManager();
+        manager['getOrCreateAgentLocked'] = async () => ({
+          getModel: () => 'test-model', setAllSources() {}, getSessionId: () => 'pi:session', dispose() {},
+          async ensureBranchReady() {},
+          async *chat(message) {
+            yield { type: 'text_complete', text: 'reply:' + message, turnId: message, sdkTurnAnchor: 'pi:' + message };
+            yield { type: 'complete' };
+          },
+        });
+        const handlers = new Map();
+        registerSessionsHandlers({ handle: (channel, handler) => handlers.set(channel, handler), push() {} }, {
+          sessionManager: manager, platform: { logger: { error() {} } },
+        });
+        const ctx = ${JSON.stringify(rpcContext)};
+        const create = handlers.get(RPC_CHANNELS.sessions.CREATE);
+        const source = await create(ctx, ctx.workspaceId, { workingDirectory: 'none' });
+        const sessionPath = manager.getSessionPath(source.id);
+        mkdirSync(join(sessionPath, 'meta'), { recursive: true });
+        writeFileSync(join(sessionPath, 'meta', 'pi-turn-anchors.json'), ${JSON.stringify(invalidIndex)});
 
-      const workspace = spyOn(workspaces, 'resolveRuntimeWorkspaceById').mockReturnValue(managed.workspace)
-      try {
-        const branch = await rpcHandlers().get(RPC_CHANNELS.sessions.CREATE)!(rpcContext, managed.workspace.id, {
-          workingDirectory: 'none',
-          branchFromSessionId: managed.id,
-          branchFromMessageId: replies[0]!.id,
-        })
-        const storedBranch = loadStoredSession(tmpRoot, branch.id)!
-        expect(storedBranch.branchFromSdkSessionId).toBe('pi:session')
-        expect(storedBranch.branchFromSdkTurnId).toBe('pi:first')
-        expect(storedBranch.messages.map(message => message.content)).toEqual(['first', 'reply:first'])
-      } finally {
-        workspace.mockRestore()
-      }
+        await manager.sendMessage(source.id, 'first');
+        await manager.sendMessage(source.id, 'second');
+        const replies = (await manager.getSession(source.id)).messages.filter(message => message.role === 'assistant');
+        const branch = await create(ctx, ctx.workspaceId, {
+          workingDirectory: 'none', branchFromSessionId: source.id, branchFromMessageId: replies[0].id,
+        });
+        manager.cleanup();
+        console.log('RESULT=' + JSON.stringify({ sessionPath, branchId: branch.id, replies }));
+      `)
 
-      expect(replies.map(message => message.canBranch)).toEqual([true, true])
+      const storedBranch = loadStoredSession(projectRoot, branchId)!
+      expect(storedBranch.branchFromSdkSessionId).toBe('pi:session')
+      expect(storedBranch.branchFromSdkTurnId).toBe('pi:first')
+      expect(storedBranch.messages.map(message => message.content)).toEqual(['first', 'reply:first'])
+      expect(replies.map(reply => reply.canBranch)).toEqual([true, true])
       expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({
         [replies[0]!.id]: 'pi:first',
         [replies[1]!.id]: 'pi:second',
       })
+      const anchorDir = join(sessionPath, 'meta')
       const backups = readdirSync(anchorDir).filter(name => name.startsWith('pi-turn-anchors.json.corrupt-'))
       expect(backups).toHaveLength(1)
       expect(readFileSync(join(anchorDir, backups[0]!), 'utf-8')).toBe(invalidIndex)
@@ -441,6 +461,8 @@ describe('sendMessage durability', () => {
     const invalidIndex = '{"version":1,'
     mkdirSync(anchorDir, { recursive: true })
     writeFileSync(anchorPath, invalidIndex)
+    expect(() => loadPiTurnAnchors(sessionPath)).toThrow('Invalid Pi turn anchor index')
+    expect(readFileSync(anchorPath, 'utf-8')).toBe(invalidIndex)
 
     const renameSync = fs.renameSync
     const failure = Object.assign(new Error('Pi anchor recovery rename failed'), { code: 'EIO' })
