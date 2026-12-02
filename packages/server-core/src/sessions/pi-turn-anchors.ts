@@ -2,9 +2,10 @@
 // output: Durable lookup plus strict branch-anchor validation for Pi session forks
 // pos: Persistence boundary mapping Storyflow messages to provider-owned Pi tree nodes
 
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
-import { atomicWriteFileSync, classifyFsError, readJsonFileSync } from '@craft-agent/shared/utils';
+import { atomicWriteFileSync, classifyFsError, readJsonFileSync, retryTransientFsErrorSync } from '@craft-agent/shared/utils';
 
 const PI_TURN_ANCHORS_VERSION = 1;
 const PI_TURN_ANCHORS_FILE = 'pi-turn-anchors.json';
@@ -12,6 +13,12 @@ const PI_TURN_ANCHORS_FILE = 'pi-turn-anchors.json';
 interface PiTurnAnchorsIndex {
   version: number;
   anchors: Record<string, string>;
+}
+
+class InvalidPiTurnAnchorsIndexError extends Error {
+  constructor(path: string, cause?: SyntaxError) {
+    super(`Invalid Pi turn anchor index at ${path}`, { cause });
+  }
 }
 
 function getPiTurnAnchorsPath(sessionPath: string): string {
@@ -28,7 +35,7 @@ export function loadPiTurnAnchors(sessionPath: string): PiTurnAnchorsIndex {
       return { version: PI_TURN_ANCHORS_VERSION, anchors: {} };
     }
     if (error instanceof SyntaxError) {
-      throw new Error(`Invalid Pi turn anchor index at ${path}`, { cause: error });
+      throw new InvalidPiTurnAnchorsIndexError(path, error);
     }
     throw error;
   }
@@ -37,7 +44,7 @@ export function loadPiTurnAnchors(sessionPath: string): PiTurnAnchorsIndex {
   if (index?.version !== PI_TURN_ANCHORS_VERSION
     || !anchors || typeof anchors !== 'object' || Array.isArray(anchors)
     || Object.entries(anchors).some(([messageId, anchor]) => !messageId || typeof anchor !== 'string' || !anchor)) {
-    throw new Error(`Invalid Pi turn anchor index at ${path}`);
+    throw new InvalidPiTurnAnchorsIndexError(path);
   }
   return { version: PI_TURN_ANCHORS_VERSION, anchors };
 }
@@ -58,13 +65,22 @@ export function savePiTurnAnchor(
 ): void {
   if (!messageId || !anchorId) return;
 
-  // Keep the read and replacement in one synchronous operation so saves in this Host cannot interleave.
-  const index = loadPiTurnAnchors(sessionPath);
+  // Keep the read, backup, and replacement synchronous so saves in this Host cannot interleave.
+  const path = getPiTurnAnchorsPath(sessionPath);
+  let index: PiTurnAnchorsIndex;
+  try {
+    index = loadPiTurnAnchors(sessionPath);
+  } catch (error) {
+    if (!(error instanceof InvalidPiTurnAnchorsIndexError)) throw error;
+    const backupPath = `${path}.corrupt-${Date.now()}-${randomUUID()}`;
+    retryTransientFsErrorSync(() => renameSync(path, backupPath));
+    index = { version: PI_TURN_ANCHORS_VERSION, anchors: {} };
+  }
   if (Object.hasOwn(index.anchors, messageId) && index.anchors[messageId] === anchorId) return;
   const anchors = { ...index.anchors, [messageId]: anchorId };
 
   mkdirSync(join(sessionPath, 'meta'), { recursive: true });
-  atomicWriteFileSync(getPiTurnAnchorsPath(sessionPath), JSON.stringify({ ...index, anchors }));
+  atomicWriteFileSync(path, JSON.stringify({ ...index, anchors }));
 }
 
 export function requireSdkForkBranchAnchor(input: {
