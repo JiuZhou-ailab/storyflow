@@ -36,7 +36,9 @@ CERT_DIR="$TLS_DIR/certs"
 cleanup() {
   echo ""
   echo "=== Cleaning up ==="
-  docker logs "$CONTAINER_NAME" 2>&1 || true
+  local logs
+  logs=$(docker logs "$CONTAINER_NAME" 2>&1) || true
+  printf '%s\n' "${logs//"$TOKEN"/[redacted]}"
   docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
   rm -rf "$TLS_DIR"
 }
@@ -54,6 +56,7 @@ echo "  Container: $CONTAINER_NAME"
 echo ""
 
 # --- Start the container ---
+# The server listens on the container interface. The port is published on host loopback.
 echo "[1/3] Starting container..."
 docker run -d \
   --name "$CONTAINER_NAME" \
@@ -107,16 +110,22 @@ echo "  WebSocket connected successfully to $SERVER_URL"
 # --- Validate over RPC when the CLI is available ---
 if [ "$WS_RUNTIME" = "bun" ] && [ -f "apps/cli/src/index.ts" ]; then
   CLI_ARGS=(--url "$SERVER_URL" --token "$TOKEN")
-  if [ -n "${LLM_API_KEY:-${ANTHROPIC_API_KEY:-}}" ]; then
+  if [[ -n "${ANTHROPIC_API_KEY:-}${LLM_API_KEY:-}${LLM_PROVIDER:-}" ]]; then
     echo "[3/3] Running --validate-server..."
     bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" \
       --validate-server --workspace-dir "/tmp/$CONTAINER_NAME" --no-spinner
   else
     echo "[3/3] Checking authenticated RPC..."
-    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" workspaces --json >/dev/null
+    bun run apps/cli/src/index.ts "${CLI_ARGS[@]}" invoke system:versions
   fi
 else
   echo "[3/3] CLI not available; WebSocket connectivity check complete."
+fi
+
+LOGS=$(docker logs "$CONTAINER_NAME" 2>&1)
+if [[ "$LOGS" == *"$TOKEN"* ]]; then
+  echo "ERROR: Container logs include the RPC token"
+  exit 1
 fi
 
 echo ""
