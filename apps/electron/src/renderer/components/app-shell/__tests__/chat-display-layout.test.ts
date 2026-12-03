@@ -55,9 +55,9 @@ describe('ChatDisplay scroll layout', () => {
   })
 
   it('wires queued message previews to edit and delete actions', () => {
-    expect(chatInputZoneSource).toContain('onEditQueuedMessage?: (message: QueuedInputMessage) => void')
+    expect(chatInputZoneSource).toContain('onEditQueuedMessage?: (message: QueuedInputMessage, confirmDraft: () => Promise<boolean>)')
     expect(chatInputZoneSource).toContain('onRemoveQueuedMessage?: (messageId: string) => void')
-    expect(chatInputZoneSource).toContain('onEditQueuedMessage?.(message)')
+    expect(chatInputZoneSource).toContain('onEditQueuedMessage(message, confirmDraft)')
     expect(chatInputZoneSource).toContain('onRemoveQueuedMessage?.(message.id)')
     expect(chatDisplaySource).toContain("type: 'removeQueuedMessage'")
     expect(chatDisplaySource).toContain('onEditQueuedMessage={handleEditQueuedMessage}')

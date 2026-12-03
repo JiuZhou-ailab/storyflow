@@ -331,7 +331,7 @@ export type SessionCommand =
   | { type: 'markPendingPlanExecutionDispatched' }
   | { type: 'clearPendingPlanExecution' }
   | { type: 'sendQueuedMessageNow'; messageId: string }
-  | { type: 'removeQueuedMessage'; messageId: string }
+  | { type: 'removeQueuedMessage'; messageId: string; activeOnly?: true }
   | { type: 'rewriteNovelSelection'; request: NovelSelectionRewriteRequest }
   | { type: 'addAnnotation'; messageId: string; annotation: AnnotationV1 }
   | { type: 'removeAnnotation'; messageId: string; annotationId: string }
