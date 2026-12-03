@@ -87,7 +87,7 @@ while [ "$SECONDS" -lt "$DEADLINE" ]; do
     const ws = new WebSocket(process.env.SMOKE_SERVER_URL);
     ws.addEventListener("open", () => {
       clearTimeout(timeout);
-      ws.close();
+      // Exiting releases the socket. Closing it here can trigger the failure handler.
       process.exit(0);
     });
     ws.addEventListener("error", () => process.exit(1));
