@@ -451,7 +451,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       case 'sendQueuedMessageNow':
         return sessionManager.sendQueuedMessageNow(sessionId, command.messageId)
       case 'removeQueuedMessage':
-        return sessionManager.removeQueuedMessage(sessionId, command.messageId)
+        return sessionManager.removeQueuedMessage(sessionId, command.messageId, command.activeOnly === true)
       case 'rewriteNovelSelection':
         return sessionManager.rewriteNovelSelection(sessionId, command.request)
       case 'addAnnotation':

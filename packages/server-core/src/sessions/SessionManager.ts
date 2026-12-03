@@ -4164,10 +4164,12 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async removeQueuedMessage(sessionId: string, messageId: string): Promise<void> {
+  async removeQueuedMessage(sessionId: string, messageId: string, activeOnly = false): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, async managed => {
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
-      if (queuedIndex < 0 && !managed.messages.some(message => message.id === messageId && message.isStoppedQueue)) {
+      // Editing only owns an active entry. If Stop retained it in the meantime,
+      // leave it available to the stopped-message recovery path.
+      if (queuedIndex < 0 && (activeOnly || !managed.messages.some(message => message.id === messageId && message.isStoppedQueue))) {
         throw new Error(`Queued message ${messageId} not found`)
       }
 
