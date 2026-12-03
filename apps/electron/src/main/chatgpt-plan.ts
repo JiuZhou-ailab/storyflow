@@ -1,20 +1,23 @@
-// The desktop owns this OAuth session. Pi receives only a short-lived bearer for the public Responses endpoint.
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+// Electron stores the verified account; Pi runs OAuth and the local child only gets a Responses bearer.
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose'
-import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
+import type { OAuthCredential } from '@earendil-works/pi-ai'
+import { registerLazyOAuthFlows } from '@earendil-works/pi-ai/lazy-oauth'
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { addLlmConnection, CHATGPT_PLAN_CONNECTION_SLUG, getLlmConnection, getPiModelsForAuthProvider, updateLlmConnection, type ModelDefinition } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { getCredentialManager, type StoredCredential } from '@craft-agent/shared/credentials'
 
 const ISSUER = 'https://auth.openai.com'
 const RESOURCE = 'https://api.openai.com/v1'
-const CALLBACK_PATH = '/auth/callback'
-const DIRECT_SCOPE = 'chatgpt.tokens.use.direct'
 const CREDENTIAL = { type: 'chatgpt_plan' } as const
 const CONNECT_TIMEOUT_MS = 5 * 60 * 1000
-const REFRESH_MARGIN_MS = 3 * 60 * 1000
+const INVALID_REFRESH = ['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']
+// Include Pi's native OAuth modules in the packaged Electron bundle.
+registerLazyOAuthFlows()
+const oauth = openaiProvider().auth!.oauth!
 
 type ProviderFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
@@ -54,80 +57,66 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
     try {
       const store = getCredentialManager()
       const existing = await store.get(CREDENTIAL)
-      const hostId = await loadHostId()
-      const state = randomBytes(32).toString('base64url')
-      const nonce = randomBytes(32).toString('base64url')
-      const verifier = randomBytes(32).toString('base64url')
-      const callback = await createCallbackServer({
-        appType: 'electron', host: '127.0.0.1', callbackPaths: [CALLBACK_PATH], expectedState: state, signal,
+      const deviceId = await loadDeviceId()
+      signal.throwIfAborted()
+      if (!isLocal()) throw new Error('ChatGPT plan is only available in a local workspace.')
+      const authorization = await oauth.login({
+        signal,
+        notify(event) {
+          if (event.type !== 'auth_url') return
+          void Promise.resolve().then(async () => {
+            if (!signal.aborted) await openBrowser(event.url)
+          }).catch(() => attempt.abort(new Error('Could not open the browser for ChatGPT sign-in.')))
+        },
+        // The desktop waits for the loopback callback, not a pasted URL.
+        prompt: ({ signal: promptSignal }) => {
+          const waiting = promptSignal ?? signal
+          waiting.throwIfAborted()
+          const { promise, reject } = Promise.withResolvers<string>()
+          waiting.addEventListener('abort', () => reject(waiting.reason), { once: true })
+          return promise
+        },
+      }, {
+        agentName: 'Storyflow',
+        getDeviceId: () => deviceId,
+        openaiChatGPT: { clientId: existing?.clientId, idTokenHint: existing?.idToken },
       })
-      const redirectUri = callback.url + CALLBACK_PATH
-      try {
-        const authorize = new URL(`${ISSUER}/api/accounts/authorize`)
-        authorize.search = new URLSearchParams({
-          client_id: existing?.clientId ?? 'dynamic_agent_client',
-          ...(existing?.clientId ? {} : { agent_name_hint: 'Storyflow' }),
-          ...(existing?.idToken ? { id_token_hint: existing.idToken } : {}),
-          ext_agent_host_id: hostId,
-          response_type: 'code',
-          redirect_uri: redirectUri,
-          scope: `openid profile email offline_access resource.invoke ${DIRECT_SCOPE}`,
-          resource: RESOURCE,
-          state,
-          nonce,
-          code_challenge_method: 'S256',
-          code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-        }).toString()
-        signal.throwIfAborted()
-        if (!isLocal()) throw new Error('ChatGPT plan is only available in a local workspace.')
-        // Wait for the callback and the browser launch together, attaching rejection handling before either settles.
-        const [{ query }] = await Promise.all([callback.promise, openBrowser(authorize.href)])
-        if (query.error === 'access_denied') throw new Error('ChatGPT plan access was not granted.')
-        if (!query.code || query.error) throw new Error('ChatGPT did not complete authorization.')
-        const clientId = existing?.clientId ?? query.client_id
-        if (!clientId || clientId === 'dynamic_agent_client' || (query.client_id && query.client_id !== clientId)) {
-          throw new Error('ChatGPT returned an invalid client registration.')
-        }
-        const tokens = await requestTokens(fetchImpl, {
-          grant_type: 'authorization_code', client_id: clientId, code: query.code,
-          code_verifier: verifier, redirect_uri: redirectUri, resource: RESOURCE,
-        }, signal)
-        if (typeof tokens.id_token !== 'string') throw new Error('ChatGPT returned no verifiable identity.')
-        const { payload } = await jwtVerify(tokens.id_token, jwks, {
-          issuer: ISSUER, audience: clientId, algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'nonce'],
-        }).catch(() => { throw new Error('ChatGPT identity could not be verified.') })
-        if (!payload.sub || payload.nonce !== nonce || (existing?.subject && payload.sub !== existing.subject)) {
-          throw new Error('The ChatGPT identity does not match this connection.')
-        }
-        const identity = {
-          clientId,
-          idToken: tokens.id_token,
-          subject: payload.sub,
-          accountLabel: typeof payload.email === 'string' ? payload.email
-            : typeof payload.name === 'string' ? payload.name : undefined,
-        }
-        const credential = asCredential(tokens, identity)
-        const models = await listModels(fetchImpl, credential.value, signal)
-        await serialize(async () => {
-          signal.throwIfAborted()
-          if (!isLocal() || signingOut) throw new Error('ChatGPT plan is only available in a local workspace.')
-          const previous = getLlmConnection(CHATGPT_PLAN_CONNECTION_SLUG)
-          const connection = {
-            name: 'ChatGPT Plan', providerType: 'pi', piAuthProvider: 'openai', authType: 'oauth',
-            models, defaultModel: models.some(model => model.id === previous?.defaultModel)
-              ? previous?.defaultModel : models[0]!.id,
-            modelSelectionMode: 'userDefined3Tier', createdAt: previous?.createdAt ?? Date.now(),
-          } as const
-          const saved = previous ? updateLlmConnection(CHATGPT_PLAN_CONNECTION_SLUG, connection)
-            : addLlmConnection({ slug: CHATGPT_PLAN_CONNECTION_SLUG, ...connection })
-          if (!saved) throw new Error('Could not save the ChatGPT model connection.')
-          await store.set(CREDENTIAL, credential)
-        })
-      } finally {
-        await callback.close()
+      const { idToken, nonce, clientId } = authorization
+      if (typeof idToken !== 'string' || typeof clientId !== 'string' || typeof nonce !== 'string') {
+        throw new Error('ChatGPT returned no verifiable identity.')
       }
+      const { payload } = await jwtVerify(idToken, jwks, {
+        issuer: ISSUER, audience: clientId, algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'nonce'],
+      }).catch(() => { throw new Error('ChatGPT identity could not be verified.') })
+      if (!payload.sub || payload.nonce !== nonce || (existing?.subject && payload.sub !== existing.subject)) {
+        throw new Error('The ChatGPT identity does not match this connection.')
+      }
+      const credential = storeCredential(authorization, {
+        clientId,
+        idToken,
+        subject: payload.sub,
+        accountLabel: typeof payload.email === 'string' ? payload.email
+          : typeof payload.name === 'string' ? payload.name : undefined,
+      })
+      const models = await listModels(fetchImpl, credential.value, signal)
+      await serialize(async () => {
+        signal.throwIfAborted()
+        if (!isLocal() || signingOut) throw new Error('ChatGPT plan is only available in a local workspace.')
+        const previous = getLlmConnection(CHATGPT_PLAN_CONNECTION_SLUG)
+        const connection = {
+          name: 'ChatGPT Plan', providerType: 'pi', piAuthProvider: 'openai', authType: 'oauth',
+          models, defaultModel: models.some(model => model.id === previous?.defaultModel)
+            ? previous?.defaultModel : models[0]!.id,
+          modelSelectionMode: 'userDefined3Tier', createdAt: previous?.createdAt ?? Date.now(),
+        } as const
+        const saved = previous ? updateLlmConnection(CHATGPT_PLAN_CONNECTION_SLUG, connection)
+          : addLlmConnection({ slug: CHATGPT_PLAN_CONNECTION_SLUG, ...connection })
+        if (!saved) throw new Error('Could not save the ChatGPT model connection.')
+        await store.set(CREDENTIAL, credential)
+      })
     } catch (error) {
-      if (signal.aborted) throw new Error(attempt.signal.aborted ? 'ChatGPT sign-in cancelled.' : 'ChatGPT sign-in timed out.')
+      if (attempt.signal.aborted) throw attempt.signal.reason
+      if (signal.aborted) throw new Error('ChatGPT sign-in timed out.')
       throw error
     } finally {
       signIn = undefined
@@ -142,16 +131,17 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
       if (!saved?.value || !saved.clientId || !saved.refreshToken) {
         throw new Error('Reconnect ChatGPT in Settings → AI → Connections to use this plan.')
       }
-      if (saved.expiresAt && saved.expiresAt - Date.now() > REFRESH_MARGIN_MS) return saved.value
+      if (saved.expiresAt && saved.expiresAt > Date.now()) return saved.value
       try {
-        const response = await requestTokens(fetchImpl, {
-          grant_type: 'refresh_token', client_id: saved.clientId, refresh_token: saved.refreshToken, resource: RESOURCE,
+        const response = await oauth.refresh({
+          type: 'oauth', access: saved.value, refresh: saved.refreshToken,
+          expires: saved.expiresAt ?? 0, clientId: saved.clientId,
         }, AbortSignal.timeout(15_000))
-        const updated = asCredential(response, saved)
+        const updated = storeCredential(response, saved)
         await store.set(CREDENTIAL, updated)
         return updated.value
       } catch (error) {
-        if (!(error instanceof RefreshRejected)) throw error
+        if (!(error instanceof Error) || typeof error.cause !== 'string' || !INVALID_REFRESH.includes(error.cause)) throw error
         await store.set(CREDENTIAL, clearTokens(saved))
         throw new Error('ChatGPT authorization expired or was revoked. Reconnect in Settings → AI → Connections.')
       }
@@ -161,7 +151,7 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
   async function disconnect(stopRuntimes: () => Promise<void>): Promise<boolean> {
     if (signingOut) throw new Error('ChatGPT plan is already disconnecting.')
     signingOut = true
-    signIn?.abort()
+    cancel()
     try {
       const saved = await serialize(async () => {
         const store = getCredentialManager()
@@ -176,10 +166,14 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
     }
   }
 
-  return { status, connect, getAccessToken, disconnect, cancel: () => signIn?.abort() }
+  function cancel() {
+    signIn?.abort(new Error('ChatGPT sign-in cancelled.'))
+  }
+
+  return { status, connect, getAccessToken, disconnect, cancel }
 }
 
-async function loadHostId(): Promise<string> {
+async function loadDeviceId(): Promise<string> {
   const path = join(CONFIG_DIR, 'chatgpt-plan-host-id')
   await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 })
   try {
@@ -191,10 +185,8 @@ async function loadHostId(): Promise<string> {
   if (!/^urn:uuid:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(hostId)) {
     throw new Error('The local ChatGPT installation identifier is invalid.')
   }
-  return hostId
+  return hostId.slice('urn:uuid:'.length)
 }
-
-class RefreshRejected extends Error {}
 
 async function revoke(fetchImpl: ProviderFetch, saved: StoredCredential | null): Promise<boolean> {
   if (!saved?.refreshToken || !saved.clientId) return true
@@ -209,30 +201,11 @@ async function revoke(fetchImpl: ProviderFetch, saved: StoredCredential | null):
   }
 }
 
-async function requestTokens(fetchImpl: ProviderFetch, body: Record<string, string>, signal: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await fetchImpl(`${ISSUER}/api/accounts/oauth/token`, {
-    method: 'POST', redirect: 'error', body: new URLSearchParams(body), signal,
-  }).catch(() => { throw new Error('Could not reach ChatGPT to authorize this connection.') })
-  const json = await response.json().catch(() => null)
-  if (!response.ok) {
-    const invalidRefresh = ['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']
-    if (body.grant_type === 'refresh_token' && invalidRefresh.includes(json?.error)) throw new RefreshRejected()
-    throw new Error(`ChatGPT could not authorize the connection (HTTP ${response.status}).`)
-  }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('ChatGPT returned an invalid token response.')
-  return json
-}
-
-function asCredential(tokens: Record<string, unknown>, identity: Omit<StoredCredential, 'value'>): StoredCredential {
-  const { access_token: access, refresh_token: refresh, expires_in: expires, scope } = tokens
-  if (typeof scope !== 'string' || !scope.split(/\s+/).includes(DIRECT_SCOPE)) {
-    throw new Error('ChatGPT plan usage was not authorized.')
-  }
-  if (typeof access !== 'string' || !access || access.startsWith('sk-') || typeof refresh !== 'string' || !refresh
-    || typeof expires !== 'number' || !Number.isFinite(expires) || expires <= 0) {
+function storeCredential({ access, refresh, expires }: OAuthCredential, identity: Omit<StoredCredential, 'value'>): StoredCredential {
+  if (access.startsWith('sk-') || /\s/.test(access)) {
     throw new Error('ChatGPT returned an invalid plan credential.')
   }
-  return { ...identity, value: access, refreshToken: refresh, expiresAt: Date.now() + expires * 1000 }
+  return { ...identity, value: access, refreshToken: refresh, expiresAt: expires }
 }
 
 function clearTokens(saved: StoredCredential): StoredCredential {

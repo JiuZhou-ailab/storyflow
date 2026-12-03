@@ -355,3 +355,221 @@ index a2b1fd3..43a2be9 100644
      // Generic provider load, HTTP status, and server-side transient failures.
      "overloaded",
      "server_busy",
+diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.js
+index a351c28f..2babf92a 100644
+--- a/dist/auth/oauth/openai-chatgpt.js
++++ b/dist/auth/oauth/openai-chatgpt.js
+@@ -9,7 +9,6 @@ import { createServer } from "node:http";
+ import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.js";
+ import { getProviderEnvValue } from "../../utils/provider-env.js";
+ import { generatePKCE } from "./pkce.js";
+-// every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
+ const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
+ const AGENT_NAME_HINT = "Pi";
+ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+@@ -27,7 +26,7 @@ const EXPIRY_MARGIN_MS = 3 * 60 * 1000;
+ function randomValue() {
+     return randomBytes(32).toString("base64url");
+ }
+-function authorizationResultFromCallback(url, expectedState) {
++function authorizationResultFromCallback(url, expectedState, expectedClientId) {
+     const code = url.searchParams.get("code");
+     if (!code)
+         throw new Error("Missing authorization code");
+@@ -36,12 +35,12 @@ function authorizationResultFromCallback(url, expectedState) {
+         throw new Error("Missing OAuth state");
+     if (state !== expectedState)
+         throw new Error("OAuth state mismatch");
+-    const clientId = url.searchParams.get("client_id")?.trim();
+-    if (!clientId)
+-        throw new Error("OpenAI OAuth registration callback did not contain an issued client ID");
++    const clientId = url.searchParams.get("client_id")?.trim() || expectedClientId;
++    if (!clientId || clientId === DYNAMIC_CLIENT_ID || (expectedClientId && clientId !== expectedClientId))
++        throw new Error("OpenAI OAuth callback did not match the client registration");
+     return { code, clientId };
+ }
+-function authorizationResultFromManualInput(input, expectedState) {
++function authorizationResultFromManualInput(input, expectedState, expectedClientId, redirectUri) {
+     let url;
+     try {
+         url = new URL(input.trim());
+@@ -49,20 +48,20 @@ function authorizationResultFromManualInput(input, expectedState) {
+     catch {
+         throw new Error("Paste the full callback URL from the browser");
+     }
+-    const expected = new URL(REDIRECT_URI);
++    const expected = new URL(redirectUri);
+     if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+-        throw new Error(`The pasted callback URL must start with ${REDIRECT_URI}`);
++        throw new Error(`The pasted callback URL must start with ${redirectUri}`);
+     }
+     const error = url.searchParams.get("error");
+-    if (error)
++    if (error && url.searchParams.get("state") === expectedState)
+         throw new Error(`ChatGPT authorization failed: ${error}`);
+-    return authorizationResultFromCallback(url, expectedState);
++    return authorizationResultFromCallback(url, expectedState, expectedClientId);
+ }
+ function sendHtml(response, status, body) {
+     response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+     response.end(body);
+ }
+-function startCallbackServer(expectedState) {
++function startCallbackServer(expectedState, expectedClientId, port, host) {
+     return new Promise((resolve, reject) => {
+         let resolveResult;
+         let rejectResult;
+@@ -78,14 +77,14 @@ function startCallbackServer(expectedState) {
+                     return;
+                 }
+                 const error = url.searchParams.get("error");
+-                if (error) {
++                if (error && url.searchParams.get("state") === expectedState) {
+                     sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
+                     rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
+                     return;
+                 }
+                 let authorizationResult;
+                 try {
+-                    authorizationResult = authorizationResultFromCallback(url, expectedState);
++                    authorizationResult = authorizationResultFromCallback(url, expectedState, expectedClientId);
+                 }
+                 catch (error) {
+                     const message = error instanceof Error ? error.message : "Invalid callback";
+@@ -100,7 +99,7 @@ function startCallbackServer(expectedState) {
+             }
+         });
+         server.once("error", reject);
+-        server.listen(CALLBACK_PORT, CALLBACK_HOST, () => {
++        server.listen(port, host, () => {
+             server.removeListener("error", reject);
+             server.on("error", rejectResult);
+             resolve({ server, result });
+@@ -114,12 +113,15 @@ async function requestToken(body, signal) {
+             accept: "application/json",
+             "content-type": "application/x-www-form-urlencoded",
+         },
++        redirect: "error",
+         body,
+         signal,
+     });
+     if (!response.ok) {
+-        const responseBody = await response.text().catch(() => "");
+-        throw new Error(`OpenAI OAuth token request failed (${response.status}): ${responseBody || response.statusText}`);
++        const responseBody = await response.json().catch(() => undefined);
++        throw new Error(`OpenAI OAuth token request failed (${response.status})`, {
++            cause: typeof responseBody?.error === "string" ? responseBody.error : undefined,
++        });
+     }
+     const data = await response.json();
+     if (typeof data !== "object" || data === null || Array.isArray(data)) {
+@@ -153,21 +155,20 @@ function credentialFromTokenResponse(token, clientId) {
+         scopes,
+     };
+ }
+-async function exchangeAuthorizationCode(code, verifier, clientId, signal) {
++async function exchangeAuthorizationCode(code, verifier, clientId, redirectUri, nonce, signal) {
+     const token = await requestToken(new URLSearchParams({
+         grant_type: "authorization_code",
+         client_id: clientId,
+         code,
+         code_verifier: verifier,
+-        redirect_uri: REDIRECT_URI,
++        redirect_uri: redirectUri,
+         resource: RESOURCE,
+     }), signal);
+-    // Pi does not use the ID token to identify the user or read profile data.
+-    // Keep the presence check as part of the token-response contract.
+     if (typeof token.id_token !== "string" || token.id_token.trim().length === 0) {
+         throw new Error("OpenAI OAuth token response did not contain an ID token");
+     }
+-    return credentialFromTokenResponse(token, clientId);
++    // Desktop hosts verify identity before persisting the credential.
++    return { ...credentialFromTokenResponse(token, clientId), ...(nonce ? { idToken: token.id_token, nonce } : {}) };
+ }
+ async function refreshAccessToken(credential, signal) {
+     const clientId = credential.clientId;
+@@ -194,20 +195,23 @@ async function loginOpenAIChatGPT(interaction, options) {
+     const { verifier, challenge } = await generatePKCE();
+     const state = randomValue();
+     const nonce = randomValue();
++    const desktop = options?.openaiChatGPT;
+     // Without this server, the browser's callback would reach whatever else holds the port (another
+     // pending login or the Codex CLI), which rejects it as a state mismatch. Fail with a clear error instead.
+-    const callback = await startCallbackServer(state).catch((error) => {
++    const callback = await startCallbackServer(state, desktop?.clientId, desktop ? 0 : CALLBACK_PORT, desktop ? "127.0.0.1" : CALLBACK_HOST).catch((error) => {
+         if (!(error instanceof Error && "code" in error && error.code === "EADDRINUSE"))
+             throw error;
+         throw new Error(`Port ${CALLBACK_PORT} is in use, probably by an unfinished login in another pi session or by the Codex CLI. Cancel that login and try again.`);
+     });
++    const redirectUri = desktop ? `http://127.0.0.1:${callback.server.address().port}${CALLBACK_PATH}` : REDIRECT_URI;
+     const authorizationUrl = new URL(AUTHORIZE_URL);
+     authorizationUrl.search = new URLSearchParams({
+-        client_id: DYNAMIC_CLIENT_ID,
+-        agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
++        client_id: desktop?.clientId ?? DYNAMIC_CLIENT_ID,
++        ...(desktop?.clientId ? {} : { agent_name_hint: options?.agentName ?? AGENT_NAME_HINT }),
++        ...(desktop?.idTokenHint ? { id_token_hint: desktop.idTokenHint } : {}),
+         ext_agent_host_id: hostId,
+         response_type: "code",
+-        redirect_uri: REDIRECT_URI,
++        redirect_uri: redirectUri,
+         resource: RESOURCE,
+         scope: SCOPE,
+         state,
+@@ -215,24 +219,25 @@ async function loginOpenAIChatGPT(interaction, options) {
+         code_challenge_method: "S256",
+         nonce,
+     }).toString();
+-    interaction.notify({
+-        type: "auth_url",
+-        url: authorizationUrl.toString(),
+-        instructions: "Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
+-    });
+     const manualAbort = new AbortController();
+-    const manualCode = interaction
+-        .prompt({
+-        type: "manual_code",
+-        message: "Complete login in your browser, or paste the final redirect URL here:",
+-        placeholder: REDIRECT_URI,
+-        signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
+-    })
+-        .then((input) => authorizationResultFromManualInput(input, state));
+     try {
++        interaction.signal.throwIfAborted();
++        interaction.notify({
++            type: "auth_url",
++            url: authorizationUrl.toString(),
++            instructions: "Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
++        });
++        const manualCode = interaction
++            .prompt({
++            type: "manual_code",
++            message: "Complete login in your browser, or paste the final redirect URL here:",
++            placeholder: redirectUri,
++            signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
++        })
++            .then((input) => authorizationResultFromManualInput(input, state, desktop?.clientId, redirectUri));
+         const result = await Promise.race([callback.result, manualCode]);
+         interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
+-        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
++        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, redirectUri, desktop ? nonce : undefined, interaction.signal);
+     }
+     catch (error) {
+         if (interaction.signal.aborted)
+diff --git a/dist/auth/types.d.ts b/dist/auth/types.d.ts
+index 7bd4423e..ec6a2028 100644
+--- a/dist/auth/types.d.ts
++++ b/dist/auth/types.d.ts
+@@ -211,6 +211,11 @@ export interface LoginOptions {
+      * Codex originator. Defaults to pi's own name.
+      */
+     agentName?: string;
++    /** Desktop OpenAI auth: loopback on a free port, optionally reusing an issued registration. */
++    openaiChatGPT?: {
++        clientId?: string;
++        idTokenHint?: string;
++    };
+ }
+ /**
+  * OAuth auth. The `refresh`/`toAuth` split lets `Models` own the locked
