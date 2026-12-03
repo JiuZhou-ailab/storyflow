@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/electron",
-  "version": "0.26.6",
+  "version": "0.26.7",
   "description": "Electron desktop app for Storyflow",
   "main": "dist/main.cjs",
   "private": true,
