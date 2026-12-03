@@ -767,11 +767,11 @@ export default function AiSettingsPage() {
     openApiSetup(connection.slug)
     apiSetupOnboarding.reset()
 
-    if (connection.authType === 'oauth') {
-      const method = connection.providerType === 'pi'
-                   ? (connection.piAuthProvider === 'github-copilot' ? 'pi_copilot_oauth' : 'pi_chatgpt_oauth')
-                   : 'claude_oauth'
-      apiSetupOnboarding.handleStartOAuth(method, connection.slug)
+    if (connection.authType !== 'oauth') return
+    if (connection.providerType === 'anthropic') {
+      apiSetupOnboarding.handleStartOAuth('claude_oauth', connection.slug)
+    } else if (connection.providerType === 'pi' && connection.piAuthProvider === 'github-copilot') {
+      apiSetupOnboarding.handleStartOAuth('pi_copilot_oauth', connection.slug)
     }
   }, [apiSetupOnboarding, openApiSetup])
 

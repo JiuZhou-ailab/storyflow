@@ -216,11 +216,11 @@ bun run apps/cli/src/index.ts run --workspace-dir . "Inspect this repository"
 
 ## LLM Provider
 
-项目通过一条 Pi runtime 路径支持多种连接类型，包括 Anthropic API key、Claude Max/Pro OAuth、Google AI Studio、ChatGPT/Codex OAuth、GitHub Copilot OAuth、OpenAI API key 和兼容的自定义 endpoint。Provider adapter 只负责模型与认证，不拥有另一套 Agent 生命周期。
+项目通过一条 Pi runtime 路径支持多种连接类型，包括 Anthropic API key、Claude Max/Pro OAuth、Google AI Studio、GitHub Copilot OAuth、OpenAI API key 和兼容的自定义 endpoint。Provider adapter 只负责模型与认证，不拥有另一套 Agent 生命周期。
 
 连接配置保存在用户配置和凭据存储中，不写入仓库源码。
 
-在本地桌面版的「设置 → AI → 连接」中，可以选择 **使用 ChatGPT 继续**，授权后用自己的 ChatGPT 套餐运行会话。推理请求从本机直接发送到 OpenAI；额度耗尽不会自动切换到付费 API。远程工作区、共享服务、自动化和外部消息入口不使用该连接。旧版 ChatGPT/Codex 连接与这项授权独立。
+在本地桌面版的「设置 → AI → 连接」中，可以选择 **使用 ChatGPT 继续**，授权后用自己的 ChatGPT 套餐运行会话。推理请求从本机直接发送到 OpenAI；额度耗尽不会自动切换到付费 API。远程工作区、共享服务、自动化和外部消息入口不使用该连接。旧版 ChatGPT/Codex 授权不再可用，使用 ChatGPT 套餐需重新登录。
 
 ## 来源、技能和自动化
 

@@ -159,10 +159,8 @@ describe('createBuiltInConnection seeds midStreamBehavior', () => {
     expect(conn.midStreamBehavior).toBe('steer')
   })
 
-  it("ChatGPT Plus → 'steer' (Pi backend, native polite steer)", () => {
-    const conn = createBuiltInConnection('chatgpt-plus')
-    expect(conn.providerType).toBe('pi')
-    expect(conn.midStreamBehavior).toBe('steer')
+  it.each(['chatgpt-plus', 'chatgpt-plus-2'])('does not recreate retired OAuth template %s', (slug) => {
+    expect(() => createBuiltInConnection(slug)).toThrow('Unknown built-in connection slug')
   })
 
   it("Pi API key (Storyflow Backend) → 'steer'", () => {

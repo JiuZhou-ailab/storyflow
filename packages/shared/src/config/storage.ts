@@ -58,6 +58,7 @@ import {
   getDefaultModelsForConnection,
   isManagedLlmConnectionSlug,
   isPiProvider,
+  isRetiredOpenAiOAuthConnection,
   isValidProviderAuthCombination,
   LEGACY_MANAGED_LLM_CONNECTION_SLUG,
   MANAGED_LLM_CONNECTION_SLUG,
@@ -1626,7 +1627,6 @@ export type {
  * and PiAgent reads the same OAuth tokens via piAuthProvider.
  *
  * Migration rules:
- * - openai + oauth       → pi + openai-codex
  * - openai + api_key     → pi + openai
  * - openai_compat        → pi + openai  (keep baseUrl)
  * - copilot              → pi + github-copilot
@@ -1643,15 +1643,7 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
     const providerStr = connection.providerType as string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const connAny = connection as any;
-    if (providerStr === 'openai' && connection.authType === 'oauth') {
-      connection.providerType = 'pi';
-      connection.piAuthProvider = 'openai-codex';
-      connection.name = 'ChatGPT Plus (via Pi)';
-      delete connAny.codexPath;
-      connection.defaultModel = undefined; // reset — backfill picks Pi default
-      connection.models = undefined;
-      changed = true;
-    } else if (providerStr === 'openai' && (connection.authType === 'api_key' || connection.authType === 'api_key_with_endpoint')) {
+    if (providerStr === 'openai' && (connection.authType === 'api_key' || connection.authType === 'api_key_with_endpoint')) {
       connection.providerType = 'pi';
       connection.piAuthProvider = 'openai';
       connection.name = 'OpenAI API (via Pi)';
@@ -1687,25 +1679,6 @@ function migrateCodexCopilotToPi(config: StoredConfig): boolean {
   }
 
   return changed;
-}
-
-/**
- * Backfill models and defaultModel on ALL connections.
- * Ensures built-in connections (anthropic, openai) always have models populated,
- * not just compat connections.
- */
-export function shouldMigratePiOpenAiProvider(connection: Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'authType' | 'baseUrl'>): boolean {
-  // Legacy cleanup: old ChatGPT Plus OAuth connections may still be tagged as `openai`.
-  // Only migrate those to `openai-codex`.
-  //
-  // IMPORTANT: Do NOT migrate API-key or custom-endpoint connections:
-  // - `api_key` / `api_key_with_endpoint` with `openai` must remain regular OpenAI API auth.
-  // - forcing them to `openai-codex` routes requests to ChatGPT backend auth and breaks on restart.
-  if (!isPiProvider(connection.providerType)) return false;
-  if (connection.piAuthProvider !== 'openai') return false;
-  if (connection.authType !== 'oauth') return false;
-  if (typeof connection.baseUrl === 'string' && connection.baseUrl.trim().length > 0) return false;
-  return true;
 }
 
 export function shouldRepairPiApiKeyCodexProvider(connection: Pick<LlmConnection, 'providerType' | 'piAuthProvider' | 'authType'>): boolean {
@@ -1753,12 +1726,6 @@ function backfillAllConnectionModels(config: StoredConfig): boolean {
     // Repair previously broken API-key migration first.
     if (shouldRepairPiApiKeyCodexProvider(connection)) {
       connection.piAuthProvider = 'openai';
-      changed = true;
-    }
-
-    // Migrate only legacy OAuth-backed Pi OpenAI connections to ChatGPT backend provider key.
-    if (shouldMigratePiOpenAiProvider(connection)) {
-      connection.piAuthProvider = 'openai-codex';
       changed = true;
     }
 
@@ -2282,6 +2249,13 @@ export function migrateLegacyLlmConnectionsConfig(): void {
       delete configAny.model;
       needsSave = true;
     }
+
+    const activeConnections = config.llmConnections.filter(connection => !isRetiredOpenAiOAuthConnection(connection));
+    if (activeConnections.length !== config.llmConnections.length) {
+      config.llmConnections = activeConnections;
+      needsSave = true;
+    }
+
     // Phase 1a-bis: Migrate Codex/Copilot connections to Pi backend
     if (migrateCodexCopilotToPi(config)) {
       needsSave = true;
@@ -2343,18 +2317,6 @@ export function migrateLegacyLlmConnectionsConfig(): void {
         providerType: 'anthropic',
         authType: 'oauth',
         models: getDefaultModelsForConnection('anthropic'),
-        createdAt: Date.now(),
-      };
-    } else if (legacyAuthType === 'codex_oauth') {
-      // ChatGPT Plus OAuth → Pi backend
-      migrated = {
-        slug: 'codex',
-        name: 'ChatGPT Plus (via Pi)',
-        providerType: 'pi',
-        authType: 'oauth',
-        piAuthProvider: 'openai-codex',
-        modelSelectionMode: 'automaticallySyncedFromProvider',
-        models: getDefaultModelsForConnection('pi', 'openai-codex'),
         createdAt: Date.now(),
       };
     } else if (legacyAuthType === 'codex_api_key') {
@@ -2450,7 +2412,7 @@ export function migrateLegacyLlmConnectionsConfig(): void {
 export function migrateOrphanedDefaultConnections(): void {
   const config = loadStoredConfig();
   if (!config) return;
-  if (!config.llmConnections || config.llmConnections.length === 0) return;
+  if (!config.llmConnections) return;
 
   let changed = false;
 
@@ -2489,8 +2451,10 @@ export function migrateOrphanedDefaultConnections(): void {
  * This is NOT called on read - reads never modify config.
  */
 function ensureDefaultLlmConnection(config: StoredConfig): boolean {
-  if (!config.llmConnections || config.llmConnections.length === 0) {
-    return false;
+  if (!config.llmConnections?.length) {
+    if (!config.defaultLlmConnection) return false;
+    delete config.defaultLlmConnection;
+    return true;
   }
 
   const defaultExists = config.llmConnections.some(c => c.slug === config.defaultLlmConnection);
@@ -2597,6 +2561,7 @@ export function getLlmConnection(slug: string): LlmConnection | null {
  * @returns true if added, false if slug already exists
  */
 export function addLlmConnection(connection: LlmConnection): boolean {
+  if (isRetiredOpenAiOAuthConnection(connection)) return false;
   const config = loadStoredConfig();
   if (!config) return false;
 
@@ -2680,6 +2645,7 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   };
 
   const updated = connections[index]!;
+  if (isRetiredOpenAiOAuthConnection(updated)) return false;
   if (updated.providerType === 'pi') {
     const beforeModelIds = toModelIds(existing.models);
     const afterModelIds = toModelIds(updated.models);

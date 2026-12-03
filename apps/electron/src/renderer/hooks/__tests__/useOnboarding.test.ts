@@ -39,7 +39,7 @@ describe('resolveSlugForMethod', () => {
   it('works for all setup methods', () => {
     const methods: CredentialSetupMethod[] = [
       'anthropic_api_key', 'claude_oauth',
-      'pi_chatgpt_oauth', 'pi_copilot_oauth', 'pi_api_key',
+      'pi_copilot_oauth', 'pi_api_key',
     ]
     for (const method of methods) {
       const slug = resolveSlugForMethod(method, null, new Set())
@@ -69,7 +69,6 @@ describe('apiSetupMethodToConnectionSetup', () => {
 
   it.each([
     ['claude_oauth', 'claude-max'],
-    ['pi_chatgpt_oauth', 'chatgpt-plus'],
     ['pi_copilot_oauth', 'github-copilot'],
   ] as const)('%s persists metadata without forwarding OAuth credentials', (method, expectedSlug) => {
     const setup = apiSetupMethodToConnectionSetup(
@@ -81,11 +80,6 @@ describe('apiSetupMethodToConnectionSetup', () => {
     expect(setup.slug).toBe(expectedSlug)
     expect(setup.credential).toBeUndefined()
     expect(setup.baseUrl).toBeUndefined()
-  })
-
-  it('pi_chatgpt_oauth maps to chatgpt-plus slug', () => {
-    const setup = apiSetupMethodToConnectionSetup('pi_chatgpt_oauth', {}, null, new Set())
-    expect(setup.slug).toBe('chatgpt-plus')
   })
 
   it('pi_copilot_oauth maps to github-copilot slug', () => {
@@ -162,37 +156,37 @@ describe('reauth slug resolution', () => {
   it('slug override wins over null editingSlug (stale closure scenario)', () => {
     // Simulates the reauth bug: editingSlug is null (stale closure),
     // but connectionSlugOverride provides the correct slug.
-    const existingSlugs = new Set(['chatgpt-plus'])
+    const existingSlugs = new Set(['claude-max'])
 
     // Without override: generates -2 (the bug)
-    const wrongSlug = resolveSlugForMethod('pi_chatgpt_oauth', null, existingSlugs)
-    expect(wrongSlug).toBe('chatgpt-plus-2')
+    const wrongSlug = resolveSlugForMethod('claude_oauth', null, existingSlugs)
+    expect(wrongSlug).toBe('claude-max-2')
 
     // With override: reuses existing slug (the fix)
-    const correctSlug = resolveSlugForMethod('pi_chatgpt_oauth', 'chatgpt-plus', existingSlugs)
-    expect(correctSlug).toBe('chatgpt-plus')
+    const correctSlug = resolveSlugForMethod('claude_oauth', 'claude-max', existingSlugs)
+    expect(correctSlug).toBe('claude-max')
   })
 
   it('apiSetupMethodToConnectionSetup uses override slug for reauth', () => {
-    const existingSlugs = new Set(['chatgpt-plus'])
+    const existingSlugs = new Set(['claude-max'])
     const setup = apiSetupMethodToConnectionSetup(
-      'pi_chatgpt_oauth',
+      'claude_oauth',
       {},
-      'chatgpt-plus',  // override slug (reauth)
+      'claude-max',  // override slug (reauth)
       existingSlugs,
     )
-    expect(setup.slug).toBe('chatgpt-plus')
+    expect(setup.slug).toBe('claude-max')
   })
 
   it('new connection flow still generates unique slugs when base is taken', () => {
-    const existingSlugs = new Set(['chatgpt-plus'])
+    const existingSlugs = new Set(['claude-max'])
     const setup = apiSetupMethodToConnectionSetup(
-      'pi_chatgpt_oauth',
+      'claude_oauth',
       {},
       null,  // no editing slug (new connection)
       existingSlugs,
     )
-    expect(setup.slug).toBe('chatgpt-plus-2')
+    expect(setup.slug).toBe('claude-max-2')
   })
 
   it('copilot reauth uses override slug', () => {

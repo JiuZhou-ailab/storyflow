@@ -57,7 +57,6 @@ export function CredentialsStep({
 }: CredentialsStepProps) {
   const { t } = useTranslation()
   const isClaudeOAuth = apiSetupMethod === 'claude_oauth'
-  const isChatGptOAuth = apiSetupMethod === 'pi_chatgpt_oauth'
   const isCopilotOAuth = apiSetupMethod === 'pi_copilot_oauth'
   const isPiApiKey = apiSetupMethod === 'pi_api_key'
 
@@ -89,46 +88,6 @@ export function CredentialsStep({
         setTimeout(() => setCopiedCode(false), 2000)
       })
     }
-  }
-
-  // --- ChatGPT OAuth flow (native browser OAuth) ---
-  if (isChatGptOAuth) {
-    return (
-      <StepFormLayout
-        title={t("onboarding.credentials.connectChatGPT")}
-        description={t("onboarding.credentials.connectChatGPTDesc")}
-        actions={
-          <>
-            <BackButton onClick={onBack} disabled={status === 'validating'} />
-            <ContinueButton
-              onClick={() => onStartOAuth?.()}
-              className="gap-2"
-              loading={status === 'validating'}
-              loadingText={t("common.connecting")}
-            >
-              <ExternalLink className="size-4" />
-              {t("onboarding.credentials.signInChatGPT")}
-            </ContinueButton>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <div className="rounded-xl bg-foreground-2 p-4 text-sm text-muted-foreground">
-            <p>{t("onboarding.credentials.chatGPTInstructions")}</p>
-          </div>
-          {status === 'error' && errorMessage && (
-            <div className="rounded-lg bg-destructive/10 text-destructive text-sm p-3">
-              {errorMessage}
-            </div>
-          )}
-          {status === 'success' && (
-            <div className="rounded-lg bg-success/10 text-success text-sm p-3">
-              {t("onboarding.credentials.chatGPTConnected")}
-            </div>
-          )}
-        </div>
-      </StepFormLayout>
-    )
   }
 
   // --- Copilot OAuth flow (device flow) ---

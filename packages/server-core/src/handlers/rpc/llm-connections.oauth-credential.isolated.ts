@@ -6,6 +6,7 @@ import { describe, expect, it, mock } from 'bun:test'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
+import { CHATGPT_PLAN_CONNECTION_SLUG, isRetiredOpenAiOAuthConnection } from '../../../../shared/src/config/llm-connections.ts'
 
 const oauthConnection = {
   slug: 'claude-max',
@@ -23,6 +24,8 @@ let setLlmApiKeyCalls = 0
 let updateLlmConnectionCalls = 0
 
 mock.module('@craft-agent/shared/config', () => ({
+  CHATGPT_PLAN_CONNECTION_SLUG,
+  isRetiredOpenAiOAuthConnection,
   getLlmConnections: () => [oauthConnection],
   getLlmConnection: (slug: string) => slug === oauthConnection.slug ? oauthConnection : null,
   addLlmConnection: () => true,

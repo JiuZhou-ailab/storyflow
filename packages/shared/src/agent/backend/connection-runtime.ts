@@ -18,6 +18,7 @@ import type { CustomEndpointConfig } from '../../config/llm-connections.ts';
 import {
   CHATGPT_PLAN_CONNECTION_SLUG,
   isManagedLlmConnectionSlug,
+  isRetiredOpenAiOAuthConnection,
   isValidProviderAuthCombination,
 } from '../../config/llm-connections.ts';
 import { parseValidationError } from '../../config/llm-validation.ts';
@@ -50,6 +51,9 @@ export function resolvePiAgentConfig(args: {
   providerOptions?: BackendProviderOptions;
 }): ResolvedBackendConfig {
   const { context, coreConfig, hostRuntime, providerOptions } = args;
+  if (context.connection && isRetiredOpenAiOAuthConnection(context.connection)) {
+    throw new Error('This legacy OpenAI OAuth connection is no longer supported.');
+  }
   const resolvedPaths = resolveBackendRuntimePaths(hostRuntime);
   const runtime = buildPiRuntime({
     context,

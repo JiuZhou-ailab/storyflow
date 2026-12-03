@@ -156,12 +156,6 @@ export const BUILT_IN_CONNECTION_TEMPLATES: Record<string, {
     providerType: 'anthropic',
     authType: 'oauth',
   },
-  'chatgpt-plus': {
-    name: 'ChatGPT Plus',
-    providerType: 'pi',
-    authType: 'oauth',
-    piAuthProvider: 'openai-codex',
-  },
   'github-copilot': {
     name: 'GitHub Copilot',
     providerType: 'pi',
