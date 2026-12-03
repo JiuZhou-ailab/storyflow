@@ -91,7 +91,7 @@ bun run electron:start
 | `bun run electron:dist:dev:mac` | 通过 runtime-staged 打包路径构建未签名的 macOS 开发包 |
 | `bun run e2e:core` | 驱动真实 Pi 编辑（不改变用户 Git 状态）与重启恢复的 Electron 核心闭环 |
 | `bun run release -- --platform=darwin --arch=arm64` | 运行版本检查、CI 验证和 runtime-staged 本地打包 |
-| `bun run server:start` | 启动独立无头服务端 |
+| `bun run server:start` | 启动独立无头服务端，需先运行 `bun run server:build:subprocess` 构建 Pi 子进程 |
 | `bun run server:dev` | 以 debug 设置启动无头服务端 |
 | `bun run webui:dev` | 启动浏览器客户端 |
 | `bun run viewer:dev` | 启动会话查看器 |
@@ -158,7 +158,11 @@ apps/electron/src/renderer/components/writing/
 
 独立服务端可以在没有 Electron UI 的情况下运行 Agent 会话和工具。
 
+从源码运行时，先安装依赖并构建 Pi 子进程，再启动服务端。
+
 ```bash
+bun install
+bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=$(openssl rand -hex 32) bun run server:start
 ```
 
