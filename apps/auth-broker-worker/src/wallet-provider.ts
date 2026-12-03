@@ -66,7 +66,6 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
         || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
         || !integer(result.balance) || result.balance < 0 || typeof body.traceId !== 'string' || !body.traceId.trim()) {
-        // A duplicate reply without the original amount is not proof of funding.
         throw new Error('Unverified Jumeng debit')
       }
       return { status: 'confirmed' as const, amount: result.amount, traceId: body.traceId.trim() }

@@ -7,6 +7,7 @@ interface WalletReplies {
   entries: WalletEntriesPage
   createTopup: WalletTopup
   topup: WalletTopup
+  topupByRequestId: WalletTopup
 }
 
 export type WalletReply<K extends WalletRequest['kind'] = WalletRequest['kind']> =
@@ -47,6 +48,9 @@ export function readWalletRequest(value: unknown): WalletRequest | undefined {
       break
     case 'topup':
       if (isWalletTopupId(input.id)) return { kind: 'topup', id: input.id }
+      break
+    case 'topupByRequestId':
+      if (isWalletTopupId(input.requestId)) return { kind: 'topupByRequestId', requestId: input.requestId }
       break
   }
 }

@@ -9,13 +9,13 @@ export interface BillingEnv extends WalletProviderEnv {
 }
 
 type Database = D1DatabaseSession
-type Wallet = { balance_units: number; auto_topup: number; user_id: number | null; name: string | null; phone_masked: string | null; pending: number }
-type Topup = { id: string; subject: string; user_id: number; kind: 'manual_topup' | 'auto_topup'; status: WalletTopup['status']; amount: number; credited_amount: number | null; failure_code: WalletErrorCode | null; attempts: number }
+type Wallet = { balance_units: number; auto_topup: number; auto_topup_unconfirmed: number; user_id: number | null; name: string | null; phone_masked: string | null; pending: number }
+type Topup = { id: string; user_id: number; kind: 'manual_topup' | 'auto_topup'; status: WalletTopup['status']; amount: number; credited_amount: number | null; failure_code: WalletErrorCode | null }
 const SCALE = 1_000_000_000
 const MAX_TOPUP = 9_007_199
 const USAGE_LIFETIME = 24 * 60 * 60 * 1000
 const LATE_HEADERS = 20 * 60 * 1000
-const MAX_DEBIT_ATTEMPTS = 12
+const TOPUP_CONFIRMATION_WINDOW = 2 * 60 * 1000
 const LEDGER_PAGE_SIZE = 50
 const ID = /^[a-zA-Z0-9_-]{1,80}$/
 
@@ -46,10 +46,10 @@ function receiptUnits(receipt: unknown, requestId: string): number | null {
 }
 
 async function getWallet(db: Database, subject: string): Promise<Wallet> {
-  const row = await db.prepare(`SELECT w.balance_units, w.auto_topup, b.user_id, b.name, b.phone_masked,
+  const row = await db.prepare(`SELECT w.balance_units, w.auto_topup, w.auto_topup_unconfirmed, b.user_id, b.name, b.phone_masked,
     EXISTS (SELECT 1 FROM billing_topups t WHERE t.subject = w.subject AND t.status = 'pending') AS pending
     FROM billing_wallets w LEFT JOIN billing_jumeng_bindings b USING(subject) WHERE w.subject = ?`).bind(subject).first<Wallet>()
-  return row ?? { balance_units: 0, auto_topup: 1, user_id: null, name: null, phone_masked: null, pending: 0 }
+  return row ?? { balance_units: 0, auto_topup: 1, auto_topup_unconfirmed: 0, user_id: null, name: null, phone_masked: null, pending: 0 }
 }
 
 async function readWallet(db: Database, subject: string): Promise<WalletView> {
@@ -57,6 +57,7 @@ async function readWallet(db: Database, subject: string): Promise<WalletView> {
   return {
     currency: 'JM_POINT', balance: formatUnits(row.balance_units), autoTopup: row.auto_topup === 1,
     jumeng: row.user_id === null ? null : { name: row.name!, phoneMasked: row.phone_masked! }, pendingTopup: row.pending === 1,
+    ...(row.auto_topup_unconfirmed ? { autoTopupUnconfirmed: true } : {}),
   }
 }
 
@@ -64,7 +65,7 @@ export async function billingReady(env: BillingEnv): Promise<boolean> {
   try {
     if (env.STORYFLOW_BILLING_ENABLED !== 'true' || !walletProvider(env)) return false
     const db = database(env)
-    await db.prepare(`SELECT w.balance_units FROM billing_wallets w
+    await db.prepare(`SELECT w.auto_topup_unconfirmed, t.started_at FROM billing_wallets w
       LEFT JOIN billing_jumeng_bindings b USING(subject) LEFT JOIN billing_topups t USING(subject)
       LEFT JOIN billing_usage u USING(subject) LEFT JOIN billing_entries e USING(subject) LIMIT 0`).all()
     return true
@@ -95,10 +96,11 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, pho
 
 // ownerQuery is fixed SQL supplied by the billing operation. Amount is rounded only at the provider boundary.
 function autoTopup(db: Database, ownerQuery: string, ...values: string[]) {
-  return db.prepare(`INSERT INTO billing_topups(id, subject, user_id, kind, amount, next_attempt_at)
+  return db.prepare(`INSERT INTO billing_topups(id, subject, user_id, kind, amount, created_at)
     SELECT ?, w.subject, b.user_id, 'auto_topup', MIN(${MAX_TOPUP}, (-w.balance_units + ${SCALE - 1}) / ${SCALE}), ?
     FROM billing_wallets w JOIN billing_jumeng_bindings b USING(subject)
     WHERE w.subject = (${ownerQuery}) AND w.auto_topup = 1 AND w.balance_units < 0
+      AND w.auto_topup_unconfirmed = 0
     ON CONFLICT DO NOTHING`).bind(crypto.randomUUID(), Date.now(), ...values)
 }
 
@@ -106,11 +108,25 @@ async function processTopup(db: Database, env: BillingEnv, id: string, fetchImpl
   const provider = walletProvider(env, fetchImpl)
   if (!provider) return
   const now = Date.now()
-  const order = await db.prepare(`UPDATE billing_topups SET attempts = attempts + 1,
-    next_attempt_at = ? + MIN(1800000, 60000 * (1 << attempts))
-    WHERE id = ? AND status = 'pending' AND next_attempt_at <= ? AND attempts < ? RETURNING *`)
-    .bind(now, id, now, MAX_DEBIT_ATTEMPTS).first<Topup>()
+  // Reserving the whole requested credit in D1 before the single external debit also protects concurrent top-ups from overflow.
+  const [, claim] = await db.batch<Topup>([
+    db.prepare(`UPDATE billing_topups AS t SET amount = MIN(${MAX_TOPUP}, (-w.balance_units + ${SCALE - 1}) / ${SCALE})
+      FROM billing_wallets w WHERE t.id = ? AND t.subject = w.subject AND t.status = 'pending'
+        AND t.started_at IS NULL AND t.kind = 'auto_topup' AND w.balance_units < 0
+        AND w.auto_topup = 1 AND w.auto_topup_unconfirmed = 0`).bind(id),
+    db.prepare(`UPDATE billing_topups AS t SET started_at = ?
+      FROM billing_wallets w WHERE t.id = ? AND t.subject = w.subject AND t.status = 'pending' AND t.started_at IS NULL
+        AND (t.kind = 'manual_topup' OR (w.balance_units < 0 AND w.auto_topup = 1 AND w.auto_topup_unconfirmed = 0))
+        AND t.amount * ${SCALE} <= ${Number.MAX_SAFE_INTEGER} - w.balance_units - COALESCE((
+          SELECT SUM(r.amount * ${SCALE}) FROM billing_topups r
+          WHERE r.subject = t.subject AND r.status = 'pending' AND r.started_at IS NOT NULL
+        ), 0) RETURNING id, user_id, kind, amount`).bind(now, id),
+    db.prepare(`UPDATE billing_topups SET status = 'failed', failure_code = 'wallet_topup_limit'
+      WHERE id = ? AND status = 'pending' AND started_at IS NULL`).bind(id),
+  ])
+  const order = claim?.results[0]
   if (!order) return
+  let confirmedTraceId: string | undefined
   try {
     const result = await provider.deduct(order.user_id, order.amount, `storyflow-${order.id}`)
     if (result.status === 'insufficient') {
@@ -118,6 +134,7 @@ async function processTopup(db: Database, env: BillingEnv, id: string, fetchImpl
         WHERE id = ? AND status = 'pending'`).bind(id).run()
       return
     }
+    confirmedTraceId = result.traceId
     const units = result.amount * SCALE
     const statements = [
       db.prepare(`INSERT INTO billing_entries(subject, kind, origin_id, amount_units, balance_after_units, created_at)
@@ -132,18 +149,24 @@ async function processTopup(db: Database, env: BillingEnv, id: string, fetchImpl
     }
     await db.batch(statements)
   } catch {
-    // A network failure or an ambiguous replay never credits funds. The durable lease remains due for recovery.
-    console.warn('wallet_topup_unconfirmed', { id })
+    console.warn('wallet_topup_unconfirmed', { id, traceId: confirmedTraceId })
+    await db.prepare(`UPDATE billing_topups SET status = 'failed', failure_code = 'wallet_recharge_unconfirmed'
+      WHERE id = ? AND status = 'pending'`).bind(id).run()
   }
 }
 
-export async function recoverDueTopups(env: BillingEnv): Promise<void> {
+export async function maintainTopups(env: BillingEnv, fetchImpl: FetchLike = fetch): Promise<void> {
   if (env.STORYFLOW_BILLING_ENABLED !== 'true') return
   const db = database(env)
-  const rows = await db.prepare(`SELECT id FROM billing_topups WHERE status = 'pending' AND next_attempt_at <= ?
-    AND attempts < ? ORDER BY next_attempt_at LIMIT 40`).bind(Date.now(), MAX_DEBIT_ATTEMPTS).all<{ id: string }>()
-  for (let index = 0; index < rows.results.length; index += 8) {
-    await Promise.all(rows.results.slice(index, index + 8).map(order => processTopup(db, env, order.id)))
+  const cutoff = Date.now() - TOPUP_CONFIRMATION_WINDOW
+  // A stopped Worker may already have sent the debit. Expire its claim without contacting the provider again.
+  await db.prepare(`UPDATE billing_topups SET status = 'failed', failure_code = 'wallet_recharge_unconfirmed'
+    WHERE status = 'pending' AND (started_at <= ? OR (kind = 'manual_topup' AND started_at IS NULL AND created_at <= ?))`)
+    .bind(cutoff, cutoff).run()
+  const rows = await db.prepare(`SELECT id FROM billing_topups WHERE status = 'pending' AND kind = 'auto_topup'
+    AND started_at IS NULL ORDER BY created_at LIMIT 40`).all<{ id: string }>()
+  for (let index = 0; index < rows.results.length; index += 5) {
+    await Promise.all(rows.results.slice(index, index + 5).map(order => processTopup(db, env, order.id, fetchImpl)))
   }
 }
 
@@ -174,6 +197,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       id = await registerUsage(db, subject, model)
       return id ? { id } : { code: 'wallet_recharge_pending' }
     }
+    if (wallet.auto_topup_unconfirmed) return { code: 'wallet_recharge_unconfirmed' }
     if (!walletProvider(env, fetchImpl)) return { code: 'wallet_unavailable' }
     await autoTopup(db, '?', subject).run()
     const order = await getAutoOrder(db, subject)
@@ -182,11 +206,13 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     if (id) return { id }
     const current = await getWallet(db, subject)
     if (current.auto_topup !== 1 || current.user_id === null) return { code: 'wallet_insufficient_balance' }
+    if (current.auto_topup_unconfirmed) return { code: 'wallet_recharge_unconfirmed' }
     if (order) {
       const result = await db.prepare('SELECT status, failure_code FROM billing_topups WHERE id = ?').bind(order.id).first<Topup>()
       if (result?.failure_code === 'wallet_jumeng_insufficient_balance' || result?.status === 'succeeded' && !await getAutoOrder(db, subject)) {
         return { code: 'wallet_jumeng_insufficient_balance' }
       }
+      if (result?.failure_code === 'wallet_topup_limit') return { code: 'wallet_unavailable' }
     }
     return { code: 'wallet_recharge_pending' }
   } catch { return { code: 'wallet_unavailable' } }
@@ -243,8 +269,8 @@ function walletError(code: string, status: number): Response {
   return Response.json({ code, error: code }, { status, headers: { 'cache-control': 'no-store' } })
 }
 
-async function topupResponse(db: Database, subject: string, id: string): Promise<Response> {
-  const row = await db.prepare('SELECT * FROM billing_topups WHERE subject = ? AND id = ?').bind(subject, id).first<Topup>()
+async function topupResponse(db: Database, subject: string, id: string, key: 'id' | 'client_request_id' = 'id'): Promise<Response> {
+  const row = await db.prepare(`SELECT * FROM billing_topups WHERE subject = ? AND ${key} = ?`).bind(subject, id).first<Topup>()
   if (!row) return walletError('wallet_topup_not_found', 404)
   const view: WalletTopup = {
     id: row.id, status: row.status, amount: String(row.amount),
@@ -287,6 +313,12 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
         return Response.json(view, { headers })
       }
       if (path.startsWith('/topups/') && ID.test(path.slice(8))) return topupResponse(db, subject, path.slice(8))
+      if (path === '/topups') {
+        const requestId = url.searchParams.get('requestId')
+        return requestId && ID.test(requestId)
+          ? topupResponse(db, subject, requestId, 'client_request_id')
+          : walletError('wallet_invalid_request', 400)
+      }
     }
     if (request.method === 'PATCH' && path === '/auto-topup') {
       const body = object(await request.json().catch(() => null))
@@ -303,14 +335,14 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
       const amount = typeof body?.amount === 'string' && /^[1-9]\d{0,6}$/.test(body.amount) ? Number(body.amount) : 0
       if (typeof id !== 'string' || !ID.test(id) || amount < 1 || amount > MAX_TOPUP) return walletError('wallet_invalid_request', 400)
       if (!walletProvider(env, fetchImpl)) return walletError('wallet_unavailable', 503)
-      await db.prepare(`INSERT INTO billing_topups(id, subject, user_id, kind, client_request_id, amount, next_attempt_at)
-        SELECT ?, subject, user_id, 'manual_topup', ?, ?, ? FROM billing_jumeng_bindings WHERE subject = ? ON CONFLICT DO NOTHING`)
-        .bind(crypto.randomUUID(), id, amount, Date.now(), subject).run()
+      const submitted = await db.prepare(`INSERT INTO billing_topups(id, subject, user_id, kind, client_request_id, amount, created_at)
+        SELECT ?, subject, user_id, 'manual_topup', ?, ?, ? FROM billing_jumeng_bindings WHERE subject = ? ON CONFLICT DO NOTHING RETURNING id`)
+        .bind(crypto.randomUUID(), id, amount, Date.now(), subject).first<{ id: string }>()
       const order = await db.prepare('SELECT id, amount FROM billing_topups WHERE subject = ? AND client_request_id = ?')
         .bind(subject, id).first<{ id: string; amount: number }>()
       if (!order) return walletError('wallet_jumeng_unbound', 409)
       if (order.amount !== amount) return walletError('wallet_topup_conflict', 409)
-      await processTopup(db, env, order.id, fetchImpl)
+      if (submitted) await processTopup(db, env, submitted.id, fetchImpl)
       return topupResponse(db, subject, order.id)
     }
     return walletError('wallet_not_found', 404)

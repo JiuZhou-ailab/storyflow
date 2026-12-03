@@ -1,7 +1,8 @@
 CREATE TABLE billing_wallets (
   subject TEXT PRIMARY KEY,
   balance_units INTEGER NOT NULL DEFAULT 0 CHECK (typeof(balance_units) = 'integer' AND balance_units BETWEEN -9007199254740991 AND 9007199254740991),
-  auto_topup INTEGER NOT NULL DEFAULT 1 CHECK (auto_topup IN (0, 1))
+  auto_topup INTEGER NOT NULL DEFAULT 1 CHECK (auto_topup IN (0, 1)),
+  auto_topup_unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (auto_topup_unconfirmed IN (0, 1))
 );
 -- statement
 CREATE TABLE billing_jumeng_bindings (
@@ -22,14 +23,21 @@ CREATE TABLE billing_topups (
   credited_amount INTEGER CHECK (credited_amount > 0 AND credited_amount <= amount),
   trace_id TEXT UNIQUE,
   failure_code TEXT,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
   UNIQUE (subject, client_request_id)
 );
 -- statement
 CREATE UNIQUE INDEX billing_one_pending_auto_topup ON billing_topups(subject) WHERE kind = 'auto_topup' AND status = 'pending';
 -- statement
-CREATE INDEX billing_due_topups ON billing_topups(next_attempt_at) WHERE status = 'pending';
+CREATE INDEX billing_pending_topups ON billing_topups(kind, created_at) WHERE status = 'pending';
+-- statement
+CREATE INDEX billing_reserved_topups ON billing_topups(subject) WHERE status = 'pending' AND started_at IS NOT NULL;
+-- statement
+CREATE TRIGGER billing_flag_unconfirmed_auto_topup AFTER UPDATE OF status ON billing_topups
+WHEN NEW.kind = 'auto_topup' AND NEW.status = 'failed' AND NEW.failure_code = 'wallet_recharge_unconfirmed' BEGIN
+  UPDATE billing_wallets SET auto_topup_unconfirmed = 1 WHERE subject = NEW.subject AND balance_units < 0;
+END;
 -- statement
 CREATE TABLE billing_usage (
   id TEXT PRIMARY KEY,
@@ -59,5 +67,7 @@ CREATE TABLE billing_entries (
 CREATE INDEX billing_entries_by_wallet ON billing_entries(subject, id DESC);
 -- statement
 CREATE TRIGGER billing_post_entry AFTER INSERT ON billing_entries FOR EACH ROW BEGIN
-  UPDATE billing_wallets SET balance_units = NEW.balance_after_units WHERE subject = NEW.subject;
+  UPDATE billing_wallets SET balance_units = NEW.balance_after_units,
+    auto_topup_unconfirmed = CASE WHEN NEW.kind = 'manual_topup' AND NEW.balance_after_units >= 0 THEN 0 ELSE auto_topup_unconfirmed END
+  WHERE subject = NEW.subject;
 END;

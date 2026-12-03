@@ -41,14 +41,18 @@ const gatewayRejection = (status: number, body: Record<string, string>): TypedEr
 
 it('presents only wallet gateway denials with a Wallet action and does not renew access or offer turn retry', async () => {
   const renew = neverRenew()
-  for (const walletCode of ['wallet_insufficient_balance', 'wallet_recharge_pending', 'wallet_jumeng_insufficient_balance', 'wallet_unavailable']) {
+  for (const walletCode of ['wallet_insufficient_balance', 'wallet_recharge_pending', 'wallet_recharge_unconfirmed', 'wallet_jumeng_insufficient_balance', 'wallet_unavailable']) {
     const envelope = JSON.stringify({ error: { code: walletCode, type: walletCode, message: 'provider detail', retryable: false } })
     for (const raw of [`402 ${envelope}`, `got status: 402 ${JSON.stringify({ message: envelope })}`]) {
       const error = { ...baseInvalidApiKeyError, originalError: raw }
-      expect(await normalizeManagedDefaultGatewayAuthError(error, 'storyflow-managed', renew)).toMatchObject({
+      const presented = await normalizeManagedDefaultGatewayAuthError(error, 'storyflow-managed', renew)
+      expect(presented).toMatchObject({
         code: 'billing_error', actions: [{ action: 'wallet' }], canRetry: false,
         originalError: JSON.stringify({ code: walletCode }),
       })
+      if (walletCode === 'wallet_recharge_unconfirmed') {
+        expect(presented.message).toBe(setupI18n().t('settings.wallet.rechargeUnconfirmed'))
+      }
       expect(await normalizeManagedDefaultGatewayAuthError(error, 'custom-provider', renew)).toBe(error)
     }
   }

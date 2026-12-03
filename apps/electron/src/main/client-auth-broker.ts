@@ -207,6 +207,7 @@ function describeWalletRequest(request: WalletRequest): { path: string; method: 
       path: '/topups', method: 'POST', body: JSON.stringify({ amount: request.amount, requestId: request.requestId }),
     }
     case 'topup': return { path: `/topups/${encodeURIComponent(request.id)}`, method: 'GET' }
+    case 'topupByRequestId': return { path: `/topups?${new URLSearchParams({ requestId: request.requestId })}`, method: 'GET' }
   }
 }
 
@@ -215,14 +216,18 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
   switch (kind) {
     case 'wallet':
     case 'autoTopup': {
-      const { currency, balance, autoTopup, pendingTopup } = body
+      const { currency, balance, autoTopup, pendingTopup, autoTopupUnconfirmed } = body
       const boundAccount = readObjectValue(body.jumeng)
       const name = readStringValue(boundAccount?.name)
       const phoneMasked = readStringValue(boundAccount?.phoneMasked)
       if (currency !== 'JM_POINT' || !isWalletDecimal(balance) || typeof autoTopup !== 'boolean'
-        || typeof pendingTopup !== 'boolean' || (body.jumeng !== null && (!name || !phoneMasked))) return unavailable
+        || typeof pendingTopup !== 'boolean' || (body.jumeng !== null && (!name || !phoneMasked))
+        || (autoTopupUnconfirmed !== undefined && typeof autoTopupUnconfirmed !== 'boolean')) return unavailable
       const jumeng = name && phoneMasked ? { name, phoneMasked } : null
-      return { ok: true, data: { currency, balance, autoTopup, pendingTopup, jumeng } }
+      return { ok: true, data: {
+        currency, balance, autoTopup, pendingTopup, jumeng,
+        ...(autoTopupUnconfirmed === undefined ? {} : { autoTopupUnconfirmed }),
+      } }
     }
     case 'jumeng':
       return isWalletDecimal(body.balance) ? { ok: true, data: { balance: body.balance } } : unavailable
@@ -243,6 +248,7 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       return { ok: true, data: { items, nextCursor } }
     }
     case 'createTopup':
+    case 'topupByRequestId':
     case 'topup': {
       const { id, status, amount, creditedAmount, failureCode } = body
       if (!isWalletTopupId(id) || !isWalletDecimal(amount)
@@ -251,7 +257,8 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       return { ok: true, data: {
         id, status, amount, creditedAmount,
         ...(failureCode === 'wallet_jumeng_insufficient_balance' || failureCode === 'wallet_insufficient_balance'
-          || failureCode === 'wallet_recharge_pending' || failureCode === 'wallet_unavailable' ? { failureCode } : {}),
+          || failureCode === 'wallet_recharge_pending' || failureCode === 'wallet_unavailable'
+          || failureCode === 'wallet_recharge_unconfirmed' || failureCode === 'wallet_topup_limit' ? { failureCode } : {}),
       } }
     }
   }

@@ -103,17 +103,20 @@ export function presentManagedAccessRecovery(
   }
 }
 
-export function readGatewayWalletErrorCode(raw: string | undefined): WalletErrorCode | undefined {
+type GatewayWalletErrorCode = Exclude<WalletErrorCode, 'wallet_topup_limit'>
+
+export function readGatewayWalletErrorCode(raw: string | undefined): GatewayWalletErrorCode | undefined {
   // SDKs may wrap the gateway body in JSON again; match only published code/type fields.
-  const code = raw?.match(/\\?"(?:code|type)\\?"\s*:\s*\\?"(wallet_insufficient_balance|wallet_recharge_pending|wallet_jumeng_insufficient_balance|wallet_unavailable)\\?"/)?.[1]
-  return code as WalletErrorCode | undefined
+  const code = raw?.match(/\\?"(?:code|type)\\?"\s*:\s*\\?"(wallet_insufficient_balance|wallet_recharge_pending|wallet_recharge_unconfirmed|wallet_jumeng_insufficient_balance|wallet_unavailable)\\?"/)?.[1]
+  return code as GatewayWalletErrorCode | undefined
 }
 
-function presentWalletRejection(code: WalletErrorCode): TypedError {
+function presentWalletRejection(code: GatewayWalletErrorCode): TypedError {
   const i18n = setupI18n()
-  const messages: Record<WalletErrorCode, () => string> = {
+  const messages: Record<GatewayWalletErrorCode, () => string> = {
     wallet_insufficient_balance: () => i18n.t('settings.wallet.insufficient'),
     wallet_recharge_pending: () => i18n.t('settings.wallet.rechargePending'),
+    wallet_recharge_unconfirmed: () => i18n.t('settings.wallet.rechargeUnconfirmed'),
     wallet_jumeng_insufficient_balance: () => i18n.t('settings.wallet.jumengInsufficient'),
     wallet_unavailable: () => i18n.t('settings.wallet.unavailable'),
   }

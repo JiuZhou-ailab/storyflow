@@ -144,6 +144,7 @@ describe('model gateway wallet', () => {
     ['wallet_insufficient_balance', 402],
     ['wallet_jumeng_insufficient_balance', 402],
     ['wallet_recharge_pending', 409],
+    ['wallet_recharge_unconfirmed', 409],
     ['wallet_unavailable', 503],
   ] satisfies Array<[WalletErrorCode, number]>)('returns %s as a terminal wallet error', async (code, status) => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1', scopes: ['model:video'] })
@@ -155,7 +156,7 @@ describe('model gateway wallet', () => {
     })
     expect(response.status).toBe(status)
     expect(response.headers.get('x-should-retry')).toBe('false')
-    expect(await response.json()).toMatchObject({ error: { code, retryable: false } })
+    expect(await response.json()).toMatchObject({ type: 'error', error: { type: code, code, retryable: false } })
   })
 
   it('preserves the Anthropic error envelope and marks the wallet rejection non-retryable', async () => {
@@ -282,19 +283,23 @@ describe('model gateway wallet', () => {
       request_id: requestId === 'mismatched' ? 'other-request' : requestId,
       formatted_cost: '0.003271',
     })
+    const pending = new Map(requestIds.map(requestId => [`bill-${requestId}`, { id: `bill-${requestId}`, requestId }]))
     let scans = 0
     const env = billingEnv({
       async pendingUsage() {
         scans++
-        return requestIds.map(requestId => ({ id: `bill-${requestId}`, requestId }))
+        return [...pending.values()]
       },
       async settleUsage(id, requestId, body) {
         settled.push([id, requestId, body])
-        return (body as { request_id?: string }).request_id === requestId
+        if (!body || typeof body !== 'object' || !('request_id' in body) || body.request_id !== requestId) return false
+        pending.delete(id)
+        return true
       },
       async deferUsage(id) {
         deferred.push(id)
         if (id === 'bill-network-error') throw new Error('RPC unavailable')
+        pending.delete(id)
       },
     })
     await handleScheduled({ ...env, STORYFLOW_BILLING_ENABLED: 'false' }, async () => {
@@ -313,9 +318,86 @@ describe('model gateway wallet', () => {
       if (id === 'invalid-json') return new Response('invalid receipt')
       return Response.json(receiptFor(id))
     })
+    expect(scans).toBe(2)
+    expect([...pending.keys()]).toEqual(['bill-network-error'])
     expect(lookedUp.sort()).toEqual(requestIds.filter(id => id !== '..').sort())
     expect(settled.sort()).toEqual(['last', 'mismatched', 'settled'].map(id => [`bill-${id}`, id, receiptFor(id)]))
     expect(deferred.sort()).toEqual(['bill-..', 'bill-invalid-json', 'bill-mismatched', 'bill-missing', 'bill-network-error'])
+  })
+
+  it.each([
+    { rows: 82, processed: 82, pages: [80, 2, 0] },
+    { rows: 321, processed: 320, pages: [80, 80, 80, 80] },
+  ])('drains live 80-row pages with bounded concurrency ($rows due)', async ({ rows, processed, pages }) => {
+    const pending = new Map(Array.from({ length: rows }, (_, index) => {
+      const id = `usage-${index}`
+      return [id, { id, requestId: id }] as const
+    }))
+    const pageSizes: number[] = []
+    let activeConnections = 0
+    let peakConnections = 0
+    const openConnection = () => {
+      activeConnections++
+      peakConnections = Math.max(peakConnections, activeConnections)
+    }
+    const env = billingEnv({
+      async pendingUsage() {
+        expect(activeConnections).toBe(0)
+        const page = [...pending.values()].slice(0, 80)
+        pageSizes.push(page.length)
+        return page
+      },
+      async settleUsage(id, requestId, receipt) {
+        openConnection()
+        await Promise.resolve()
+        activeConnections--
+        expect(receipt).toEqual({ request_id: requestId })
+        return pending.delete(id)
+      },
+      async deferUsage() { throw new Error('Unexpected deferral') },
+    })
+    await handleScheduled(env, async (request) => {
+      openConnection()
+      const requestId = request.url.split('/').at(-1)
+      return new Response(new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ request_id: requestId })))
+          controller.close()
+          activeConnections--
+        },
+      }))
+    })
+    expect(pageSizes).toEqual(pages)
+    expect([...pending.keys()]).toEqual(Array.from({ length: rows - processed }, (_, index) => `usage-${processed + index}`))
+    expect(peakConnections).toBe(4)
+    expect(activeConnections).toBe(0)
+  })
+
+  it('defers the rest of a selected page after the receipt lookup budget expires', async () => {
+    const now = spyOn(Date, 'now').mockReturnValue(1_000)
+    const pending = Array.from({ length: 80 }, (_, index) => {
+      const id = `usage-${index}`
+      return { id, requestId: id }
+    })
+    const settled: string[] = []
+    const deferred: string[] = []
+    let scans = 0
+    try {
+      await handleScheduled(billingEnv({
+        async pendingUsage() { scans++; return pending },
+        async settleUsage(id) {
+          settled.push(id)
+          now.mockReturnValue(50_000)
+          return true
+        },
+        async deferUsage(id) { deferred.push(id) },
+      }), async () => Response.json({ formatted_cost: '0.003271' }))
+      expect(scans).toBe(1)
+      expect(settled.sort()).toEqual(pending.slice(0, 4).map(({ id }) => id))
+      expect(deferred.sort()).toEqual(pending.slice(4).map(({ id }) => id).sort())
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 

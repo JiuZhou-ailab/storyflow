@@ -2,7 +2,7 @@
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
-import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
+import type { BillingAuthority, PendingModelUsage, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
@@ -73,6 +73,11 @@ const MODEL_API_PATHS = new Set([
   '/v1/messages',
 ])
 const MANAGED_GEMINI_VIDEO_MODELS = new Set(['gemini-3.1-flash-lite'])
+const USAGE_SCAN_MAX_PAGES = 4
+const USAGE_SCAN_BUDGET_MS = 40_000
+const USAGE_RECEIPT_TIMEOUT_MS = 5_000
+// Each row uses one connection at a time, leaving room under Workers' six-connection limit.
+const USAGE_SCAN_CONCURRENCY = 4
 
 class ForbiddenGatewayTokenError extends Error {}
 
@@ -309,34 +314,56 @@ export async function handleScheduled(env: Env, fetchImpl: FetchLike = fetch): P
   const baseUrl = readRequiredEnv(env.NEWAPI_UPSTREAM_BASE_URL)
   if (!accessRequired(env) || !billing || !key || !baseUrl) throw new Error('Wallet usage settlement is not configured')
 
-  const pending = await billing.pendingUsage()
-  for (const { id, requestId } of pending) {
-    try {
-      if (validNewApiRequestId(requestId)) {
-        const response = await fetchImpl(new Request(
-          buildUpstreamUrl(baseUrl, `/v1/chat/completions/usage/${requestId}`, ''),
-          {
-            method: 'GET',
-            headers: { authorization: `Bearer ${key}` },
-            redirect: 'error',
-            signal: AbortSignal.timeout(5_000),
-          },
-        ))
-        if (response.ok) {
-          const receipt: unknown = await response.json()
-          if (await billing.settleUsage(id, requestId, receipt)) continue
-        } else {
-          void response.body?.cancel().catch(() => {})
-        }
+  const deadline = Date.now() + USAGE_SCAN_BUDGET_MS
+  const attempted = new Set<string>()
+  for (let page = 0; page < USAGE_SCAN_MAX_PAGES && Date.now() < deadline; page++) {
+    // The broker reselects from live pending rows; failed deferrals can return again.
+    const pending = (await billing.pendingUsage()).filter(({ id }) => !attempted.has(id))
+    if (pending.length === 0) break
+    for (let start = 0; start < pending.length; start += USAGE_SCAN_CONCURRENCY) {
+      await Promise.all(pending.slice(start, start + USAGE_SCAN_CONCURRENCY).map(usage => {
+        attempted.add(usage.id)
+        return settleOrDeferUsage(usage, billing, fetchImpl, baseUrl, key, deadline)
+      }))
+    }
+  }
+}
+
+async function settleOrDeferUsage(
+  { id, requestId }: PendingModelUsage,
+  billing: BillingAuthority,
+  fetchImpl: FetchLike,
+  baseUrl: string,
+  key: string,
+  deadline: number,
+): Promise<void> {
+  try {
+    const remainingMs = deadline - Date.now()
+    // Finish any selected page even after the lookup budget has expired.
+    if (remainingMs > 0 && validNewApiRequestId(requestId)) {
+      const response = await fetchImpl(new Request(
+        buildUpstreamUrl(baseUrl, `/v1/chat/completions/usage/${requestId}`, ''),
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${key}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(Math.min(remainingMs, USAGE_RECEIPT_TIMEOUT_MS)),
+        },
+      ))
+      if (response.ok) {
+        const receipt: unknown = await response.json()
+        if (await billing.settleUsage(id, requestId, receipt)) return
+      } else {
+        await response.body?.cancel()
       }
-    } catch {
-      // The broker keeps the durable receipt lookup pending.
     }
-    try {
-      await billing.deferUsage(id)
-    } catch {
-      console.error({ error: 'wallet_usage_defer_failed', usage_id: id })
-    }
+  } catch {
+    // The broker keeps the durable receipt lookup pending.
+  }
+  try {
+    await billing.deferUsage(id)
+  } catch {
+    console.error({ error: 'wallet_usage_defer_failed', usage_id: id })
   }
 }
 
@@ -363,17 +390,19 @@ async function billingAuthorityReady(env: Env): Promise<boolean> {
   }
 }
 
-const WALLET_FAILURES: Record<WalletErrorCode, { status: number; message: string }> = {
+const WALLET_FAILURES: Record<Exclude<WalletErrorCode, 'wallet_topup_limit'>, { status: number; message: string }> = {
   wallet_insufficient_balance: { status: 402, message: 'Insufficient wallet balance' },
   wallet_jumeng_insufficient_balance: { status: 402, message: 'Insufficient Jumeng balance' },
   wallet_recharge_pending: { status: 409, message: 'Wallet recharge is pending' },
+  wallet_recharge_unconfirmed: { status: 409, message: 'Wallet recharge could not be confirmed' },
   wallet_unavailable: { status: 503, message: 'Wallet is unavailable' },
 }
 
 function walletFailure(code: WalletErrorCode): Response {
-  const { status, message } = WALLET_FAILURES[code]
+  const modelCode = code === 'wallet_topup_limit' ? 'wallet_unavailable' : code
+  const { status, message } = WALLET_FAILURES[modelCode]
   return Response.json(
-    { type: 'error', error: { type: code, code, message, retryable: false } },
+    { type: 'error', error: { type: modelCode, code: modelCode, message, retryable: false } },
     { status, headers: { 'x-should-retry': 'false' } },
   )
 }

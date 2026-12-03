@@ -1,4 +1,5 @@
-export type WalletErrorCode = 'wallet_insufficient_balance' | 'wallet_recharge_pending' | 'wallet_jumeng_insufficient_balance' | 'wallet_unavailable'
+export type WalletErrorCode = 'wallet_insufficient_balance' | 'wallet_recharge_pending' | 'wallet_recharge_unconfirmed'
+  | 'wallet_jumeng_insufficient_balance' | 'wallet_topup_limit' | 'wallet_unavailable'
 
 export interface WalletView {
   currency: 'JM_POINT'
@@ -6,6 +7,7 @@ export interface WalletView {
   autoTopup: boolean
   jumeng: { name: string; phoneMasked: string } | null
   pendingTopup: boolean
+  autoTopupUnconfirmed?: boolean
 }
 
 export interface WalletEntriesPage {
@@ -35,6 +37,7 @@ export type WalletRequest =
   | { kind: 'entries'; cursor?: string }
   | { kind: 'createTopup'; amount: string; requestId: string }
   | { kind: 'topup'; id: string }
+  | { kind: 'topupByRequestId'; requestId: string }
 
 export interface BillingAdmission {
   subject: string
