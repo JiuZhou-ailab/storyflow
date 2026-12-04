@@ -1373,7 +1373,6 @@
   "settings.wallet.balance": "Saldo del monedero",
   "settings.wallet.cannotSaveRecharge": "No se pudo guardar la recarga en este dispositivo. No se envió ninguna solicitud.",
   "settings.wallet.change": "Variación",
-  "settings.wallet.checkJumengTransactions": "Comprueba que el teléfono verificado de tu cuenta de Feishu coincida con el de tu cuenta de Jumeng y consulta el historial de transacciones de Jumeng. Si se descontaron puntos pero no se abonaron en tu monedero de Storyflow, contacta con tu administrador.",
   "settings.wallet.emptyLedger": "Todavía no hay actividad en el monedero.",
   "settings.wallet.entry": "Actividad",
   "settings.wallet.insufficient": "El saldo de tu monedero de Storyflow es insuficiente. Consulta el saldo o recarga antes de volver a enviar.",

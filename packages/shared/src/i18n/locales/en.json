@@ -1373,7 +1373,6 @@
   "settings.wallet.balance": "Wallet balance",
   "settings.wallet.cannotSaveRecharge": "The recharge could not be saved on this device. No request was sent.",
   "settings.wallet.change": "Change",
-  "settings.wallet.checkJumengTransactions": "Check that your Feishu account’s verified phone number matches your Jumeng account, then review the Jumeng transaction history. If points were deducted but your Storyflow wallet was not credited, contact your administrator.",
   "settings.wallet.emptyLedger": "No wallet activity yet.",
   "settings.wallet.entry": "Activity",
   "settings.wallet.insufficient": "Your Storyflow wallet balance is too low. Check your balance or recharge before sending again.",

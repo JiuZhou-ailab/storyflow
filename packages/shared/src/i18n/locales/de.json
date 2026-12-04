@@ -1373,7 +1373,6 @@
   "settings.wallet.balance": "Wallet-Guthaben",
   "settings.wallet.cannotSaveRecharge": "Die Aufladung konnte auf diesem Gerät nicht gespeichert werden. Es wurde keine Anfrage gesendet.",
   "settings.wallet.change": "Änderung",
-  "settings.wallet.checkJumengTransactions": "Prüfe, ob die verifizierte Telefonnummer deines Feishu-Kontos mit der deines Jumeng-Kontos übereinstimmt, und sieh im Jumeng-Transaktionsverlauf nach. Wurden Punkte abgebucht, aber nicht deiner Storyflow-Wallet gutgeschrieben, wende dich an deine Administration.",
   "settings.wallet.emptyLedger": "Noch keine Wallet-Aktivitäten.",
   "settings.wallet.entry": "Aktivität",
   "settings.wallet.insufficient": "Dein Storyflow-Wallet-Guthaben ist zu niedrig. Prüfe es oder lade die Wallet auf, bevor du erneut sendest.",

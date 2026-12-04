@@ -297,10 +297,9 @@ export function WalletSettingsSections({ accountKey, feishuAccount, onReauthoriz
                   <>
                     <p>{t('settings.wallet.jumengInsufficient')}</p>
                     <p>{t('settings.wallet.jumengInsufficientAction')}</p>
-                    <p>{t('settings.wallet.checkJumengTransactions')}</p>
                   </>
                 ) : rechargeError === 'wallet_jumeng_unbound' ? (
-                  <><p>{t('settings.wallet.unbound')}</p><p>{t('settings.wallet.checkJumengTransactions')}</p></>
+                  <p>{t('settings.wallet.unbound')}</p>
                 ) : (
                   <p>{t(rechargeError === 'wallet_topup_limit' ? 'settings.wallet.topupLimit'
                     : rechargeError === 'wallet_invalid_request' ? 'settings.wallet.rechargeFailed' : 'settings.wallet.rechargeUnconfirmed')}</p>

@@ -1373,7 +1373,6 @@
   "settings.wallet.balance": "ウォレット残高",
   "settings.wallet.cannotSaveRecharge": "このデバイスにチャージを保存できなかったため、リクエストは送信されませんでした。",
   "settings.wallet.change": "増減",
-  "settings.wallet.checkJumengTransactions": "Feishu アカウントの確認済み電話番号が Jumeng アカウントと一致することを確認し、Jumeng の取引履歴を確認してください。ポイントが引き落とされたのに Storyflow ウォレットに反映されていない場合は、管理者にお問い合わせください。",
   "settings.wallet.emptyLedger": "ウォレットの利用履歴はまだありません。",
   "settings.wallet.entry": "取引",
   "settings.wallet.insufficient": "Storyflow ウォレットの残高が不足しています。再送信の前に残高を確認するか、チャージしてください。",
