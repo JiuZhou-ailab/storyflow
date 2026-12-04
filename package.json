@@ -8,7 +8,6 @@
   "trustedDependencies": [
     "@google/genai",
     "@vscode/ripgrep",
-    "electron",
     "electron-winstaller",
     "esbuild",
     "protobufjs",
@@ -111,7 +110,7 @@
     "@typescript-eslint/eslint-plugin": "^8.52.0",
     "@typescript-eslint/parser": "^8.52.0",
     "@vitejs/plugin-react": "^5.1.2",
-    "electron": "39.8.10",
+    "electron": "45.6.1",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.25.0",
     "eslint": "^9.39.2",
