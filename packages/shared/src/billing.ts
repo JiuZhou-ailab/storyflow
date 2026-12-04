@@ -5,7 +5,7 @@ export interface WalletView {
   currency: 'JM_POINT'
   balance: string
   autoTopup: boolean
-  jumeng: { name: string; phoneMasked: string } | null
+  jumeng: { name: string; userId: string } | null
   pendingTopup: boolean
   autoTopupUnconfirmed?: boolean
 }

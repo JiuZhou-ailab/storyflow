@@ -219,11 +219,12 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       const { currency, balance, autoTopup, pendingTopup, autoTopupUnconfirmed } = body
       const boundAccount = readObjectValue(body.jumeng)
       const name = readStringValue(boundAccount?.name)
-      const phoneMasked = readStringValue(boundAccount?.phoneMasked)
+      const userId = typeof boundAccount?.userId === 'string' && /^[1-9]\d*$/.test(boundAccount.userId)
+        ? boundAccount.userId : undefined
       if (currency !== 'JM_POINT' || !isWalletDecimal(balance) || typeof autoTopup !== 'boolean'
-        || typeof pendingTopup !== 'boolean' || (body.jumeng !== null && (!name || !phoneMasked))
+        || typeof pendingTopup !== 'boolean' || (body.jumeng !== null && (!name || !userId))
         || (autoTopupUnconfirmed !== undefined && typeof autoTopupUnconfirmed !== 'boolean')) return unavailable
-      const jumeng = name && phoneMasked ? { name, phoneMasked } : null
+      const jumeng = name && userId ? { name, userId } : null
       return { ok: true, data: {
         currency, balance, autoTopup, pendingTopup, jumeng,
         ...(autoTopupUnconfirmed === undefined ? {} : { autoTopupUnconfirmed }),

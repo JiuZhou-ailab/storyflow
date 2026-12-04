@@ -40,8 +40,8 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
   }
 
   return {
-    async findUser(mobile: string) {
-      const body = await post('/user/internal/getUserBalanceByMobile', { mobile })
+    async findUser(feishuUnionId: string) {
+      const body = await post('/user/internal/getUserBalanceByMobile', { feishuUuid: feishuUnionId })
       if (codeIs(body, 1) && body.msg === '用户不存在') return null
       const result = object(body.result) ?? body
       const account = object(result.item) ?? result

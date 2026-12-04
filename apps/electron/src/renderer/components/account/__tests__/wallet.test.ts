@@ -4,7 +4,7 @@ import { formatWalletPoints, isWalletDisabled, shouldGuideToWallet } from '../wa
 
 const wallet: WalletView = {
   currency: 'JM_POINT', balance: '0', autoTopup: true, pendingTopup: false,
-  jumeng: { name: 'Example', phoneMasked: '138****0000' },
+  jumeng: { name: 'Example', userId: '415533' },
 }
 
 describe('wallet presentation', () => {

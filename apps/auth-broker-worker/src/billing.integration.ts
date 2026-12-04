@@ -9,19 +9,28 @@ import type { WalletEntriesPage, WalletTopup, WalletView } from '../../../packag
 const mf = new Miniflare({ modules: true, script: 'export default {fetch() { return new Response() }}', d1Databases: ['ACCESS_DB'] })
 try {
   const db = await mf.getD1Database('ACCESS_DB')
-  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql']) {
+  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql']) {
+    if (file === '0004_jumeng_union_id.sql') {
+      await db.batch([
+        db.prepare("INSERT INTO billing_wallets(subject) VALUES ('feishu:test-author')"),
+        db.prepare("INSERT INTO billing_jumeng_bindings(subject, user_id, name, phone_masked) VALUES ('feishu:test-author', 999, 'Legacy binding', 'legacy')"),
+      ])
+    }
     const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
     await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
   }
   const env: Env = {
     ACCESS_DB: db, STORYFLOW_ACCESS_ENFORCEMENT: 'required', STORYFLOW_BILLING_ENABLED: 'true',
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
+    CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
     JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
   }
   const debitAttempts: string[] = []
   let jumengBalance = 40
   let feishuOpenId = 'test-author'
+  let feishuUnionId: string | undefined = 'on_author'
+  let bindingLookups = 0
   let dropDebitResponse = false
   let databaseClock = Date.now()
   let balanceLookups = 0
@@ -31,11 +40,12 @@ try {
     const external = async (url: Request | string | URL, init?: RequestInit): Promise<Response> => {
       const path = new URL(url instanceof Request ? url.url : url).pathname
       if (path.endsWith('/oauth/token')) return Response.json({ access_token: 'fake-feishu-token' })
-      if (path.endsWith('/user_info')) return Response.json({ data: { open_id: feishuOpenId, tenant_key: 'tenant', mobile: '+8613800001234' } })
+      if (path.endsWith('/user_info')) return Response.json({ data: { open_id: feishuOpenId, union_id: feishuUnionId, tenant_key: 'tenant', mobile: 'unused' } })
       assert.equal(new Headers(init?.headers).get('x-internal-key'), 'fake-internal-key')
       const body = JSON.parse(String(init?.body))
       if (path.endsWith('/getUserBalanceByMobile')) {
-        assert.equal(body.mobile, '13800001234')
+        assert.deepEqual(body, { feishuUuid: 'on_author' })
+        bindingLookups++
         return Response.json({ code: '0', result: { userId: 7, nickName: 'Author', balance: jumengBalance } })
       }
       assert.equal(body.userId, 7)
@@ -62,20 +72,21 @@ try {
       const response = await http('feishu/exchange', 'POST', undefined, { code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' })
       assert.equal(response.status, 200)
       const data = await response.json() as { appSessionToken: string; user: Record<string, unknown> }
-      assert(!('mobile' in data.user))
+      assert(!('unionId' in data.user) && !('mobile' in data.user))
       return data.appSessionToken
     }
     assert(await billingReady(env))
     assert.equal((await http('wallet')).status, 401)
     const config = await (await http('feishu/config')).json() as { scope: string }
-    assert.match(config.scope, /contact:user\.phone:readonly/)
+    assert.equal(config.scope, 'contact:user.id:readonly')
     const token = await signIn()
     const wallet = async (session = token) => {
       const response = await http('wallet', 'GET', session)
       assert.equal(response.status, 200)
       return await response.json() as WalletView
     }
-    assert.deepEqual(await wallet(), { currency: 'JM_POINT', balance: '0', autoTopup: true, jumeng: { name: 'Author', phoneMasked: '138****1234' }, pendingTopup: false })
+    assert.deepEqual(await wallet(), { currency: 'JM_POINT', balance: '0', autoTopup: true, jumeng: { name: 'Author', userId: '7' }, pendingTopup: false })
+    assert.equal(bindingLookups, 1)
     const owner = { subject: 'feishu:test-author', model: 'gpt-5.6-sol' }
     const admit = () => admitBilling(env, owner, external)
     const admitId = async () => {
@@ -134,6 +145,11 @@ try {
     const other = await signIn()
     assert.equal((await (await http('wallet', 'GET', other)).json() as WalletView).jumeng, null)
     assert.equal((await http(`wallet/topups/${manual.id}`, 'GET', other)).status, 404)
+    assert.equal(bindingLookups, 2)
+    feishuOpenId = 'author-without-union-id'
+    feishuUnionId = undefined
+    assert.equal((await wallet(await signIn())).jumeng, null)
+    assert.equal(bindingLookups, 2)
     assert.equal((await http('session/revoke', 'POST', token)).status, 204)
     assert.equal((await http('wallet', 'GET', token)).status, 401)
     const ledger = await (await http('wallet/entries', 'GET', renewed)).json() as WalletEntriesPage

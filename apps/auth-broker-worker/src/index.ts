@@ -46,7 +46,7 @@ interface FeishuUserInfo {
   enterpriseEmail?: string
   name?: string
   avatarUrl?: string
-  mobile?: string
+  unionId?: string
 }
 
 interface NeonIdentity {
@@ -127,10 +127,8 @@ async function routeRequest(
       return Response.json({ enabled: false })
     }
 
-    const configuredScope = readString(env.CRAFT_WEBUI_FEISHU_SCOPE)
-    const scope = env.STORYFLOW_BILLING_ENABLED === 'true'
-      ? [...new Set([...(configuredScope?.split(/[\s,]+/) ?? []), 'contact:user.phone:readonly'])].join(' ')
-      : configuredScope
+    const scope = readString(env.CRAFT_WEBUI_FEISHU_SCOPE)?.split(/[\s,]+/)
+      .filter(value => value !== 'contact:user.phone:readonly').join(' ')
     const authBaseUrl = readString(env.CRAFT_WEBUI_FEISHU_AUTH_BASE_URL)
     return Response.json({
       enabled: true,
@@ -259,7 +257,7 @@ async function exchangeFeishuCode(
     }
     const subject = `feishu:${user.openId}`
     const tokens = await createAuthTokens(env, subject, 'pro', user.name, organizationId)
-    if (user.mobile) await bindJumengFromFeishu(env, subject, user.mobile, fetchImpl)
+    if (user.unionId) await bindJumengFromFeishu(env, subject, user.unionId, fetchImpl)
 
     return Response.json({
       ok: true,
@@ -761,7 +759,7 @@ function normalizeFeishuUser(raw: Record<string, unknown>): FeishuUserInfo {
     ...(readString(raw.enterprise_email) ?? readString(raw.enterpriseEmail) ? { enterpriseEmail: readString(raw.enterprise_email) ?? readString(raw.enterpriseEmail) } : {}),
     ...(name ? { name } : {}),
     ...(readString(raw.avatar_url) ?? readString(raw.avatarUrl) ? { avatarUrl: readString(raw.avatar_url) ?? readString(raw.avatarUrl) } : {}),
-    ...(readString(raw.mobile) ? { mobile: readString(raw.mobile) } : {}),
+    unionId: readString(raw.union_id),
   }
 }
 

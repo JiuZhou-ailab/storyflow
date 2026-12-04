@@ -9,7 +9,7 @@ export interface BillingEnv extends WalletProviderEnv {
 }
 
 type Database = D1DatabaseSession
-type Wallet = { balance_units: number; auto_topup: number; auto_topup_unconfirmed: number; user_id: number | null; name: string | null; phone_masked: string | null; pending: number }
+type Wallet = { balance_units: number; auto_topup: number; auto_topup_unconfirmed: number; user_id: number | null; name: string | null; pending: number }
 type Topup = { id: string; user_id: number; kind: 'manual_topup' | 'auto_topup'; status: WalletTopup['status']; amount: number; credited_amount: number | null; failure_code: WalletErrorCode | null }
 const SCALE = 1_000_000_000
 const MAX_TOPUP = 9_007_199
@@ -46,17 +46,17 @@ function receiptUnits(receipt: unknown, requestId: string): number | null {
 }
 
 async function getWallet(db: Database, subject: string): Promise<Wallet> {
-  const row = await db.prepare(`SELECT w.balance_units, w.auto_topup, w.auto_topup_unconfirmed, b.user_id, b.name, b.phone_masked,
+  const row = await db.prepare(`SELECT w.balance_units, w.auto_topup, w.auto_topup_unconfirmed, b.user_id, b.name,
     EXISTS (SELECT 1 FROM billing_topups t WHERE t.subject = w.subject AND t.status = 'pending') AS pending
     FROM billing_wallets w LEFT JOIN billing_jumeng_bindings b USING(subject) WHERE w.subject = ?`).bind(subject).first<Wallet>()
-  return row ?? { balance_units: 0, auto_topup: 1, auto_topup_unconfirmed: 0, user_id: null, name: null, phone_masked: null, pending: 0 }
+  return row ?? { balance_units: 0, auto_topup: 1, auto_topup_unconfirmed: 0, user_id: null, name: null, pending: 0 }
 }
 
 async function readWallet(db: Database, subject: string): Promise<WalletView> {
   const row = await getWallet(db, subject)
   return {
     currency: 'JM_POINT', balance: formatUnits(row.balance_units), autoTopup: row.auto_topup === 1,
-    jumeng: row.user_id === null ? null : { name: row.name!, phoneMasked: row.phone_masked! }, pendingTopup: row.pending === 1,
+    jumeng: row.user_id === null ? null : { name: row.name!, userId: String(row.user_id) }, pendingTopup: row.pending === 1,
     ...(row.auto_topup_unconfirmed ? { autoTopupUnconfirmed: true } : {}),
   }
 }
@@ -72,21 +72,19 @@ export async function billingReady(env: BillingEnv): Promise<boolean> {
   } catch { return false }
 }
 
-export async function bindJumengFromFeishu(env: BillingEnv, subject: string, phone: string, fetchImpl: FetchLike): Promise<void> {
+export async function bindJumengFromFeishu(env: BillingEnv, subject: string, feishuUnionId: string, fetchImpl: FetchLike): Promise<void> {
   if (env.STORYFLOW_BILLING_ENABLED !== 'true') return
-  const mobile = phone.replace(/^\+86/, '')
-  if (!/^1[0-9]{10}$/.test(mobile)) return
   const provider = walletProvider(env, fetchImpl)
   if (!provider) return
   try {
     const db = database(env)
     if ((await getWallet(db, subject)).user_id !== null) return
-    const account = await provider.findUser(mobile)
+    const account = await provider.findUser(feishuUnionId)
     if (!account) return
     await db.batch([
       db.prepare('INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING').bind(subject),
-      db.prepare(`INSERT INTO billing_jumeng_bindings(subject, user_id, name, phone_masked)
-        VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`).bind(subject, account.userId, account.name, `${mobile.slice(0, 3)}****${mobile.slice(-4)}`),
+      db.prepare(`INSERT INTO billing_jumeng_bindings(subject, user_id, name)
+        VALUES (?, ?, ?) ON CONFLICT DO NOTHING`).bind(subject, account.userId, account.name),
     ])
   } catch {
     // Authorization is independent of the wallet; retry account matching on next Feishu login.

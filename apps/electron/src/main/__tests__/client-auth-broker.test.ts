@@ -200,7 +200,7 @@ describe('DefaultClientAuthBrokerClient', () => {
       expect(JSON.parse(String(init?.body))).toEqual({ enabled: false })
       return Response.json({
         currency: 'JM_POINT', balance: '-0.000001', autoTopup: false, pendingTopup: false, autoTopupUnconfirmed: true,
-        jumeng: { name: 'Example', phoneMasked: '138****0000', userId: 'private-id' },
+        jumeng: { name: 'Example', userId: '415533', feishuUnionId: 'never-project' },
         appSessionToken: 'never-project',
       })
     }) as unknown as typeof fetch
@@ -214,7 +214,7 @@ describe('DefaultClientAuthBrokerClient', () => {
     await expect(service.requestWallet({ kind: 'autoTopup', enabled: false }, walletAccountKey(user))).resolves.toEqual({
       ok: true, data: {
         currency: 'JM_POINT', balance: '-0.000001', autoTopup: false, pendingTopup: false, autoTopupUnconfirmed: true,
-        jumeng: { name: 'Example', phoneMasked: '138****0000' },
+        jumeng: { name: 'Example', userId: '415533' },
       },
     })
   })
