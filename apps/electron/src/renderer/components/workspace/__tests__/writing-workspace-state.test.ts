@@ -32,7 +32,10 @@ function harness() {
   const error = mock(), success = mock()
   const api = {
     createDirectory: mock(async (_path: string) => { updates.push('mkdir') }),
-    writeFile: mock(async (_path: string, _content: string) => { updates.push('write') }),
+    createFile: mock(async (_path: string, _content: string): Promise<'created' | 'exists'> => {
+      updates.push('create')
+      return 'created'
+    }),
     openFileDialog: mock(async () => ['/import/b.md']),
     readUserAttachment: mock(async () => ({ text: 'imported' })),
     moveWorkspaceEntry: mock(async () => ({ sourcePath: '/root/a.md', destinationPath: '/root/b.md' })),
@@ -56,8 +59,8 @@ function harness() {
 }
 it('creates a file only after saving and refreshes before selecting it', async () => {
   const h = harness(); await h.actions.handleSubmitWorkspaceCreateEntry()
-  expect(h.updates).toEqual(['mkdir', 'write', 'refresh'])
-  expect(h.api.writeFile.mock.calls).toEqual([['/root/folder/b.md', '# b\n\n']])
+  expect(h.updates).toEqual(['create', 'refresh'])
+  expect(h.api.createFile.mock.calls).toEqual([['/root/folder/b.md', '# b\n\n']])
   expect(h.state.tabs.activePath).toBe('/root/folder/b.md')
   expect(h.state.busy).toBe(false)
   expect(h.state.target).toBeNull()
@@ -67,7 +70,7 @@ it('rejects invalid/colliding names without IO', async () => {
   await h.actions.handleSubmitWorkspaceCreateEntry()
   h.context.workspaceCreateEntryTarget.parentRelativePath = ''; h.context.workspaceCreateEntryValue = 'A.md'
   await h.actions.handleSubmitWorkspaceCreateEntry()
-  expect(h.api.writeFile).not.toHaveBeenCalled()
+  expect(h.api.createFile).not.toHaveBeenCalled()
   expect(h.error).toHaveBeenCalledTimes(2)
 })
 it('a cancelled save prevents creation while folders do not require a save', async () => {
@@ -77,23 +80,49 @@ it('a cancelled save prevents creation while folders do not require a save', asy
   h.context.workspaceCreateEntryTarget.kind = 'directory'
   await h.actions.handleSubmitWorkspaceCreateEntry()
   expect(h.api.createDirectory).toHaveBeenCalledTimes(1)
-  expect(h.api.writeFile).not.toHaveBeenCalled()
+  expect(h.api.createFile).not.toHaveBeenCalled()
   expect(h.state.tabs.activePath).toBe('/root/a.md')
 })
 it('failed creation preserves the dialog draft and clears busy', async () => {
   const h = harness(); h.state.target = h.context.workspaceCreateEntryTarget
-  h.api.writeFile.mockRejectedValueOnce(new Error('disk full'))
+  h.api.createFile.mockRejectedValueOnce(new Error('disk full'))
   await h.actions.handleSubmitWorkspaceCreateEntry()
   expect(h.state.target).not.toBeNull()
   expect(h.state.busy).toBe(false)
   expect(h.error).toHaveBeenCalled()
   expect(h.context.refreshNovelWorkspaceFilesAfterMutation).not.toHaveBeenCalled()
 })
+it('shows a duplicate-name error and keeps the create dialog open when the Host finds a collision', async () => {
+  const h = harness()
+  h.state.target = h.context.workspaceCreateEntryTarget
+  h.state.value = h.context.workspaceCreateEntryValue
+  h.api.createFile.mockResolvedValueOnce('exists')
+  await h.actions.handleSubmitWorkspaceCreateEntry()
+  expect(h.error.mock.calls).toEqual([['writing.createFile.exists']])
+  expect(h.state.target).toBe(h.context.workspaceCreateEntryTarget)
+  expect(h.state.value).toBe('b.md')
+  expect(h.state.busy).toBe(false)
+  expect(h.state.tabs.activePath).toBe('/root/a.md')
+  expect(h.updates).toEqual([])
+})
 it('imports text through the authorized attachment API then selects the last file', async () => {
   const h = harness(); await h.actions.handleImportNovelFiles('folder')
   expect(h.api.readUserAttachment).toHaveBeenCalledTimes(1)
-  expect(h.api.writeFile.mock.calls).toEqual([['/root/folder/b.md', 'imported']])
+  expect(h.api.createFile.mock.calls).toEqual([['/root/folder/b.md', 'imported']])
   expect(h.state.tabs.activePath).toBe('/root/folder/b.md')
+})
+it('reports an on-disk import collision and continues importing the other files', async () => {
+  const h = harness()
+  h.api.openFileDialog.mockResolvedValueOnce(['/import/b.md', '/import/c.md'])
+  h.api.createFile.mockResolvedValueOnce('exists')
+  await h.actions.handleImportNovelFiles('folder')
+  expect(h.error.mock.calls).toEqual([['writing.createFile.exists']])
+  expect(h.success.mock.calls).toEqual([['writing.importFile.success']])
+  expect(h.api.createFile.mock.calls).toEqual([
+    ['/root/folder/b.md', 'imported'],
+    ['/root/folder/c.md', 'imported'],
+  ])
+  expect(h.state.tabs.activePath).toBe('/root/folder/c.md')
 })
 it('renames using the parent directory and remaps open tabs after confirmed IO', async () => {
   const h = harness(); await h.actions.handleRenameNovelWorkspaceEntry(node('a.md'), 'b.md')

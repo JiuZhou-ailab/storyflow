@@ -442,6 +442,7 @@ export interface ElectronAPI {
   // File operations
   readFile(path: string): Promise<string>
   writeFile(path: string, content: string): Promise<void>
+  createFile(path: string, content: string): Promise<'created' | 'exists'>
   readTextDocument(target: TextDocumentTarget): Promise<TextDocumentSnapshot>
   saveTextDocument(request: TextDocumentSave): Promise<TextDocumentSaveResult>
   deleteFile(path: string): Promise<void>

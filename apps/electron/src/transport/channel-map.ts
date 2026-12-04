@@ -86,6 +86,7 @@ export const CHANNEL_MAP = {
   // File operations
   readFile: invoke(RPC_CHANNELS.file.READ),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),
+  createFile: invoke(RPC_CHANNELS.file.CREATE),
   deleteFile: invoke(RPC_CHANNELS.file.DELETE),
   moveWorkspaceEntry: invoke(RPC_CHANNELS.file.MOVE_ENTRY),
   deleteWorkspaceEntry: invoke(RPC_CHANNELS.file.DELETE_ENTRY),
