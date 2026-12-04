@@ -6,6 +6,7 @@ import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose'
 import type { OAuthCredential } from '@earendil-works/pi-ai'
 import { registerLazyOAuthFlows } from '@earendil-works/pi-ai/lazy-oauth'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
+import { generateCallbackPage } from '@craft-agent/shared/auth'
 import { addLlmConnection, CHATGPT_PLAN_CONNECTION_SLUG, getLlmConnection, getPiModelsForAuthProvider, updateLlmConnection, type ModelDefinition } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { getCredentialManager, type StoredCredential } from '@craft-agent/shared/credentials'
@@ -82,7 +83,15 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
       }, {
         agentName: 'Storyflow',
         getDeviceId: () => deviceId,
-        openaiChatGPT: { clientId: registration?.clientId, idTokenHint: registration?.idToken },
+        openaiChatGPT: {
+          clientId: registration?.clientId,
+          idTokenHint: registration?.idToken,
+          renderCallbackPage: isSuccess => generateCallbackPage({
+            title: isSuccess ? 'Authorization Complete' : 'Authorization Failed',
+            isSuccess,
+            appType: 'electron',
+          }),
+        },
       })
       const { idToken, nonce, clientId } = authorization
       if (typeof idToken !== 'string' || typeof clientId !== 'string' || typeof nonce !== 'string') {

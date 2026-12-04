@@ -25,6 +25,7 @@ test('reconnects the saved ChatGPT account and replaces it only with a verified 
   // Config paths are read on module load; import only after this test selects its private data directory.
   const { createChatGptPlanService } = await import('../chatgpt-plan')
   const { getLlmConnection, getPiModelsForAuthProvider, migrateLegacyLlmConnectionsConfig } = await import('@craft-agent/shared/config')
+  const { CRAFT_LOGO_HTML } = await import('@craft-agent/shared/branding')
   const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true })
   const jwk = { ...await exportJWK(publicKey), kid: 'test-key' }
   const allowedModel = getPiModelsForAuthProvider('openai')[0]!
@@ -98,14 +99,20 @@ test('reconnects the saved ChatGPT account and replaces it only with a verified 
     const callback = new URL(url.searchParams.get('redirect_uri')!)
     expect(callback.hostname).toBe('127.0.0.1')
     callback.search = new URLSearchParams({ state: 'wrong', error: 'access_denied' }).toString()
-    expect((await fetch(callback)).status).toBe(400)
+    const rejected = await fetch(callback)
+    expect(rejected.status).toBe(400)
+    expect(await rejected.text()).toContain(CRAFT_LOGO_HTML)
     callback.search = new URLSearchParams({
       state: url.searchParams.get('state')!, code: 'auth-code', client_id: authorizeClient ? 'other-client' : 'dynamic_agent_client',
     }).toString()
     expect((await fetch(callback)).status).toBe(400)
     if (authorizeClient) callback.searchParams.delete('client_id')
     else callback.searchParams.set('client_id', issuedClient)
-    expect((await fetch(callback)).status).toBe(200)
+    const accepted = await fetch(callback)
+    expect(accepted.status).toBe(200)
+    const callbackPage = await accepted.text()
+    expect(callbackPage).toContain(CRAFT_LOGO_HTML)
+    expect(callbackPage).toContain('Authorization successful')
   }, provider)
   await plan.connect(() => true)
   expect(await plan.status()).toEqual({ connected: true, canReconnect: true, account: 'writer@example.test' })
