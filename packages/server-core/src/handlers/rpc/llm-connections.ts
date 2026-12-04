@@ -4,7 +4,7 @@
 
 import { RPC_CHANNELS, type LlmConnectionSetup } from '@craft-agent/shared/protocol'
 import { getLlmConnections, getLlmConnection, addLlmConnection, updateLlmConnection, deleteLlmConnection, getDefaultLlmConnection, setDefaultLlmConnection, touchLlmConnection, isCompatProvider, isAnthropicProvider, getDefaultModelsForConnection, getDefaultModelForConnection, isManagedLlmConnectionSlug, type LlmConnection, type LlmConnectionWithStatus, toBedrockNativeId, deriveBedrockRegionPrefix } from '@craft-agent/shared/config'
-import { CHATGPT_PLAN_CONNECTION_SLUG, isRetiredOpenAiOAuthConnection } from '@craft-agent/shared/config'
+import { CHATGPT_PLAN_CONNECTION_SLUG, isRetiredOpenAiOAuthConnection, normalizePiAuthProvider } from '@craft-agent/shared/config'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { isMaskedCredential } from '@craft-agent/shared/utils/mask'
 import { setSetupDeferred } from '@craft-agent/shared/config/storage'
@@ -391,7 +391,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   server.handle(RPC_CHANNELS.pi.GET_PROVIDER_MODELS, async (_ctx, provider: string) => {
     const { getModels } = await import('@earendil-works/pi-ai/compat')
     try {
-      const models = getModels(provider as Parameters<typeof getModels>[0])
+      const models = getModels(normalizePiAuthProvider(provider) as Parameters<typeof getModels>[0])
       const sorted = [...models].sort((a, b) => b.cost.output - a.cost.output || b.cost.input - a.cost.input)
       return {
         models: sorted.map(m => ({

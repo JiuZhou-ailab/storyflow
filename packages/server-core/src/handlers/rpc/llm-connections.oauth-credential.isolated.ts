@@ -7,6 +7,7 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { CHATGPT_PLAN_CONNECTION_SLUG, isRetiredOpenAiOAuthConnection, type LlmConnection } from '../../../../shared/src/config/llm-connections.ts'
+import { normalizePiAuthProvider } from '../../../../shared/src/config/models-pi.ts'
 
 const oauthConnection = {
   slug: 'claude-max',
@@ -41,6 +42,7 @@ let updateLlmConnectionCalls = 0
 mock.module('@craft-agent/shared/config', () => ({
   CHATGPT_PLAN_CONNECTION_SLUG,
   isRetiredOpenAiOAuthConnection,
+  normalizePiAuthProvider,
   getLlmConnections: () => storedPlan ? [oauthConnection, storedPlan] : [oauthConnection],
   getLlmConnection: (slug: string) => slug === oauthConnection.slug ? oauthConnection
     : slug === CHATGPT_PLAN_CONNECTION_SLUG ? storedPlan : null,
