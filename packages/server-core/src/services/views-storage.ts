@@ -12,10 +12,10 @@
  * They are never persisted on sessions — purely runtime-evaluated.
  */
 
-import { existsSync, lstatSync, statSync, writeFileSync } from 'fs';
+import { accessSync, constants, existsSync, lstatSync, statSync } from 'fs';
 import { dirname } from 'path';
 import type { ViewConfig } from '@craft-agent/shared/views';
-import { debug, readJsonFileSync } from '@craft-agent/shared/utils';
+import { atomicWriteFileSync, debug, readJsonFileSync } from '@craft-agent/shared/utils';
 import {
   getExistingWorkspaceLabelConfigPath,
   getExistingWorkspaceViewsPath,
@@ -40,14 +40,11 @@ const MAX_VIEW_DESCRIPTION_LENGTH = 1024;
 const MAX_VIEW_EXPRESSION_LENGTH = 4096;
 const MAX_VIEWS_FILE_BYTES = 1024 * 1024;
 
-function assertProjectOwnedEntryIfPresent(workspaceRootPath: string, path: string): void {
-  try {
-    lstatSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
+function getWritableConfigMode(workspaceRootPath: string, path: string): number {
   resolveProjectOwnedPath(workspaceRootPath, path);
+  // On POSIX, rename can replace a read-only file in a writable directory.
+  accessSync(path, constants.W_OK);
+  return statSync(path).mode & 0o777;
 }
 
 function validateViews(views: unknown): asserts views is ViewConfig[] {
@@ -162,8 +159,10 @@ export function saveViewsConfig(
 
   try {
     ensureProjectOwnedDirectory(workspaceRootPath, dirname(configPath));
-    assertProjectOwnedEntryIfPresent(workspaceRootPath, configPath);
-    writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
+    const mode = lstatSync(configPath, { throwIfNoEntry: false })
+      ? getWritableConfigMode(workspaceRootPath, configPath)
+      : undefined;
+    atomicWriteFileSync(configPath, JSON.stringify(config, null, 2), { mode });
   } catch (error) {
     debug('[saveViewsConfig] Failed to save config:', error);
     throw error;
@@ -202,27 +201,32 @@ function migrateFromSmartLabels(workspaceRootPath: string): ViewsConfig | null {
   const labelsConfigPath = getExistingWorkspaceLabelConfigPath(workspaceRootPath);
   if (!existsSync(labelsConfigPath)) return null;
 
+  let labelsConfig: Record<string, any>;
+  let views: ViewConfig[];
   try {
     resolveProjectOwnedPath(workspaceRootPath, labelsConfigPath);
-    const labelsConfig = readJsonFileSync<Record<string, any>>(labelsConfigPath);
-    if (!labelsConfig.smartLabels || !Array.isArray(labelsConfig.smartLabels)) return null;
+    labelsConfig = readJsonFileSync<Record<string, any>>(labelsConfigPath);
+    if (!Array.isArray(labelsConfig.smartLabels)) return null;
 
     // Migrate: rename IDs from smart-* to view-*
-    const views: ViewConfig[] = labelsConfig.smartLabels.map((sl: any) => ({
+    views = labelsConfig.smartLabels.map((sl: any) => ({
       ...sl,
       id: sl.id?.startsWith('smart-') ? sl.id.replace('smart-', 'view-') : sl.id,
     }));
-
-    const config: ViewsConfig = { version: 1, views };
-    saveViewsConfig(workspaceRootPath, config);
-
-    // Remove smartLabels from labels config to avoid confusion
-    delete labelsConfig.smartLabels;
-    resolveProjectOwnedPath(workspaceRootPath, labelsConfigPath);
-    writeFileSync(labelsConfigPath, JSON.stringify(labelsConfig, null, 2), 'utf-8');
-
-    return config;
   } catch {
     return null;
   }
+
+  const config: ViewsConfig = { version: 1, views };
+  saveViewsConfig(workspaceRootPath, config);
+
+  try {
+    delete labelsConfig.smartLabels;
+    const mode = getWritableConfigMode(workspaceRootPath, labelsConfigPath);
+    atomicWriteFileSync(labelsConfigPath, JSON.stringify(labelsConfig, null, 2), { mode });
+  } catch (error) {
+    console.warn('[migrateFromSmartLabels] Failed to remove legacy smartLabels:', error);
+  }
+
+  return config;
 }

@@ -2,20 +2,24 @@
 // output: Regression coverage for durable messages, compatible leases, exclusive mutations, and deletion tombstones
 // pos: Guards send acceptance and runtime ownership across concurrent session operations
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'os'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
-import type { StoredAttachment } from '@craft-agent/core/types'
+import type { Message, StoredAttachment } from '@craft-agent/core/types'
+import { AbortReason } from '@craft-agent/shared/agent'
 import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getSessionFilePath, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
+import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
 import { registerSessionsHandlers } from '../handlers/rpc/sessions'
+import { runIsolatedJson } from './isolated-test-runner'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
+import { getPiTurnAnchor, loadPiTurnAnchors, requireSdkForkBranchAnchor, savePiTurnAnchor } from './pi-turn-anchors.ts'
 
 interface CapturedPerfMetric {
   name: string
@@ -132,13 +136,7 @@ describe('sendMessage durability', () => {
       })
   }
 
-  function sendViaRpc(
-    sessionId: string,
-    content: string,
-    options?: SendMessageOptions,
-    attachments?: FileAttachment[],
-    storedAttachments?: StoredAttachment[],
-  ) {
+  function rpcHandlers() {
     const handlers = new Map<string, HandlerFn>()
     const server: RpcServer = {
       handle: (channel, handler) => { handlers.set(channel, handler) },
@@ -150,8 +148,20 @@ describe('sendMessage durability', () => {
       oauthFlowStore: {} as HandlerDeps['oauthFlowStore'],
       platform: { logger: { error() {} } } as HandlerDeps['platform'],
     })
-    return handlers.get(RPC_CHANNELS.sessions.SEND_MESSAGE)!(
-      { clientId: 'durability-test-client', workspaceId: 'ws_test', webContentsId: 1 },
+    return handlers
+  }
+
+  const rpcContext = { clientId: 'durability-test-client', workspaceId: 'ws_test', webContentsId: 1 }
+
+  function sendViaRpc(
+    sessionId: string,
+    content: string,
+    options?: SendMessageOptions,
+    attachments?: FileAttachment[],
+    storedAttachments?: StoredAttachment[],
+  ) {
+    return rpcHandlers().get(RPC_CHANNELS.sessions.SEND_MESSAGE)!(
+      rpcContext,
       sessionId, content, attachments, storedAttachments, options,
     )
   }
@@ -313,6 +323,170 @@ describe('sendMessage durability', () => {
       .toEqual(['reply:first', 'reply:second'])
   })
 
+  it('keeps the old Pi branch anchor and hides the new branch action when replacement fails', async () => {
+    const managed = buildSession('anchor-replacement-failure')
+    const sessionPath = sm.getSessionPath(managed.id)!
+    const anchorPath = join(sessionPath, 'meta', 'pi-turn-anchors.json')
+    ;(sm as any).getOrCreateAgentLocked = async () => ({
+      getModel: () => 'test-model', setAllSources() {}, getSessionId: () => undefined, dispose() {},
+      async *chat(message: string) {
+        yield { type: 'text_complete', text: `reply:${message}`, turnId: message, sdkTurnAnchor: `pi:${message}` }
+        yield { type: 'complete' }
+      },
+    })
+    const completions: boolean[] = []
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'text_complete') completions.push(event.canBranch === true)
+    })
+
+    await sm.sendMessage(managed.id, 'old')
+    const oldReply = managed.messages.find(message => message.role === 'assistant')!
+    const previousIndex = readFileSync(anchorPath, 'utf-8')
+
+    const renameSync = fs.renameSync
+    const rename = spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (target === anchorPath) {
+        throw Object.assign(new Error('Pi anchor replacement failed'), { code: 'EIO' })
+      }
+      return renameSync(source, target)
+    })
+    try {
+      await sm.sendMessage(managed.id, 'new')
+      expect(rename.mock.calls.some(([, target]) => target === anchorPath)).toBe(true)
+    } finally {
+      rename.mockRestore()
+    }
+
+    expect(completions).toEqual([true, false])
+    expect(readFileSync(anchorPath, 'utf-8')).toBe(previousIndex)
+    const replies = (await sm.getSession(managed.id))!.messages.filter(message => message.role === 'assistant')
+    expect(replies.map(message => message.canBranch)).toEqual([true, false])
+    expect(requireSdkForkBranchAnchor({
+      branchFromSessionId: managed.id,
+      branchFromMessageId: oldReply.id,
+      branchFromSdkTurnId: getPiTurnAnchor(sessionPath, oldReply.id),
+    })).toBe('pi:old')
+    expect(getPiTurnAnchor(sessionPath, replies[1]!.id)).toBeUndefined()
+    await sm.flushSession(managed.id)
+    const storedReplies = loadStoredSession(tmpRoot, managed.id)!.messages.filter(message => message.type === 'assistant')
+    expect(storedReplies.map(message => message.canBranch)).toEqual([true, false])
+  })
+
+  it.each(['{"version":1,"anchors":{"old":"pi:old"', '{"version":1,"anchors":[]}'])(
+    'branches from a new Pi reply after backing up an invalid anchor index (%s)',
+    invalidIndex => {
+      const hostDir = join(tmpRoot, 'host')
+      const projectRoot = realpathSync(tmpRoot)
+      mkdirSync(hostDir)
+      writeFileSync(join(hostDir, 'config-defaults.json'), JSON.stringify({
+        workspaceDefaults: { permissionMode: 'ask', thinkingLevel: 'think' },
+      }))
+      writeFileSync(join(hostDir, 'config.json'), JSON.stringify({
+        workspaces: [{
+          id: rpcContext.workspaceId, name: 'Test Workspace', rootPath: projectRoot,
+          directoryConfigId: 'directory-test', createdAt: 1,
+        }],
+      }))
+
+      const { sessionPath, branchId, replies } = runIsolatedJson<{
+        sessionPath: string
+        branchId: string
+        replies: Array<Pick<Message, 'id' | 'canBranch'>>
+      }>(hostDir, 'RESULT', `
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        import { SessionManager } from ${JSON.stringify(import.meta.resolve('./SessionManager.ts'))};
+        import { registerSessionsHandlers } from ${JSON.stringify(import.meta.resolve('../handlers/rpc/sessions.ts'))};
+        import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
+
+        const manager = new SessionManager();
+        manager['getOrCreateAgentLocked'] = async () => ({
+          getModel: () => 'test-model', setAllSources() {}, getSessionId: () => 'pi:session', dispose() {},
+          async ensureBranchReady() {},
+          async *chat(message) {
+            yield { type: 'text_complete', text: 'reply:' + message, turnId: message, sdkTurnAnchor: 'pi:' + message };
+            yield { type: 'complete' };
+          },
+        });
+        const handlers = new Map();
+        registerSessionsHandlers({ handle: (channel, handler) => handlers.set(channel, handler), push() {} }, {
+          sessionManager: manager, platform: { logger: { error() {} } },
+        });
+        const ctx = ${JSON.stringify(rpcContext)};
+        const create = handlers.get(RPC_CHANNELS.sessions.CREATE);
+        const source = await create(ctx, ctx.workspaceId, { workingDirectory: 'none' });
+        const sessionPath = manager.getSessionPath(source.id);
+        mkdirSync(join(sessionPath, 'meta'), { recursive: true });
+        writeFileSync(join(sessionPath, 'meta', 'pi-turn-anchors.json'), ${JSON.stringify(invalidIndex)});
+
+        await manager.sendMessage(source.id, 'first');
+        await manager.sendMessage(source.id, 'second');
+        const replies = (await manager.getSession(source.id)).messages.filter(message => message.role === 'assistant');
+        const branch = await create(ctx, ctx.workspaceId, {
+          workingDirectory: 'none', branchFromSessionId: source.id, branchFromMessageId: replies[0].id,
+        });
+        manager.cleanup();
+        console.log('RESULT=' + JSON.stringify({ sessionPath, branchId: branch.id, replies }));
+      `)
+
+      const storedBranch = loadStoredSession(projectRoot, branchId)!
+      expect(storedBranch.branchFromSdkSessionId).toBe('pi:session')
+      expect(storedBranch.branchFromSdkTurnId).toBe('pi:first')
+      expect(storedBranch.messages.map(message => message.content)).toEqual(['first', 'reply:first'])
+      expect(replies.map(reply => reply.canBranch)).toEqual([true, true])
+      expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({
+        [replies[0]!.id]: 'pi:first',
+        [replies[1]!.id]: 'pi:second',
+      })
+      const anchorDir = join(sessionPath, 'meta')
+      const backups = readdirSync(anchorDir).filter(name => name.startsWith('pi-turn-anchors.json.corrupt-'))
+      expect(backups).toHaveLength(1)
+      expect(readFileSync(join(anchorDir, backups[0]!), 'utf-8')).toBe(invalidIndex)
+    },
+  )
+
+  it('propagates Pi anchor index read failures without moving the path', () => {
+    const sessionPath = join(tmpRoot, 'anchor-read-failure')
+    const anchorDir = join(sessionPath, 'meta')
+    mkdirSync(join(anchorDir, 'pi-turn-anchors.json'), { recursive: true })
+
+    expect(() => savePiTurnAnchor(sessionPath, 'new', 'pi:new')).toThrow(/EISDIR/)
+    expect(readdirSync(anchorDir)).toEqual(['pi-turn-anchors.json'])
+  })
+
+  it.each(['backup', 'replacement'])('preserves the invalid Pi anchor index when %s fails', phase => {
+    const sessionPath = join(tmpRoot, 'anchor-recovery-failure')
+    const anchorDir = join(sessionPath, 'meta')
+    const anchorPath = join(anchorDir, 'pi-turn-anchors.json')
+    const invalidIndex = '{"version":1,'
+    mkdirSync(anchorDir, { recursive: true })
+    writeFileSync(anchorPath, invalidIndex)
+    expect(() => loadPiTurnAnchors(sessionPath)).toThrow('Invalid Pi turn anchor index')
+    expect(readFileSync(anchorPath, 'utf-8')).toBe(invalidIndex)
+
+    const renameSync = fs.renameSync
+    const failure = Object.assign(new Error('Pi anchor recovery rename failed'), { code: 'EIO' })
+    const rename = spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (phase === 'backup' ? source === anchorPath : target === anchorPath) throw failure
+      return renameSync(source, target)
+    })
+    try {
+      expect(() => savePiTurnAnchor(sessionPath, 'failed', 'pi:failed')).toThrow(failure)
+    } finally {
+      rename.mockRestore()
+    }
+
+    const [original] = readdirSync(anchorDir)
+    expect(original).toMatch(phase === 'backup' ? /^pi-turn-anchors\.json$/ : /^pi-turn-anchors\.json\.corrupt-/)
+    expect(readFileSync(join(anchorDir, original!), 'utf-8')).toBe(invalidIndex)
+
+    savePiTurnAnchor(sessionPath, 'new', 'pi:new')
+    expect(loadPiTurnAnchors(sessionPath).anchors).toEqual({ new: 'pi:new' })
+    const backups = readdirSync(anchorDir).filter(name => name.startsWith('pi-turn-anchors.json.corrupt-'))
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(anchorDir, backups[0]!), 'utf-8')).toBe(invalidIndex)
+  })
+
   it('releases send admission when preflight fails so the next send can run', async () => {
     const managed = buildSession('admission-preflight-failure')
     const ensureMessagesLoaded = (sm as any).ensureMessagesLoaded.bind(sm)
@@ -386,6 +560,71 @@ describe('sendMessage durability', () => {
     expect(restored.messageQueue.map(entry => entry.messageId as string | null)).toEqual([ackedMessageId])
   })
 
+  it('does not replay a deleted message after the Host process exits immediately', async () => {
+    const managed = buildSession('queue-removal-restart')
+    managed.messagesLoaded = false
+    const run = Bun.spawnSync([process.execPath, '--eval', `
+      import { SessionManager, createManagedSession } from ${JSON.stringify(import.meta.resolve('./SessionManager.ts'))};
+      import { registerSessionsHandlers } from ${JSON.stringify(import.meta.resolve('../handlers/rpc/sessions.ts'))};
+      import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
+
+      const manager = new SessionManager((_id, session) => session.workspace);
+      const session = createManagedSession(
+        { id: ${JSON.stringify(managed.id)} },
+        ${JSON.stringify(managed.workspace)},
+        { messagesLoaded: true, isProcessing: true },
+      );
+      manager['sessions'].set(session.id, session);
+      const handlers = new Map();
+      registerSessionsHandlers({ handle: (channel, handler) => handlers.set(channel, handler) }, {
+        sessionManager: manager, platform: { logger: { error() {} } },
+      });
+      const ctx = ${JSON.stringify(rpcContext)};
+      for (const id of ['removed', 'retained']) {
+        await handlers.get(RPC_CHANNELS.sessions.SEND_MESSAGE)(ctx, session.id, id, undefined, undefined, { optimisticMessageId: id });
+      }
+      await handlers.get(RPC_CHANNELS.sessions.COMMAND)(ctx, session.id, { type: 'removeQueuedMessage', messageId: 'removed' });
+      process.exit(0);
+    `], { env: { ...process.env, CRAFT_CONFIG_DIR: join(tmpRoot, 'host') } })
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+
+    const replay = spyOn(sm, 'sendMessage').mockResolvedValue(undefined)
+    const reopened = await rpcHandlers().get(RPC_CHANNELS.sessions.GET_MESSAGES)!(rpcContext, managed.id)
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(reopened.messages.map((message: { id: string }) => message.id)).toEqual(['retained'])
+    expect(replay.mock.calls.map(([, content]) => content)).toEqual(['retained'])
+  })
+
+  it('rejects queued removal on disk failure and preserves the accepted queue entry', async () => {
+    const managed = buildSession('queue-removal-enospc')
+    managed.isProcessing = true
+    await sendViaRpc(managed.id, 'keep me', { optimisticMessageId: 'keep-me' })
+    const originalQueue = [...managed.messageQueue]
+    const removedEvents: string[] = []
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'queued_message_removed') removedEvents.push(event.messageId)
+    })
+    const writer = injectDiskFull(() => true)
+    const remove = () => rpcHandlers().get(RPC_CHANNELS.sessions.COMMAND)!(
+      rpcContext, managed.id, { type: 'removeQueuedMessage', messageId: 'keep-me' },
+    )
+
+    try {
+      await expect(remove()).rejects.toThrow('ENOSPC')
+      expect(managed.messageQueue).toEqual(originalQueue)
+      expect(managed.messages.map(message => [message.id, message.isQueued])).toEqual([['keep-me', true]])
+      expect(readPersistedMessageIds(managed.id)).toEqual(['keep-me'])
+      expect(removedEvents).toEqual([])
+    } finally {
+      writer.mockRestore()
+      sm['persistSession'](managed)
+    }
+    await remove()
+    expect(removedEvents).toEqual(['keep-me'])
+    expect(readPersistedMessageIds(managed.id)).toEqual([])
+  })
+
   it('discards a failed queued send even if the active turn completes while that write is pending', async () => {
     const managed = buildSession('queue-write-enospc')
     const { entered, resume, chats } = blockFirstChat()
@@ -429,15 +668,72 @@ describe('sendMessage durability', () => {
     }
   })
 
+  it('recovers stopped attachment messages after the Stop RPC without waiting for generation cleanup', async () => {
+    const managed = buildSession('stop-with-attachment')
+    const { entered, resume, chats } = blockFirstChat()
+    const original: StoredAttachment = {
+      id: 'pdf', name: 'queued.pdf', type: 'pdf', mimeType: 'application/pdf',
+      size: 120, storedPath: join(tmpRoot, 'queued.pdf'),
+    }
+    const first = sm.sendMessage(managed.id, 'first')
+    try {
+      await entered
+      await sendViaRpc(managed.id, 'read this PDF', { optimisticMessageId: 'queued-pdf' }, undefined, [original])
+      await sendViaRpc(managed.id, 'queued text', { optimisticMessageId: 'queued-text' })
+      const stoppedIds: string[] = []
+      let stoppedIdsOnDiskAtEvent: string[] | undefined
+      sm.setEventSink((_channel, _target, event) => {
+        if (event?.type !== 'interrupted') return
+        for (const message of event.stoppedQueue ?? []) stoppedIds.push(message.id)
+        stoppedIdsOnDiskAtEvent = loadStoredSession(tmpRoot, managed.id)?.messages
+          .filter(message => message.isStoppedQueue).map(message => message.id)
+      })
+
+      await rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
+      expect(managed.isProcessing).toBe(true)
+      expect(chats).toEqual(['first'])
+
+      const restoredManager = new SessionManager((_workspaceId, session) => session.workspace)
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      restoredManager['sessions'].set(managed.id, reloaded)
+      const replay = spyOn(restoredManager as any, 'processNextQueuedMessage').mockImplementation(() => {})
+      try {
+        const restored = await restoredManager.getSession(managed.id)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replay).not.toHaveBeenCalled()
+        expect(reloaded.messageQueue).toEqual([])
+        const retained = restored?.messages.filter(message => message.isStoppedQueue)
+        expect(retained?.map(message => [message.id, message.content, message.attachments])).toEqual([
+          ['queued-pdf', 'read this PDF', [original]],
+          ['queued-text', 'queued text', undefined],
+        ])
+        expect(stoppedIds).toEqual(['queued-pdf', 'queued-text'])
+        expect(stoppedIdsOnDiskAtEvent).toEqual(stoppedIds)
+      } finally {
+        replay.mockRestore()
+        restoredManager.cleanup()
+      }
+
+      resume()
+      await first
+      await sm.removeQueuedMessage(managed.id, 'queued-pdf')
+      expect(readPersistedMessageIds(managed.id)).toContain('queued-text')
+      expect(readPersistedMessageIds(managed.id)).not.toContain('queued-pdf')
+    } finally {
+      resume()
+      await first
+    }
+  })
+
   it('cancels a queued send whose durable publication is still in progress', async () => {
     const managed = buildSession('stop-during-queue-write')
     const { entered, resume, chats } = blockFirstChat()
     const writing = Promise.withResolvers<void>()
     const finishWrite = Promise.withResolvers<void>()
     const completionQueued = Promise.withResolvers<void>()
-    const queuedTexts: string[] = []
+    const stoppedMessages: string[] = []
     sm.setEventSink((_channel, _target, event) => {
-      if (event?.type === 'interrupted') queuedTexts.push(...(event.queuedMessages ?? []))
+      if (event?.type === 'interrupted') stoppedMessages.push(...(event.stoppedQueue ?? []).map((message: Message) => message.content))
     })
     const first = sm.sendMessage(managed.id, 'first')
     await entered
@@ -466,10 +762,11 @@ describe('sendMessage durability', () => {
       await lease.waitForAgentRuntimeLeases(managed.id)
       expect(replay).not.toHaveBeenCalled()
       expect(chats).toEqual(['first'])
-      expect(queuedTexts).toEqual(['cancel this'])
+      expect(stoppedMessages).toEqual(['cancel this'])
       expect(managed.messageQueue).toEqual([])
       expect(managed.stopRequested).toBe(false)
-      expect(readPersistedMessageIds(managed.id)).not.toContain('cancel-this')
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'cancel-this'))
+        .toMatchObject({ content: 'cancel this', isStoppedQueue: true })
     } finally {
       resume()
       finishWrite.resolve()
@@ -477,6 +774,121 @@ describe('sendMessage durability', () => {
       replay.mockRestore()
       admission.mockRestore()
       writer.mockRestore()
+    }
+  })
+
+  it.each(['another Stop', 'the next send'] as const)('aborts generation and saves the failed Stop queue on %s', async retry => {
+    const managed = buildSession('stop-write-enospc')
+    const { entered, resume, chats } = blockFirstChat()
+    const interrupted = mock(() => {})
+    const forceAbort = mock((_reason: AbortReason) => {})
+    const replay = spyOn(sm as any, 'processNextQueuedMessage').mockImplementation(() => {})
+    const errors: string[] = []
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'interrupted') interrupted()
+      if (event?.type === 'error') errors.push(event.error)
+    })
+    const first = sm.sendMessage(managed.id, 'first')
+    const cancel = () => rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!(rpcContext, managed.id)
+    try {
+      await entered
+      managed.agent = { forceAbort, dispose() {} } as never
+      await sendViaRpc(managed.id, 'retry stop', { optimisticMessageId: 'retry-stop' })
+      const writer = injectDiskFull(() => true)
+      try {
+        await expect(cancel()).rejects.toThrow('ENOSPC')
+        expect(forceAbort).toHaveBeenCalledTimes(1)
+        expect(forceAbort).toHaveBeenCalledWith(AbortReason.UserStop)
+        expect(managed.stopRequested).toBe(true)
+        expect(interrupted).not.toHaveBeenCalled()
+        expect(errors).toEqual([expect.stringContaining('Could not save the stopped queue')])
+        expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
+        expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop')?.isStoppedQueue)
+          .toBeUndefined()
+
+        // Keep the disk full through completion's retry. The queue must stay
+        // available for recovery once a later Stop or send can write again.
+        resume()
+        await first
+        expect(managed.isProcessing).toBe(false)
+        expect(replay).not.toHaveBeenCalled()
+        expect(chats).toEqual(['first'])
+        expect(managed.messageQueue.map(message => message.messageId)).toEqual(['retry-stop'])
+      } finally {
+        writer.mockRestore()
+      }
+
+      if (retry === 'another Stop') {
+        await cancel()
+      } else {
+        await sm.sendMessage(managed.id, 'new message')
+        expect(chats).toEqual(['first', 'new message'])
+      }
+      expect(interrupted).toHaveBeenCalledTimes(1)
+      expect(forceAbort).toHaveBeenCalledTimes(1)
+      expect(managed.messageQueue).toEqual([])
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.find(message => message.id === 'retry-stop'))
+        .toMatchObject({ content: 'retry stop', isStoppedQueue: true })
+    } finally {
+      resume()
+      await first
+      replay.mockRestore()
+    }
+  })
+
+  it('does not replay a stopped queue on restart when completion writes after a failed Stop write', async () => {
+    const managed = buildSession('stop-write-restart')
+    const { entered, resume } = blockFirstChat()
+    const attachment: StoredAttachment = {
+      id: 'pdf', name: 'queued.pdf', type: 'pdf', mimeType: 'application/pdf',
+      size: 120, storedPath: join(tmpRoot, 'queued.pdf'),
+    }
+    let stoppedInStatusSnapshot: boolean | undefined
+    sm.setEventSink((_channel, _target, event) => {
+      if (event?.type === 'session_status_changed') {
+        stoppedInStatusSnapshot = loadStoredSession(tmpRoot, managed.id)?.messages
+          .find(message => message.id === 'stopped-pdf')?.isStoppedQueue
+      }
+    })
+    const first = sm.sendMessage(managed.id, 'first')
+    try {
+      await entered
+      await sendViaRpc(managed.id, 'review the PDF', { optimisticMessageId: 'stopped-pdf' }, undefined, [attachment])
+      const writer = injectDiskFull(() => true)
+      try {
+        const cancel = rpcHandlers().get(RPC_CHANNELS.sessions.CANCEL)!
+        await expect(cancel(rpcContext, managed.id)).rejects.toThrow('ENOSPC')
+      } finally {
+        writer.mockRestore()
+      }
+
+      // Storage recovers for completion. Simulate exit before another Stop or send.
+      // Mini mode also writes a status snapshot before committing the final turn.
+      managed.systemPromptPreset = 'mini'
+      resume()
+      await first
+      expect(loadStoredSession(tmpRoot, managed.id)?.messages.some(message => message.content === 'reply:first')).toBe(true)
+
+      const restoredManager = new SessionManager((_workspaceId, session) => session.workspace)
+      const reloaded = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+      restoredManager['sessions'].set(managed.id, reloaded)
+      const replay = spyOn(restoredManager as any, 'processNextQueuedMessage').mockImplementation(() => {})
+      try {
+        const restored = await restoredManager.getSession(managed.id)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(replay).not.toHaveBeenCalled()
+        expect(stoppedInStatusSnapshot).toBe(true)
+        expect(reloaded.messageQueue).toEqual([])
+        expect(restored?.messages.find(message => message.id === 'stopped-pdf')).toMatchObject({
+          content: 'review the PDF', attachments: [attachment], isStoppedQueue: true,
+        })
+      } finally {
+        replay.mockRestore()
+        restoredManager.cleanup()
+      }
+    } finally {
+      resume()
+      await first
     }
   })
 

@@ -1,18 +1,172 @@
-// input: Manual webhook execution concurrent with Host automation revocation
-// output: Regression coverage that revocation drains an accepted external action
-// pos: Guards the Project Automation execution capability boundary
+// input: Project automation RPCs, Host lifecycle, and interrupted filesystem writes
+// output: Regression coverage for revocation, path ownership, history reads, and config recovery
+// pos: Guards the Project automation boundary through registered RPC handlers
 
 import { describe, expect, it } from 'bun:test'
+import { appendAutomationHistoryEntry } from '@craft-agent/shared/automations/history-store'
+import { AUTOMATIONS_HISTORY_FILE } from '@craft-agent/shared/automations/constants'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import type { HandlerFn } from '@craft-agent/server-core/transport'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runIsolatedJson } from '../../sessions/isolated-test-runner'
+import { registerAutomationsHandlers } from './automations'
 
 const AUTOMATIONS_HANDLER_PATH = pathToFileURL(join(import.meta.dir, 'automations.ts')).href
 const SESSION_MANAGER_PATH = pathToFileURL(join(import.meta.dir, '..', '..', 'sessions', 'SessionManager.ts')).href
 
 describe('Project Automation execution lifecycle', () => {
+  it('keeps the original config and loads its rules after an interrupted write', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-automation-config-write-'))
+    const configDir = join(parent, 'host')
+    const projectRoot = join(parent, 'project')
+    mkdirSync(join(projectRoot, '.craft-agent'), { recursive: true })
+    mkdirSync(configDir)
+    writeFileSync(join(projectRoot, '.craft-agent', 'config.json'), JSON.stringify({
+      id: 'directory-id', name: 'Project', slug: 'project', createdAt: 1, updatedAt: 1,
+    }))
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [{
+        id: 'project-1', name: 'Project', slug: 'project', rootPath: projectRoot,
+        createdAt: 1, directoryConfigId: 'directory-id', automationsEnabled: true,
+      }],
+      activeWorkspaceId: 'project-1', activeSessionId: null,
+    }))
+
+    try {
+      const result = runIsolatedJson(configDir, 'AUTOMATION_CONFIG_WRITE', `
+        import { spyOn } from 'bun:test';
+        import * as fs from 'node:fs';
+        import * as fsPromises from 'node:fs/promises';
+        import { join } from 'node:path';
+        import { registerAutomationsHandlers } from '${AUTOMATIONS_HANDLER_PATH}';
+        import { SessionManager } from '${SESSION_MANAGER_PATH}';
+        import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
+        const root = ${JSON.stringify(projectRoot)};
+        const configPath = join(root, 'automations.json');
+        const original = Buffer.from(
+          ' { "description": "config-write-test", "automations": { "LabelAdd": [ { "name": "Original", "actions": ' +
+          '[{"type":"prompt","prompt":"original rule"}] } ] } }\\r\\n',
+        );
+        let manager = new SessionManager();
+        const handlers = new Map();
+        const logger = { info() {}, warn() {}, error() {}, debug() {} };
+        const registerHandlers = () => {
+          registerAutomationsHandlers({ handle: (channel, handler) => handlers.set(channel, handler) }, {
+            platform: { logger }, sessionManager: manager,
+          });
+        };
+        registerHandlers();
+        const invoke = (action, ...args) => handlers.get(RPC_CHANNELS.automations[action])(
+          null, 'project-1', 'LabelAdd', 0, ...args,
+        );
+        const writeSync = fs.writeFileSync;
+        const writeAsync = fsPromises.writeFile;
+        writeSync(configPath, original, { mode: 0o600 });
+        const mode = fs.statSync(configPath).mode & 0o777;
+        const interrupted = new Error('ENOSPC: injected after writing a partial config');
+        let writeFailures = 0;
+        const syncSpy = spyOn(fs, 'writeFileSync').mockImplementation((target, data, options) => {
+          if (target !== configPath && !String(data).includes('config-write-test')) {
+            return writeSync(target, data, options);
+          }
+          writeSync(target, '{', options);
+          writeFailures += 1;
+          throw interrupted;
+        });
+        const asyncSpy = spyOn(fsPromises, 'writeFile').mockImplementation(async (target, data, options) => {
+          if (target !== configPath) return writeAsync(target, data, options);
+          await writeAsync(target, '{', options);
+          writeFailures += 1;
+          throw interrupted;
+        });
+        const intact = () => fs.readFileSync(configPath).equals(original);
+        const matcher = host => host.automationSystems.get(root)?.getConfig()?.automations.LabelAdd?.[0];
+        const mutations = [];
+        let startup;
+        let reload;
+        try {
+          for (const [action, ...args] of [['SET_ENABLED', false], ['DUPLICATE'], ['DELETE']]) {
+            writeSync(configPath, original);
+            const rejected = await invoke(action, ...args).then(() => false, error => error === interrupted);
+            mutations.push({ rejected, intact: intact() });
+          }
+          writeSync(configPath, original);
+          manager.setupConfigWatcher(root, 'project-1');
+          startup = { intact: intact(), prompt: matcher(manager)?.actions[0]?.prompt };
+          writeSync(configPath, original);
+          reload = {
+            success: manager.automationSystems.get(root)?.reloadConfig().success,
+            intact: intact(),
+          };
+        } finally {
+          syncSpy.mockRestore();
+          asyncSpy.mockRestore();
+          manager.cleanup();
+        }
+        const leftoverConfigFiles = fs.readdirSync(root).filter(name => name.startsWith('automations.json.'));
+        manager = new SessionManager();
+        registerHandlers();
+        manager.setupConfigWatcher(root, 'project-1');
+        const restartedPrompt = matcher(manager)?.actions[0]?.prompt;
+        const rawMatchers = () => JSON.parse(fs.readFileSync(configPath, 'utf-8')).automations.LabelAdd;
+        const backfilledId = restartedPrompt ? rawMatchers()?.[0]?.id : undefined;
+        let normal;
+        try {
+          if (backfilledId) {
+            await invoke('SET_ENABLED', false);
+            const disabled = rawMatchers()[0].enabled === false;
+            await invoke('SET_ENABLED', true);
+            const enabled = !Object.hasOwn(rawMatchers()[0], 'enabled');
+            await invoke('DUPLICATE');
+            const [first, copy] = rawMatchers();
+            await invoke('DELETE');
+            // The Host must observe the final rename through its workspace watcher.
+            for (let attempt = 0; attempt < 100 && matcher(manager)?.id !== copy.id; attempt += 1) {
+              await Bun.sleep(20);
+            }
+            normal = {
+              disabled, enabled,
+              copyName: copy.name,
+              distinctId: first.id === backfilledId && first.id !== copy.id,
+              keptCopy: rawMatchers().length === 1 && rawMatchers()[0].id === copy.id,
+              hostReloaded: matcher(manager)?.id === copy.id,
+            };
+          }
+        } finally {
+          manager.cleanup();
+        }
+        console.log('AUTOMATION_CONFIG_WRITE=' + JSON.stringify({
+          mutations, startup, reload, writeFailures, leftoverConfigFiles, restartedPrompt, backfilledId,
+          normal,
+          modePreserved: (fs.statSync(configPath).mode & 0o777) === mode,
+        }));
+      `)
+      expect(result).toEqual({
+        mutations: Array.from({ length: 3 }, () => ({ rejected: true, intact: true })),
+        startup: { intact: true, prompt: 'original rule' },
+        reload: { success: true, intact: true },
+        writeFailures: 5,
+        leftoverConfigFiles: [],
+        restartedPrompt: 'original rule',
+        backfilledId: expect.stringMatching(/^[a-f0-9]{6}$/),
+        normal: {
+          disabled: true,
+          enabled: true,
+          copyName: 'Original Copy',
+          distinctId: true,
+          keptCopy: true,
+          hostReloaded: true,
+        },
+        modePreserved: true,
+      })
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+
   it('drains an accepted test webhook before Host revocation returns', () => {
     const parent = mkdtempSync(join(tmpdir(), 'storyflow-automation-webhook-lifecycle-'))
     const configDir = join(parent, 'host')
@@ -150,6 +304,40 @@ describe('Project Automation execution lifecycle', () => {
       expect(readFileSync(outsideHistory, 'utf-8')).toBe(historySentinel)
     } finally {
       rmSync(parent, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Project Automation execution history', () => {
+  const previous = { id: 'matcher', ts: 1, ok: true }
+  const next = { id: 'matcher', ts: 2, ok: true }
+
+  it.each([
+    { name: 'a partial tail', tail: '{"partial":', expected: [next] },
+    { name: 'a complete tail without a newline', tail: JSON.stringify(previous), expected: [next, previous] },
+  ])('returns the appended history after $name', async ({ tail, expected }) => {
+    const rootPath = mkdtempSync(join(tmpdir(), 'storyflow-automation-history-'))
+    try {
+      writeFileSync(join(rootPath, AUTOMATIONS_HISTORY_FILE), tail)
+      const handlers = new Map<string, HandlerFn>()
+      registerAutomationsHandlers(
+        {
+          handle: (channel, handler) => { handlers.set(channel, handler) },
+          push() {},
+          async invokeClient() { return undefined },
+        },
+        {
+          platform: { logger: {} },
+          sessionManager: { withProjectLifecycle: (_id: string, run: (workspace: { rootPath: string }) => unknown) => run({ rootPath }) },
+        } as Parameters<typeof registerAutomationsHandlers>[1],
+      )
+
+      await appendAutomationHistoryEntry(rootPath, next)
+
+      const context = { clientId: 'test', workspaceId: 'project', webContentsId: null }
+      expect(await handlers.get(RPC_CHANNELS.automations.GET_HISTORY)?.(context, 'project', next.id)).toEqual(expected)
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true })
     }
   })
 })

@@ -2,8 +2,9 @@
 // output: Regression coverage for project overlays, global-only discovery, and root-specific symlink policy
 // pos: Source storage boundary excluding implicit third-party agent directories and Project path escapes
 
-import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import * as fs from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir, homedir } from 'os';
 import { join } from 'path';
 import {
@@ -16,8 +17,10 @@ import {
   loadSourceConfig,
   loadWorkspaceSources,
   markSourceAuthenticated,
+  saveSourceConfig,
   type FolderSourceConfig,
 } from '../index.ts';
+import { SourceCredentialManager } from '../credential-manager.ts';
 import { getWorkspaceSourcesPath } from '../../workspaces/storage.ts';
 
 const TEST_PREFIX = `storage-global-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -177,6 +180,58 @@ describe('global source storage', () => {
     expect(loadSource(workspaceRoot, globalSlug)?.origin).toBe('craft-global');
   });
 
+  it('keeps the project MCP source visible when its connection update runs out of space mid-write', () => {
+    const projectRoot = makeWorkspaceRoot('interrupted-source-save');
+    const slug = `${TEST_PREFIX}-interrupted`;
+    writeSource(GLOBAL_AGENT_ROOT_DIR, slug, 'Global Source');
+    touchedGlobalSlugs.add(slug);
+    const projectDir = join(getWorkspaceSourcesPath(projectRoot), slug);
+    const configPath = join(projectDir, 'config.json');
+    mkdirSync(projectDir, { recursive: true });
+    const config: FolderSourceConfig = {
+      id: `${slug}_project`,
+      slug,
+      name: 'Project MCP Source',
+      provider: 'test',
+      enabled: true,
+      type: 'mcp',
+      mcp: { url: 'https://example.test/mcp', authType: 'bearer' },
+      connectionStatus: 'needs_auth',
+    };
+    const original = JSON.stringify(config, null, 2);
+    writeFileSync(configPath, original);
+    if (process.platform !== 'win32') chmodSync(configPath, 0o666);
+    const originalMode = statSync(configPath).mode & 0o777;
+    const source = loadSource(projectRoot, slug)!;
+    const credentialManager = new SourceCredentialManager();
+
+    const write = fs.writeFileSync;
+    const diskFull = Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
+    const writeSpy = spyOn(fs, 'writeFileSync').mockImplementation((target, data, options) => {
+      if (target === configPath || typeof target === 'number') {
+        write(target, String(data).slice(0, 10), options);
+        throw diskFull;
+      }
+      write(target, data, options);
+    });
+    try {
+      expect(() => credentialManager.markSourceAuthenticated(source)).toThrow(diskFull);
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+    expect(loadSourceConfig(projectRoot, slug)).toEqual(config);
+    expect(loadSource(projectRoot, slug)?.origin).toBe('workspace');
+    expect(loadWorkspaceSources(projectRoot).find(source => source.config.slug === slug)?.config).toEqual(config);
+    expect(readdirSync(projectDir)).toEqual(['config.json']);
+
+    credentialManager.markSourceAuthenticated(source);
+    expect(loadSource(projectRoot, slug)?.config.connectionStatus).toBe('connected');
+    expect(statSync(configPath).mode & 0o777).toBe(originalMode);
+    expect(loadSourceConfig(GLOBAL_AGENT_ROOT_DIR, slug)?.name).toBe('Global Source');
+  });
+
   it('rejects Source slug traversal before deleting Project state', () => {
     const workspaceRoot = makeWorkspaceRoot('delete-boundary');
     const stateDir = join(workspaceRoot, '.craft-agent');
@@ -256,11 +311,19 @@ describe('global source storage', () => {
     const globalExternalConfig = join(outsideRoot, 'global.json');
     writeFileSync(projectExternalConfig, externalConfig(projectSlug, 'Project External'));
     writeFileSync(globalExternalConfig, externalConfig(globalSlug, 'Global External'));
+    const globalConfigPath = join(globalSourceDir, 'config.json');
     symlinkSync(projectExternalConfig, join(projectSourceDir, 'config.json'));
-    symlinkSync(globalExternalConfig, join(globalSourceDir, 'config.json'));
+    symlinkSync(globalExternalConfig, globalConfigPath);
 
+    const globalConfig = loadSourceConfig(GLOBAL_AGENT_ROOT_DIR, globalSlug)!;
     expect(() => loadSourceConfig(workspaceRoot, projectSlug)).toThrow('symbolic link');
-    expect(loadSourceConfig(GLOBAL_AGENT_ROOT_DIR, globalSlug)?.name).toBe('Global External');
+    expect(() => saveSourceConfig(workspaceRoot, { ...globalConfig, slug: projectSlug })).toThrow('symbolic link');
+    expect(readFileSync(projectExternalConfig, 'utf-8')).toBe(externalConfig(projectSlug, 'Project External'));
+    expect(globalConfig.name).toBe('Global External');
+
+    expect(markSourceAuthenticated(GLOBAL_AGENT_ROOT_DIR, globalSlug)).toBe(true);
+    expect(lstatSync(globalConfigPath).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(globalExternalConfig, 'utf-8')).connectionStatus).toBe('connected');
   });
 
   it('rejects external Project Source icons while preserving global icon symlinks', () => {

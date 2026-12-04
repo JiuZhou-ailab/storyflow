@@ -21,7 +21,7 @@ import { readFileAttachment, perf } from '@craft-agent/shared/utils'
 import { validateSessionId } from '@craft-agent/shared/sessions'
 import { storeAttachmentFiles } from '@craft-agent/server-core/services'
 import { sanitizeFilename } from '@craft-agent/server-core/handlers'
-import type { RpcServer } from '@craft-agent/server-core/transport'
+import type { RequestContext, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import {
@@ -40,6 +40,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.SAVE_DOCUMENT,
   RPC_CHANNELS.file.READ,
   RPC_CHANNELS.file.WRITE,
+  RPC_CHANNELS.file.CREATE,
   RPC_CHANNELS.file.DELETE,
   RPC_CHANNELS.file.CREATE_DIRECTORY,
   RPC_CHANNELS.file.READ_DATA_URL,
@@ -526,7 +527,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     }
   })
 
-  server.handle(RPC_CHANNELS.file.WRITE, async (ctx, path: string, content: string) => {
+  async function writeTextFile(ctx: RequestContext, path: string, content: string, flag: 'w' | 'wx') {
     const workspaceId = resolveContextWorkspaceId(ctx, deps)
     const writeSpan = perf.span('rpc.file.write', { workspaceId: workspaceId ?? null })
 
@@ -534,18 +535,27 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       if (typeof content !== 'string') {
         throw new Error('File content must be a string')
       }
-      await withWorkspaceMutation(ctx, deps, async (currentWorkspaceId, scopedContext) => {
+      return await withWorkspaceMutation(ctx, deps, async (currentWorkspaceId, scopedContext) => {
         const safePath = await validateWorkspaceMutationPath(scopedContext, deps, path)
         const parsedPath = parsePath(safePath)
         writeSpan.setMetadata('file', parsedPath.base)
         writeSpan.setMetadata('extension', parsedPath.ext || null)
         writeSpan.mark('path.validated')
         await mkdir(dirname(safePath), { recursive: true })
-        await writeFile(safePath, content, 'utf-8')
+        try {
+          await writeFile(safePath, content, { encoding: 'utf-8', flag })
+        } catch (error) {
+          if (flag === 'wx' && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+            writeSpan.setMetadata('status', 'exists')
+            return 'exists' as const
+          }
+          throw error
+        }
         writeSpan.mark('file.written')
         writeSpan.setMetadata('status', 'ok')
         writeSpan.setMetadata('bytes', Buffer.byteLength(content, 'utf-8'))
         notifyConfigWatcherForWrite(deps, currentWorkspaceId, safePath)
+        return 'created' as const
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -555,7 +565,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     } finally {
       writeSpan.end()
     }
+  }
+
+  server.handle(RPC_CHANNELS.file.WRITE, async (ctx, path: string, content: string) => {
+    await writeTextFile(ctx, path, content, 'w')
   })
+  server.handle(RPC_CHANNELS.file.CREATE, (ctx, path: string, content: string) =>
+    writeTextFile(ctx, path, content, 'wx'))
 
   server.handle(RPC_CHANNELS.file.DELETE, async (ctx, path: string) => {
     try {

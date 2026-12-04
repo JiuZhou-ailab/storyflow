@@ -1,5 +1,5 @@
 // input: Session registry access, disk session stores, Host execute grants, boot-service hooks, and a queue-recovery callback
-// output: Startup gating, lazy hydration, debounced writes, and durable queued-send acceptance and replay
+// output: Startup gating, lazy hydration, debounced writes, and durable queued-message transitions
 // pos: Persistence subdomain under the SessionManager facade; owns initGate and message-loading dedup state
 
 import { mkdirSync } from 'node:fs'
@@ -67,6 +67,9 @@ export class SessionPersistence {
   private queuedRecoveryScheduled = new Set<string>()
   // A live session still owes its deferred write when invalidation ownership changes epochs.
   private deferredInvalidationWrites = new WeakSet<ManagedSession>()
+  // Writes during a Stop, including after a failed attempt, must not save
+  // stopped messages as eligible for dispatch.
+  private readonly queueStopSnapshots = new WeakMap<ManagedSession, (messages: StoredSession['messages']) => void>()
   private queuedMessageWrites = new WeakMap<ManagedSession, {
     committed: Promise<boolean>
     project: (messages: StoredSession['messages']) => void
@@ -316,7 +319,7 @@ export class SessionPersistence {
   recoverOrphanedQueuedMessages(managed: ManagedSession): void {
     const queuedMessageIds = new Set(managed.messageQueue.map(message => message.messageId))
     const orphanedQueued = managed.messages.filter(m =>
-      m.role === 'user' && m.isQueued === true && !queuedMessageIds.has(m.id)
+      m.role === 'user' && m.isQueued === true && !m.isStoppedQueue && !queuedMessageIds.has(m.id)
     )
     if (orphanedQueued.length > 0) {
       getSessionLog().info(`Recovering ${orphanedQueued.length} queued message(s) for session ${managed.id}`)
@@ -408,12 +411,62 @@ export class SessionPersistence {
     })
   }
 
+  /** Commit the transcript without the queued message before updating the live queue. */
+  async commitQueuedRemoval(managed: ManagedSession, messageId: string, queuedIndex: number): Promise<void> {
+    function removeMessage(messages: Array<Pick<Message, 'id'>>): void {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (messages[index]?.id === messageId) messages.splice(index, 1)
+      }
+    }
+
+    // Removal already holds an operation lease. Invalidation drains that lease
+    // before changing the store or releasing ownership.
+    await this.commitQueuedMessageWrite(managed, removeMessage, () => {
+      removeMessage(managed.messages)
+      if (queuedIndex >= 0) managed.messageQueue.splice(queuedIndex, 1)
+    }, { allowInvalidating: true })
+  }
+
+  /** Atomically replace the active queue with the messages retained for draft recovery. */
+  async commitQueueStop(managed: ManagedSession, stoppedQueue: Message[], interruptedMessage?: Message): Promise<void> {
+    const queuedIds = new Set(managed.messageQueue.map(entry => entry.messageId))
+    const stoppedIds = new Set(stoppedQueue.map(message => message.id))
+    const replacements = interruptedMessage ? [...stoppedQueue, interruptedMessage] : stoppedQueue
+    function removeQueued<T extends Pick<Message, 'id'>>(messages: T[]): void {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (queuedIds.has(messages[index]?.id)) messages.splice(index, 1)
+      }
+    }
+
+    this.queueStopSnapshots.set(managed, messages => {
+      if (!interruptedMessage) {
+        removeQueued(messages)
+      } else {
+        for (const message of messages) {
+          if (stoppedIds.has(message.id)) message.isStoppedQueue = true
+        }
+      }
+    })
+    await this.commitQueuedMessageWrite(managed, messages => {
+      removeQueued(messages)
+      messages.push(...replacements.map(messageToStored))
+    }, () => {
+      removeQueued(managed.messages)
+      managed.messages.push(...replacements)
+      managed.messageQueue = []
+    }, { allowInvalidating: true })
+    this.queueStopSnapshots.delete(managed)
+  }
+
   private async commitQueuedMessageWrite(
     managed: ManagedSession,
     project: (messages: StoredSession['messages']) => void,
     publish: () => void,
+    { allowInvalidating = false } = {},
   ): Promise<void> {
-    if (managed.runtimeState) throw new Error(`Session ${managed.id} is closing`)
+    if (managed.runtimeState && !(allowInvalidating && managed.runtimeState === 'invalidating')) {
+      throw new Error(`Session ${managed.id} is closing`)
+    }
     const snapshot = this.snapshot(managed, managed.messages)
     project(snapshot.messages)
     const settled = Promise.withResolvers<boolean>()
@@ -431,13 +484,14 @@ export class SessionPersistence {
   }
 
   private snapshot(managed: ManagedSession, messages: readonly Message[]): StoredSession {
-    const persistableMessages = messages.filter(m => m.role !== 'status')
+    const persistableMessages = messages.filter(m => m.role !== 'status').map(messageToStored)
+    this.queueStopSnapshots.get(managed)?.(persistableMessages)
     return {
       ...pickSessionFields(managed),
       workspaceRootPath: managed.workspace.rootPath,
       createdAt: managed.createdAt ?? Date.now(),
       lastUsedAt: Date.now(),
-      messages: persistableMessages.map(messageToStored),
+      messages: persistableMessages,
       tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
     } as StoredSession
   }

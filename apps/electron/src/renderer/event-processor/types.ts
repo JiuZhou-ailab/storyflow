@@ -251,14 +251,7 @@ export interface InfoEvent {
 /**
  * Interrupted event
  */
-export interface InterruptedEvent {
-  type: 'interrupted'
-  sessionId: string
-  message?: Message
-  reason?: 'queued_handoff'
-  /** Messages that were queued but not processed — should be restored to input field */
-  queuedMessages?: string[]
-}
+export type InterruptedEvent = Extract<SessionEvent, { type: 'interrupted' }>
 
 /**
  * Title generated event
@@ -546,6 +539,7 @@ export type Effect =
   | { type: 'generate_title'; sessionId: string; userMessage: string }
   | { type: 'permission_mode_changed'; sessionId: string; permissionMode: PermissionMode; previousPermissionMode?: PermissionMode; transitionDisplay?: string; modeVersion?: number; changedAt?: string; changedBy?: 'user' | 'system' | 'restore' | 'automation' | 'unknown' }
   | { type: 'restore_input'; text: string }
+  | { type: 'restore_stopped_queue'; messages: Message[] }
   | { type: 'toast_error'; message: string }
 
 /**

@@ -245,20 +245,37 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   const [inputValue, setInputValue] = React.useState(() => coerceInputText(getDraft(sessionId)))
   const inputValueRef = React.useRef(inputValue)
   inputValueRef.current = inputValue
+  // An in-flight queue edit can finish after the panel has switched sessions.
+  const draftSessionIdRef = React.useRef<string | null>(sessionId)
+  React.useLayoutEffect(() => {
+    draftSessionIdRef.current = sessionId
+    return () => { draftSessionIdRef.current = null }
+  }, [sessionId])
 
   // Re-sync from parent when session changes
   React.useEffect(() => {
     setInputValue(coerceInputText(getDraft(sessionId)))
   }, [getDraft, sessionId])
 
+  // Attachments draft state — hydrated async from persisted refs on session switch.
+  // `[]` is the safe default while hydration is in flight; FreeFormInput seeds its
+  // local state from this prop and swaps in the restored list when ready.
+  const [attachmentsValue, setAttachmentsValue] = React.useState<import('../../shared/types').FileAttachment[]>([])
+  const attachmentDraftRevision = React.useRef(0)
+
   // Explicit draft injections (rewind, deep link, queued-message restore).
   React.useEffect(() => {
     const handler = (e: Event) => {
-      const { sessionId: targetId, text } = (e as CustomEvent).detail ?? {}
+      const { sessionId: targetId, text, attachments } = (e as CustomEvent<{
+        sessionId: string
+        text: string
+        attachments?: import('../../shared/types').FileAttachment[]
+      }>).detail ?? {}
       if (targetId === sessionId) {
         const nextText = coerceInputText(text)
         setInputValue(nextText)
         inputValueRef.current = nextText
+        if (attachments?.length) setAttachmentsValue(current => [...current, ...attachments])
       }
     }
     window.addEventListener('craft:restore-input', handler)
@@ -267,27 +284,33 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
 
   const handleInputChange = React.useCallback((value: string) => {
     const nextText = coerceInputText(value)
-    setInputValue(nextText)
-    inputValueRef.current = nextText
+    if (draftSessionIdRef.current === sessionId) {
+      setInputValue(nextText)
+      inputValueRef.current = nextText
+    }
     onInputChange(sessionId, nextText)
   }, [sessionId, onInputChange])
 
-  // Attachments draft state — hydrated async from persisted refs on session switch.
-  // `[]` is the safe default while hydration is in flight; FreeFormInput seeds its
-  // local state from this prop and swaps in the restored list when ready.
-  const [attachmentsValue, setAttachmentsValue] = React.useState<import('../../shared/types').FileAttachment[]>([])
-
   React.useEffect(() => {
     let cancelled = false
+    const revision = attachmentDraftRevision.current
     setAttachmentsValue([])
     hydrateDraftAttachments(sessionId).then((atts) => {
-      if (!cancelled) setAttachmentsValue(atts)
+      if (!cancelled && attachmentDraftRevision.current === revision) {
+        setAttachmentsValue(current => {
+          const paths = new Set(atts.map(attachment => attachment.path))
+          return [...atts, ...current.filter(attachment => !paths.has(attachment.path))]
+        })
+      }
     })
     return () => { cancelled = true }
   }, [sessionId, hydrateDraftAttachments])
 
   const handleAttachmentsChange = React.useCallback((attachments: import('../../shared/types').FileAttachment[]) => {
-    setAttachmentsValue(attachments)
+    if (draftSessionIdRef.current === sessionId) {
+      attachmentDraftRevision.current++
+      setAttachmentsValue(attachments)
+    }
     onAttachmentsChange(sessionId, attachments)
   }, [sessionId, onAttachmentsChange])
 

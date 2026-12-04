@@ -1,5 +1,5 @@
 // input: Session state, transcript messages, tool activities, and chat input callbacks.
-// output: New-chat starters, transcript, action overlays, and composer with suggestions scoped to the latest reply.
+// output: New-chat starters, transcript, action overlays, and composer with next-message suggestions and queued draft restoration.
 // pos: Main renderer surface for session conversation panels.
 
 import * as React from "react"
@@ -54,6 +54,7 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type QueuedInputMessage, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
+import { readQueuedAttachments } from "@/lib/queued-attachments"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
 import { useNavigationActions } from "@/contexts/NavigationContext"
@@ -702,6 +703,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           id: message.id,
           content: message.content,
           attachments: message.attachments,
+          isStoppedQueue: message.isStoppedQueue,
         })
       } else {
         transcriptMessages.push(message)
@@ -1486,11 +1488,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }
 
-  const removeQueuedMessage = useCallback((messageId: string) => {
+  const removeQueuedMessage = useCallback((messageId: string, activeOnly?: true) => {
     if (!session?.id) return Promise.resolve()
     return window.electronAPI.sessionCommand(session.id, {
       type: 'removeQueuedMessage',
       messageId,
+      ...(activeOnly ? { activeOnly } : {}),
     })
   }, [session?.id])
 
@@ -1503,22 +1506,47 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }, [removeQueuedMessage, t])
 
-  const handleEditQueuedMessage = useCallback((message: QueuedInputMessage) => {
-    removeQueuedMessage(message.id)
-      .then(() => {
-        onInputChange?.(message.content)
-        onAttachmentsChange?.([])
-        requestAnimationFrame(() => {
-          textareaRef.current?.focus()
-        })
+  const queuedEditScopeRef = React.useRef<symbol | null>(null)
+  React.useLayoutEffect(() => {
+    queuedEditScopeRef.current = Symbol()
+    return () => { queuedEditScopeRef.current = null }
+  }, [session?.id])
+
+  const handleEditQueuedMessage = useCallback(async (message: QueuedInputMessage, confirmDraft: () => Promise<boolean>) => {
+    if (message.isStoppedQueue && session?.id) {
+      window.dispatchEvent(new CustomEvent('craft:retry-stopped-message', {
+        detail: { sessionId: session.id, message },
+      }))
+      return false
+    }
+    const scope = queuedEditScopeRef.current
+    if (!scope || !onInputChange) return false
+    if (message.attachments?.length && !onAttachmentsChange) return false
+
+    let attachments: FileAttachment[] | undefined
+    try {
+      const restored = await readQueuedAttachments(message.attachments ?? [], () => queuedEditScopeRef.current === scope)
+      attachments = restored
+      if (queuedEditScopeRef.current !== scope) return false
+      const confirmed = await confirmDraft()
+      if (!confirmed || queuedEditScopeRef.current !== scope) return false
+      await removeQueuedMessage(message.id, true)
+      onInputChange(message.content)
+      onAttachmentsChange?.(attachments)
+      requestAnimationFrame(() => {
+        if (queuedEditScopeRef.current === scope) textareaRef.current?.focus()
       })
-      .catch(error => {
-        console.error('[ChatDisplay] Failed to edit queued message:', error)
-        toast.error(t('toast.cannotSendRightNow'), {
-          description: error instanceof Error ? error.message : 'Unknown error',
+      return true
+    } catch (error) {
+      console.error('[ChatDisplay] Failed to edit queued message:', error)
+      if (queuedEditScopeRef.current === scope) {
+        toast.error(attachments ? t('toast.cannotSendRightNow') : t('toast.failedToOpenFile'), {
+          description: error instanceof Error ? error.message : undefined,
         })
-      })
-  }, [onAttachmentsChange, onInputChange, removeQueuedMessage, t, textareaRef])
+      }
+      return false
+    }
+  }, [onAttachmentsChange, onInputChange, removeQueuedMessage, session?.id, t, textareaRef])
 
   // Per-frame scroll compensation during input height animation
   // Only compensate when user is "stuck to bottom" - otherwise let them control their scroll position

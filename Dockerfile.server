@@ -2,20 +2,25 @@
 # Storyflow Server — multi-platform Docker image
 #
 # Build:
-#   docker buildx build -f Dockerfile.server -t storyflow-server .
+#   docker build -f Dockerfile.server -t storyflow-server .
 #
-# Run (use --user to match host UID/GID for volume permissions):
-#   docker run --rm -p 9100:9100 \
+# Run with TLS (for local development, generate ./certs with
+# ./scripts/generate-dev-cert.sh; use a trusted certificate for deployment).
+# Use --user to match host UID/GID for volume permissions.
+#   docker run --rm -p 127.0.0.1:9100:9100 \
 #     --user $(id -u):$(id -g) \
 #     -e HOME=/home/craftagents \
-#     -e CRAFT_SERVER_TOKEN=<secret> \
+#     -e CRAFT_SERVER_TOKEN="${CRAFT_SERVER_TOKEN:?Set CRAFT_SERVER_TOKEN}" \
+#     -e CRAFT_RPC_TLS_CERT=/certs/cert.pem \
+#     -e CRAFT_RPC_TLS_KEY=/certs/key.pem \
+#     -v "$(pwd)/certs:/certs:ro" \
 #     storyflow-server
 #
 # Run with TLS + mounted config:
 #   docker run --rm -p 9100:9100 \
 #     --user $(id -u):$(id -g) \
 #     -e HOME=/home/craftagents \
-#     -e CRAFT_SERVER_TOKEN=<secret> \
+#     -e CRAFT_SERVER_TOKEN="${CRAFT_SERVER_TOKEN:?Set CRAFT_SERVER_TOKEN}" \
 #     -e CRAFT_RPC_TLS_CERT=/certs/cert.pem \
 #     -e CRAFT_RPC_TLS_KEY=/certs/key.pem \
 #     -v /path/to/certs:/certs:ro \

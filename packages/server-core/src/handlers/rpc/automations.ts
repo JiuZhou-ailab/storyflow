@@ -1,13 +1,15 @@
 // input: Project or standalone runtime IDs, automation actions, and matcher mutations
-// output: Scoped automation configuration, manual execution, and history RPCs
+// output: Scoped atomic configuration mutations, manual execution, and history RPCs
 // pos: Host automation boundary preserving Project grants and conversation bindings
 
-import { readFile, writeFile } from 'fs/promises'
+import { readFileSync } from 'node:fs'
+import { readFile } from 'fs/promises'
 import { join } from 'path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { isFreeConversationWorkspaceId, resolveRuntimeWorkspaceById } from '@craft-agent/shared/workspaces'
 import { appendAutomationHistoryEntry } from '@craft-agent/shared/automations/history-store'
 import { AUTOMATION_HISTORY_MAX_RUNS_PER_MATCHER } from '@craft-agent/shared/automations/constants'
+import { replaceAutomationsConfigSync } from '@craft-agent/shared/automations/config-store'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 
@@ -48,7 +50,8 @@ async function withAutomationMatcher(
         resolveAutomationsConfigPath(workspace.rootPath),
       )
 
-      const raw = await readFile(configPath, 'utf-8')
+      // Keep read through replace synchronous so reload cannot backfill IDs between them.
+      const raw = readFileSync(configPath, 'utf-8')
       const config = JSON.parse(raw)
 
       const eventMap = config.automations ?? {}
@@ -67,11 +70,7 @@ async function withAutomationMatcher(
         }
       }
 
-      await writeFile(
-        resolveAutomationOwnedPath(workspace.rootPath, configPath),
-        JSON.stringify(config, null, 2) + '\n',
-        'utf-8',
-      )
+      replaceAutomationsConfigSync(workspace.rootPath, config)
     })
   })
 }

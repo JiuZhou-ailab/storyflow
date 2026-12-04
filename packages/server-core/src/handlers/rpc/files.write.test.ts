@@ -65,12 +65,13 @@ function createFileHarness() {
 
   const readTextFile = handlers.get(RPC_CHANNELS.file.READ)
   const writeFile = handlers.get(RPC_CHANNELS.file.WRITE)
+  const createFile = handlers.get(RPC_CHANNELS.file.CREATE)
   const deleteFile = handlers.get(RPC_CHANNELS.file.DELETE)
   const createDirectory = handlers.get(RPC_CHANNELS.file.CREATE_DIRECTORY)
   const searchFiles = handlers.get(RPC_CHANNELS.fs.SEARCH)
   const searchFilesBatch = handlers.get(RPC_CHANNELS.fs.SEARCH_BATCH)
   const listWorkspaceFiles = handlers.get(RPC_CHANNELS.fs.LIST_FILES)
-  if (!readTextFile || !writeFile || !deleteFile || !createDirectory || !searchFiles || !searchFilesBatch || !listWorkspaceFiles) {
+  if (!readTextFile || !writeFile || !createFile || !deleteFile || !createDirectory || !searchFiles || !searchFilesBatch || !listWorkspaceFiles) {
     throw new Error('file handlers not registered')
   }
 
@@ -80,7 +81,7 @@ function createFileHarness() {
     webContentsId: 1,
   }
 
-  return { readTextFile, writeFile, deleteFile, createDirectory, searchFiles, searchFilesBatch, listWorkspaceFiles, ctx }
+  return { readTextFile, writeFile, createFile, deleteFile, createDirectory, searchFiles, searchFilesBatch, listWorkspaceFiles, ctx }
 }
 
 function capturePerfMetrics(): CapturedPerfMetric[] {
@@ -102,6 +103,42 @@ describe('file write RPC registration', () => {
 
   it('registers the workspace-scoped text write channel', () => {
     expect(HANDLED_CHANNELS).toContain('file:write')
+    expect(HANDLED_CHANNELS).toContain('file:create')
+  })
+
+  it('keeps the on-disk draft when an external file is missing from the client catalog', async () => {
+    const { createFile, listWorkspaceFiles, ctx } = createFileHarness()
+    const root = await mkdtemp(join(tmpdir(), 'craft-file-create-'))
+    const targetPath = join(root, 'draft.md')
+
+    try {
+      expect(await listWorkspaceFiles(ctx, root, ['.'])).toEqual([])
+      await writeFile(targetPath, 'external draft')
+
+      expect(await createFile(ctx, targetPath, 'new draft')).toBe('exists')
+      expect(await readFile(targetPath, 'utf-8')).toBe('external draft')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('accepts only one concurrent creation of the same path and preserves its contents', async () => {
+    const { createFile, writeFile, ctx } = createFileHarness()
+    const root = await mkdtemp(join(tmpdir(), 'craft-file-create-race-'))
+    const targetPath = join(root, 'story', 'draft.md')
+    const drafts = ['first draft', 'second draft']
+
+    try {
+      const results = await Promise.all(drafts.map((draft, index) =>
+        createFile({ ...ctx, clientId: `client-${index}` }, targetPath, draft)))
+      expect([...results].sort()).toEqual(['created', 'exists'])
+      expect(await readFile(targetPath, 'utf-8')).toBe(drafts[results.indexOf('created')])
+
+      await writeFile(ctx, targetPath, 'replacement')
+      expect(await readFile(targetPath, 'utf-8')).toBe('replacement')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('registers the workspace-scoped file delete channel', () => {

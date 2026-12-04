@@ -174,6 +174,19 @@ describe('queued message send-now', () => {
     })
   })
 
+  it('preserves a message retained by Stop when an active-queue edit tries to remove it', async () => {
+    const { sessionId, managed } = buildProcessingSession()
+    const stopped = managed.messages.find(message => message.id === 'q1')!
+    stopped.isStoppedQueue = true
+    managed.messageQueue.shift()
+
+    await expect(sm.removeQueuedMessage(sessionId, stopped.id, true)).rejects.toThrow('not found')
+    expect(managed.messages).toContain(stopped)
+
+    await sm.removeQueuedMessage(sessionId, stopped.id)
+    expect(managed.messages).not.toContain(stopped)
+  })
+
   it('keeps an accepted queue mutation ahead of runtime invalidation', async () => {
     const { sessionId, managed } = buildProcessingSession()
     managed.isProcessing = false

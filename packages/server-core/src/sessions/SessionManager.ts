@@ -253,7 +253,9 @@ export class SessionManager implements ISessionManager {
   private readonly workspaceFreshness = new WorkspaceFreshness()
   private stoppingGenerations = new WeakMap<ManagedSession, number>()
   private queuedReplays = new WeakMap<ManagedSession, object>()
-  private queuedSendPublications = new WeakMap<ManagedSession, Promise<void>>()
+  private queuedMessagePublications = new WeakMap<ManagedSession, Promise<void>>()
+  // A later transcript write can succeed while a failed Stop still needs to be retried.
+  private failedQueueStops = new WeakMap<ManagedSession, { silent: boolean }>()
   private unsavedSessionSnapshots = new WeakSet<ManagedSession>()
   private turnDrains = new WeakMap<ManagedSession, Promise<void>>()
 
@@ -1839,7 +1841,7 @@ export class SessionManager implements ISessionManager {
       getSessionSpan.mark('messages.loaded')
       getSessionSpan.setMetadata('messageCount', m.messages.length)
 
-      await this.applyMessageBranchabilityMetadata(m)
+      this.applyMessageBranchabilityMetadata(m)
       getSessionSpan.mark('branchability.applied')
 
       const session = managedToSession(m, {
@@ -1872,10 +1874,9 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Enrich loaded runtime messages with branchability derived from provider sidecars.
-   * This metadata is intentionally not persisted in session.jsonl; the sidecar remains
-   * the source of truth for provider-native fork anchors.
+   * The sidecar remains the source of truth for provider-native fork anchors.
    */
-  private async applyMessageBranchabilityMetadata(managed: ManagedSession): Promise<void> {
+  private applyMessageBranchabilityMetadata(managed: ManagedSession): void {
     const supportsBranching = resolveSupportsBranching(managed)
 
     if (!supportsBranching) {
@@ -1897,7 +1898,12 @@ export class SessionManager implements ISessionManager {
     }
 
     const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
-    const piAnchors = await loadPiTurnAnchors(sessionPath)
+    let anchors: Record<string, string> = {}
+    try {
+      anchors = loadPiTurnAnchors(sessionPath).anchors
+    } catch (error) {
+      getSessionLog().warn(`Failed to load Pi turn anchors for session ${managed.id}:`, error)
+    }
 
     for (const message of managed.messages) {
       if (message.role !== 'assistant' || message.isIntermediate) {
@@ -1910,7 +1916,7 @@ export class SessionManager implements ISessionManager {
         continue
       }
 
-      message.canBranch = !!piAnchors.anchors[message.id]
+      message.canBranch = Object.hasOwn(anchors, message.id)
     }
   }
 
@@ -2144,7 +2150,7 @@ export class SessionManager implements ISessionManager {
       // Pi session entry ID loaded from sidecar (pi-turn-anchors.json).
       let branchFromSdkTurnId: string | undefined
       if (branchContextStrategy === 'sdk-fork' && branchFromSessionPath) {
-        branchFromSdkTurnId = await getPiTurnAnchor(branchFromSessionPath, options.branchFromMessageId)
+        branchFromSdkTurnId = getPiTurnAnchor(branchFromSessionPath, options.branchFromMessageId)
         if (!branchFromSdkTurnId) {
           getSessionLog().warn('Pi branch anchor missing: rejecting unsafe SDK fork branch', {
             workspaceId,
@@ -3297,7 +3303,11 @@ export class SessionManager implements ISessionManager {
     try {
     releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
 
-    if (this.unsavedSessionSnapshots.has(managed)) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (this.failedQueueStops.has(managed)) {
+      await this.cancelProcessing(sessionId)
+    } else if (this.unsavedSessionSnapshots.has(managed)) {
       // Replace the failed persistence tail from live state, which still owns
       // completed replies and excludes any rejected queued send.
       this.persistSession(managed)
@@ -3323,6 +3333,9 @@ export class SessionManager implements ISessionManager {
     if (options?.externalTrigger && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
       throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
     }
+
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
 
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
@@ -3353,7 +3366,7 @@ export class SessionManager implements ISessionManager {
       }
 
       const publication = Promise.withResolvers<void>()
-      this.queuedSendPublications.set(managed, publication.promise)
+      this.queuedMessagePublications.set(managed, publication.promise)
       resolveQueuedPublication = publication.resolve
       try {
         await this.persistence.commitQueuedSend(managed, {
@@ -3967,7 +3980,7 @@ export class SessionManager implements ISessionManager {
     }
     } finally {
       if (resolveQueuedPublication) {
-        this.queuedSendPublications.delete(managed)
+        this.queuedMessagePublications.delete(managed)
         // Wake Stop waiters before releasing admission to completion or another send.
         resolveQueuedPublication()
       }
@@ -3978,65 +3991,94 @@ export class SessionManager implements ISessionManager {
 
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
-    if (!managed?.isProcessing) {
-      return // Not processing, nothing to cancel
-    }
+    if (!managed || (!managed.isProcessing && !this.failedQueueStops.has(managed))) return
     const generation = managed.processingGeneration
-    const publication = this.queuedSendPublications.get(managed)
-    if (publication) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) {
       await publication
-      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
+      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
     }
+    const failedStop = this.failedQueueStops.get(managed)
+    if (!managed.isProcessing && !failedStop) return
 
+    // Reserve publication before completion can dispatch the queue. Completion
+    // may already be waiting for send admission behind the last queued write.
+    const release = this.beginSessionOperationLease(managed)
+    const stopPublication = Promise.withResolvers<void>()
+    this.queuedMessagePublications.set(managed, stopPublication.promise)
+    try {
+      if (!failedStop) this.requestTurnStop(managed, generation)
+      await this.commitStop(managed, failedStop?.silent ?? silent)
+    } finally {
+      this.queuedMessagePublications.delete(managed)
+      stopPublication.resolve()
+      release()
+    }
+  }
+
+  private async commitStop(managed: ManagedSession, silent: boolean): Promise<void> {
+    const sessionId = managed.id
     getSessionLog().info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
-    // Collect queued message text for input restoration before clearing
-    const queuedTexts = managed.messageQueue.map(q => q.message)
-
-    // Collect queued message IDs so we can remove them from the messages array
-    // (they were added when sendMessage was called during processing)
-    const queuedMessageIds = new Set(
-      managed.messageQueue.map(q => q.messageId).filter((id): id is string => !!id)
-    )
-
-    // Clear queue - user explicitly stopped, don't process queued messages
-    managed.messageQueue = []
-
-    // Remove queued user messages from the persisted messages array
-    if (queuedMessageIds.size > 0) {
-      managed.messages = managed.messages.filter(m => !queuedMessageIds.has(m.id))
+    const queue = managed.messageQueue
+    const queuedTexts = queue.map(entry => entry.message)
+    const stoppedQueue: Message[] = []
+    // Hold stopped messages in the transcript store until the desktop saves its draft.
+    // They are no longer eligible for dispatch, including after Host restart.
+    if (!silent && queue.length > 0) {
+      const messagesById = new Map(managed.messages.map(message => [message.id, message]))
+      for (const entry of queue) {
+        const queued = entry.messageId ? messagesById.get(entry.messageId) : undefined
+        stoppedQueue.push({
+          ...(queued ?? {
+            id: entry.messageId ?? generateMessageId(),
+            role: 'user',
+            content: entry.message,
+            timestamp: this.monotonic(),
+            attachments: entry.storedAttachments,
+          }),
+          isQueued: true,
+          isStoppedQueue: true,
+        })
+      }
+    }
+    const interruptedMessage: Message | undefined = silent ? undefined : {
+      id: generateMessageId(),
+      role: 'info',
+      content: 'Response interrupted',
+      timestamp: this.monotonic(),
+    }
+    const retrying = this.failedQueueStops.has(managed)
+    if (queue.length > 0 || retrying) {
+      try {
+        await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
+        this.unsavedSessionSnapshots.delete(managed)
+      } catch (error) {
+        this.unsavedSessionSnapshots.add(managed)
+        this.failedQueueStops.set(managed, { silent })
+        if (!retrying) {
+          this.sendEvent({
+            type: 'error',
+            sessionId,
+            error: 'Could not save the stopped queue. Your queued messages are still in memory. Check available disk space and try sending again to recover them.',
+          }, managed.workspace.id)
+        }
+        throw error
+      }
+    } else if (interruptedMessage) {
+      managed.messages.push(interruptedMessage)
     }
 
-    // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
-    // This prevents losing in-flight messages after soft interrupt
-    managed.stopRequested = true
-
-    // Track interruption so the next user message gets a context note
-    // telling the LLM the previous response was cut short
-    managed.wasInterrupted = true
-
-    // Force-abort via Query.close() - sends soft interrupt to the backend
-    if (managed.agent) {
-      managed.agent.forceAbort(AbortReason.UserStop)
-    }
-    this.cancelPendingUserQuestionsForSession(sessionId)
+    this.failedQueueStops.delete(managed)
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
     // Silent mode is used when redirecting (sending new message while processing)
-    if (!silent) {
-      const interruptedMessage: Message = {
-        id: generateMessageId(),
-        role: 'info',
-        content: 'Response interrupted',
-        timestamp: this.monotonic(),
-      }
-      managed.messages.push(interruptedMessage)
+    if (interruptedMessage) {
       this.sendEvent({
         type: 'interrupted',
         sessionId,
         message: interruptedMessage,
-        // Include queued texts so the UI can restore them to the input field
-        ...(queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
+        ...(stoppedQueue.length > 0 ? { stoppedQueue } : {}),
       }, managed.workspace.id)
     } else {
       // Still send interrupted event but without the message (for UI state update)
@@ -4047,6 +4089,15 @@ export class SessionManager implements ISessionManager {
         ...(queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
       }, managed.workspace.id)
     }
+  }
+
+  private requestTurnStop(managed: ManagedSession, generation: number): void {
+    const sessionId = managed.id
+    // Abort immediately, then let the generator drain its remaining events.
+    managed.stopRequested = true
+    managed.wasInterrupted = true
+    managed.agent?.forceAbort(AbortReason.UserStop)
+    this.cancelPendingUserQuestionsForSession(sessionId)
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
     // This handles cases where the generator gets stuck
@@ -4068,6 +4119,7 @@ export class SessionManager implements ISessionManager {
 
   async sendQueuedMessageNow(sessionId: string, messageId: string): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, managed => {
+      if (this.failedQueueStops.has(managed)) throw new Error('The stopped queue must be saved before sending queued messages')
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
       if (queuedIndex < 0) {
         throw new Error(`Queued message ${messageId} not found`)
@@ -4119,16 +4171,27 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async removeQueuedMessage(sessionId: string, messageId: string): Promise<void> {
-    await this.withQueuedMessageAdmission(sessionId, managed => {
+  async removeQueuedMessage(sessionId: string, messageId: string, activeOnly = false): Promise<void> {
+    await this.withQueuedMessageAdmission(sessionId, async managed => {
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
-      if (queuedIndex < 0) {
+      // Editing only owns an active entry. If Stop retained it in the meantime,
+      // leave it available to the stopped-message recovery path.
+      if (queuedIndex < 0 && (activeOnly || !managed.messages.some(message => message.id === messageId && message.isStoppedQueue))) {
         throw new Error(`Queued message ${messageId} not found`)
       }
 
-      managed.messageQueue.splice(queuedIndex, 1)
-      managed.messages = managed.messages.filter(message => message.id !== messageId)
-      this.persistSession(managed)
+      const publication = Promise.withResolvers<void>()
+      this.queuedMessagePublications.set(managed, publication.promise)
+      try {
+        await this.persistence.commitQueuedRemoval(managed, messageId, queuedIndex)
+      } catch (error) {
+        this.unsavedSessionSnapshots.add(managed)
+        throw error
+      } finally {
+        this.queuedMessagePublications.delete(managed)
+        // Stop restores the messages still queued after the removal settles.
+        publication.resolve()
+      }
 
       this.sendEvent({
         type: 'queued_message_removed',
@@ -4138,13 +4201,18 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  private async withQueuedMessageAdmission(sessionId: string, work: (managed: ManagedSession) => void): Promise<void> {
+  private async withQueuedMessageAdmission(
+    sessionId: string,
+    work: (managed: ManagedSession) => void | Promise<void>,
+  ): Promise<void> {
     await this.withRequiredSessionOperation(sessionId, async managed => {
       await this.ensureMessagesLoaded(managed)
       // A replay must retain ownership of its staged head until the write settles.
       const release = await this.agentLease.acquireSendAdmission(sessionId)
       try {
-        work(managed)
+        let publication: Promise<void> | undefined
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        await work(managed)
       } finally {
         release()
       }
@@ -4218,6 +4286,8 @@ export class SessionManager implements ISessionManager {
       // Keep accepting queued sends during async cleanup above, then serialize
       // the final snapshot and replay decision with send admission.
       releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
+      let publication: Promise<void> | undefined
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
       let saved = false
       try {
@@ -4232,8 +4302,15 @@ export class SessionManager implements ISessionManager {
           getSessionLog().info(`Applying deferred external metadata for session ${sessionId} after processing stop`)
           this.applyExternalSessionMetadata(managed, pendingHeader)
         }
-        this.persistSession(managed)
-        await this.flushSession(sessionId)
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        if (!this.failedQueueStops.has(managed)) {
+          this.persistSession(managed)
+          await this.flushSession(sessionId)
+          while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        }
+        // Retry the queue transition with the final transcript. An ordinary
+        // completion snapshot would leave the stopped messages replayable on restart.
+        if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
         this.unsavedSessionSnapshots.delete(managed)
         saved = true
       } catch (error) {
@@ -4241,12 +4318,16 @@ export class SessionManager implements ISessionManager {
         getSessionLog().error(`Failed to save completed turn for session ${sessionId}:`, error)
       }
 
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
-      // Stop may have cleared a queued send while completion awaited admission.
+      // Stop can also begin during the completion write. Let it publish before
+      // deciding whether the remaining queue is eligible for replay.
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
       this.setProcessing(managed, false)
-      if (saved && managed.messageQueue.length > 0) {
+      saved &&= !this.unsavedSessionSnapshots.has(managed)
+      const failedStop = this.failedQueueStops.has(managed)
+      if (saved && !failedStop && managed.messageQueue.length > 0) {
         // Has queued messages - process next
         this.processNextQueuedMessage(sessionId)
       } else {
@@ -4257,7 +4338,7 @@ export class SessionManager implements ISessionManager {
           this.browserPaneManager.unbindAllForSession(sessionId)
         }
 
-        if (!saved) {
+        if (!saved && !failedStop) {
           this.sendEvent({
             type: 'error',
             sessionId,
@@ -4273,7 +4354,7 @@ export class SessionManager implements ISessionManager {
             ? Array.from(managed.pendingTurnMetrics, ([messageId, metrics]) => ({ messageId, metrics }))
             : undefined,
           hasUnread: managed.hasUnread,  // Propagate unread state to renderer
-          ...(!saved && {
+          ...((!saved || failedStop) && {
             pendingQueuedMessageIds: managed.messageQueue.flatMap(entry => entry.messageId ? [entry.messageId] : []),
           }),
         }, managed.workspace.id)
@@ -4332,7 +4413,7 @@ export class SessionManager implements ISessionManager {
   private processNextQueuedMessage(sessionId: string): void {
     const managed = this.sessions.get(sessionId)
     if (!managed || this.shuttingDown || managed.runtimeState || managed.isProcessing
-      || this.queuedReplays.has(managed) || managed.messageQueue.length === 0) return
+      || this.queuedReplays.has(managed) || this.failedQueueStops.has(managed) || managed.messageQueue.length === 0) return
     const replay = {}
     this.queuedReplays.set(managed, replay)
 
@@ -4750,8 +4831,6 @@ export class SessionManager implements ISessionManager {
       case 'text_complete': {
         // Flush any pending deltas before sending complete (ensures renderer has all content)
         this.flushDelta(sessionId, workspaceId)
-        const canBranch = resolveLiveAssistantBranchability(managed, event)
-
         const assistantMessage: Message = {
           id: generateMessageId(),
           role: 'assistant',
@@ -4761,7 +4840,7 @@ export class SessionManager implements ISessionManager {
           isIntermediate: event.isIntermediate,
           turnId: event.turnId,
           parentToolUseId: event.parentToolUseId,
-          canBranch,
+          canBranch: resolveLiveAssistantBranchability(managed, event),
         }
         managed.messages.push(assistantMessage)
         managed.streamingText = ''
@@ -4777,14 +4856,15 @@ export class SessionManager implements ISessionManager {
           // Keeps session.jsonl schema unchanged while enabling strict branch cutoffs later.
           if (event.sdkTurnAnchor) {
             try {
-              await savePiTurnAnchor(sessionPath, assistantMessage.id, event.sdkTurnAnchor)
+              savePiTurnAnchor(sessionPath, assistantMessage.id, event.sdkTurnAnchor)
             } catch (error) {
+              assistantMessage.canBranch = false
               getSessionLog().warn(`Failed to persist Pi turn anchor for session ${sessionId}:`, error)
             }
           }
         }
 
-        this.sendEvent({ type: 'text_complete', sessionId, text: event.text, model: event.model, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id, canBranch }, workspaceId)
+        this.sendEvent({ type: 'text_complete', sessionId, text: event.text, model: event.model, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id, canBranch: assistantMessage.canBranch }, workspaceId)
 
         // Persist session after complete message to prevent data loss on quit
         this.persistSession(managed)

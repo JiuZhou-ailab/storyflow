@@ -197,7 +197,15 @@ export type SessionEvent =
       /** Host queue entries that are still pending after processing ends. */
       pendingQueuedMessageIds?: string[]
     }
-  | { type: 'interrupted'; sessionId: string; message?: Message; queuedMessages?: string[]; reason?: 'queued_handoff' }
+  | {
+      type: 'interrupted'
+      sessionId: string
+      message?: Message
+      queuedMessages?: string[]
+      /** Stopped messages retained on the Host until draft recovery. */
+      stoppedQueue?: Message[]
+      reason?: 'queued_handoff'
+    }
   | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' | 'retrying' }
   | { type: 'info'; sessionId: string; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' | 'success'; timestamp?: number }
   | { type: 'title_generated'; sessionId: string; title: string }
@@ -325,7 +333,7 @@ export type SessionCommand =
   | { type: 'markPendingPlanExecutionDispatched' }
   | { type: 'clearPendingPlanExecution' }
   | { type: 'sendQueuedMessageNow'; messageId: string }
-  | { type: 'removeQueuedMessage'; messageId: string }
+  | { type: 'removeQueuedMessage'; messageId: string; activeOnly?: true }
   | { type: 'rewriteNovelSelection'; request: NovelSelectionRewriteRequest }
   | { type: 'addAnnotation'; messageId: string; annotation: AnnotationV1 }
   | { type: 'removeAnnotation'; messageId: string; annotationId: string }

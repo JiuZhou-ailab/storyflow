@@ -19,11 +19,11 @@ export function useDocumentState(model: DocumentModel): DocumentState {
 
 const AUTOSAVE_DELAY_MS = 800
 
-/** Saves a changed draft once typing pauses; a conflict waits for the user's choice. */
+/** Saves a changed draft once typing pauses. A failed draft waits for an edit or manual retry. */
 export function useDocumentAutosave(state: DocumentState | null, save: () => Promise<unknown>) {
   useEffect(() => {
     if (!state || state.loading || state.readOnly || state.saving || state.conflict) return
-    if (state.content === state.baseline) return
+    if (state.content === state.baseline || state.content === state.saveFailure?.content) return
     const timeoutId = window.setTimeout(() => { void save() }, AUTOSAVE_DELAY_MS)
     return () => window.clearTimeout(timeoutId)
   }, [save, state])
@@ -32,11 +32,12 @@ export function useDocumentAutosave(state: DocumentState | null, save: () => Pro
 const barButton = 'inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
 
 /** One bar per document: every view of the file shares its status and conflict choice. */
-export function TextDocumentBar({ model, state, leading, trailing }: {
-  model: DocumentModel; state: DocumentState; leading?: ReactNode; trailing?: ReactNode
+export function TextDocumentBar({ model, state, save, leading, trailing }: {
+  model: DocumentModel; state: DocumentState; save: () => Promise<boolean>; leading?: ReactNode; trailing?: ReactNode
 }) {
   const { t } = useTranslation()
-  const error = state.snapshotError ?? (state.error === 'conflict' || state.error === 'missing' || state.error === 'readOnly' ? t(`textDocument.${state.error}`) : state.error)
+  const documentError = state.error ?? state.saveFailure?.message
+  const error = state.snapshotError ?? (documentError === 'conflict' || documentError === 'missing' || documentError === 'readOnly' ? t(`textDocument.${documentError}`) : documentError)
   const dirty = !!state.snapshotError || dirtyDocument(model)
   const status = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
   return <>
@@ -45,8 +46,8 @@ export function TextDocumentBar({ model, state, leading, trailing }: {
       <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty || state.conflict ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
       {trailing}
     </div>
-    {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
-      <span className="mr-auto">{error}</span>
+    {error && <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
+      <span role="alert" className="mr-auto">{error}</span>
       {state.conflict && <>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => {
@@ -55,6 +56,9 @@ export function TextDocumentBar({ model, state, leading, trailing }: {
           }
         }}>{t('textDocument.reload')}</button>
       </>}
+      {!state.conflict && state.saveFailure && dirty && !state.readOnly && (
+        <button type="button" className={barButton} disabled={state.saving} onClick={() => { void save() }}>{t('common.retry')}</button>
+      )}
     </div>}
   </>
 }
@@ -79,7 +83,7 @@ export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarg
   return <div className="flex h-full min-h-0 flex-col" data-testid="text-document" onKeyDown={event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void save() }
   }}>
-    <TextDocumentBar model={model} state={state} />
+    <TextDocumentBar model={model} state={state} save={save} />
     <TextDocumentSource model={model} state={state} searchTarget={searchTarget} />
   </div>
 }

@@ -162,12 +162,12 @@ export function useWritingWorkspaceState({
       if (workspaceCreateEntryTarget.kind === 'directory') {
         await window.electronAPI.createDirectory(targetPath)
       } else {
-        const parentRelativePath = getParentRelativePath(relativePath)
-        const parentPath = joinWorkspacePath(novelWorkspaceRoot, parentRelativePath)
         const title = getMarkdownTitleFromRelativePath(relativePath)
         const initialContent = shouldCreateMarkdownStarter(relativePath) && title ? `# ${title}\n\n` : ''
-        await window.electronAPI.createDirectory(parentPath)
-        await window.electronAPI.writeFile(targetPath, initialContent)
+        if (await window.electronAPI.createFile(targetPath, initialContent) === 'exists') {
+          toast.error(t('writing.createFile.exists', '文件已存在'))
+          return
+        }
       }
       await refreshNovelWorkspaceFilesAfterMutation(novelWorkspaceRoot)
       expandWorkspaceTreeDirectory(workspaceCreateEntryTarget.parentRelativePath)
@@ -205,6 +205,7 @@ export function useWritingWorkspaceState({
 
     let importedCount = 0
     let skippedCount = 0
+    let hasConflict = false
     let lastImportedPath: string | null = null
     const reservedRelativePathKeys = new Set([
       ...novelWorkspaceFiles.map(file => getWorkspaceRelativePathKey(file.relativePath)),
@@ -214,8 +215,12 @@ export function useWritingWorkspaceState({
     for (const sourcePath of sourcePaths) {
       const relativePath = resolveWorkspaceImportRelativePath(parentRelativePath, sourcePath)
       const relativePathKey = relativePath ? getWorkspaceRelativePathKey(relativePath) : null
-      if (!relativePath || !relativePathKey || reservedRelativePathKeys.has(relativePathKey)) {
+      if (!relativePath || !relativePathKey) {
         skippedCount += 1
+        continue
+      }
+      if (reservedRelativePathKeys.has(relativePathKey)) {
+        hasConflict = true
         continue
       }
 
@@ -227,11 +232,10 @@ export function useWritingWorkspaceState({
         }
 
         const targetPath = joinWorkspacePath(novelWorkspaceRoot, relativePath)
-        const parentRelativePath = getParentRelativePath(relativePath)
-        const parentPath = joinWorkspacePath(novelWorkspaceRoot, parentRelativePath)
-
-        await window.electronAPI.createDirectory(parentPath)
-        await window.electronAPI.writeFile(targetPath, attachment.text)
+        if (await window.electronAPI.createFile(targetPath, attachment.text) === 'exists') {
+          hasConflict = true
+          continue
+        }
         importedCount += 1
         reservedRelativePathKeys.add(relativePathKey)
         lastImportedPath = targetPath
@@ -252,6 +256,9 @@ export function useWritingWorkspaceState({
     }
     if (skippedCount > 0) {
       toast.error(t('writing.importFile.skipped', '部分文件未导入，仅支持不重名的 md/txt 文件'))
+    }
+    if (hasConflict) {
+      toast.error(t('writing.createFile.exists', '文件已存在'))
     }
   }, [
     expandWorkspaceTreeDirectory,
