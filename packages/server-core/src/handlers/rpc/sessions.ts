@@ -9,6 +9,7 @@ import { RPC_CHANNELS, type FileAttachment, type NovelSelectionRewriteRequest, t
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
+import { assertChatGptPlanDesktopAccess } from '@craft-agent/server-core/domain'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
@@ -232,11 +233,13 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Create a new session
-  server.handle(RPC_CHANNELS.sessions.CREATE, async (_ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
+  server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
     const end = perf.start('rpc.createSession', { workspaceId })
-    const session = await sessionManager.createSession(workspaceId, options)
-    end()
-    return session
+    try {
+      return await sessionManager.createSession(workspaceId, options, ctx?.desktopClient === true ? 'interactive' : 'external')
+    } finally {
+      end()
+    }
   })
 
   // Delete a session
@@ -440,6 +443,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return summarizeTurnCommentary(sessionManager, sessionId, command.messageIds, ctx.desktopClient)
       // Connection selection (locked after first message)
       case 'setConnection':
+        assertChatGptPlanDesktopAccess(command.connectionSlug, ctx?.desktopClient)
         log.info(`IPC: setConnection received for session ${sessionId}, connection: ${command.connectionSlug}`)
         return sessionManager.setSessionConnection(sessionId, command.connectionSlug)
       // Pending plan execution (Accept & Compact flow)

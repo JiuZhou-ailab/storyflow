@@ -11,6 +11,7 @@
 
 import type { ModelDefinition } from '@craft-agent/shared/config/models'
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   type LlmConnection,
   type CustomEndpointApi,
   getDefaultModelsForConnection,
@@ -18,6 +19,14 @@ import {
   defaultMidStreamBehavior,
   isManagedLlmConnectionSlug,
 } from '@craft-agent/shared/config'
+
+export const CHATGPT_PLAN_INTERACTIVE_ONLY = 'ChatGPT plan is only available for interactive use in the Storyflow desktop app.'
+
+export function assertChatGptPlanDesktopAccess(slug: unknown, desktopClient?: boolean): void {
+  if (slug === CHATGPT_PLAN_CONNECTION_SLUG && desktopClient !== true) {
+    throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+  }
+}
 
 // ============================================================
 // Error Parsing
