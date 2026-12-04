@@ -3233,12 +3233,15 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
-    if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+    const isChatGptPlan = resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG
+    if (isChatGptPlan && !desktopClient) {
       throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
     }
 
     try {
-      const result = await this.withAgentRuntimeLease(managed, agent => agent.queryLlm(request))
+      // ChatGPT subscriptions do not accept an explicit output cap.
+      const { maxTokens: _maxTokens, ...uncappedRequest } = request
+      const result = await this.withAgentRuntimeLease(managed, agent => agent.queryLlm(isChatGptPlan ? uncappedRequest : request))
       // This published RPC is success-or-error; partial runtime results must not
       // become replacement text in clients that predate structured outcomes.
       if (result.status && result.status !== 'completed') {

@@ -10,7 +10,8 @@ import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import type { Message, StoredAttachment } from '@craft-agent/core/types'
 import { AbortReason } from '@craft-agent/shared/agent'
-import type { FileAttachment, SendMessageOptions } from '@craft-agent/shared/protocol'
+import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
+import type { FileAttachment, OneShotLlmRequest, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
@@ -1068,6 +1069,35 @@ describe('sendMessage durability', () => {
     expect(managed.wasInterrupted).toBe(false)
     expect(readFileSync(getSessionFilePath(tmpRoot, sessionId), 'utf-8'))
       .not.toContain('chapter-outside.md')
+  })
+
+  it.each([
+    { connection: CHATGPT_PLAN_CONNECTION_SLUG, expectedCaps: [undefined, undefined] },
+    { connection: 'api-key-fixture', expectedCaps: [4096, 128] },
+  ])('applies the output caps for $connection to desktop rewrite and commentary RPCs', async ({ connection, expectedCaps }) => {
+    const managed = buildSession('desktop-one-shot')
+    managed.llmConnection = connection
+    managed.messages = [{
+      id: 'commentary', role: 'assistant', content: 'Check the chapter.', isIntermediate: true, timestamp: 0,
+    }]
+    const queryLlm = mock(async (request: OneShotLlmRequest) => ({
+      text: request.outputSchema ? '["核对章节"]' : 'Revised text.',
+    }))
+    ;(sm as any).getOrCreateAgentLocked = async () => ({ queryLlm })
+    const handlers = rpcHandlers()
+    const desktopContext = { ...rpcContext, desktopClient: true }
+
+    await expect(handlers.get(RPC_CHANNELS.sessions.REWRITE_NOVEL_SELECTION)!(desktopContext, managed.id, {
+      filePath: join(tmpRoot, 'chapter.md'),
+      relativePath: 'chapter.md',
+      selectedText: 'Original text.',
+      instruction: 'Make it shorter.',
+    })).resolves.toEqual({ replacement: 'Revised text.' })
+    await expect(handlers.get(RPC_CHANNELS.sessions.COMMAND)!(desktopContext, managed.id, {
+      type: 'summarizeTurnCommentary',
+      messageIds: ['commentary'],
+    })).resolves.toEqual({ commentarySummaries: [{ messageId: 'commentary', summary: '核对章节' }] })
+    expect(queryLlm.mock.calls.map(([request]) => request.maxTokens)).toEqual([...expectedCaps])
   })
 
   it('shares one-shot queries with chat while disposal waits for the chat lease', async () => {
