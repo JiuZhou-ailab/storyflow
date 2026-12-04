@@ -4,13 +4,14 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { CdpClient, evaluate } from './cdp.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const ELECTRON_APP_DIR = join(REPO_ROOT, 'apps', 'electron')
-const ELECTRON_BIN = join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron')
+const require = createRequire(import.meta.url)
 const BUILT_MAIN = join(ELECTRON_APP_DIR, 'dist', 'main.cjs')
 
 export const DEFAULT_FIXTURE = join(homedir(), '.craft-agent-perf-fixture')
@@ -58,10 +59,10 @@ export interface LaunchAppOptions {
  * stdout — do NOT pass `--debug`, which Electron/Node intercept as deprecated `node --debug`.
  */
 export async function launchApp(fixtureDir: string, options: LaunchAppOptions = {}): Promise<LaunchedApp> {
-  const executablePath = options.executablePath ?? process.env.CRAFT_E2E_ELECTRON_BIN ?? ELECTRON_BIN
   const packaged = options.packaged ?? (!options.executablePath && Boolean(process.env.CRAFT_E2E_ELECTRON_BIN))
-  if (!existsSync(executablePath)) throw new Error(`Electron binary not found at ${executablePath}. Run \`bun install\` or build the requested package.`)
   if (!packaged && !existsSync(BUILT_MAIN)) throw new Error(`Built main not found at ${BUILT_MAIN}. Run \`cd apps/electron && bun run build\`.`)
+  const executablePath = options.executablePath ?? process.env.CRAFT_E2E_ELECTRON_BIN ?? require('electron') as string
+  if (!existsSync(executablePath)) throw new Error(`Electron binary not found at ${executablePath}. Run \`bun run install-electron\` or build the requested package.`)
   if (!existsSync(join(fixtureDir, 'config.json'))) throw new Error(`Fixture config.json missing under ${fixtureDir}. Run scripts/perf/generate-fixture.ts first.`)
 
   if (options.preserveServerLockState === false) {

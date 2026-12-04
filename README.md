@@ -55,7 +55,7 @@ storyflow/
 ## 环境要求
 
 - [Bun](https://bun.sh/) 1.2 或更高版本。
-- Node.js 22 或更高版本，用于 Miniflare 原生 Worker/D1 验收。
+- Node.js 22.12 或更高版本，用于安装 Electron runtime 和 Miniflare 原生 Worker/D1 验收。
 - Git。
 - Electron 相关包所需的 Node 兼容原生工具链。
 - Python 3，仅用于文档工具 smoke test。
@@ -79,6 +79,8 @@ bun run electron:start
 ```
 
 `electron:start` 会构建 Electron main process、preload scripts、renderer、内置资源，然后启动应用。
+
+Electron 首次启动时下载运行时。需要预先下载时，运行 `bun run install-electron`。
 
 ## 常用开发命令
 
@@ -259,7 +261,7 @@ bun run electron:dist:dev:mac -- --arch=x64
 bun run electron:dist:dev:win
 ```
 
-当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 产物按架构区分：Apple Silicon Mac 使用 `Storyflow-arm64.dmg`，Intel Mac 使用 `Storyflow-x64.dmg`，并且 Electron runtime 需要 macOS 12.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
+当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 产物按架构区分：Apple Silicon Mac 使用 `Storyflow-arm64.dmg`，Intel Mac 使用 `Storyflow-x64.dmg`。使用 Electron 45 构建的桌面端需要 macOS 13 或更高版本。打开错误架构的 macOS 产物，或在低于安装包要求的系统上运行，可能会看到系统提示此 Mac 不支持该应用。
 
 ### macOS 安全提示
 
