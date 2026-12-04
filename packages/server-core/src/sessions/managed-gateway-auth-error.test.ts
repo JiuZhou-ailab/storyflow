@@ -41,18 +41,24 @@ const gatewayRejection = (status: number, body: Record<string, string>): TypedEr
 
 it('presents only wallet gateway denials with a Wallet action and does not renew access or offer turn retry', async () => {
   const renew = neverRenew()
-  for (const walletCode of ['wallet_insufficient_balance', 'wallet_recharge_pending', 'wallet_recharge_unconfirmed', 'wallet_jumeng_insufficient_balance', 'wallet_unavailable']) {
+  const i18n = setupI18n()
+  const walletRejections = [
+    ['wallet_jumeng_unbound', 402, 'settings.wallet.unbound'],
+    ['wallet_jumeng_insufficient_balance', 402, 'settings.wallet.jumengInsufficient'],
+    ['wallet_payment_due', 402, 'settings.wallet.paymentDue'],
+    ['wallet_payment_unconfirmed', 409, 'settings.wallet.paymentUnconfirmed'],
+    ['wallet_unavailable', 503, 'settings.wallet.unavailable'],
+  ] as const
+  for (const [walletCode, status, messageKey] of walletRejections) {
     const envelope = JSON.stringify({ error: { code: walletCode, type: walletCode, message: 'provider detail', retryable: false } })
-    for (const raw of [`402 ${envelope}`, `got status: 402 ${JSON.stringify({ message: envelope })}`]) {
+    for (const raw of [`${status} ${envelope}`, `got status: ${status} ${JSON.stringify({ message: envelope })}`]) {
       const error = { ...baseInvalidApiKeyError, originalError: raw }
       const presented = await normalizeManagedDefaultGatewayAuthError(error, 'storyflow-managed', renew)
       expect(presented).toMatchObject({
         code: 'billing_error', actions: [{ action: 'wallet' }], canRetry: false,
+        message: i18n.t(messageKey),
         originalError: JSON.stringify({ code: walletCode }),
       })
-      if (walletCode === 'wallet_recharge_unconfirmed') {
-        expect(presented.message).toBe(setupI18n().t('settings.wallet.rechargeUnconfirmed'))
-      }
       expect(await normalizeManagedDefaultGatewayAuthError(error, 'custom-provider', renew)).toBe(error)
     }
   }

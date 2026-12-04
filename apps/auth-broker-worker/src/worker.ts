@@ -4,7 +4,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import broker, { type Env } from './index'
 import { authorizeAccess } from './access-state'
-import { admitBilling, billingReady, deferUsage, maintainTopups, pendingUsage, recordUsage, settleUsage } from './billing'
+import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
 import type { BillingAdmission, BillingAuthority as BillingContract } from '../../../packages/shared/src/billing'
 import type { AccessIdentity } from '../../../packages/shared/src/auth/managed-access'
 
@@ -24,5 +24,5 @@ export class BillingAuthority extends WorkerEntrypoint<Env> implements BillingCo
 
 export default {
   fetch: broker.fetch,
-  scheduled(_event: ScheduledController, env: Env) { return maintainTopups(env) },
+  scheduled(_event: ScheduledController, env: Env) { return maintainPayments(env) },
 }

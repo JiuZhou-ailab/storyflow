@@ -390,19 +390,18 @@ async function billingAuthorityReady(env: Env): Promise<boolean> {
   }
 }
 
-const WALLET_FAILURES: Record<Exclude<WalletErrorCode, 'wallet_topup_limit'>, { status: number; message: string }> = {
-  wallet_insufficient_balance: { status: 402, message: 'Insufficient wallet balance' },
+const WALLET_FAILURES: Record<WalletErrorCode, { status: number; message: string }> = {
+  wallet_jumeng_unbound: { status: 402, message: 'No Jumeng account is linked' },
   wallet_jumeng_insufficient_balance: { status: 402, message: 'Insufficient Jumeng balance' },
-  wallet_recharge_pending: { status: 409, message: 'Wallet recharge is pending' },
-  wallet_recharge_unconfirmed: { status: 409, message: 'Wallet recharge could not be confirmed' },
+  wallet_payment_due: { status: 402, message: 'A previous Jumeng payment is still due' },
+  wallet_payment_unconfirmed: { status: 409, message: 'Jumeng payment could not be confirmed' },
   wallet_unavailable: { status: 503, message: 'Wallet is unavailable' },
 }
 
 function walletFailure(code: WalletErrorCode): Response {
-  const modelCode = code === 'wallet_topup_limit' ? 'wallet_unavailable' : code
-  const { status, message } = WALLET_FAILURES[modelCode]
+  const { status, message } = WALLET_FAILURES[code]
   return Response.json(
-    { type: 'error', error: { type: modelCode, code: modelCode, message, retryable: false } },
+    { type: 'error', error: { type: code, code, message, retryable: false } },
     { status, headers: { 'x-should-retry': 'false' } },
   )
 }

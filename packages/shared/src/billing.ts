@@ -1,43 +1,33 @@
-export type WalletErrorCode = 'wallet_insufficient_balance' | 'wallet_recharge_pending' | 'wallet_recharge_unconfirmed'
-  | 'wallet_jumeng_insufficient_balance' | 'wallet_topup_limit' | 'wallet_unavailable'
+export type WalletErrorCode = 'wallet_jumeng_unbound' | 'wallet_jumeng_insufficient_balance'
+  | 'wallet_payment_due' | 'wallet_payment_unconfirmed' | 'wallet_unavailable'
 
 export interface WalletView {
   currency: 'JM_POINT'
-  balance: string
-  autoTopup: boolean
+  paymentStatus: 'ready' | 'payment_due' | 'payment_unconfirmed'
   jumeng: { name: string; userId: string } | null
-  pendingTopup: boolean
-  autoTopupUnconfirmed?: boolean
+}
+
+export interface WalletBalance {
+  balance: string
+  asOf: number
+  stale: boolean
 }
 
 export interface WalletEntriesPage {
   items: Array<{
     id: string
-    kind: 'manual_topup' | 'auto_topup' | 'model_usage'
-    amount: string
-    balanceAfter: string
-    model?: string
+    kind: 'model_usage' | 'debt_collection'
+    amount: string | null
+    model: string
     createdAt: number
   }>
   nextCursor: string | null
 }
 
-export interface WalletTopup {
-  id: string
-  status: 'pending' | 'succeeded' | 'failed'
-  amount: string
-  creditedAmount: string | null
-  failureCode?: WalletErrorCode
-}
-
 export type WalletRequest =
   | { kind: 'wallet' }
   | { kind: 'jumeng' }
-  | { kind: 'autoTopup'; enabled: boolean }
   | { kind: 'entries'; cursor?: string }
-  | { kind: 'createTopup'; amount: string; requestId: string }
-  | { kind: 'topup'; id: string }
-  | { kind: 'topupByRequestId'; requestId: string }
 
 export interface BillingAdmission {
   subject: string

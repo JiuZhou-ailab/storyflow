@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Use Node for the Miniflare/undici transport, as in managed-access.test.ts.
-test('wallet settles exact cost and never resubmits an unconfirmed debit', async () => {
+test('direct wallet invoices exact usage and reconciles uncertain debits without replay', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'storyflow-wallet-'))
   try {
     const runner = join(directory, 'acceptance.mjs')

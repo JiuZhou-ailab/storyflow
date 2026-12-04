@@ -23,7 +23,7 @@ import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AccountSettingsProvider, type AppShellContextType } from '@/context/AppShellContext'
 import { ActivityRailFrame } from '@/components/app-shell/ActivityRailFrame'
-import { requestWallet, shouldGuideToWallet } from '@/components/account/wallet'
+import { getWalletPreflightMessage, requestWallet } from '@/components/account/wallet'
 import { walletAccountKey } from '../shared/wallet'
 import { getWhatsNewStartupAction } from '@/components/app-shell/whats-new-announcement'
 import {
@@ -1567,8 +1567,9 @@ function AppContent() {
         if (auth?.user) {
           const wallet = await withTimeout(requestWallet({ kind: 'wallet' }, walletAccountKey(auth.user)), WALLET_PREFLIGHT_TIMEOUT_MS, 'wallet preflight')
             .catch(() => null)
-          if (wallet?.ok && shouldGuideToWallet(wallet.data)) {
-            toast.info(t('settings.wallet.sendBlocked'), {
+          const walletMessage = wallet?.ok ? getWalletPreflightMessage(wallet.data) : undefined
+          if (walletMessage) {
+            toast.info(t(walletMessage), {
               action: {
                 label: t('settings.wallet.open'),
                 onClick: () => navigate(routes.view.settings('wallet')),

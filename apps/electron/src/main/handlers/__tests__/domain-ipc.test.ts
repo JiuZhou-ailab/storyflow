@@ -97,11 +97,11 @@ describe('domain IPC registration', () => {
     expect(signIn).toHaveBeenCalledWith({ identifier: 'ada', password: '' })
 
     const wallet = handlers.get(CLIENT_AUTH_IPC_CHANNELS.WALLET)!
-    expect(await wallet({}, { kind: 'autoTopup', enabled: 'false' }, 'account-key')).toMatchObject({ ok: false, status: 400 })
-    expect(await wallet({}, { kind: 'topup', id: '../session' }, 'account-key')).toMatchObject({ ok: false, status: 400 })
+    expect(await wallet({}, { kind: 'autoTopup', enabled: true }, 'account-key')).toMatchObject({ ok: false, status: 400 })
+    expect(await wallet({}, { kind: 'entries', cursor: '' }, 'account-key')).toMatchObject({ ok: false, status: 400 })
     expect(await wallet({}, { kind: 'wallet' })).toMatchObject({ ok: false, status: 400 })
-    await wallet({}, { kind: 'autoTopup', enabled: false, appSessionToken: 'renderer-token' }, 'account-key')
+    await wallet({}, { kind: 'entries', cursor: 'opaque-cursor', appSessionToken: 'renderer-token' }, 'account-key')
     expect(requestWallet).toHaveBeenCalledTimes(1)
-    expect(requestWallet).toHaveBeenCalledWith({ kind: 'autoTopup', enabled: false }, 'account-key')
+    expect(requestWallet).toHaveBeenCalledWith({ kind: 'entries', cursor: 'opaque-cursor' }, 'account-key')
   })
 })

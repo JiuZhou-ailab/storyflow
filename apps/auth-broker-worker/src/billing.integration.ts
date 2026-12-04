@@ -3,17 +3,19 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Miniflare } from 'miniflare'
 import { handleRequest, type Env } from './index'
-import { admitBilling, billingReady, maintainTopups, pendingUsage, recordUsage, settleUsage } from './billing'
-import type { WalletEntriesPage, WalletTopup, WalletView } from '../../../packages/shared/src/billing'
+import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
+import type { WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 
 const mf = new Miniflare({ modules: true, script: 'export default {fetch() { return new Response() }}', d1Databases: ['ACCESS_DB'] })
+const wallClock = Date.now
 try {
   const db = await mf.getD1Database('ACCESS_DB')
-  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql']) {
+  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql']) {
     if (file === '0004_jumeng_union_id.sql') {
       await db.batch([
-        db.prepare("INSERT INTO billing_wallets(subject) VALUES ('feishu:test-author')"),
+        db.prepare("INSERT INTO billing_wallets(subject, balance_units) VALUES ('feishu:test-author', 8000000000)"),
         db.prepare("INSERT INTO billing_jumeng_bindings(subject, user_id, name, phone_masked) VALUES ('feishu:test-author', 999, 'Legacy binding', 'legacy')"),
+        db.prepare("INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at) VALUES ('legacy', 'feishu:test-author', 'legacy-model', 'pending', 'legacy-receipt', 1, 1)"),
       ])
     }
     const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
@@ -24,213 +26,214 @@ try {
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
     CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
-    JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
+    JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_model_usage',
   }
-  const debitAttempts: string[] = []
-  let jumengBalance = 40
+  let clock = Date.now()
+  Date.now = () => clock
   let feishuOpenId = 'test-author'
-  let feishuUnionId: string | undefined = 'on_author'
-  let bindingLookups = 0
-  let dropDebitResponse = false
-  let databaseClock = Date.now()
-  let balanceLookups = 0
-  const now = Date.now
-  Date.now = () => databaseClock
+  let unionId: string | undefined = 'on_author'
+  let bindings = 0
+  let balance = 40
+  let omitBalance = false
+  let failBalance = false
+  let loseReceipt = false
+  let onDebit: (() => Promise<void>) | undefined
+  const debits: Array<{ id: string; points: number }> = []
+  const external = async (input: Request | string | URL, init?: RequestInit): Promise<Response> => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname
+    if (path.endsWith('/oauth/token')) return Response.json({ access_token: 'fake-token' })
+    if (path.endsWith('/user_info')) return Response.json({ data: { open_id: feishuOpenId, union_id: unionId, mobile: 'unused' } })
+    assert.equal(new Headers(init?.headers).get('x-internal-key'), 'fake-internal-key')
+    const body = JSON.parse(String(init?.body))
+    if (path.endsWith('/getUserBalanceByMobile')) {
+      assert.deepEqual(body, { feishuUuid: 'on_author' })
+      bindings++
+      return Response.json({ code: '0', result: { userId: 7, nickName: 'Author', balance } })
+    }
+    assert.equal(body.userId, 7)
+    if (path.endsWith('/pointBalance')) {
+      if (failBalance) return Response.json({ code: 500 }, { status: 503 })
+      return Response.json({ code: '0', result: { userId: 7, balance } })
+    }
+    assert.equal(path, '/gw/storyboard/internal/pointDeduct')
+    assert.equal(body.deductionType, 'storyflow_model_usage')
+    assert(Number.isSafeInteger(body.amount) && body.amount > 0)
+    assert(!debits.some(debit => debit.id === body.requestId), 'Replayed a non-idempotent debit')
+    debits.push({ id: body.requestId, points: body.amount })
+    if (balance === 0) return Response.json({ code: '500', msg: 'point balance is insufficient' })
+    const amount = Math.min(body.amount, balance)
+    balance -= amount
+    if (onDebit) await onDebit()
+    if (loseReceipt) { loseReceipt = false; throw new Error('provider deducted before disconnect') }
+    return Response.json({ code: '0', result: { amount, ...(omitBalance ? {} : { balance }), operation: 'deduct' }, traceId: `receipt-${body.requestId}` })
+  }
+  const http = (path: string, method = 'GET', token?: string, body?: object) => handleRequest(new Request(`https://auth.test/api/client-auth/${path}`, {
+    method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }), env, external)
+  const signIn = async () => {
+    const response = await http('feishu/exchange', 'POST', undefined, { code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' })
+    assert.equal(response.status, 200)
+    const data = await response.json() as { appSessionToken: string; user: Record<string, unknown> }
+    assert(!('unionId' in data.user) && !('mobile' in data.user))
+    return data.appSessionToken
+  }
+  assert(await billingReady(env))
+  assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup' }), false)
+  assert.equal((await http('wallet')).status, 401)
+  assert.equal((await (await http('feishu/config')).json() as { scope: string }).scope, 'contact:user.id:readonly')
+  const token = await signIn()
+  const view = async (session = token) => {
+    const response = await http('wallet', 'GET', session)
+    assert.equal(response.status, 200)
+    return response.json() as Promise<WalletView>
+  }
+  const entries = async (session = token, cursor?: string) => {
+    const reply = await http(`wallet/entries${cursor ? `?cursor=${cursor}` : ''}`, 'GET', session)
+    assert.equal(reply.status, 200)
+    return reply.json() as Promise<WalletEntriesPage>
+  }
+  assert.deepEqual(await view(), { currency: 'JM_POINT', paymentStatus: 'ready', jumeng: { name: 'Author', userId: '7' } })
+  assert.equal(bindings, 1)
+  assert.equal((await http('wallet/auto-topup', 'PATCH', token, { enabled: false })).status, 404)
+  assert.equal((await http('wallet/topups', 'POST', token, { amount: '2' })).status, 404)
+  assert.equal((await http('wallet', 'POST', token)).status, 405)
+  assert.equal((await http('wallet/entries?cursor=nope', 'GET', token)).status, 400)
+  assert.deepEqual(await pendingUsage(env), [])
+  assert(await settleUsage(env, 'legacy', 'legacy-receipt', usage('legacy-receipt', '6')))
+
+  const owner = { subject: 'feishu:test-author', model: 'gpt-5.6-sol' }
+  const admit = () => admitBilling(env, owner, external)
+  const record = async (requestId: string) => {
+    const admitted = await admit()
+    assert('id' in admitted, JSON.stringify(admitted))
+    await recordUsage(env, admitted.id, requestId)
+    return admitted.id
+  }
+  const settle = async (requestId: string, cost: string) => {
+    const id = await record(requestId)
+    assert(await settleUsage(env, id, requestId, usage(requestId, cost)))
+    return id
+  }
+  const first = await record('first')
+  assert.deepEqual(await pendingUsage(env), [{ id: first, requestId: 'first' }])
+  assert.equal(await settleUsage(env, first, 'first', usage('other', '50')), false)
+  assert.equal(await settleUsage(env, first, 'first', usage('first', '1', 'USD')), false)
+  assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
+  assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
+  await settle('zero', '0')
+  assert.equal(debits.length, 0) // Streaming request admission and receipt writes never call pointDeduct.
+  assert.deepEqual((await entries()).items, [])
+
+  const sent = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  onDebit = () => { sent.resolve(); return release.promise }
+  const worker = maintainPayments(env, external)
   try {
-    const external = async (url: Request | string | URL, init?: RequestInit): Promise<Response> => {
-      const path = new URL(url instanceof Request ? url.url : url).pathname
-      if (path.endsWith('/oauth/token')) return Response.json({ access_token: 'fake-feishu-token' })
-      if (path.endsWith('/user_info')) return Response.json({ data: { open_id: feishuOpenId, union_id: feishuUnionId, tenant_key: 'tenant', mobile: 'unused' } })
-      assert.equal(new Headers(init?.headers).get('x-internal-key'), 'fake-internal-key')
-      const body = JSON.parse(String(init?.body))
-      if (path.endsWith('/getUserBalanceByMobile')) {
-        assert.deepEqual(body, { feishuUuid: 'on_author' })
-        bindingLookups++
-        return Response.json({ code: '0', result: { userId: 7, nickName: 'Author', balance: jumengBalance } })
-      }
-      assert.equal(body.userId, 7)
-      if (path.endsWith('/pointBalance')) {
-        balanceLookups++
-        return Response.json({ code: '0', result: { userId: 7, balance: jumengBalance } })
-      }
-      assert.equal(path, '/gw/storyboard/internal/pointDeduct')
-      assert.equal(body.deductionType, 'storyflow_topup')
-      assert(Number.isSafeInteger(body.amount) && body.amount > 0)
-      debitAttempts.push(body.requestId)
-      if (jumengBalance === 0) return Response.json({ code: '500', msg: 'point balance is insufficient' })
-      const amount = Math.min(body.amount, jumengBalance)
-      jumengBalance -= amount
-      const result = { code: '0', result: { amount, balance: jumengBalance, operation: 'deduct' }, traceId: `receipt-${body.requestId}` }
-      if (dropDebitResponse) { dropDebitResponse = false; throw new Error('external committed, response lost') }
-      return Response.json(result)
-    }
-    const http = (path: string, method = 'GET', token?: string, body?: object) => handleRequest(new Request(`https://auth.test/api/client-auth/${path}`, {
-      method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    }), env, external)
-    const signIn = async () => {
-      const response = await http('feishu/exchange', 'POST', undefined, { code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' })
-      assert.equal(response.status, 200)
-      const data = await response.json() as { appSessionToken: string; user: Record<string, unknown> }
-      assert(!('unionId' in data.user) && !('mobile' in data.user))
-      return data.appSessionToken
-    }
-    assert(await billingReady(env))
-    assert.equal((await http('wallet')).status, 401)
-    const config = await (await http('feishu/config')).json() as { scope: string }
-    assert.equal(config.scope, 'contact:user.id:readonly')
-    const token = await signIn()
-    const wallet = async (session = token) => {
-      const response = await http('wallet', 'GET', session)
-      assert.equal(response.status, 200)
-      return await response.json() as WalletView
-    }
-    assert.deepEqual(await wallet(), { currency: 'JM_POINT', balance: '0', autoTopup: true, jumeng: { name: 'Author', userId: '7' }, pendingTopup: false })
-    assert.equal(bindingLookups, 1)
-    const owner = { subject: 'feishu:test-author', model: 'gpt-5.6-sol' }
-    const admit = () => admitBilling(env, owner, external)
-    const admitId = async () => {
-      const result = await admit()
-      assert('id' in result, JSON.stringify(result))
-      return result.id
-    }
-    const usage = (requestId: string, cost: string) => ({ success: true, data: { request_id: requestId, formatted_cost: `💎${cost}` } })
-    const first = await admitId()
-    assert.equal(balanceLookups, 0)
-    assert.deepEqual(debitAttempts, [])
-    await recordUsage(env, first, 'run-1')
-    assert.deepEqual(await pendingUsage(env), [{ id: first, requestId: 'run-1' }])
-    assert.equal(await settleUsage(env, first, 'run-1', usage('wrong-id', '9'), external), false)
-    assert.equal((await wallet()).balance, '0')
-    dropDebitResponse = true
-    assert(await settleUsage(env, first, 'run-1', usage('run-1', '4.125000123'), external))
-    assert.equal((await wallet()).balance, '-4.125000123')
-    assert.deepEqual(await admit(), { code: 'wallet_recharge_unconfirmed' })
-    assert.equal((await wallet()).autoTopupUnconfirmed, true)
-    databaseClock += 120_001
-    await maintainTopups(env, external)
-    assert.deepEqual(await admit(), { code: 'wallet_recharge_unconfirmed' })
-    assert(await settleUsage(env, first, 'run-1', usage('run-1', '4.125000123'), external))
-    assert.equal(debitAttempts.length, 1)
-    assert.equal(jumengBalance, 35)
-    const originalRecovery = await http('wallet/topups', 'POST', token, { requestId: 'manual-clear-debt', amount: '5' })
-    assert.equal((await originalRecovery.json() as WalletTopup).status, 'succeeded')
-    assert.equal((await wallet()).autoTopupUnconfirmed, undefined)
-    assert.equal((await wallet()).balance, '0.874999877')
-    const second = await admitId()
-    await recordUsage(env, second, 'run-2')
-    assert(await settleUsage(env, second, 'run-2', usage('run-2', '0.874999877'), external))
-    assert.equal((await wallet()).balance, '0')
-    assert.equal(debitAttempts.length, 2)
-    const third = await admitId()
-    await recordUsage(env, third, 'run-3')
-    assert(await settleUsage(env, third, 'run-3', usage('run-3', '3'), external))
-    assert.equal((await wallet()).balance, '0')
-    assert.equal(jumengBalance, 27)
-    assert.equal(balanceLookups, 0)
-    assert.equal((await http('wallet/auto-topup', 'PATCH', token, { enabled: false })).status, 200)
-    assert.deepEqual(await admit(), { code: 'wallet_insufficient_balance' })
-    const renewed = await signIn()
-    const refreshed = await (await http('wallet', 'GET', renewed)).json() as WalletView
-    assert.equal(refreshed.autoTopup, false)
-    const recharge = (requestId: string, amount = '10') => http('wallet/topups', 'POST', token, { requestId, amount })
-    const manual = await (await recharge('manual-first')).json() as WalletTopup
-    assert.equal(manual.status, 'succeeded')
-    assert.deepEqual(await (await recharge('manual-first')).json(), manual)
-    assert.equal((await recharge('manual-first', '11')).status, 409)
-    assert.equal((await recharge('manual-second')).status, 200)
-    assert.equal(jumengBalance, 7)
-    assert.equal((await wallet()).balance, '20')
-    feishuOpenId = 'other-author'
-    const other = await signIn()
-    assert.equal((await (await http('wallet', 'GET', other)).json() as WalletView).jumeng, null)
-    assert.equal((await http(`wallet/topups/${manual.id}`, 'GET', other)).status, 404)
-    assert.equal(bindingLookups, 2)
-    feishuOpenId = 'author-without-union-id'
-    feishuUnionId = undefined
-    assert.equal((await wallet(await signIn())).jumeng, null)
-    assert.equal(bindingLookups, 2)
-    assert.equal((await http('session/revoke', 'POST', token)).status, 204)
-    assert.equal((await http('wallet', 'GET', token)).status, 401)
-    const ledger = await (await http('wallet/entries', 'GET', renewed)).json() as WalletEntriesPage
-    assert.deepEqual(ledger.items.map(entry => [entry.kind, entry.amount, entry.balanceAfter]), [
-      ['manual_topup', '10', '20'], ['manual_topup', '10', '10'], ['auto_topup', '3', '0'], ['model_usage', '-3', '-3'],
-      ['model_usage', '-0.874999877', '0'], ['manual_topup', '5', '0.874999877'], ['model_usage', '-4.125000123', '-4.125000123'],
-    ])
+    await Promise.race([sent.promise, worker.then(() => { throw new Error('Expected a claimed payment') })])
+    await maintainPayments(env, external)
+    assert.deepEqual(debits.map(debit => debit.points), [2])
+  } finally { release.resolve(); await worker; onDebit = undefined }
+  assert.equal(balance, 38)
+  assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount]), [['model_usage', '-2']])
+  const live = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
+  assert.deepEqual(live, { balance: '38', asOf: clock, stale: false })
+  failBalance = true
+  const snapshot = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
+  assert.deepEqual(snapshot, { ...live, stale: true })
+  assert.deepEqual(await admit(), { code: 'wallet_unavailable' })
+  failBalance = false
 
-    dropDebitResponse = true
-    const submit = () => http('wallet/topups', 'POST', renewed, { requestId: 'manual-read-only', amount: '2' })
-    const uncertain = await (await submit()).json() as WalletTopup
-    assert.equal(uncertain.status, 'failed')
-    assert.equal(uncertain.failureCode, 'wallet_recharge_unconfirmed')
-    assert.equal(uncertain.creditedAmount, null)
-    const attemptsBeforeReads = debitAttempts.length
-    const check = async (path: string) => {
-      const status = await http(path, 'GET', renewed)
-      assert.equal(status.status, 200)
-      assert.deepEqual(await status.json(), uncertain)
-    }
-    await check(`wallet/topups/${uncertain.id}`)
-    await check('wallet/topups?requestId=manual-read-only')
-    assert.equal((await http('wallet/topups?requestId=manual-read-only', 'GET', other)).status, 404)
-    databaseClock += 120_001
-    await maintainTopups(env, external)
-    assert.deepEqual(await (await submit()).json(), uncertain)
-    assert.equal(debitAttempts.length, attemptsBeforeReads)
-    assert.equal((await wallet(renewed)).balance, '20')
-    assert.equal((await wallet(renewed)).pendingTopup, false)
-    assert.equal(jumengBalance, 5)
-    const fresh = await http('wallet/topups', 'POST', renewed, { requestId: 'manual-fresh', amount: '2' })
-    assert.equal((await fresh.json() as WalletTopup).status, 'succeeded')
-    assert.equal((await wallet(renewed)).balance, '22')
-    assert.equal(jumengBalance, 3)
+  balance = 1
+  await settle('partial', '2.000000001')
+  await maintainPayments(env, external)
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3])
+  assert.equal((await entries()).items[0]?.amount, '-1')
+  assert.equal((await view()).paymentStatus, 'payment_due')
+  balance = 1
+  assert.deepEqual(await admit(), { code: 'wallet_payment_due' })
+  assert.equal(debits.length, 2)
+  balance = 2
+  assert.deepEqual(await admit(), { code: 'wallet_jumeng_insufficient_balance' })
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2])
+  assert.deepEqual((await entries()).items.slice(0, 2).map(row => [row.kind, row.amount]), [['debt_collection', '-2'], ['model_usage', '-1']])
+  assert.equal((await view()).paymentStatus, 'ready')
 
-    // Simulate a stopped Worker after persisting the claim. A stale claim is never sent again.
-    await db.prepare(`INSERT INTO billing_topups (id, subject, user_id, kind, client_request_id, amount, created_at, started_at)
-      VALUES ('lost-worker', ?, 7, 'manual_topup', 'lost-worker', 2, ?, ?)`)
-      .bind(owner.subject, databaseClock - 120_001, databaseClock - 120_001).run()
-    const lost = () => http('wallet/topups/lost-worker', 'GET', renewed)
-    assert.equal((await lost()).status, 202)
-    await maintainTopups(env, external)
-    assert.equal((await (await lost()).json() as WalletTopup).failureCode, 'wallet_recharge_unconfirmed')
-    assert.equal(debitAttempts.length, attemptsBeforeReads + 1)
+  balance = 9
+  await settle('unknown', '0.001')
+  await settle('backlog', '1.05')
+  loseReceipt = true
+  await maintainPayments(env, external)
+  assert.deepEqual(await admit(), { code: 'wallet_payment_unconfirmed' })
+  const unknown = debits[3]!
+  assert.equal((await view()).paymentStatus, 'payment_unconfirmed')
+  assert.equal((await entries()).items[0]?.amount, null)
+  await http('wallet/jumeng', 'GET', token)
+  await maintainPayments(env, external)
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2, 1])
 
-    const seedEntries = (prefix: string, count: number) => db.prepare(`WITH RECURSIVE seq(n) AS (
-      SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?
-    ) INSERT INTO billing_entries(subject, kind, origin_id, amount_units, balance_after_units, created_at)
-      SELECT ?, 'model_usage', ? || n, 0, 22000000000, ? FROM seq`)
-      .bind(count, owner.subject, prefix, databaseClock).run()
-    await seedEntries('page-entry-', 97)
-    const entries = async (cursor?: string) => {
-      const response = await http(`wallet/entries${cursor ? `?cursor=${cursor}` : ''}`, 'GET', renewed)
-      assert.equal(response.status, 200)
-      return await response.json() as WalletEntriesPage
-    }
-    const page1 = await entries()
-    assert.equal(page1.items.length, 50)
-    assert.equal(page1.nextCursor, page1.items.at(-1)!.id)
-    // A new entry must not displace or duplicate rows from the continuation.
-    await seedEntries('new-after-page-one-', 1)
-    const page2 = await entries(page1.nextCursor!)
-    const page3 = await entries(page2.nextCursor!)
-    assert.equal(page2.items.length, 50)
-    assert.equal(page3.items.length, 5)
-    assert.equal(page3.nextCursor, null)
-    const ids = [...page1.items, ...page2.items, ...page3.items].map(entry => Number(entry.id))
-    assert.equal(new Set(ids).size, 105)
-    assert.deepEqual(ids, [...ids].sort((a, b) => b - a))
+  // The documented operator action accepts independent transaction evidence, not a balance delta.
+  await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 1, trace_id = ?,
+    finished_at = ?, reconciliation_note = 'operator verified Jumeng transaction' WHERE request_id = ? AND status = 'unknown'`)
+    .bind(`receipt-${unknown.id}`, clock, unknown.id).run()
+  assert.equal((await view()).paymentStatus, 'ready')
+  omitBalance = true
+  await maintainPayments(env, external)
+  omitBalance = false
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2, 1, 2])
+  assert.equal((await entries()).items[0]?.amount, '-2')
+  assert.equal(balance, 6)
 
-    // Only one of two simultaneous whole-point credits fits; the rejected order never calls Jumeng.
-    const maxMinusOne = Number.MAX_SAFE_INTEGER - 1_000_000_000
-    await db.prepare('UPDATE billing_wallets SET balance_units = ? WHERE subject = ?').bind(maxMinusOne, owner.subject).run()
-    const attemptsBeforeLimit = debitAttempts.length
-    const competing = await Promise.all(['cap-one', 'cap-two'].map(async requestId => {
-      const response = await http('wallet/topups', 'POST', renewed, { requestId, amount: '1' })
-      return await response.json() as WalletTopup
-    }))
-    assert.deepEqual(competing.map(item => item.status).sort(), ['failed', 'succeeded'])
-    assert.equal(competing.find(item => item.status === 'failed')?.failureCode, 'wallet_topup_limit')
-    assert.equal(debitAttempts.length, attemptsBeforeLimit + 1)
-    assert.equal((await wallet(renewed)).balance, '9007199.254740991')
-  } finally { Date.now = now }
-} finally { await mf.dispose() }
+  const crashed = await settle('crashed', '1')
+  // Worker lost after reserving the only attempt, with no verifiable external outcome on disk.
+  await db.prepare(`INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
+    VALUES ('crashed-claim', ?, ?, 7, 'model_usage', 1, ?)`).bind(crashed, owner.subject, clock).run()
+  clock += 120_001
+  assert.deepEqual(await admit(), { code: 'wallet_payment_unconfirmed' })
+  await maintainPayments(env, external)
+  assert.equal((await entries()).items[0]?.amount, null)
+  await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?, reconciliation_note = 'provider confirmed no transaction'
+    WHERE request_id = 'crashed-claim' AND status = 'unknown'`).bind(clock).run()
+  assert.equal((await view()).paymentStatus, 'payment_due')
+  const allowed = await admit()
+  assert('id' in allowed)
+  assert.equal((await view()).paymentStatus, 'ready')
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2, 1, 2, 1])
+
+  const noReceipt = await record('no-receipt')
+  clock += 24 * 60 * 60 * 1000
+  await deferUsage(env, noReceipt)
+  await maintainPayments(env, external)
+  assert.equal(debits.length, 6)
+  assert.equal((await view()).paymentStatus, 'ready')
+
+  feishuOpenId = 'other-author'
+  const other = await signIn()
+  assert.equal((await view(other)).jumeng, null)
+  assert.deepEqual(await admitBilling(env, { ...owner, subject: 'feishu:other-author' }, external), { code: 'wallet_jumeng_unbound' })
+  assert.deepEqual((await entries(other)).items, [])
+  assert.equal((await http('wallet/jumeng', 'GET', other)).status, 409)
+  assert.equal(bindings, 2)
+  feishuOpenId = 'author-without-union-id'
+  unionId = undefined
+  assert.equal((await view(await signIn())).jumeng, null)
+  assert.equal(bindings, 2)
+  assert.equal(await db.prepare('SELECT balance_units FROM billing_wallets WHERE subject = ?').bind(owner.subject).first('balance_units'), 8_000_000_000)
+
+  // Populate older history to exercise the actual read contract at the page boundary.
+  await db.batch(Array.from({ length: 49 }, (_, i) => db.prepare(`INSERT INTO billing_payments
+    (request_id, usage_id, subject, user_id, kind, requested_points, status, confirmed_points, started_at, finished_at)
+    VALUES (?, ?, ?, 7, 'model_usage', 1, 'confirmed', 1, ?, ?)`)
+    .bind(`history-${i}`, first, owner.subject, clock, clock)))
+  const page1 = await entries()
+  assert.equal(page1.items.length, 50)
+  assert(page1.nextCursor)
+  const page2 = await entries(token, page1.nextCursor)
+  assert.equal(page2.items.length, 5)
+  assert.equal(page2.nextCursor, null)
+  assert.equal(new Set([...page1.items, ...page2.items].map(row => row.id)).size, 55)
+} finally { Date.now = wallClock; await mf.dispose() }
+
+function usage(requestId: string, cost: string, currency = 'JM_POINT') {
+  return { success: true, data: { request_id: requestId, formatted_cost: `💎${cost}`, cost_currency: currency } }
+}

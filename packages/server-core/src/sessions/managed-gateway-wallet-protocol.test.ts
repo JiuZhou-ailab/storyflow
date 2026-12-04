@@ -10,8 +10,14 @@ const modelsByProtocol = {
   'google-generative-ai': ['gemini-3.8-flash', 'gemini-4-argon'],
 } as const
 
+const walletRejections = [
+  ['wallet_payment_due', 402],
+  ['wallet_payment_unconfirmed', 409],
+  ['wallet_unavailable', 503],
+] as const
+
 for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByProtocol>) {
-  test(`${api} wallet denial is terminal and survives SDK error conversion`, async () => {
+  test.each(walletRejections)(`${api} %s is terminal and survives SDK error conversion`, async (code, status) => {
     await fixture(async ({ session, requests, notices, events }) => {
       await session.prompt('test')
       await session.waitForIdle()
@@ -26,12 +32,12 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
       })
       expect(projected).toMatchObject({
         actions: [expect.objectContaining({ action: 'wallet' })],
-        originalError: '{"code":"wallet_unavailable"}',
+        originalError: JSON.stringify({ code }),
         canRetry: false,
       })
     }, () => Response.json({
-      error: { code: 'wallet_unavailable', type: 'wallet_unavailable', message: 'Wallet is unavailable', retryable: false },
-    }, { status: 503, headers: { 'x-should-retry': 'false' } }), undefined,
+      error: { code, type: code, message: 'Wallet payment rejected', retryable: false },
+    }, { status, headers: { 'x-should-retry': 'false' } }), undefined,
     { api, models: [...modelsByProtocol[api]], providerRetries: 1 })
   })
 }

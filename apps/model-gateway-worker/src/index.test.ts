@@ -141,10 +141,10 @@ describe('model gateway wallet', () => {
   })
 
   it.each([
-    ['wallet_insufficient_balance', 402],
+    ['wallet_jumeng_unbound', 402],
     ['wallet_jumeng_insufficient_balance', 402],
-    ['wallet_recharge_pending', 409],
-    ['wallet_recharge_unconfirmed', 409],
+    ['wallet_payment_due', 402],
+    ['wallet_payment_unconfirmed', 409],
     ['wallet_unavailable', 503],
   ] satisfies Array<[WalletErrorCode, number]>)('returns %s as a terminal wallet error', async (code, status) => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1', scopes: ['model:video'] })

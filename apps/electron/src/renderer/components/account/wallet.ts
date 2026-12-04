@@ -1,5 +1,5 @@
 import type { WalletView } from '@craft-agent/shared/billing'
-import type { RequestClientWallet, WalletReply } from '../../../shared/wallet'
+import type { RequestClientWallet } from '../../../shared/wallet'
 
 const unavailable = { ok: false, code: 'wallet_unavailable' } as const
 
@@ -11,14 +11,9 @@ export const requestWallet: RequestClientWallet = async (request, accountKey) =>
   }
 }
 
-export function shouldGuideToWallet(wallet: WalletView): boolean {
-  const nonzero = /[1-9]/.test(wallet.balance)
-  if (nonzero && !wallet.balance.startsWith('-')) return false
-  return !(wallet.autoTopup && (nonzero || wallet.jumeng !== null))
-}
-
-export function isWalletDisabled(reply: WalletReply): boolean {
-  return !reply.ok && reply.status === 404 && reply.code === 'wallet_unavailable'
+export function getWalletPreflightMessage(wallet: WalletView) {
+  if (wallet.jumeng === null) return 'settings.wallet.unbound'
+  if (wallet.paymentStatus === 'payment_unconfirmed') return 'settings.wallet.paymentUnconfirmed'
 }
 
 export function formatWalletPoints(value: string, locale: string): string {

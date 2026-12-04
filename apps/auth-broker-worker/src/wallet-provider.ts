@@ -23,7 +23,8 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
   const deductionType = env.JUMENG_WALLET_DEDUCTION_TYPE?.trim()
   let url: URL
   try { url = new URL(env.JUMENG_WALLET_BASE_URL ?? '') } catch { return null }
-  if (!key || !deductionType || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null
+  if (!key || !deductionType || deductionType === 'storyflow_topup'
+    || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null
   const base = url.toString().replace(/\/+$/, '')
 
   async function post(path: string, payload: Record<string, string | number>) {
@@ -65,10 +66,11 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       const result = object(body.result)
       if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
         || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
-        || !integer(result.balance) || result.balance < 0 || typeof body.traceId !== 'string' || !body.traceId.trim()) {
+        || typeof body.traceId !== 'string' || !body.traceId.trim()) {
         throw new Error('Unverified Jumeng debit')
       }
-      return { status: 'confirmed' as const, amount: result.amount, traceId: body.traceId.trim() }
+      const balance = integer(result.balance) && result.balance >= 0 ? result.balance : null
+      return { status: 'confirmed' as const, amount: result.amount, balance, traceId: body.traceId.trim() }
     },
   }
 }

@@ -3,6 +3,7 @@
 // pos: Tests the main-process auth broker trust boundary independently of login UI flows
 
 import { afterEach, describe, expect, it } from 'bun:test'
+import type { WalletEntriesPage } from '@craft-agent/shared/billing'
 import {
   createClientAuthConfigFromEnv,
   createClientAuthService,
@@ -191,15 +192,15 @@ describe('DefaultClientAuthBrokerClient', () => {
     expect(result).toEqual({ marketPublishToken: 'market-publish-token', expiresInSeconds: 300 })
   })
 
-  it('calls the wallet with the identity session and projects only public decimal and binding fields', async () => {
+  it('reads the wallet with the identity session and projects only public status and binding fields', async () => {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      expect(String(input)).toBe('https://auth.storyflow.example.com/api/client-auth/wallet/auto-topup')
-      expect(init?.method).toBe('PATCH')
+      expect(String(input)).toBe('https://auth.storyflow.example.com/api/client-auth/wallet')
+      expect(init?.method).toBe('GET')
       expect(init?.redirect).toBe('error')
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer identity-session')
-      expect(JSON.parse(String(init?.body))).toEqual({ enabled: false })
+      expect(init?.body).toBeUndefined()
       return Response.json({
-        currency: 'JM_POINT', balance: '-0.000001', autoTopup: false, pendingTopup: false, autoTopupUnconfirmed: true,
+        currency: 'JM_POINT', paymentStatus: 'payment_due',
         jumeng: { name: 'Example', userId: '415533', feishuUnionId: 'never-project' },
         appSessionToken: 'never-project',
       })
@@ -208,56 +209,46 @@ describe('DefaultClientAuthBrokerClient', () => {
     const service = createClientAuthService({ required: true, authBrokerUrl: 'https://auth.storyflow.example.com' }, {
       initialSession: { user, appSessionToken: 'identity-session' },
     })
-    await expect(service.requestWallet({ kind: 'autoTopup', enabled: false }, 'other-account')).resolves.toEqual({
+    await expect(service.requestWallet({ kind: 'wallet' }, 'other-account')).resolves.toEqual({
       ok: false, code: 'wallet_unavailable',
     })
-    await expect(service.requestWallet({ kind: 'autoTopup', enabled: false }, walletAccountKey(user))).resolves.toEqual({
+    await expect(service.requestWallet({ kind: 'wallet' }, walletAccountKey(user))).resolves.toEqual({
       ok: true, data: {
-        currency: 'JM_POINT', balance: '-0.000001', autoTopup: false, pendingTopup: false, autoTopupUnconfirmed: true,
+        currency: 'JM_POINT', paymentStatus: 'payment_due',
         jumeng: { name: 'Example', userId: '415533' },
       },
     })
   })
 
-  it('creates a manual recharge once and looks up its unconfirmed outcome by client request ID using GET', async () => {
+  it('preserves stale balance, unknown amounts, and opaque ledger cursors on read-only requests', async () => {
     const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
-    const order = { id: 'server-id', amount: '3', status: 'pending', creditedAmount: null } as const
-    const unconfirmed = { ...order, status: 'failed', failureCode: 'wallet_recharge_unconfirmed' } as const
+    const balance = { balance: '0.001', asOf: 1760000000000, stale: true }
+    const page: WalletEntriesPage = {
+      items: [{ id: 'debt', kind: 'debt_collection', amount: null, model: 'example', createdAt: balance.asOf }],
+      nextCursor: null,
+    }
     const calls: string[] = []
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const endpoint = new URL(String(input))
       calls.push(`${init?.method} ${endpoint.pathname}${endpoint.search}`)
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer identity-session')
-      if (init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ amount: '3', requestId: 'same-intent' })
-        return Response.json(order, { status: 202 })
-      }
       expect(init?.body).toBeUndefined()
-      if (endpoint.searchParams.get('requestId') === 'same-intent') return Response.json(unconfirmed)
+      if (endpoint.pathname.endsWith('/jumeng')) return Response.json({ ...balance, accessToken: 'not-public' })
+      if (endpoint.pathname.endsWith('/entries')) return Response.json(page)
       return Response.json({ code: 'wallet_unavailable', error: 'private diagnostic' }, { status: 404 })
     }) as unknown as typeof fetch
     const client = new DefaultClientAuthBrokerClient()
-    const lookup = { kind: 'topupByRequestId', requestId: 'same-intent' } as const
-    expect(readWalletRequest({ ...lookup, amount: '9' })).toEqual(lookup)
-    expect(readWalletRequest({ ...lookup, requestId: 'a&b' })).toBeUndefined()
-    expect(readWalletRequest({ kind: lookup.kind, id: lookup.requestId })).toBeUndefined()
-    await expect(client.requestWallet(session, { ...lookup, kind: 'createTopup', amount: '3' })).resolves.toEqual({ ok: true, data: order })
-    await expect(client.requestWallet(session, lookup)).resolves.toEqual({ ok: true, data: unconfirmed })
+    const entries = { kind: 'entries', cursor: 'opaque&cursor' } as const
+    expect(readWalletRequest({ ...entries, appSessionToken: 'not-trusted' })).toEqual(entries)
+    expect(readWalletRequest({ kind: 'createTopup', amount: '9', requestId: 'legacy-action' })).toBeUndefined()
+    await expect(client.requestWallet(session, { kind: 'jumeng' })).resolves.toEqual({ ok: true, data: balance })
+    await expect(client.requestWallet(session, entries)).resolves.toEqual({ ok: true, data: page })
     await expect(client.requestWallet(session, { kind: 'wallet' })).resolves.toEqual({ ok: false, code: 'wallet_unavailable', status: 404 })
     expect(calls).toEqual([
-      'POST /api/client-auth/wallet/topups',
-      'GET /api/client-auth/wallet/topups?requestId=same-intent',
+      'GET /api/client-auth/wallet/jumeng',
+      'GET /api/client-auth/wallet/entries?cursor=opaque%26cursor',
       'GET /api/client-auth/wallet',
     ])
-  })
-
-  it('preserves a structured recharge-limit denial', async () => {
-    globalThis.fetch = (async () => Response.json({ code: 'wallet_topup_limit' }, { status: 429 })) as unknown as typeof fetch
-    await expect(new DefaultClientAuthBrokerClient().requestWallet({
-      brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session',
-    }, { kind: 'createTopup', amount: '3', requestId: 'new-intent' })).resolves.toEqual({
-      ok: false, code: 'wallet_topup_limit', status: 429,
-    })
   })
 
   it('keeps managed tool capabilities process-local and refreshable', async () => {

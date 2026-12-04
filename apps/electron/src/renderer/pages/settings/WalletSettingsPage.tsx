@@ -44,7 +44,7 @@ export default function WalletSettingsPage() {
         <ScrollArea className="h-full">
           <div className="mx-auto max-w-3xl px-5 py-5">
             {accountKey ? (
-              <WalletSettingsSections key={`${accountKey}:${authorizationVersion}`} accountKey={accountKey}
+              <WalletSettingsSections key={accountKey} accountKey={accountKey} authorizationVersion={authorizationVersion}
                 feishuAccount={feishuAccount} onReauthorize={canReauthorize ? reauthorize : undefined} reauthorizing={reauthorizing} />
             ) : <AccountSettingsSection />}
           </div>
