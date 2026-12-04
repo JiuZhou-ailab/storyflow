@@ -282,6 +282,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], options?: SendMessageOptions) => {
     // Capture the caller's clientId for error routing
     const callerClientId = ctx.clientId
+    const sendOptions: SendMessageOptions | undefined = ctx.desktopClient
+      ? options
+      : { ...options, externalTrigger: 'rpc' }
 
     return await new Promise<{ accepted: true; messageId: string }>((resolve, reject) => {
       let acked = false
@@ -293,7 +296,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       }
 
       sessionManager
-        .sendMessage(sessionId, message, attachments, storedAttachments, options, undefined, onAck)
+        .sendMessage(sessionId, message, attachments, storedAttachments, sendOptions, undefined, onAck)
         .then(() => {
           // sendMessage finished without firing onAck — should not happen in
           // practice (every code path that creates a user message acks).
@@ -325,8 +328,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     })
   })
 
-  server.handle(RPC_CHANNELS.sessions.REWRITE_NOVEL_SELECTION, async (_ctx, sessionId: string, request: NovelSelectionRewriteRequest) => {
-    return sessionManager.rewriteNovelSelection(sessionId, request)
+  server.handle(RPC_CHANNELS.sessions.REWRITE_NOVEL_SELECTION, async (ctx, sessionId: string, request: NovelSelectionRewriteRequest) => {
+    return sessionManager.rewriteNovelSelection(sessionId, request, ctx.desktopClient)
   })
 
   // Cancel processing
@@ -372,7 +375,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Session commands - consolidated handler for session operations
   server.handle(RPC_CHANNELS.sessions.COMMAND, async (
-    _ctx,
+    ctx,
     sessionId: string,
     command: import('@craft-agent/shared/protocol').SessionCommand
   ) => {
@@ -432,9 +435,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.revokeShare(sessionId)
       case 'refreshTitle':
         log.info(`IPC: refreshTitle received for session ${sessionId}`)
-        return sessionManager.refreshTitle(sessionId)
+        return sessionManager.refreshTitle(sessionId, ctx.desktopClient)
       case 'summarizeTurnCommentary':
-        return summarizeTurnCommentary(sessionManager, sessionId, command.messageIds)
+        return summarizeTurnCommentary(sessionManager, sessionId, command.messageIds, ctx.desktopClient)
       // Connection selection (locked after first message)
       case 'setConnection':
         log.info(`IPC: setConnection received for session ${sessionId}, connection: ${command.connectionSlug}`)
@@ -449,11 +452,11 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       case 'clearPendingPlanExecution':
         return sessionManager.clearPendingPlanExecution(sessionId)
       case 'sendQueuedMessageNow':
-        return sessionManager.sendQueuedMessageNow(sessionId, command.messageId)
+        return sessionManager.sendQueuedMessageNow(sessionId, command.messageId, ctx.desktopClient)
       case 'removeQueuedMessage':
         return sessionManager.removeQueuedMessage(sessionId, command.messageId, command.activeOnly === true)
       case 'rewriteNovelSelection':
-        return sessionManager.rewriteNovelSelection(sessionId, command.request)
+        return sessionManager.rewriteNovelSelection(sessionId, command.request, ctx.desktopClient)
       case 'addAnnotation':
         return sessionManager.addMessageAnnotation(sessionId, command.messageId, command.annotation)
       case 'removeAnnotation':

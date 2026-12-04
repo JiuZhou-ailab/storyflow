@@ -15,7 +15,7 @@ const TEST_TOKEN = 'test-token-with-enough-entropy-to-pass'
 function createServer(opts?: {
   maxClients?: number
   requireAuth?: boolean
-  validateToken?: (token: string) => Promise<boolean>
+  validateToken?: (token: string) => Promise<boolean | 'desktop'>
 }) {
   return new WsRpcServer({
     host: '127.0.0.1',
@@ -93,6 +93,32 @@ describe('WsRpcServer lifecycle', () => {
     expect(clientId).toBeTruthy()
     expect(ws.readyState).toBe(WebSocket.OPEN)
     expect(server.getConnectedClientCount()).toBe(1)
+  })
+
+  it('grants desktop-only RPC access to the private desktop token, not the ordinary host token', async () => {
+    const desktopToken = 'private-desktop-test-token'
+    server = createServer({
+      validateToken: async token => token === desktopToken ? 'desktop' : token === TEST_TOKEN,
+    })
+    server.handle('test:desktop-only', ctx => {
+      if (!ctx.desktopClient) throw new Error('Desktop authentication required')
+      return 'available'
+    })
+    await server.listen()
+    const url = `ws://127.0.0.1:${server.port}`
+
+    const invoke = async (token: string) => {
+      const { ws } = await handshake(url, token)
+      openSockets.push(ws)
+      const response = new Promise<Record<string, unknown>>(resolve => {
+        ws.once('message', data => resolve(JSON.parse(data.toString())))
+      })
+      ws.send(JSON.stringify({ type: 'request', id: crypto.randomUUID(), channel: 'test:desktop-only', args: [] }))
+      return response
+    }
+
+    expect(await invoke(TEST_TOKEN)).toMatchObject({ error: { message: 'Desktop authentication required' } })
+    expect(await invoke(desktopToken)).toMatchObject({ result: 'available' })
   })
 
   it('rejects invalid token with 4005', async () => {

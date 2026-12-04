@@ -654,6 +654,7 @@ app.whenReady().then(async () => {
 
       const chatGptPlan = !serverModeEnabled && !isHeadless && ['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
         ? createChatGptPlanService(url => shell.openExternal(url)) : undefined
+      const desktopToken = chatGptPlan ? randomUUID() : undefined
       platform.getChatGptPlanAccessToken = chatGptPlan?.getAccessToken
 
       const tls = serverModeEnabled ? loadServerTls(
@@ -671,6 +672,7 @@ app.whenReady().then(async () => {
       // Bootstrap the WS RPC server via shared bootstrap function.
       embeddedServerStarting = bootstrapServer<SessionManager, HandlerDeps>({
         serverToken,
+        desktopToken,
         reuseServerLock: true,
         rpcHost,
         rpcPort,
@@ -868,6 +870,7 @@ app.whenReady().then(async () => {
         getWorkspaceId: (webContentsId) => windowManager?.getWorkspaceForWindow(webContentsId),
         endpoint: () => localServerEndpoint(instance.host, instance.port, tls),
         token: instance.token,
+        desktopToken,
       })
       registerChatGptPlanIpc({
         service: chatGptPlan,

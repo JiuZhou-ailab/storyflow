@@ -22,8 +22,8 @@ const oauth = openaiProvider().auth!.oauth!
 type ProviderFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
 export interface ChatGptPlanService {
-  status(): Promise<{ connected: boolean; account?: string }>
-  connect(isLocal: () => boolean): Promise<void>
+  status(): Promise<{ connected: boolean; canReconnect: boolean; account?: string }>
+  connect(isLocal: () => boolean, differentAccount?: boolean): Promise<void>
   getAccessToken(): Promise<string>
   disconnect(stopRuntimes: () => Promise<void>): Promise<boolean>
   cancel(): void
@@ -45,11 +45,12 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
     const existing = await getCredentialManager().get(CREDENTIAL)
     return {
       connected: Boolean(existing?.value && existing.refreshToken && getLlmConnection(CHATGPT_PLAN_CONNECTION_SLUG)),
+      canReconnect: Boolean(existing?.clientId && existing.subject),
       account: existing?.accountLabel,
     }
   }
 
-  async function connect(isLocal: () => boolean): Promise<void> {
+  async function connect(isLocal: () => boolean, differentAccount = false): Promise<void> {
     if (signIn || signingOut) throw new Error('Another ChatGPT connection operation is in progress.')
     const attempt = new AbortController()
     signIn = attempt
@@ -57,6 +58,8 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
     try {
       const store = getCredentialManager()
       const existing = await store.get(CREDENTIAL)
+      if (existing?.value && existing.refreshToken) throw new Error('Disconnect ChatGPT before connecting again.')
+      const registration = differentAccount ? undefined : existing
       const deviceId = await loadDeviceId()
       signal.throwIfAborted()
       if (!isLocal()) throw new Error('ChatGPT plan is only available in a local workspace.')
@@ -79,7 +82,7 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
       }, {
         agentName: 'Storyflow',
         getDeviceId: () => deviceId,
-        openaiChatGPT: { clientId: existing?.clientId, idTokenHint: existing?.idToken },
+        openaiChatGPT: { clientId: registration?.clientId, idTokenHint: registration?.idToken },
       })
       const { idToken, nonce, clientId } = authorization
       if (typeof idToken !== 'string' || typeof clientId !== 'string' || typeof nonce !== 'string') {
@@ -88,8 +91,11 @@ export function createChatGptPlanService(openBrowser: (url: string) => Promise<u
       const { payload } = await jwtVerify(idToken, jwks, {
         issuer: ISSUER, audience: clientId, algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'nonce'],
       }).catch(() => { throw new Error('ChatGPT identity could not be verified.') })
-      if (!payload.sub || payload.nonce !== nonce || (existing?.subject && payload.sub !== existing.subject)) {
+      if (!payload.sub || payload.nonce !== nonce || (registration?.subject && payload.sub !== registration.subject)) {
         throw new Error('The ChatGPT identity does not match this connection.')
+      }
+      if (differentAccount && (clientId === existing?.clientId || payload.sub === existing?.subject)) {
+        throw new Error('Choose a different ChatGPT account in your browser, then try again.')
       }
       const credential = storeCredential(authorization, {
         clientId,

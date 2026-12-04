@@ -256,8 +256,8 @@ export interface SendMessageOptions {
   oneTimeContext?: string
   /** Send to the model without creating or persisting a visible user-message bubble. */
   hideUserMessage?: boolean
-  /** Set by Host automation and messaging ingress; these do not consume a personal ChatGPT plan. */
-  externalTrigger?: 'automation' | 'messaging'
+  /** Host-verified non-interactive ingress, never trusted as a client authorization. */
+  externalTrigger?: 'automation' | 'messaging' | 'delegated' | 'rpc'
 }
 
 export type ConversationRewindErrorCode = 'REWIND_UNAVAILABLE_LEGACY'

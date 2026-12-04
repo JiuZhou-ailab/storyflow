@@ -79,7 +79,11 @@ import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/
 import { getLastApiError } from '@craft-agent/shared/provider-diagnostics'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { classifyFsError, retryTransientFs, isLowSignal } from '@craft-agent/shared/utils'
-import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type OneShotLlmRequest, type OneShotLlmResult, type NovelSelectionRewriteRequest, type NovelSelectionRewriteResult, type UnreadSummary, type RemoteSessionTransferPayload, generateMessageId } from '@craft-agent/shared/protocol'
+import { generateMessageId } from '@craft-agent/shared/protocol'
+import type {
+  CreateSessionOptions, FileAttachment, NovelSelectionRewriteRequest, NovelSelectionRewriteResult,
+  OneShotLlmRequest, OneShotLlmResult, RemoteSessionTransferPayload, SendMessageOptions, Session, SessionEvent, UnreadSummary,
+} from '@craft-agent/shared/protocol'
 import { type Message, type StoredAttachment, type ToolDisplayMeta, type TurnMetrics, type TurnUsage, type TypedError } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, selectSpreadMessages, normalizePath } from '@craft-agent/shared/utils'
 import { getCurrentLanguageName } from '@craft-agent/shared/i18n'
@@ -171,6 +175,7 @@ const METADATA_WRITE_GUARD_MS = 5000
  * the agent reads this, not the end user.
  */
 const PLAN_APPROVAL_MESSAGE = 'Plan approved, please execute.'
+const CHATGPT_PLAN_INTERACTIVE_ONLY = 'ChatGPT plan is only available for interactive use in the Storyflow desktop app.'
 
 // validateSpawnAttachmentPath removed — use shared validateFilePath from @craft-agent/server-core/handlers
 
@@ -454,8 +459,9 @@ export class SessionManager implements ISessionManager {
     advanceUserQuestionRevision: () => this.advanceUserQuestionRevision(),
     getAuthRequestDescription: request => this.getAuthRequestDescription(request),
     handlePlanSubmitted: (managed, planPath) => this.handlePlanSubmitted(managed, planPath),
-    createSession: (workspaceId, options) => this.createSession(workspaceId, options),
-    sendMessage: (sessionId, message, attachments) => this.sendMessage(sessionId, message, attachments),
+    createSession: (workspaceId, options) => this.createSession(workspaceId, options, 'background'),
+    sendMessage: (sessionId, message, attachments) =>
+      this.sendMessage(sessionId, message, attachments, undefined, { externalTrigger: 'delegated' }),
     getSession: id => this.sessions.get(id),
     getSessions: workspaceId => this.getSessions(workspaceId),
     setSessionLabels: (sessionId, labels) => this.setSessionLabels(sessionId, labels),
@@ -1938,11 +1944,15 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async createSession(workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions): Promise<Session> {
+  async createSession(
+    workspaceId: string,
+    options?: CreateSessionOptions,
+    origin: 'interactive' | 'background' = 'interactive',
+  ): Promise<Session> {
     try {
       return await this.projectLifecycle.withProjectLifecycleLock(
         workspaceId,
-        () => this.createSessionLocked(workspaceId, options),
+        () => this.createSessionLocked(workspaceId, options, origin),
       )
     } catch (cause) {
       const source = cause instanceof AggregateError ? cause.errors[0] : cause
@@ -1960,7 +1970,8 @@ export class SessionManager implements ISessionManager {
 
   private async createSessionLocked(
     workspaceId: string,
-    options?: import('@craft-agent/shared/protocol').CreateSessionOptions,
+    options?: CreateSessionOptions,
+    origin: 'interactive' | 'background' = 'interactive',
   ): Promise<Session> {
     const workspace = resolveRuntimeWorkspaceById(workspaceId)
       ?? getWorkspaces().find(candidate => candidate.id === workspaceId)
@@ -2029,6 +2040,9 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
       managedModel: resolvedModelOption,
     })
+    if (origin === 'background' && targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
     const targetProviderType = targetBackendContext.connection?.providerType
       ?? 'pi'
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
@@ -2936,12 +2950,15 @@ export class SessionManager implements ISessionManager {
    * Uses the last few user messages to capture what the session has evolved into.
    * Automatically uses the same provider as the session (Claude or OpenAI).
    */
-  async refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }> {
+  async refreshTitle(sessionId: string, desktopClient?: boolean): Promise<{ success: boolean; title?: string; error?: string }> {
     getSessionLog().info(`refreshTitle called for session ${sessionId}`)
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       getSessionLog().warn(`refreshTitle: Session ${sessionId} not found`)
       return { success: false, error: 'Session not found' }
+    }
+    if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      return { success: false, error: CHATGPT_PLAN_INTERACTIVE_ONLY }
     }
 
     // Ensure messages are loaded from disk (lazy loading support)
@@ -3211,10 +3228,13 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async queryOnce(sessionId: string, request: OneShotLlmRequest): Promise<OneShotLlmResult> {
+  async queryOnce(sessionId: string, request: OneShotLlmRequest, desktopClient?: boolean): Promise<OneShotLlmResult> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
+    }
+    if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
     }
 
     try {
@@ -3244,13 +3264,13 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest): Promise<NovelSelectionRewriteResult> {
+  async rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest, desktopClient?: boolean): Promise<NovelSelectionRewriteResult> {
     const prompt = buildNovelSelectionRewritePrompt(request)
     const result = await this.queryOnce(sessionId, {
       prompt,
       temperature: 0.2,
       maxTokens: 4096,
-    })
+    }, desktopClient)
 
     return {
       replacement: sanitizeNovelSelectionReplacement(result.text),
@@ -3305,6 +3325,9 @@ export class SessionManager implements ISessionManager {
 
     let publication: Promise<void> | undefined
     while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (options?.externalTrigger && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
     if (this.failedQueueStops.has(managed)) {
       await this.cancelProcessing(sessionId)
     } else if (this.unsavedSessionSnapshots.has(managed)) {
@@ -3329,9 +3352,6 @@ export class SessionManager implements ISessionManager {
       acceptSpan.end()
       acceptSpanEnded = true
       throw new Error('Conversation rewind is committing; retry this message')
-    }
-    if (options?.externalTrigger && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
-      throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
     }
 
     while ((publication = this.queuedMessagePublications.get(managed))) await publication
@@ -3975,7 +3995,7 @@ export class SessionManager implements ISessionManager {
 
     // Title inference shares the same runtime lease, so start it only after
     // the interactive turn releases ownership of the Pi runtime.
-    if (titleMessageToGenerate && !managed.runtimeState && managed.llmConnection !== CHATGPT_PLAN_CONNECTION_SLUG) {
+    if (titleMessageToGenerate && !managed.runtimeState && resolveManagedConnectionSlug(managed) !== CHATGPT_PLAN_CONNECTION_SLUG) {
       void this.generateTitle(managed, titleMessageToGenerate)
     }
     } finally {
@@ -4117,8 +4137,11 @@ export class SessionManager implements ISessionManager {
     // The event loop will drain remaining events and call onProcessingStopped when done.
   }
 
-  async sendQueuedMessageNow(sessionId: string, messageId: string): Promise<void> {
+  async sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, managed => {
+      if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+        throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+      }
       if (this.failedQueueStops.has(managed)) throw new Error('The stopped queue must be saved before sending queued messages')
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
       if (queuedIndex < 0) {
@@ -4388,7 +4411,7 @@ export class SessionManager implements ISessionManager {
       && managed.messages.findLast(message => message.role === 'user' || message.role === 'error'
         || message.role === 'plan' || (message.role === 'assistant' && !message.isIntermediate))?.id === replyId
 
-    if (!isCurrent()) return
+    if (!isCurrent() || resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) return
     try {
       const text = await this.withAgentRuntimeLease(managed, async agent =>
         isCurrent() ? suggestNextMessage(managed.messages, request => agent.queryLlm(request)) : undefined
@@ -5506,7 +5529,7 @@ export class SessionManager implements ISessionManager {
         model,
         thinkingLevel,
         isPinned: true,
-      })
+      }, 'background')
     })
 
     // Populate triggeredBy metadata so title generation is explicitly skipped

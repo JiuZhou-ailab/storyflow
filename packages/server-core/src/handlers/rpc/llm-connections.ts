@@ -460,19 +460,23 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // If connection.slug exists and is found, updates it; otherwise creates new
   server.handle(RPC_CHANNELS.llmConnections.SAVE, async (_ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
     try {
-      if (connection.slug === CHATGPT_PLAN_CONNECTION_SLUG) return planSettingsOnly
-      if (isRetiredOpenAiOAuthConnection(connection)) {
+      const { slug, defaultModel } = connection
+      const existing = getLlmConnection(slug)
+      const isPlan = slug === CHATGPT_PLAN_CONNECTION_SLUG
+      if (isPlan) {
+        if (!isAvailable(slug)) return { success: false, error: 'ChatGPT plan is only available on this device.' }
+        if (!existing) return { success: false, error: 'Connection not found' }
+        if (!defaultModel || !existing.models?.some(model => (typeof model === 'string' ? model : model.id) === defaultModel)) {
+          return { success: false, error: 'The selected model is not available with this ChatGPT plan.' }
+        }
+      } else if (isRetiredOpenAiOAuthConnection(connection)) {
         return { success: false, error: 'This legacy OpenAI OAuth connection is no longer supported.' }
-      }
-      // Check if this is an update or create
-      const existing = getLlmConnection(connection.slug)
-      if (isAppManagedConnection(existing) || isAppManagedConnection(connection)) {
+      } else if (isAppManagedConnection(existing) || isAppManagedConnection(connection)) {
         return { success: false, error: 'Managed connections cannot be modified' }
       }
       if (existing) {
-        // Update existing connection (can't change slug)
-        const { slug: _slug, ...updates } = connection
-        const success = updateLlmConnection(connection.slug, updates)
+        const updates = isPlan ? { defaultModel } : connection
+        const success = updateLlmConnection(slug, updates)
         if (!success) {
           return { success: false, error: 'Failed to update connection' }
         }

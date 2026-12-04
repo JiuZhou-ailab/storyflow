@@ -21,14 +21,19 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-test('authorizes one local registration, restricts its models, refreshes once, and revokes the rotated token', async () => {
+test('reconnects the saved ChatGPT account and replaces it only with a verified new registration', async () => {
   // Config paths are read on module load; import only after this test selects its private data directory.
   const { createChatGptPlanService } = await import('../chatgpt-plan')
   const { getLlmConnection, getPiModelsForAuthProvider, migrateLegacyLlmConnectionsConfig } = await import('@craft-agent/shared/config')
   const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true })
   const jwk = { ...await exportJWK(publicKey), kid: 'test-key' }
   const allowedModel = getPiModelsForAuthProvider('openai')[0]!
-  const issuedClient = 'oaiapp_storyflow'
+  const writer = { subject: 'writer', clientId: 'oaiapp_storyflow_writer', access: 'access-first', refresh: 'refresh-first', expiresIn: 1 }
+  const editor = { subject: 'editor', clientId: 'oaiapp_storyflow_editor', access: 'access-second', refresh: 'refresh-second', expiresIn: 3600 }
+  let account = writer
+  let issuedClient = writer.clientId
+  let authorizeClient: string | undefined
+  let invalidAudience = false
   const scope = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct'
   const authorizeUrls: URL[] = []
   const revoked: string[] = []
@@ -45,10 +50,14 @@ test('authorizes one local registration, restricts its models, refreshes once, a
       expect(params.get('resource')).toBe('https://api.openai.com/v1')
       expect(params.get('redirect_uri')).toBe(auth.searchParams.get('redirect_uri'))
       expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(auth.searchParams.get('code_challenge')!)
-      const idToken = await new SignJWT({ email: 'writer@example.test', nonce: auth.searchParams.get('nonce') })
-        .setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(url.origin).setAudience(issuedClient)
-        .setSubject('writer').setExpirationTime('1h').sign(privateKey)
-      return Response.json({ scope: refuseConsent ? 'openid email' : scope, access_token: 'access-first', refresh_token: 'refresh-first', expires_in: 1, id_token: idToken })
+      const idToken = await new SignJWT({ email: `${account.subject}@example.test`, nonce: auth.searchParams.get('nonce') })
+        .setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(url.origin)
+        .setAudience(invalidAudience ? writer.clientId : issuedClient)
+        .setSubject(account.subject).setExpirationTime('1h').sign(privateKey)
+      return Response.json({
+        scope: refuseConsent ? 'openid email' : scope, access_token: account.access,
+        refresh_token: account.refresh, expires_in: account.expiresIn, id_token: idToken,
+      })
     }
     if (url.href === 'https://auth.openai.com/api/accounts/oauth/token' && params?.get('grant_type') === 'refresh_token') {
       expect(params.get('client_id')).toBe(issuedClient)
@@ -58,13 +67,14 @@ test('authorizes one local registration, restricts its models, refreshes once, a
       return Response.json({ scope, access_token: 'access-rotated', refresh_token: 'refresh-rotated', expires_in: 3600 })
     }
     if (url.href === 'https://api.openai.com/v1/models') {
-      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer access-first')
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${account.access}`)
       return Response.json({ models: [
         { slug: 'not-in-storyflow', visibility: 'list' },
         { slug: allowedModel.id.slice(3), display_name: 'Writing model', visibility: 'list' },
       ] })
     }
     if (url.href === 'https://auth.openai.com/api/accounts/oauth/revoke') {
+      expect(params!.get('client_id')).toBe(issuedClient)
       revoked.push(params!.get('token')!)
       return new Response(null, { status: 200 })
     }
@@ -79,8 +89,9 @@ test('authorizes one local registration, restricts its models, refreshes once, a
     const previous = authorizeUrls.at(-1)
     authorizeUrls.push(url)
     expect(url.origin).toBe('https://auth.openai.com')
-    expect(url.searchParams.get('client_id')).toBe(previous ? issuedClient : 'dynamic_agent_client')
-    expect(url.searchParams.get('agent_name_hint')).toBe(previous ? null : 'Storyflow')
+    expect(url.searchParams.get('client_id')).toBe(authorizeClient ?? 'dynamic_agent_client')
+    expect(url.searchParams.get('agent_name_hint')).toBe(authorizeClient ? null : 'Storyflow')
+    expect(url.searchParams.get('id_token_hint')).toBeNull()
     const hostId = url.searchParams.get('ext_agent_host_id')
     expect(hostId).toMatch(/^urn:uuid:/)
     if (previous) expect(hostId).toBe(previous.searchParams.get('ext_agent_host_id'))
@@ -89,15 +100,15 @@ test('authorizes one local registration, restricts its models, refreshes once, a
     callback.search = new URLSearchParams({ state: 'wrong', error: 'access_denied' }).toString()
     expect((await fetch(callback)).status).toBe(400)
     callback.search = new URLSearchParams({
-      state: url.searchParams.get('state')!, code: 'auth-code', client_id: previous ? 'other-client' : 'dynamic_agent_client',
+      state: url.searchParams.get('state')!, code: 'auth-code', client_id: authorizeClient ? 'other-client' : 'dynamic_agent_client',
     }).toString()
     expect((await fetch(callback)).status).toBe(400)
-    if (previous) callback.searchParams.delete('client_id')
+    if (authorizeClient) callback.searchParams.delete('client_id')
     else callback.searchParams.set('client_id', issuedClient)
     expect((await fetch(callback)).status).toBe(200)
   }, provider)
   await plan.connect(() => true)
-  expect(await plan.status()).toEqual({ connected: true, account: 'writer@example.test' })
+  expect(await plan.status()).toEqual({ connected: true, canReconnect: true, account: 'writer@example.test' })
   migrateLegacyLlmConnectionsConfig()
   const connection = getLlmConnection('chatgpt-plan')
   expect(connection?.piAuthProvider).toBe('openai')
@@ -108,8 +119,10 @@ test('authorizes one local registration, restricts its models, refreshes once, a
   expect(await plan.disconnect(async () => { stopped = true })).toBe(true)
   expect(stopped).toBe(true)
   expect(revoked).toEqual(['refresh-rotated'])
-  expect((await plan.status()).connected).toBe(false)
+  const savedWriter = { connected: false, canReconnect: true, account: 'writer@example.test' }
+  expect(await plan.status()).toEqual(savedWriter)
   await expect(plan.getAccessToken()).rejects.toThrow('Reconnect ChatGPT')
+  authorizeClient = writer.clientId
   refuseConsent = true
   await expect(plan.connect(() => true)).rejects.toThrow('chatgpt.tokens.use.direct')
   expect((await plan.status()).connected).toBe(false)
@@ -118,6 +131,36 @@ test('authorizes one local registration, restricts its models, refreshes once, a
   await plan.connect(() => true)
   await expect(plan.getAccessToken()).rejects.toThrow('authorization expired or was revoked')
   expect(await plan.status()).toMatchObject({ connected: false })
+
+  account = editor
+  await expect(plan.connect(() => true)).rejects.toThrow('does not match this connection')
+  expect(await plan.status()).toEqual(savedWriter)
+
+  authorizeClient = undefined
+  issuedClient = editor.clientId
+  invalidAudience = true
+  await expect(plan.connect(() => true, true)).rejects.toThrow('identity could not be verified')
+  expect(await plan.status()).toEqual(savedWriter)
+  await expect(plan.getAccessToken()).rejects.toThrow('Reconnect ChatGPT')
+
+  invalidAudience = false
+  account = writer
+  await expect(plan.connect(() => true, true)).rejects.toThrow('Choose a different ChatGPT account')
+  expect(await plan.status()).toEqual(savedWriter)
+
+  account = editor
+  await plan.connect(() => true, true)
+  const connectedEditor = { connected: true, canReconnect: true, account: 'editor@example.test' }
+  expect(await plan.status()).toEqual(connectedEditor)
+  await expect(plan.connect(() => true, true)).rejects.toThrow('Disconnect ChatGPT before connecting again')
+  expect(await plan.getAccessToken()).toBe('access-second')
+  expect(await plan.disconnect(async () => {})).toBe(true)
+  expect(revoked).toEqual(['refresh-rotated', 'refresh-second'])
+
+  authorizeClient = editor.clientId
+  await plan.connect(() => true)
+  expect(await plan.status()).toEqual(connectedEditor)
+  expect(await plan.disconnect(async () => {})).toBe(true)
 })
 
 test('cancels a pending browser authorization and surfaces a browser launch failure on retry', async () => {

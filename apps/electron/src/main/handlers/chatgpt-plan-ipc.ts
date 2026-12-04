@@ -26,7 +26,7 @@ export function registerChatGptPlanIpc(deps: {
     return { available: true, ...await service.status() }
   })
 
-  ipcMain.handle(CHATGPT_PLAN_IPC.CONNECT, async event => {
+  ipcMain.handle(CHATGPT_PLAN_IPC.CONNECT, async (event, differentAccount?: boolean) => {
     const workspaceId = localWorkspace(event)
     if (!service || workspaceId === undefined) return unavailable
     if (owner !== undefined) return { success: false, error: 'ChatGPT sign-in is already open.' }
@@ -34,7 +34,7 @@ export function registerChatGptPlanIpc(deps: {
     const cancel = () => service.cancel()
     event.sender.once('destroyed', cancel)
     try {
-      await service.connect(() => localWorkspace(event) === workspaceId)
+      await service.connect(() => localWorkspace(event) === workspaceId, differentAccount === true)
       await deps.stopConnection(CHATGPT_PLAN_CONNECTION_SLUG)
       return { success: true }
     } catch (error) {

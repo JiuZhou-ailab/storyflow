@@ -207,8 +207,8 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 Object.assign(api, {
   getChatGptPlanStatus: () => isClientOnly
     ? Promise.resolve({ available: false, connected: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.STATUS),
-  connectChatGptPlan: () => isClientOnly
-    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CONNECT),
+  connectChatGptPlan: (differentAccount?: boolean) => isClientOnly
+    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CONNECT, differentAccount),
   cancelChatGptPlan: () => isClientOnly ? Promise.resolve() : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CANCEL),
   disconnectChatGptPlan: () => isClientOnly
     ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.DISCONNECT),

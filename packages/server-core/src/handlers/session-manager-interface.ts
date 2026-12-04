@@ -108,10 +108,10 @@ export interface ISessionManager {
     existingMessageId?: string | null,
     onAck?: (messageId: string) => void,
   ): Promise<void>
-  queryOnce(sessionId: string, request: OneShotLlmRequest): Promise<OneShotLlmResult>
-  rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest): Promise<NovelSelectionRewriteResult>
+  queryOnce(sessionId: string, request: OneShotLlmRequest, desktopClient?: boolean): Promise<OneShotLlmResult>
+  rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest, desktopClient?: boolean): Promise<NovelSelectionRewriteResult>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
-  sendQueuedMessageNow(sessionId: string, messageId: string): Promise<void>
+  sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void>
   removeQueuedMessage(sessionId: string, messageId: string, activeOnly?: boolean): Promise<void>
   killShell(sessionId: string, shellId: string): Promise<{ success: boolean; error?: string }>
   getTaskOutput(taskId: string): Promise<string | null>
@@ -215,7 +215,7 @@ export interface ISessionManager {
     work: (sessionPath: string) => Promise<T>,
   ): Promise<T>
   reloadSessions(workspaceId?: string): Promise<void>
-  refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }>
+  refreshTitle(sessionId: string, desktopClient?: boolean): Promise<{ success: boolean; title?: string; error?: string }>
   refreshBadge(): void
   getUnreadSummary(): UnreadSummary
 

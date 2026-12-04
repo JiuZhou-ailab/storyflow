@@ -50,14 +50,18 @@ export async function queryLlmWithEphemeralPiSession(
 
   const requestedThinkingLevel = request.thinkingLevel ?? 'medium';
   const piThinkingLevel = THINKING_TO_PI[requestedThinkingLevel];
-  const requestedBudget = request.maxTokens ?? (request.longOutput ? 16384 : 8192);
+  const plan = config.chatGptPlan;
+  // Sign in with ChatGPT rejects max_output_tokens, so Pi omits it.
+  if (plan && request.maxTokens !== undefined) throw new Error('maxTokens is not supported with a ChatGPT subscription');
+  const requestedBudget = plan ? undefined : (request.maxTokens ?? (request.longOutput ? 16384 : 8192));
   const timeoutMs = request.timeoutMs ?? (request.longOutput ? 300000 : LLM_QUERY_TIMEOUT_MS);
-  if (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > 32768) throw new Error('maxTokens must be between 1 and 32768');
+  if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > 32768)) {
+    throw new Error('maxTokens must be between 1 and 32768');
+  }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw new Error('timeoutMs must be between 1 and 300000');
   if (!Object.hasOwn(THINKING_TO_PI, request.thinkingLevel ?? 'medium')) throw new Error('Invalid thinkingLevel');
   const deadline = performance.now() + timeoutMs;
   const timeoutWarning = `queryLlm timed out after ${timeoutMs / 1000}s`;
-  const plan = config.chatGptPlan;
   let model = request.model ?? config.miniModel ?? (plan ? config.model : getDefaultSummarizationModel());
   const piAuthProvider = config.piAuth?.provider;
 
@@ -124,17 +128,20 @@ export async function queryLlmWithEphemeralPiSession(
     ephemeralOptions.resourceLoader = resourceLoader;
 
     const { session } = await createAgentSession(ephemeralOptions);
-    const maxTokens = Math.min(requestedBudget, Number.isSafeInteger(piModel.maxTokens) && piModel.maxTokens > 0 ? piModel.maxTokens : 8192);
-    session.maxOutputTokens = maxTokens;
-    let effectiveMaxTokens = maxTokens;
-    const stream = session.agent.streamFunction;
-    session.agent.streamFunction = (model, input, options) => {
-      effectiveMaxTokens = Math.min(maxTokens, Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192);
-      debug(`[queryLlm] model=${model.id} budget=${effectiveMaxTokens} requestedThinking=${requestedThinkingLevel} deadlineMs=${timeoutMs}`);
-      return stream(model, input, { ...options, maxTokens: effectiveMaxTokens,
-        ...(!plan && request.temperature !== undefined ? { temperature: request.temperature } : {}),
-      });
-    };
+    let effectiveMaxTokens: number | undefined;
+    if (requestedBudget !== undefined) {
+      const maxTokens = Math.min(requestedBudget, Number.isSafeInteger(piModel.maxTokens) && piModel.maxTokens > 0 ? piModel.maxTokens : 8192);
+      session.maxOutputTokens = maxTokens;
+      effectiveMaxTokens = maxTokens;
+      const stream = session.agent.streamFunction;
+      session.agent.streamFunction = (model, input, options) => {
+        effectiveMaxTokens = Math.min(maxTokens, Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192);
+        debug(`[queryLlm] model=${model.id} budget=${effectiveMaxTokens} requestedThinking=${requestedThinkingLevel} deadlineMs=${timeoutMs}`);
+        return stream(model, input, { ...options, maxTokens: effectiveMaxTokens,
+          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        });
+      };
+    }
     try {
       activeSession = session;
       context.activeSessions?.add(session);
@@ -196,14 +203,16 @@ export async function queryLlmWithEphemeralPiSession(
         }
         const status = context.isCancelled?.() || stopReason === 'aborted' ? 'cancelled' : lastError ? 'failed'
           : stopReason === 'length' || !result.trim() ? 'incomplete' : 'completed';
-        return { text: result, model: effectiveModel, status, stopReason, maxTokens: effectiveMaxTokens, requestedThinkingLevel, timeoutMs,
+        return { text: result, model: effectiveModel, status, stopReason, requestedThinkingLevel, timeoutMs,
+          ...(effectiveMaxTokens !== undefined ? { maxTokens: effectiveMaxTokens } : {}),
           inputTokens: usage?.input, outputTokens: usage?.output,
           ...(status !== 'completed' ? { warning: lastError || 'Model output is incomplete.' } : {}),
         };
       } catch (error) {
         const warning = error instanceof Error ? error.message : String(error);
         return { text: result, model: effectiveModel, status: context.isCancelled?.() || warning.startsWith('queryLlm timed out') ? 'cancelled' : 'failed', stopReason: context.isCancelled?.() || warning.startsWith('queryLlm timed out') ? 'aborted' : 'error', warning,
-          maxTokens: effectiveMaxTokens, requestedThinkingLevel, timeoutMs, inputTokens: usage?.input, outputTokens: usage?.output };
+          ...(effectiveMaxTokens !== undefined ? { maxTokens: effectiveMaxTokens } : {}), requestedThinkingLevel, timeoutMs,
+          inputTokens: usage?.input, outputTokens: usage?.output };
       } finally {
         unsubscribe();
       }

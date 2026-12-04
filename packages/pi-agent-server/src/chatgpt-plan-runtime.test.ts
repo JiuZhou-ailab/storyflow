@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Context, Model } from '@earendil-works/pi-ai';
 import type { PiInitMessage } from '../../shared/src/agent/backend/pi/protocol.ts';
+import { queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
+import { protocolCompletion } from './managed-fallback.fixture.ts';
 import { PiModelRuntime } from './pi-model-runtime.ts';
 
 const modelId = 'gpt-6.2-sol';
@@ -14,11 +19,12 @@ function setup() {
     workspaceRootPath: '.', sessionId: 'fixture', sessionPath: '', workingDirectory: '.',
     plansFolderPath: '.', chatGptPlan: { modelIds: [modelId] }, piAuth: credential('local-fixture-token'),
   };
-  return new PiModelRuntime(() => config, () => {}, () => {});
+  const child = new PiModelRuntime(() => config, () => {}, () => {});
+  return { child, config };
 }
 
 test('subscription credentials stay on host-approved public OpenAI Responses models', async () => {
-  const child = setup();
+  const { child } = setup();
   await child.updateCredential(credential('rotated-fixture-token'));
   const runtime = await child.getModelsRuntime();
   expect(runtime.getAllModels('openai').map(model => model.id)).toEqual([modelId]);
@@ -35,7 +41,7 @@ test('subscription credentials stay on host-approved public OpenAI Responses mod
 });
 
 test('public Responses request keeps ordinary tools without subscription-incompatible fields', async () => {
-  const runtime = await setup().getModelsRuntime();
+  const runtime = await setup().child.getModelsRuntime();
   const model = runtime.getModel('openai', modelId) as Model<'openai-responses'>;
   const tool = (name: string) => ({
     name, description: name, parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -103,4 +109,39 @@ test('public Responses request keeps ordinary tools without subscription-incompa
     expect.objectContaining({ type: 'function_call', call_id: 'call_fixture', name: 'read_file' }),
     expect.objectContaining({ type: 'function_call_output', call_id: 'call_fixture', output: 'Saved content' }),
   ]));
+});
+
+test('subscription queries reject explicit output caps and do not report a default cap', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'storyflow-chatgpt-query-'));
+  try {
+    const { child, config } = setup();
+    const modelRuntime = await child.getModelsRuntime();
+    const streamSimple = modelRuntime.streamSimple.bind(modelRuntime);
+    const requests: Array<Record<string, unknown>> = [];
+    modelRuntime.streamSimple = (model, context, options) => streamSimple(model, context, {
+      ...options,
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.url).toBe('https://api.openai.com/v1/responses');
+        requests.push(await request.json() as Record<string, unknown>);
+        return protocolCompletion('openai-responses', model.id);
+      },
+    });
+    const context = {
+      config: { ...config, agentDir: cwd },
+      modelRuntime, cwd, preferCustomEndpoint: false, debug() {},
+    };
+
+    await expect(queryLlmWithEphemeralPiSession({ prompt: 'Say OK', maxTokens: 1024 }, context)).rejects
+      .toThrow('maxTokens is not supported with a ChatGPT subscription');
+    expect(requests).toHaveLength(0);
+
+    const result = await queryLlmWithEphemeralPiSession({ prompt: 'Say OK', longOutput: true }, context);
+    expect(result).toMatchObject({ text: 'OK', status: 'completed', model: modelId, timeoutMs: 300000 });
+    expect(result).not.toHaveProperty('maxTokens');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toHaveProperty('max_output_tokens');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

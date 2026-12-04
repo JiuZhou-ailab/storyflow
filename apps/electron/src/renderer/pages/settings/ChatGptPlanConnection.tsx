@@ -3,15 +3,15 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { SettingsCard, SettingsRow } from '@/components/settings'
 import { Button } from '@/components/ui/button'
+import type { ChatGptPlanStatus } from '../../../shared/chatgpt-plan-ipc'
 
 const CHATGPT_USAGE_URL = 'https://chatgpt.com/settings/usage'
 
-type Status = { available: boolean; connected: boolean; account?: string }
 type Action = 'connect' | 'disconnect'
 
 export function ChatGptPlanConnection({ onChanged }: { onChanged: () => Promise<void> }) {
   const { t } = useTranslation()
-  const [status, setStatus] = useState<Status>()
+  const [status, setStatus] = useState<ChatGptPlanStatus>()
   const [action, setAction] = useState<Action>()
   const [canceling, setCanceling] = useState(false)
   const lifetime = useRef<AbortController | null>(null)
@@ -36,7 +36,7 @@ export function ChatGptPlanConnection({ onChanged }: { onChanged: () => Promise<
     }
   }, [])
 
-  async function change(nextAction: Action) {
+  async function change(nextAction: Action, differentAccount = false) {
     const signal = lifetime.current?.signal
     if (!signal || signal.aborted || pending.current || canceling) return
     const operation = { action: nextAction, canceled: false }
@@ -44,12 +44,16 @@ export function ChatGptPlanConnection({ onChanged }: { onChanged: () => Promise<
     setAction(nextAction)
     const api = window.electronAPI
     try {
-      const result = await (nextAction === 'connect' ? api.connectChatGptPlan() : api.disconnectChatGptPlan())
+      const result = await (nextAction === 'connect' ? api.connectChatGptPlan(differentAccount) : api.disconnectChatGptPlan())
       if (signal.aborted) return
       if (!result.success && !operation.canceled) {
         toast.error(result.error || t('settings.ai.chatGptPlan.actionFailed'))
       }
-      if (result.success) setStatus({ available: true, connected: nextAction === 'connect' })
+      if (result.success) {
+        setStatus(nextAction === 'connect'
+          ? { available: true, connected: true }
+          : { ...status, available: true, connected: false })
+      }
       // A failed remote revocation can still have disconnected this installation.
       if (result.success || nextAction === 'disconnect') await onChanged()
       if (signal.aborted) return
@@ -87,7 +91,9 @@ export function ChatGptPlanConnection({ onChanged }: { onChanged: () => Promise<
       ? status.account
         ? t('settings.ai.chatGptPlan.account', { account: status.account })
         : t('settings.ai.chatGptPlan.connected')
-      : t('settings.ai.chatGptPlan.description')
+      : status.canReconnect && status.account
+        ? t('settings.ai.chatGptPlan.savedAccount', { account: status.account })
+        : t('settings.ai.chatGptPlan.description')
 
   return (
     <SettingsCard>
@@ -103,6 +109,15 @@ export function ChatGptPlanConnection({ onChanged }: { onChanged: () => Promise<
             </Button>
             <Button variant="outline" size="sm" disabled={action === 'disconnect'} onClick={() => void change('disconnect')}>
               {t('settings.ai.chatGptPlan.disconnect')}
+            </Button>
+          </div>
+        ) : status.canReconnect ? (
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" size="sm" disabled={!!action} onClick={() => void change('connect')}>
+              {t('settings.ai.chatGptPlan.reconnect')}
+            </Button>
+            <Button variant="outline" size="sm" disabled={!!action} onClick={() => void change('connect', true)}>
+              {t('settings.ai.chatGptPlan.differentAccount')}
             </Button>
           </div>
         ) : (

@@ -927,13 +927,18 @@ export default function AiSettingsPage() {
   // App-level default handlers
   const handleDefaultModelChange = useCallback(async (model: string) => {
     if (!window.electronAPI || !defaultConnection) return
-    // Update defaultModel on the connection, then save the full connection
-    const updated = { ...defaultConnection, defaultModel: model }
-    // Remove status fields that aren't part of LlmConnection
-    const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connectionData } = updated
-    await window.electronAPI.saveLlmConnection(connectionData as import('../../../shared/types').LlmConnection)
-    await refreshLlmConnections()
-  }, [defaultConnection, refreshLlmConnections])
+    const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connection } = defaultConnection
+    connection.defaultModel = model
+    try {
+      const result = await window.electronAPI.saveLlmConnection(connection)
+      if (!result.success) throw new Error(result.error)
+      await refreshLlmConnections()
+    } catch (error) {
+      toast.error(t('toast.failedToSaveSetting', { setting: t('settings.ai.model') }), {
+        description: error instanceof Error ? error.message : undefined,
+      })
+    }
+  }, [defaultConnection, refreshLlmConnections, t])
 
   const handleDefaultThinkingChange = useCallback(async (level: ThinkingLevel) => {
     if (!window.electronAPI) return

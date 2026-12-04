@@ -1,4 +1,5 @@
 import type { TextDocumentTarget, TextDocumentSave, TextDocumentSnapshot, TextDocumentSaveResult } from '@craft-agent/shared/protocol'
+import type { ChatGptPlanStatus } from './chatgpt-plan-ipc'
 // input: Shared package DTOs and renderer-facing Electron API contracts
 // output: Re-exported GUI types plus typed preload API and Skills Market surface
 // pos: Type boundary between Electron renderer, preload, and shared protocol packages
@@ -559,8 +560,8 @@ export interface ElectronAPI {
   /** Defer onboarding setup — user chose "Setup later" */
   deferSetup(): Promise<{ success: boolean }>
 
-  getChatGptPlanStatus(): Promise<{ available: boolean; connected: boolean; account?: string }>
-  connectChatGptPlan(): Promise<{ success: boolean; error?: string }>
+  getChatGptPlanStatus(): Promise<ChatGptPlanStatus>
+  connectChatGptPlan(differentAccount?: boolean): Promise<{ success: boolean; error?: string }>
   cancelChatGptPlan(): Promise<void>
   disconnectChatGptPlan(): Promise<{ success: boolean; error?: string }>
 
