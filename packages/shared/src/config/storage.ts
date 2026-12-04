@@ -2421,19 +2421,18 @@ export function migrateOrphanedDefaultConnections(): void {
     changed = true;
   }
 
-  // Fix workspace defaults that point to non-existent connections
+  // Only update canonical state that matches a registered local Project.
   try {
-    const workspaces = getWorkspaces();
-    for (const ws of workspaces) {
-      const wsConfig = loadWorkspaceConfig(ws.rootPath);
-      if (wsConfig?.defaults?.defaultLlmConnection) {
-        const exists = config.llmConnections.some(
-          c => c.slug === wsConfig.defaults!.defaultLlmConnection
-        );
-        if (!exists) {
-          delete wsConfig.defaults.defaultLlmConnection;
-          saveWorkspaceConfig(ws.rootPath, wsConfig);
-        }
+    for (const ws of config.workspaces) {
+      if (ws.remoteServer || !ws.directoryConfigId) continue;
+      const wsConfig = inspectWorkspaceStateConfig(ws.rootPath);
+      if (wsConfig?.id !== ws.directoryConfigId) continue;
+
+      const defaults = wsConfig.defaults;
+      const slug = defaults?.defaultLlmConnection;
+      if (slug && !config.llmConnections.some(c => c.slug === slug)) {
+        delete defaults.defaultLlmConnection;
+        saveWorkspaceConfig(ws.rootPath, wsConfig);
       }
     }
   } catch (error) {
