@@ -10,7 +10,6 @@ import {
   type PermissionMode,
 } from '@craft-agent/shared/agent'
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
-import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import { updateSessionMetadata, type SessionStatus } from '@craft-agent/shared/sessions'
 import {
@@ -376,7 +375,7 @@ export class SessionCrudMetadata {
    * @param connection - Optional LLM connection slug. Started sessions must
    * keep the effective connection that owns their history.
    */
-  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, desktopClient?: boolean): Promise<void> {
+  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void> {
     getSessionLog().info(`[updateSessionModel] sessionId=${sessionId}, model=${model}, connection=${connection}`)
     const managed = this.deps.getSession(sessionId)
     if (managed) {
@@ -401,9 +400,6 @@ export class SessionCrudMetadata {
       })
       const currentConnection = currentContext.connection?.slug
       const targetConnection = targetContext.connection?.slug
-      if (!desktopClient && targetConnection === CHATGPT_PLAN_CONNECTION_SLUG) {
-        throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
-      }
       const connectionLocked = !!managed.connectionLocked
         || managed.messages.length > 0
         || (managed.messageCount ?? 0) > 0

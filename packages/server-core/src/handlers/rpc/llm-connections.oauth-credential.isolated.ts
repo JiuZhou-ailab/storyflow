@@ -142,7 +142,6 @@ function createHarness(planAvailable = false) {
     clientId: 'client-1',
     workspaceId: null,
     webContentsId: 1,
-    desktopClient: true,
   }
   return { setupConnection, saveConnection, ctx }
 }

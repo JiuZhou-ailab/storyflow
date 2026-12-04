@@ -56,7 +56,7 @@ export interface ISessionManager {
   getSession(sessionId: string): Promise<Session | null>
   /** Drop idle in-memory transcripts (renderer working-set dual). */
   releaseIdleSessionMessages(sessionId: string): Promise<boolean>
-  createSession(workspaceId: string, options?: CreateSessionOptions, origin?: SessionCreationOrigin): Promise<Session>
+  createSession(workspaceId: string, options?: CreateSessionOptions): Promise<Session>
   deleteSession(sessionId: string): Promise<void>
   /** Atomic, non-destructive cleanup: false when content or in-flight work exists. */
   deleteEmptySession(sessionId: string): Promise<boolean>
@@ -93,7 +93,7 @@ export interface ISessionManager {
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): Promise<void>
   setSessionConnection(sessionId: string, connectionSlug: string): Promise<void>
-  updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, desktopClient?: boolean): Promise<void>
+  updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void>
 
   // ---------------------------------------------------------------------------
   // Messaging
@@ -339,5 +339,3 @@ export interface ExecutePromptAutomationInput {
    */
   telegramTopic?: string
 }
-
-export type SessionCreationOrigin = 'interactive' | 'background' | 'rpc'

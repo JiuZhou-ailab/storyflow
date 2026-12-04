@@ -6,7 +6,6 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getPreferencesPath, getSystemInstructionsPath, getUserProfilePath, saveSystemInstructionsMarkdown, saveUserProfileMarkdown, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, takeDraftsRecovery, getWorkspaceByNameOrId, getDefaultLlmConnection, getDefaultThinkingLevel, getLlmConnections, normalizeLlmConnectionSlug, setDefaultLlmSelection, setDefaultThinkingLevel, updateWorkspaceName } from '@craft-agent/shared/config'
-import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
 import { isValidThinkingLevel, normalizeThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 
 const VALID_THINKING_LEVELS_LIST = THINKING_LEVEL_IDS.map(id => `'${id}'`).join(', ')
@@ -96,8 +95,8 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Set session-specific model (and optionally connection)
-  server.handle(RPC_CHANNELS.sessions.SET_MODEL, async (ctx, sessionId: string, workspaceId: string, model: string | null, connection?: string) => {
-    await deps.sessionManager.updateSessionModel(sessionId, workspaceId, model, connection, ctx.desktopClient)
+  server.handle(RPC_CHANNELS.sessions.SET_MODEL, async (_ctx, sessionId: string, workspaceId: string, model: string | null, connection?: string) => {
+    await deps.sessionManager.updateSessionModel(sessionId, workspaceId, model, connection)
     if (model && connection) {
       const connectionChanged = getDefaultLlmConnection() !== normalizeLlmConnectionSlug(connection)
       if (!setDefaultLlmSelection(connection, model)) {
@@ -124,7 +123,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Get workspace settings (model, permission mode, working directory, credential strategy)
-  server.handle(RPC_CHANNELS.workspace.SETTINGS_GET, async (ctx, workspaceId: string) => {
+  server.handle(RPC_CHANNELS.workspace.SETTINGS_GET, async (_ctx, workspaceId: string) => {
     if (!getWorkspaceByNameOrId(workspaceId)) {
       deps.platform.logger.error(`Workspace not found: ${workspaceId}`)
       return null
@@ -132,7 +131,6 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
     return deps.sessionManager.withProjectLifecycle(workspaceId, async workspace => {
       const { loadWorkspaceConfig } = await import('@craft-agent/shared/workspaces')
       const config = loadWorkspaceConfig(workspace.rootPath)
-      const defaultLlmConnection = config?.defaults?.defaultLlmConnection
 
       return {
         name: workspace.name,
@@ -143,9 +141,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
         workingDirectory: config?.defaults?.workingDirectory,
         localMcpEnabled: workspace.localMcpEnabled ?? false,
         automationsEnabled: workspace.automationsEnabled ?? false,
-        defaultLlmConnection: !ctx.desktopClient && defaultLlmConnection === CHATGPT_PLAN_CONNECTION_SLUG
-          ? undefined
-          : defaultLlmConnection,
+        defaultLlmConnection: config?.defaults?.defaultLlmConnection,
         enabledSourceSlugs: resolveHostGrantedSourceSlugs(
           workspace.defaultEnabledSourceRefs,
           loadWorkspaceSources(workspace.rootPath, workspace.id),
@@ -155,7 +151,7 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Update a workspace setting
-  server.handle(RPC_CHANNELS.workspace.SETTINGS_UPDATE, async (ctx, workspaceId: string, key: string, value: unknown) => {
+  server.handle(RPC_CHANNELS.workspace.SETTINGS_UPDATE, async (_ctx, workspaceId: string, key: string, value: unknown) => {
     getWorkspaceOrThrow(workspaceId)
     let normalizedValue = key === 'workingDirectory' && typeof value === 'string'
       ? value.trim()
@@ -169,9 +165,6 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     // Validate defaultLlmConnection exists before saving
     if (key === 'defaultLlmConnection' && normalizedValue !== undefined && normalizedValue !== null) {
-      if (!ctx.desktopClient && normalizedValue === CHATGPT_PLAN_CONNECTION_SLUG) {
-        throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
-      }
       const { getLlmConnection } = await import('@craft-agent/shared/config/storage')
       if (!getLlmConnection(normalizedValue as string)) {
         throw new Error(`LLM connection "${normalizedValue}" not found`)
