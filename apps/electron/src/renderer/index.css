@@ -1061,6 +1061,11 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   min-width: 0 !important;
 }
 
+[data-sonner-toast].wallet-notice [data-title] {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+
 /* Description wraps up to 2 lines, then truncates */
 [data-sonner-toast] [data-description] {
   display: -webkit-box !important;

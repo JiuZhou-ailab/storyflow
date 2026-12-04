@@ -30,7 +30,7 @@ export default function WalletSettingsPage() {
       await onClientSignedIn()
       setAuthorizationVersion(version => version + 1)
     } catch {
-      toast.error(t('settings.wallet.reauthorizeFailed'))
+      toast.error(t('settings.wallet.reauthorizeFailed'), { className: 'wallet-notice' })
     } finally {
       reauthorizingRef.current = false
       setReauthorizing(false)

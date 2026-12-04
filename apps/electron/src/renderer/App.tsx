@@ -1570,6 +1570,7 @@ function AppContent() {
           const walletMessage = wallet?.ok ? getWalletPreflightMessage(wallet.data) : undefined
           if (walletMessage) {
             toast.info(t(walletMessage), {
+              className: 'wallet-notice',
               action: {
                 label: t('settings.wallet.open'),
                 onClick: () => navigate(routes.view.settings('wallet')),
