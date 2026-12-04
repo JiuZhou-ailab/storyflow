@@ -43,6 +43,7 @@ interface ClientConnection {
   ws: WebSocket
   workspaceId: string | null
   webContentsId: number | null
+  desktopClient: boolean
   capabilities: Set<string>
   missedPongs: number
   alive: boolean
@@ -84,7 +85,7 @@ export interface WsRpcServerOptions {
   /** Whether to require a bearer token on handshake. Default: false */
   requireAuth?: boolean
   /** Token validator. Called when requireAuth is true. */
-  validateToken?: (token: string) => Promise<boolean>
+  validateToken?: (token: string) => Promise<boolean | 'desktop'>
   /**
    * Optional cookie-based session validator (for web UI auth).
    * Called with the Cookie header from the HTTP upgrade request.
@@ -138,7 +139,7 @@ export class WsRpcServer implements RpcServer {
   private readonly host: string
   private readonly requestedPort: number
   private readonly requireAuth: boolean
-  private readonly validateToken: ((token: string) => Promise<boolean>) | null
+  private readonly validateToken: WsRpcServerOptions['validateToken'] | null
   private readonly validateSessionCookie: ((cookieHeader: string | null) => Promise<boolean>) | null
   private readonly serverId: string
   private readonly tlsOptions: WsRpcTlsOptions | null
@@ -450,12 +451,15 @@ export class WsRpcServer implements RpcServer {
         }
 
         // Auth check — bearer token OR session cookie (web UI)
+        let desktopClient = false
         if (this.requireAuth) {
           let authenticated = false
 
           // 1. Try bearer token (standard path)
           if (envelope.token && this.validateToken) {
-            authenticated = await this.validateToken(envelope.token)
+            const tokenAuth = await this.validateToken(envelope.token)
+            authenticated = Boolean(tokenAuth)
+            desktopClient = tokenAuth === 'desktop'
           }
 
           // 2. Fallback: try session cookie from HTTP upgrade request (web UI path)
@@ -482,7 +486,8 @@ export class WsRpcServer implements RpcServer {
             // Identity must match (workspace + webContentsId)
             const identityMatch =
               prevClient.workspaceId === (envelope.workspaceId ?? null) &&
-              prevClient.webContentsId === (envelope.webContentsId ?? null)
+              prevClient.webContentsId === (envelope.webContentsId ?? null) &&
+              prevClient.desktopClient === desktopClient
 
             if (identityMatch) {
               // Valid reconnect — prepare client state but do NOT add to
@@ -587,6 +592,7 @@ export class WsRpcServer implements RpcServer {
           ws,
           workspaceId: envelope.workspaceId ?? null,
           webContentsId: envelope.webContentsId ?? null,
+          desktopClient,
           capabilities: new Set(envelope.clientCapabilities ?? []),
           missedPongs: 0,
           alive: true,
@@ -684,6 +690,7 @@ export class WsRpcServer implements RpcServer {
       clientId: client.id,
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
+      desktopClient: client.desktopClient,
     }
 
     let requestTimer: ReturnType<typeof setTimeout> | undefined

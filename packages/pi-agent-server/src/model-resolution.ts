@@ -3,6 +3,8 @@
 // pos: Canonical model resolution policy shared by primary and ephemeral sessions
 
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type { PiInitMessage } from '../../shared/src/agent/backend/pi/protocol.ts';
+import { stripPiPrefix } from './custom-endpoint-models.ts';
 
 // Re-export from shared so the auth-aware mini-model denylist has a single
 // source of truth (also used by `getMiniModel()` at selection time).
@@ -10,6 +12,19 @@ export { isDeniedMiniModelId } from '../../shared/src/config/llm-connections.ts'
 
 // Re-export the PiModel type used by callers
 type PiModel = ReturnType<ModelRuntime['getModel']>;
+
+/** SIWC grants only OpenAI's public Responses route and the host-approved catalog. */
+export function resolveChatGptPlanModel(
+  models: ModelRuntime,
+  modelId: string,
+  plan: NonNullable<PiInitMessage['chatGptPlan']>,
+): PiModel {
+  const id = stripPiPrefix(modelId);
+  if (!plan.modelIds.includes(id)) return undefined;
+  const model = models.getModel('openai', id);
+  return model?.id === id && model.provider === 'openai' && model.api === 'openai-responses' &&
+    model.baseUrl === 'https://api.openai.com/v1' ? model : undefined;
+}
 
 /**
  * Resolve a Pi SDK model from the registry, with optional custom-endpoint precedence.

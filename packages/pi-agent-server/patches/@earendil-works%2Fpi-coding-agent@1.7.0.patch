@@ -1,7 +1,8 @@
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
+index f61225f..b0366a4 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
-@@ -193,6 +193,8 @@
+@@ -220,6 +220,8 @@ export interface SessionStats {
      contextUsage?: ContextUsage;
  }
  export declare class AgentSession {
@@ -11,28 +12,29 @@ diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index fc41fb4..130203b 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -75,6 +75,8 @@
- // AgentSession Class
- // ============================================================================
+@@ -104,6 +104,8 @@ function getNextCycleIndex(currentIndex, length, direction) {
+     return direction === "forward" ? (currentIndex + 1) % length : (currentIndex - 1 + length) % length;
+ }
  export class AgentSession {
 +    // Optional caller cap for native length recovery; custom streams enforce the same cap.
 +    maxOutputTokens;
      agent;
      sessionManager;
      settingsManager;
-@@ -103,6 +105,9 @@
+@@ -135,6 +137,9 @@ export class AgentSession {
      // Retry state
      _retryAbortController = undefined;
      _retryAttempt = 0;
 +    _abortRevision = 0;
 +    _providerResponse;
 +    _modelSelectionRevision = 0;
-     // Bash execution state
-     _bashAbortControllers = new Set();
-     _pendingBashMessages = [];
-@@ -147,6 +152,16 @@
+     /**
+      * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
+      * retry is routed with it as `failed`, since the context no longer contains it.
+@@ -205,6 +210,16 @@ export class AgentSession {
      _runSystemPromptOptions;
      constructor(config) {
          this.agent = config.agent;
@@ -49,7 +51,7 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          this.sessionManager = config.sessionManager;
          this.settingsManager = config.settingsManager;
          this._scopedModels = config.scopedModels ?? [];
-@@ -820,6 +835,8 @@
+@@ -1072,6 +1087,8 @@ export class AgentSession {
       * Call this when completely done with the session.
       */
      dispose() {
@@ -58,21 +60,7 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          try {
              this.abortRetry();
              this.abortCompaction();
-@@ -1075,10 +1092,11 @@
-     // =========================================================================
-     // Prompting
-     // =========================================================================
--    async _runAgentPrompt(messages) {
--        this._agentRunAbortRequested = false;
-+    async _runAgentPrompt(messages, abortRevision = this._abortRevision) {
-+        this._agentRunAbortRequested = abortRevision !== this._abortRevision;
-         this._isAgentRunActive = true;
-         try {
-+            if (this._agentRunAbortRequested) return;
-             await this.agent.prompt(messages);
-             while (!this._agentRunAbortRequested) {
-                 if (await this._handlePostAgentRun()) {
-@@ -1205,6 +1223,7 @@
+@@ -1702,6 +1719,7 @@ export class AgentSession {
       * @throws Error if no model selected or no API key available (when not streaming)
       */
      async prompt(text, options) {
@@ -80,16 +68,18 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          if (this._isEmittingAgentSettled) {
              this._deferredSettledActions.push(async () => await this.prompt(text, options));
              return;
-@@ -1328,7 +1347,7 @@
-             return;
+@@ -1731,6 +1749,10 @@ export class AgentSession {
+         finally {
+             this._promptPreflightCount--;
          }
-         preflightResult?.(true);
--        await this._runAgentPrompt(messages);
-+        await this._runAgentPrompt(messages, abortRevision);
++        if (abortRevision !== this._abortRevision) {
++            preflightResult?.("handled");
++            return;
++        }
+         if (trigger)
+             await this._startRun(trigger, () => preflightResult?.("started"));
      }
-     /**
-      * Try to execute an extension command. Returns true if command was found and executed.
-@@ -1606,6 +1625,7 @@
+@@ -2080,6 +2102,7 @@ export class AgentSession {
       * Abort current operation and wait for agent to become idle.
       */
      async abort() {
@@ -97,7 +87,7 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          if (this._isAgentRunActive) {
              this._agentRunAbortRequested = true;
          }
-@@ -1643,9 +1663,11 @@
+@@ -2117,9 +2140,11 @@ export class AgentSession {
       * @throws Error if no auth is configured for the model
       */
      async setModel(model, options = {}) {
@@ -109,7 +99,7 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          const previousModel = this.model;
          const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
          this.agent.state.model = model;
-@@ -2046,7 +2068,7 @@
+@@ -2517,7 +2542,7 @@ export class AgentSession {
              return false;
          }
          // Automatic cases 1 and 2: context overflow.
@@ -118,16 +108,16 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          // independent of the configured context size or any context-clamped provider request limit.
          const currentProjection = this.sessionManager.buildSessionProjection();
          const assistantEntryId = this._findPersistedMessageEntryId(assistantMessage);
-@@ -2068,7 +2090,7 @@
+@@ -2539,7 +2564,7 @@ export class AgentSession {
          const contextOverflow = sameModel &&
              ((explicitOverflow && assistantRetainedForExplicitRecovery) ||
                  (assistantUsageMatchesProjection && isContextOverflow(assistantMessage, contextWindow)));
--        const recoverableLength = sameModel && assistantIsProjected && isRecoverableLength(assistantMessage, this.model?.maxTokens ?? 0);
-+        const recoverableLength = sameModel && assistantIsProjected && isRecoverableLength(assistantMessage, Math.min(this.maxOutputTokens ?? this.model?.maxTokens ?? 0, this.model?.maxTokens ?? 0));
+-        const recoverableLength = sameModel && assistantIsProjected && isRecoverableLength(assistantMessage, messageModel.maxTokens);
++        const recoverableLength = sameModel && assistantIsProjected && isRecoverableLength(assistantMessage, Math.min(this.maxOutputTokens ?? messageModel.maxTokens, messageModel.maxTokens));
          if (contextOverflow || recoverableLength) {
              const willRetry = assistantMessage.stopReason !== "stop";
              // Case 2: the response completed successfully. Compact, but do not retry because
-@@ -2632,6 +2654,9 @@
+@@ -3147,6 +3172,9 @@ export class AgentSession {
       * Context overflow errors are NOT retryable (handled by compaction instead).
       */
      _isRetryableError(message) {
@@ -135,9 +125,9 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
 +        if (response?.status === 401 || response?.status === 403 ||
 +            response?.headers?.["x-should-retry"] === "false") return false;
          // Context overflow is handled by compaction, not retry.
-         if (isContextOverflow(message, this.model?.contextWindow ?? 0))
+         if (isContextOverflow(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0))
              return false;
-@@ -2692,7 +2717,13 @@
+@@ -3207,7 +3235,13 @@ export class AgentSession {
              this._retryAttempt--;
              return false;
          }
@@ -152,7 +142,7 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          this._emit({
              type: "auto_retry_start",
              attempt: this._retryAttempt,
-@@ -2702,8 +2733,7 @@
+@@ -3217,8 +3251,7 @@ export class AgentSession {
          });
          // Keep the failed attempt in raw history while durably omitting it from model projection.
          this._omitRecoveryAttempt(message);
@@ -163,9 +153,10 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
              await sleep(delayMs, this._retryAbortController.signal);
          }
 diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
+index 4c2a270..920f94b 100644
 --- a/dist/core/compaction/compaction.d.ts
 +++ b/dist/core/compaction/compaction.d.ts
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,7 @@ export interface CompactionResult<T = unknown> {
      details?: T;
  }
  export interface CompactionSettings {
@@ -174,6 +165,7 @@ diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compact
      reserveTokens: number;
      keepRecentTokens: number;
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
+index 495f1ad..8d355d2 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
 @@ -5,7 +5,7 @@
@@ -184,21 +176,23 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 +import { completeSimple, streamSimple } from "@earendil-works/pi-ai/compat";
  import { convertToLlm } from "../messages.js";
  import { buildSessionProjection, sessionEntryToContextMessages, } from "../session-manager.js";
- import { computeFileLists, createFileOps, extractFileOpsFromMessage, formatFileOperations, SUMMARIZATION_SYSTEM_PROMPT, serializeConversation, } from "./utils.js";
-@@ -478,6 +478,9 @@
-     }
+ import { combineUsage } from "../usage-totals.js";
+@@ -461,6 +461,9 @@ export function getSummarizationFailure(response, label) {
      if (response.stopReason === "length") {
          return `${label} failed: generation hit the token cap and the summary is incomplete`;
-+    }
+     }
 +    if (!contentText(response.content).trim()) {
 +        return `${label} failed: summary is empty`;
-     }
++    }
      return undefined;
  }
-@@ -705,6 +708,13 @@
+ function createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId) {
+@@ -689,7 +692,14 @@ Only summarize information explicitly present above. Do not infer or recreate la
+  * @param sessionId - Optional routing session ID forwarded without enabling prompt caching
   */
  export async function compact(preparation, model, apiKey, headers, customInstructions, signal, thinkingLevel, streamFn, env, retry, callbacks, sessionId) {
-     const { firstKeptEntryId, messagesToSummarize, turnPrefixMessages, isSplitTurn, tokensBefore, previousSummary, fileOps, settings, } = preparation;
+-    const { firstKeptEntryId, messagesToSummarize, turnPrefixMessages, isSplitTurn, tokensBefore, previousSummary, fileOps, } = preparation;
++    const { firstKeptEntryId, messagesToSummarize, turnPrefixMessages, isSplitTurn, tokensBefore, previousSummary, fileOps, settings } = preparation;
 +    // Preserve explicit caller limits without changing model capability or native defaults.
 +    if (Number.isFinite(settings.maxSummaryTokens) && settings.maxSummaryTokens > 0) {
 +        const stream = streamFn ?? streamSimple;
@@ -210,10 +204,11 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
      let summary;
      let summaryUsage;
 diff --git a/dist/core/model-runtime.js b/dist/core/model-runtime.js
+index f279342..0ee42a7 100644
 --- a/dist/core/model-runtime.js
 +++ b/dist/core/model-runtime.js
-@@ -435,6 +435,7 @@
-         let headers = mergeHeaders(resolution.auth.headers, providerOptions.headers);
+@@ -480,6 +480,7 @@ export class ModelRuntime {
+         let headers = mergeHeaders(mergeHeaders(getOpenCodeSessionHeaders(requestModel, sessionId), resolution.auth.headers), providerOptions.headers);
          if (transformHeaders)
              headers = await transformHeaders(headers ?? {});
 +        rawProviderOptions.refreshHeaders = transformHeaders ? () => transformHeaders(headers ?? {}) : undefined;
@@ -221,18 +216,10 @@ diff --git a/dist/core/model-runtime.js b/dist/core/model-runtime.js
              ? { ...(resolution.env ?? {}), ...(providerOptions.env ?? {}) }
              : undefined;
 diff --git a/dist/core/settings-manager.d.ts b/dist/core/settings-manager.d.ts
+index e923b62..19df478 100644
 --- a/dist/core/settings-manager.d.ts
 +++ b/dist/core/settings-manager.d.ts
-@@ -6,6 +6,8 @@
-     keepRecentTokens?: number;
- }
- export interface CompactionSettings {
-+    /** Explicit summary output cap; absent uses native defaults. */
-+    maxSummaryTokens?: number;
-     enabled?: boolean;
-     reserveTokens?: number;
-     keepRecentTokens?: number;
-@@ -233,6 +235,7 @@
+@@ -130,6 +130,7 @@ export declare class SettingsManager {
      getCompactionKeepRecentTokens(model?: Pick<Model<string>, "provider" | "id">): number;
      /** Resolve each token setting through model override, ordinary setting, then built-in default. */
      getCompactionSettings(model?: Pick<Model<string>, "provider" | "id">): {
@@ -241,9 +228,10 @@ diff --git a/dist/core/settings-manager.d.ts b/dist/core/settings-manager.d.ts
          reserveTokens: number;
          keepRecentTokens: number;
 diff --git a/dist/core/settings-manager.js b/dist/core/settings-manager.js
+index f5da15c..6f1ade1 100644
 --- a/dist/core/settings-manager.js
 +++ b/dist/core/settings-manager.js
-@@ -589,6 +589,7 @@
+@@ -690,6 +690,7 @@ export class SettingsManager {
      /** Resolve each token setting through model override, ordinary setting, then built-in default. */
      getCompactionSettings(model) {
          return {
@@ -251,3 +239,27 @@ diff --git a/dist/core/settings-manager.js b/dist/core/settings-manager.js
              enabled: this.getCompactionEnabled(),
              reserveTokens: this.getCompactionReserveTokens(model),
              keepRecentTokens: this.getCompactionKeepRecentTokens(model),
+diff --git a/dist/core/settings-schema.d.ts b/dist/core/settings-schema.d.ts
+index d8685a1..b877a61 100644
+--- a/dist/core/settings-schema.d.ts
++++ b/dist/core/settings-schema.d.ts
+@@ -4,6 +4,7 @@ declare const CompactionModelOverrideSchema: Type.TObject<{
+     keepRecentTokens: Type.TOptional<Type.TInteger>;
+ }>;
+ declare const CompactionSettingsSchema: Type.TObject<{
++    maxSummaryTokens: Type.TOptional<Type.TInteger>;
+     enabled: Type.TOptional<Type.TBoolean>;
+     reserveTokens: Type.TOptional<Type.TInteger>;
+     keepRecentTokens: Type.TOptional<Type.TInteger>;
+diff --git a/dist/core/settings-schema.js b/dist/core/settings-schema.js
+index bd7990f..1aacba4 100644
+--- a/dist/core/settings-schema.js
++++ b/dist/core/settings-schema.js
+@@ -12,6 +12,7 @@ const CompactionModelOverrideSchema = Type.Object({
+     keepRecentTokens: Type.Optional(nonNegativeSafeInteger()),
+ });
+ const CompactionSettingsSchema = Type.Object({
++    maxSummaryTokens: Type.Optional(nonNegativeSafeInteger({ minimum: 1 })),
+     enabled: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.compaction.enabled })),
+     reserveTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.reserveTokens })),
+     keepRecentTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.keepRecentTokens })),

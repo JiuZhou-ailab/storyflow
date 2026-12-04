@@ -93,7 +93,6 @@ interface UseOnboardingReturn {
 export const BASE_SLUG_FOR_METHOD: Record<CredentialSetupMethod, string> = {
   anthropic_api_key: 'anthropic-api',
   claude_oauth: 'claude-max',
-  pi_chatgpt_oauth: 'chatgpt-plus',
   pi_copilot_oauth: 'github-copilot',
   pi_api_key: 'pi-api-key',
 }
@@ -171,7 +170,6 @@ export function apiSetupMethodToConnectionSetup(
         customEndpoint: options.customEndpoint,
       }
     case 'claude_oauth':
-    case 'pi_chatgpt_oauth':
     case 'pi_copilot_oauth':
       return { slug }
     case 'pi_api_key':
@@ -544,25 +542,6 @@ export function useOnboarding({
     }
 
     try {
-      // ChatGPT OAuth (single-step flow - opens browser, captures tokens automatically)
-      if (effectiveMethod === 'pi_chatgpt_oauth') {
-        const effectiveEditingSlug = connectionSlugOverride ?? editingSlug
-        const isReauth = !!effectiveEditingSlug
-        const connectionSlug = apiSetupMethodToConnectionSetup(effectiveMethod, {}, effectiveEditingSlug, existingSlugs).slug
-        const result = await window.electronAPI.startChatGptOAuth(connectionSlug)
-
-        if (result.success) {
-          await saveAndValidateConnection(connectionSlug, effectiveMethod, undefined, isReauth)
-        } else {
-          setState(s => ({
-            ...s,
-            credentialStatus: 'error',
-            errorMessage: result.error || 'ChatGPT authentication failed',
-          }))
-        }
-        return
-      }
-
       // Copilot OAuth (device flow — polls for token after user enters code on GitHub)
       if (effectiveMethod === 'pi_copilot_oauth') {
         const effectiveEditingSlug = connectionSlugOverride ?? editingSlug

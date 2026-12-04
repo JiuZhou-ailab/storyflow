@@ -796,8 +796,8 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
         authType: update.authType,
         baseUrl: runtime.baseUrl,
         customEndpoint: runtime.customEndpoint,
-        customModels: runtime.customModels,
-      managedConnection: runtime.managedConnection,
+        customModels: this.config.getChatGptPlanAccessToken ? undefined : runtime.customModels,
+        managedConnection: runtime.managedConnection,
       });
     });
   }

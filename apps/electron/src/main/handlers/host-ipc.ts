@@ -14,6 +14,7 @@ interface HostIpcDeps {
   getWorkspaceId(webContentsId: number): string | null | undefined
   endpoint(): { url: string; ca?: string }
   token: string
+  desktopToken?: string
 }
 
 export function registerHostIpc(deps: HostIpcDeps): void {
@@ -125,7 +126,8 @@ export function registerHostIpc(deps: HostIpcDeps): void {
     e.returnValue = deps.endpoint()
   })
   ipcMain.on('__get-ws-token', (e) => {
-    e.returnValue = deps.token
+    const isAppWindow = e.senderFrame === e.sender.mainFrame && deps.getWorkspaceId(e.sender.id) != null
+    e.returnValue = isAppWindow ? deps.desktopToken ?? deps.token : deps.token
   })
   ipcMain.on('__get-workspace-remote-config', (e) => {
     const wsId = deps.getWorkspaceId(e.sender.id)

@@ -27,7 +27,7 @@ import { FullscreenOverlayBase } from '@craft-agent/ui'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { fullscreenOverlayOpenAtom } from '@/atoms/overlay'
 import { llmConnectionsAtom, refreshLlmConnectionsAtom } from '@/atoms/llm-connections'
-import { windowWorkspaceIdAtom } from '@/atoms/sessions'
+import { windowWorkspaceIdAtom, workspacePanelFieldsAtomFamily } from '@/atoms/sessions'
 import { motion, AnimatePresence } from 'motion/react'
 import type { LlmConnectionWithStatus, ThinkingLevel, WorkspaceSettings, Workspace } from '../../../shared/types'
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVELS } from '@craft-agent/shared/agent/thinking-levels'
@@ -58,7 +58,7 @@ import { useWorkspaceIcon } from '@/hooks/useWorkspaceIcon'
 import { OnboardingWizard, type CredentialSetupMethod } from '@/components/onboarding'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { getModelShortName, type ModelDefinition } from '@config/models'
-import { resolveMidStreamBehavior, type CustomEndpointApi, type MidStreamBehavior } from '@config/llm-connections'
+import { CHATGPT_PLAN_CONNECTION_SLUG, resolveMidStreamBehavior, type CustomEndpointApi, type MidStreamBehavior } from '@config/llm-connections'
 import { toast } from 'sonner'
 import {
   createLlmConnectionOptions,
@@ -69,6 +69,7 @@ import {
   sortLlmConnectionsForDisplay,
 } from './ai-settings-options'
 import { AiContextSettings } from './AiContextSettings'
+import { ChatGptPlanConnection } from './ChatGptPlanConnection'
 
 // ============================================
 // Credential Health Warning Banner
@@ -130,6 +131,7 @@ const PI_AUTH_PROVIDER_LABELS: Record<string, string> = {
   'openai-codex': 'OpenAI API',
   google: 'Google AI Studio',
   openrouter: 'OpenRouter',
+  azure: 'Azure OpenAI',
   'azure-openai-responses': 'Azure OpenAI',
   'amazon-bedrock': 'Amazon Bedrock',
   groq: 'Groq',
@@ -165,6 +167,7 @@ interface ConnectionRowProps {
 
 function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, onSetDefault, onValidate, onReauthenticate, onEdit, onSetMidStreamBehavior, validationState, validationError }: ConnectionRowProps) {
   const { t } = useTranslation()
+  const isChatGptPlan = connection.slug === CHATGPT_PLAN_CONNECTION_SLUG
   const [menuOpen, setMenuOpen] = useState(false)
   const [piBaseUrl, setPiBaseUrl] = useState<string | undefined>(undefined)
 
@@ -181,10 +184,10 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
   // Load Pi provider base URL via IPC (Pi SDK can't run in renderer)
   useEffect(() => {
     const provider = connection.providerType || connection.type
-    if (provider === 'pi' && connection.piAuthProvider && !connection.baseUrl) {
+    if (!isChatGptPlan && provider === 'pi' && connection.piAuthProvider && !connection.baseUrl) {
       window.electronAPI.getPiProviderBaseUrl(connection.piAuthProvider).then(url => setPiBaseUrl(url))
     }
-  }, [connection.providerType, connection.type, connection.piAuthProvider, connection.baseUrl])
+  }, [isChatGptPlan, connection.providerType, connection.type, connection.piAuthProvider, connection.baseUrl])
 
   // Build description with provider, default indicator, auth status, and validation state
   const getDescription = () => {
@@ -192,6 +195,10 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
     if (validationState === 'validating') return t("settings.ai.validating")
     if (validationState === 'success') return t("settings.ai.connectionValid")
     if (validationState === 'error') return validationError || t("settings.ai.validationFailed")
+    if (isChatGptPlan) {
+      const label = t("settings.ai.chatGptPlan.title")
+      return connection.isAuthenticated ? label : `${label} · ${t("settings.ai.notAuthenticated")}`
+    }
 
     const parts: string[] = []
 
@@ -265,17 +272,19 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
           </button>
         </DropdownMenuTrigger>
         <StyledDropdownMenuContent align="end">
-          <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onRenameClick)}>
-            <Pencil className="h-3.5 w-3.5" />
-            <span>{t("common.rename")}</span>
-          </StyledDropdownMenuItem>
+          {!isChatGptPlan && (
+            <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onRenameClick)}>
+              <Pencil className="h-3.5 w-3.5" />
+              <span>{t("common.rename")}</span>
+            </StyledDropdownMenuItem>
+          )}
           {!connection.isDefault && (
             <StyledDropdownMenuItem onClick={onSetDefault}>
               <Star className="h-3.5 w-3.5" />
               <span>{t("settings.ai.setAsDefault")}</span>
             </StyledDropdownMenuItem>
           )}
-          {connection.authType === 'oauth' ? (
+          {!isChatGptPlan && (connection.authType === 'oauth' ? (
             <StyledDropdownMenuItem onClick={() => runAfterMenuClose(onReauthenticate)}>
               <RefreshCcw className="h-3.5 w-3.5" />
               <span>{t("settings.ai.reAuthenticate")}</span>
@@ -285,7 +294,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
               <Settings2 className="h-3.5 w-3.5" />
               <span>{t("common.edit")}</span>
             </StyledDropdownMenuItem>
-          )}
+          ))}
           <StyledDropdownMenuItem
             onClick={onValidate}
             disabled={validationState === 'validating'}
@@ -293,7 +302,7 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span>{t("settings.ai.validateConnection")}</span>
           </StyledDropdownMenuItem>
-          {(() => {
+          {!isChatGptPlan && (() => {
             const currentBehavior = resolveMidStreamBehavior(connection)
             return (
               <DropdownMenuSub>
@@ -316,15 +325,15 @@ function ConnectionRow({ connection, isLastConnection, onRenameClick, onDelete, 
               </DropdownMenuSub>
             )
           })()}
-          <StyledDropdownMenuSeparator />
-          <StyledDropdownMenuItem
-            onClick={onDelete}
-            variant="destructive"
-            disabled={isLastConnection}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>{t("common.delete")}</span>
-          </StyledDropdownMenuItem>
+          {!isChatGptPlan && (
+            <>
+              <StyledDropdownMenuSeparator />
+              <StyledDropdownMenuItem onClick={onDelete} variant="destructive" disabled={isLastConnection}>
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{t("common.delete")}</span>
+              </StyledDropdownMenuItem>
+            </>
+          )}
         </StyledDropdownMenuContent>
       </DropdownMenu>
     </SettingsRow>
@@ -553,18 +562,20 @@ export default function AiSettingsPage() {
   const llmConnections = useAtomValue(llmConnectionsAtom)
   const refreshLlmConnections = useSetAtom(refreshLlmConnectionsAtom)
   const activeWorkspaceId = useAtomValue(windowWorkspaceIdAtom)
+  const isRemoteWorkspace = !!useAtomValue(workspacePanelFieldsAtomFamily(activeWorkspaceId))?.remoteWorkspaceId
   const visibleLlmConnections = useMemo(
-    () => llmConnections.filter(conn => !conn.hidden),
-    [llmConnections],
+    () => llmConnections.filter(conn => !conn.hidden && (!isRemoteWorkspace || conn.slug !== CHATGPT_PLAN_CONNECTION_SLUG)),
+    [llmConnections, isRemoteWorkspace],
   )
   const defaultConnectionOptions = useMemo(
     () => createLlmConnectionOptions(visibleLlmConnections, {
       anthropic: 'Anthropic API',
       pi: 'Storyflow Backend',
+      chatGptPlan: t("settings.ai.chatGptPlan.title"),
       piCompat: 'Storyflow Backend Compatible',
       unknown: 'Unknown',
     }),
-    [visibleLlmConnections],
+    [visibleLlmConnections, t],
   )
   const workspaceConnectionOptions = useMemo(
     () => createWorkspaceLlmConnectionOptions(visibleLlmConnections, {
@@ -573,6 +584,7 @@ export default function AiSettingsPage() {
       providerLabels: {
         anthropic: 'Anthropic',
         pi: 'Storyflow Backend',
+        chatGptPlan: t("settings.ai.chatGptPlan.title"),
         unknown: 'Unknown',
       },
     }),
@@ -706,7 +718,8 @@ export default function AiSettingsPage() {
   // Handler for re-authenticate button in credential health banner
   const handleReauthenticate = useCallback(() => {
     // Open API setup for the default connection (or first connection if available)
-    const defaultConn = visibleLlmConnections.find(c => c.isDefault) || visibleLlmConnections[0]
+    const legacyConnections = visibleLlmConnections.filter(c => c.slug !== CHATGPT_PLAN_CONNECTION_SLUG)
+    const defaultConn = legacyConnections.find(c => c.isDefault) || legacyConnections[0]
     if (defaultConn) {
       openApiSetup(defaultConn.slug)
     } else {
@@ -754,11 +767,11 @@ export default function AiSettingsPage() {
     openApiSetup(connection.slug)
     apiSetupOnboarding.reset()
 
-    if (connection.authType === 'oauth') {
-      const method = connection.providerType === 'pi'
-                   ? (connection.piAuthProvider === 'github-copilot' ? 'pi_copilot_oauth' : 'pi_chatgpt_oauth')
-                   : 'claude_oauth'
-      apiSetupOnboarding.handleStartOAuth(method, connection.slug)
+    if (connection.authType !== 'oauth') return
+    if (connection.providerType === 'anthropic') {
+      apiSetupOnboarding.handleStartOAuth('claude_oauth', connection.slug)
+    } else if (connection.providerType === 'pi' && connection.piAuthProvider === 'github-copilot') {
+      apiSetupOnboarding.handleStartOAuth('pi_copilot_oauth', connection.slug)
     }
   }, [apiSetupOnboarding, openApiSetup])
 
@@ -914,13 +927,18 @@ export default function AiSettingsPage() {
   // App-level default handlers
   const handleDefaultModelChange = useCallback(async (model: string) => {
     if (!window.electronAPI || !defaultConnection) return
-    // Update defaultModel on the connection, then save the full connection
-    const updated = { ...defaultConnection, defaultModel: model }
-    // Remove status fields that aren't part of LlmConnection
-    const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connectionData } = updated
-    await window.electronAPI.saveLlmConnection(connectionData as import('../../../shared/types').LlmConnection)
-    await refreshLlmConnections()
-  }, [defaultConnection, refreshLlmConnections])
+    const { isAuthenticated: _a, authError: _b, isDefault: _c, ...connection } = defaultConnection
+    connection.defaultModel = model
+    try {
+      const result = await window.electronAPI.saveLlmConnection(connection)
+      if (!result.success) throw new Error(result.error)
+      await refreshLlmConnections()
+    } catch (error) {
+      toast.error(t('toast.failedToSaveSetting', { setting: t('settings.ai.model') }), {
+        description: error instanceof Error ? error.message : undefined,
+      })
+    }
+  }, [defaultConnection, refreshLlmConnections, t])
 
   const handleDefaultThinkingChange = useCallback(async (level: ThinkingLevel) => {
     if (!window.electronAPI) return
@@ -1045,6 +1063,7 @@ export default function AiSettingsPage() {
                     ))
                   )}
                 </SettingsCard>
+                {!isRemoteWorkspace && <ChatGptPlanConnection key={activeWorkspaceId} onChanged={refreshLlmConnections} />}
                 <div className="pt-0">
                   <button
                     onClick={() => openApiSetup()}

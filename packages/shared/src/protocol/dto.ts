@@ -256,6 +256,8 @@ export interface SendMessageOptions {
   oneTimeContext?: string
   /** Send to the model without creating or persisting a visible user-message bubble. */
   hideUserMessage?: boolean
+  /** Host-verified non-interactive ingress, never trusted as a client authorization. */
+  externalTrigger?: 'automation' | 'messaging' | 'delegated' | 'rpc'
 }
 
 export type ConversationRewindErrorCode = 'REWIND_UNAVAILABLE_LEGACY'

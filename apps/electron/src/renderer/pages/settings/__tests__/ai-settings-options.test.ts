@@ -41,17 +41,20 @@ describe('AI settings options', () => {
       connection({ slug: 'anthropic', name: 'Anthropic', providerType: 'anthropic' }),
       connection({ slug: 'pi', name: 'Storyflow', providerType: 'pi' }),
       connection({ slug: 'compat', name: 'Compat', providerType: 'pi_compat' }),
+      connection({ slug: 'chatgpt-plan', name: 'ChatGPT 订阅', providerType: 'pi', authType: 'oauth' }),
     ]
 
     expect(createLlmConnectionOptions(connections, {
       anthropic: 'Anthropic API',
       pi: 'Storyflow Backend',
       piCompat: 'Storyflow Backend Compatible',
+      chatGptPlan: 'ChatGPT subscription',
       unknown: 'Unknown',
     })).toEqual([
       { value: 'anthropic', label: 'Anthropic', description: 'Anthropic API' },
       { value: 'pi', label: 'Storyflow', description: 'Storyflow Backend' },
       { value: 'compat', label: 'Compat', description: 'Storyflow Backend Compatible' },
+      { value: 'chatgpt-plan', label: 'ChatGPT 订阅', description: 'ChatGPT subscription' },
     ])
 
     expect(createWorkspaceLlmConnectionOptions(connections, {
@@ -60,6 +63,7 @@ describe('AI settings options', () => {
       providerLabels: {
         anthropic: 'Anthropic',
         pi: 'Storyflow Backend',
+        chatGptPlan: 'ChatGPT subscription',
         unknown: 'Unknown',
       },
     })).toEqual([
@@ -67,6 +71,7 @@ describe('AI settings options', () => {
       { value: 'anthropic', label: 'Anthropic', description: 'Anthropic' },
       { value: 'pi', label: 'Storyflow', description: 'Storyflow Backend' },
       { value: 'compat', label: 'Compat', description: 'pi_compat' },
+      { value: 'chatgpt-plan', label: 'ChatGPT 订阅', description: 'ChatGPT subscription' },
     ])
   })
 

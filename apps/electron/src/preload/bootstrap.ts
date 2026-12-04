@@ -28,7 +28,6 @@ import { RoutedClient } from '../transport/routed-client'
 import { buildClientApi } from '../transport/build-api'
 import { CHANNEL_MAP } from '../transport/channel-map'
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
-import { CHATGPT_OAUTH_CONFIG } from '@craft-agent/shared/auth/chatgpt-oauth-config'
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -41,6 +40,7 @@ import type { ConfirmDialogSpec, FileDialogSpec } from '@craft-agent/server-core
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig, RemoteServerConnectionInput } from '@craft-agent/core/types'
 import { CLIENT_AUTH_IPC_CHANNELS, MCP_MARKET_IPC_CHANNELS, RPC_CHANNELS, SKILLS_MARKET_IPC_CHANNELS, type ClientAuthState, type ElectronAPI } from '../shared/types'
+import { CHATGPT_PLAN_IPC } from '../shared/chatgpt-plan-ipc'
 
 // ---------------------------------------------------------------------------
 // Client interface — common surface for both RoutedClient and WsRpcClient
@@ -204,6 +204,15 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 ;(api as ElectronAPI).notifyShellInteractive = () => {
   ipcRenderer.send('renderer:shell-interactive')
 }
+Object.assign(api, {
+  getChatGptPlanStatus: () => isClientOnly
+    ? Promise.resolve({ available: false, connected: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.STATUS),
+  connectChatGptPlan: (differentAccount?: boolean) => isClientOnly
+    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CONNECT, differentAccount),
+  cancelChatGptPlan: () => isClientOnly ? Promise.resolve() : ipcRenderer.invoke(CHATGPT_PLAN_IPC.CANCEL),
+  disconnectChatGptPlan: () => isClientOnly
+    ? Promise.resolve({ success: false }) : ipcRenderer.invoke(CHATGPT_PLAN_IPC.DISCONNECT),
+} satisfies Pick<ElectronAPI, 'getChatGptPlanStatus' | 'connectChatGptPlan' | 'cancelChatGptPlan' | 'disconnectChatGptPlan'>)
 
 // ---------------------------------------------------------------------------
 // Transport connection state logging (for remote connections)
@@ -367,65 +376,6 @@ client.onConnectionStateChanged((state) => {
       success: false,
       error: err instanceof Error ? err.message : 'Claude OAuth failed',
     }
-  }
-}
-
-// ── performChatGptOAuth ──────────────────────────────────────────────────
-// Same shape as performOAuth: callback server (port 1455) → chatgpt:startOAuth →
-// browser → callback → chatgpt:completeOAuth.
-// Overrides the startChatGptOAuth API method so the renderer call is unchanged.
-;(api as any).startChatGptOAuth = async (
-  connectionSlug: string,
-): Promise<{ success: boolean; error?: string }> => {
-  let callbackServer: Awaited<ReturnType<typeof createCallbackServer>> | null = null
-  let flowId: string | undefined
-  let state: string | undefined
-
-  try {
-    // 1. Start callback server on ChatGPT's fixed port with /auth/callback path
-    callbackServer = await createCallbackServer({
-      appType: 'electron',
-      port: CHATGPT_OAUTH_CONFIG.CALLBACK_PORT,
-      callbackPaths: ['/auth/callback'],
-    })
-
-    // 2. Ask server to prepare the flow (PKCE, auth URL, store pending flow)
-    const startResult = await client.invoke('chatgpt:startOAuth', connectionSlug)
-    flowId = startResult.flowId
-    state = startResult.state
-
-    // 3. Open browser for user consent
-    await shell.openExternal(startResult.authUrl)
-
-    // 4. Wait for OpenAI to redirect to our callback server
-    const callback = await callbackServer.promise
-
-    // 5. Check for errors from the provider
-    if (callback.query.error) {
-      const error = callback.query.error_description || callback.query.error
-      await client.invoke('chatgpt:cancelOAuth', { state })
-      return { success: false, error }
-    }
-
-    const code = callback.query.code
-    if (!code) {
-      await client.invoke('chatgpt:cancelOAuth', { state })
-      return { success: false, error: 'No authorization code received' }
-    }
-
-    // 6. Send code to server for token exchange + credential storage
-    const result = await client.invoke('chatgpt:completeOAuth', { flowId, code, state })
-    return { success: result.success, error: result.error }
-  } catch (err) {
-    if (state) {
-      client.invoke('chatgpt:cancelOAuth', { state }).catch(() => {})
-    }
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'ChatGPT OAuth flow failed',
-    }
-  } finally {
-    callbackServer?.close()
   }
 }
 

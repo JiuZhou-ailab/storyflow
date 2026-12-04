@@ -23,6 +23,8 @@ import { registerClientAuthIpc } from './handlers/client-auth-ipc'
 import { registerMarketIpc } from './handlers/market-ipc'
 import { registerFeedbackIpc } from './handlers/feedback-ipc'
 import { registerHostIpc } from './handlers/host-ipc'
+import { registerChatGptPlanIpc } from './handlers/chatgpt-plan-ipc'
+import { createChatGptPlanService } from './chatgpt-plan'
 import { registerCoreRpcHandlers, cleanupSessionFileWatchForClient } from '@craft-agent/server-core/handlers/rpc'
 import type { PlatformServices } from '@craft-agent/server-core/runtime'
 import { CLIENT_AUTH_IPC_CHANNELS } from '../shared/types'
@@ -650,6 +652,11 @@ app.whenReady().then(async () => {
         ? parseInt(process.env.CRAFT_RPC_PORT, 10)
         : (serverModeEnabled ? embeddedServerConfig.port : 0)
 
+      const chatGptPlan = !serverModeEnabled && !isHeadless && ['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
+        ? createChatGptPlanService(url => shell.openExternal(url)) : undefined
+      const desktopToken = chatGptPlan ? randomUUID() : undefined
+      platform.getChatGptPlanAccessToken = chatGptPlan?.getAccessToken
+
       const tls = serverModeEnabled ? loadServerTls(
         process.env.CRAFT_RPC_TLS_CERT ?? embeddedServerConfig.tlsCertPath,
         process.env.CRAFT_RPC_TLS_KEY ?? embeddedServerConfig.tlsKeyPath,
@@ -665,6 +672,7 @@ app.whenReady().then(async () => {
       // Bootstrap the WS RPC server via shared bootstrap function.
       embeddedServerStarting = bootstrapServer<SessionManager, HandlerDeps>({
         serverToken,
+        desktopToken,
         reuseServerLock: true,
         rpcHost,
         rpcPort,
@@ -862,6 +870,12 @@ app.whenReady().then(async () => {
         getWorkspaceId: (webContentsId) => windowManager?.getWorkspaceForWindow(webContentsId),
         endpoint: () => localServerEndpoint(instance.host, instance.port, tls),
         token: instance.token,
+        desktopToken,
+      })
+      registerChatGptPlanIpc({
+        service: chatGptPlan,
+        workspaceForWindow: webContentsId => windowManager?.getWorkspaceForWindow(webContentsId),
+        stopConnection: slug => instance.sessionManager.disposeConnectionRuntimes(slug),
       })
 
       // Server config RPC handlers (LOCAL_ONLY — Electron-specific)

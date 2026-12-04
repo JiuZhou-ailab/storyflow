@@ -15,6 +15,7 @@ export async function summarizeTurnCommentary(
   sessions: Pick<ISessionManager, 'getSession' | 'queryOnce'>,
   sessionId: string,
   messageIds: string[],
+  desktopClient?: boolean,
 ): Promise<TurnCommentarySummaryResult> {
   if (!Array.isArray(messageIds) || messageIds.length > TURN_COMMENTARY_SUMMARY_BATCH_SIZE
     || messageIds.some(id => typeof id !== 'string' || id.length === 0 || id.length > 256)) {
@@ -45,7 +46,7 @@ export async function summarizeTurnCommentary(
     thinkingLevel: 'off',
     timeoutMs: 20_000,
   }
-  const { text } = await sessions.queryOnce(sessionId, request)
+  const { text } = await sessions.queryOnce(sessionId, request, desktopClient)
   const summaries: unknown = JSON.parse(text)
   if (!Array.isArray(summaries) || summaries.length !== messages.length) {
     throw new Error('Unexpected commentary summary count')

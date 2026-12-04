@@ -284,12 +284,6 @@ export const CHANNEL_ROUTING = {
   'LLM_Connection:refreshModels': 'REMOTE_ELIGIBLE',
   'LLM_Connection:changed': 'REMOTE_ELIGIBLE',
 
-  'chatgpt:startOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:completeOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:cancelOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:getAuthStatus': 'REMOTE_ELIGIBLE',
-  'chatgpt:logout': 'REMOTE_ELIGIBLE',
-
   'copilot:startOAuth': 'REMOTE_ELIGIBLE',
   'copilot:cancelOAuth': 'REMOTE_ELIGIBLE',
   'copilot:getAuthStatus': 'REMOTE_ELIGIBLE',

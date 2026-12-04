@@ -25,6 +25,7 @@ export type CredentialType =
   | 'anthropic_api_key'  // Anthropic API key for Claude
   | 'claude_oauth'       // Claude OAuth token (Max subscription)
   | 'client_auth_session' // Desktop client login session
+  | 'chatgpt_plan'      // Local desktop subscription registration and OAuth session
   // LLM connection credentials (keyed by connection slug)
   | 'llm_api_key'        // API key for LLM connection
   | 'llm_oauth'          // OAuth token for LLM connection
@@ -46,6 +47,7 @@ const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
   'anthropic_api_key',
   'claude_oauth',
   'client_auth_session',
+  'chatgpt_plan',
   'llm_api_key',
   'llm_oauth',
   'llm_iam',
@@ -112,6 +114,9 @@ export interface StoredCredential {
    * The `value` field stores access_token, this field stores id_token.
    */
   idToken?: string;
+  /** Verified account identity retained with the ChatGPT plan client registration. */
+  subject?: string;
+  accountLabel?: string;
 
   // --- AWS IAM credentials (for llm_iam type) ---
 

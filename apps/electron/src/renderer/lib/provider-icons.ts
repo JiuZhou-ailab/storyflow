@@ -127,6 +127,7 @@ function piAuthProviderToIcon(piAuthProvider: string): ProviderIconKey | null {
       return 'mistral'
     case 'amazon-bedrock':
       return 'aws'
+    case 'azure':
     case 'azure-openai-responses':
       return 'azure'
     case 'huggingface':

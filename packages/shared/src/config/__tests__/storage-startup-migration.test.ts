@@ -4,24 +4,26 @@
 
 import { describe, expect, it } from 'bun:test'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { pathToFileURL } from 'url'
+import { getWorkspaceConfigPath } from '../../workspaces/paths.ts'
 
 const STORAGE_MODULE_PATH = pathToFileURL(join(import.meta.dir, '..', 'storage.ts')).href
 const PI_RESOLVER_SETUP_PATH = pathToFileURL(join(import.meta.dir, '..', '..', '..', 'tests', 'setup', 'register-pi-model-resolver.ts')).href
+const DIRECTORY_CONFIG_ID = 'ws-config-1'
 
 function setupWorkspaceConfigDir() {
   const configDir = mkdtempSync(join(tmpdir(), 'craft-agent-config-'))
   const workspaceRoot = join(configDir, 'workspaces', 'my-workspace')
-  mkdirSync(workspaceRoot, { recursive: true })
+  const workspaceConfigPath = getWorkspaceConfigPath(workspaceRoot)
+  mkdirSync(dirname(workspaceConfigPath), { recursive: true })
 
-  // Make workspace appear valid to loadStoredConfig() so migration can run.
   writeFileSync(
-    join(workspaceRoot, 'config.json'),
+    workspaceConfigPath,
     JSON.stringify(
       {
-        id: 'ws-config-1',
+        id: DIRECTORY_CONFIG_ID,
         name: 'My Workspace',
         slug: 'my-workspace',
         createdAt: Date.now(),
@@ -36,7 +38,7 @@ function setupWorkspaceConfigDir() {
   return { configDir, workspaceRoot, configPath: join(configDir, 'config.json') }
 }
 
-function writeRootConfig(configPath: string, workspaceRoot: string, llmConnections: any[]) {
+function writeRootConfig(configPath: string, workspaceRoot: string, llmConnections: any[], defaultLlmConnection = 'pi-api-key') {
   writeFileSync(
     configPath,
     JSON.stringify(
@@ -46,12 +48,13 @@ function writeRootConfig(configPath: string, workspaceRoot: string, llmConnectio
             id: 'ws-1',
             name: 'My Workspace',
             rootPath: workspaceRoot,
+            directoryConfigId: DIRECTORY_CONFIG_ID,
             createdAt: Date.now(),
           },
         ],
         activeWorkspaceId: 'ws-1',
         activeSessionId: null,
-        defaultLlmConnection: 'pi-api-key',
+        defaultLlmConnection,
         llmConnections,
       },
       null,
@@ -65,7 +68,7 @@ function runMigration(configDir: string) {
   const run = Bun.spawnSync([
     process.execPath,
     '--eval',
-    `import '${PI_RESOLVER_SETUP_PATH}'; import { migrateLegacyLlmConnectionsConfig } from '${STORAGE_MODULE_PATH}'; migrateLegacyLlmConnectionsConfig();`,
+    `import '${PI_RESOLVER_SETUP_PATH}'; import { migrateLegacyLlmConnectionsConfig, migrateOrphanedDefaultConnections } from '${STORAGE_MODULE_PATH}'; migrateLegacyLlmConnectionsConfig(); migrateOrphanedDefaultConnections();`,
   ], {
     env: {
       ...process.env,
@@ -278,6 +281,46 @@ describe('startup migration (integration)', () => {
     expect(connection).toBeDefined()
     expect(connection.piAuthProvider).toBe('openai')
     expect(connection.authType).toBe('api_key')
+  })
+
+  it.each([true, false])('removes retired OAuth and reconciles defaults (retaining API key: %s)', (retainApiKey) => {
+    const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
+    const connections = [
+      { slug: 'chatgpt-plus', providerType: 'pi', piAuthProvider: 'openai-codex', authType: 'oauth' },
+      { slug: 'chatgpt-plus-2', providerType: 'pi', piAuthProvider: 'openai', authType: 'oauth' },
+      { slug: 'codex', providerType: 'openai', piAuthProvider: undefined, authType: 'oauth' },
+    ]
+    if (retainApiKey) {
+      connections.push({ slug: 'pi-api-key', providerType: 'pi', piAuthProvider: 'openai-codex', authType: 'api_key' })
+    }
+    writeRootConfig(configPath, workspaceRoot, connections.map(c => ({ ...c, name: c.slug, createdAt: 1 })), 'chatgpt-plus')
+    const wsConfigPath = getWorkspaceConfigPath(workspaceRoot)
+    const workspace = JSON.parse(readFileSync(wsConfigPath, 'utf8'))
+    workspace.defaults = { defaultLlmConnection: 'chatgpt-plus-2' }
+    writeFileSync(wsConfigPath, JSON.stringify(workspace))
+
+    runMigration(configDir)
+
+    const config = JSON.parse(readFileSync(configPath, 'utf8'))
+    expect(config.llmConnections.map((c: { slug: string }) => c.slug)).toEqual(retainApiKey ? ['pi-api-key'] : [])
+    expect(config.defaultLlmConnection).toBe(retainApiKey ? 'pi-api-key' : undefined)
+    expect(JSON.parse(readFileSync(wsConfigPath, 'utf8')).defaults.defaultLlmConnection).toBeUndefined()
+  })
+
+  it('does not recreate an OAuth connection from the original codex_oauth setting', () => {
+    const { configDir, workspaceRoot, configPath } = setupWorkspaceConfigDir()
+    writeRootConfig(configPath, workspaceRoot, [], 'codex')
+    const config = JSON.parse(readFileSync(configPath, 'utf8'))
+    delete config.llmConnections
+    config.authType = 'codex_oauth'
+    writeFileSync(configPath, JSON.stringify(config))
+
+    runMigration(configDir)
+
+    const migrated = JSON.parse(readFileSync(configPath, 'utf8'))
+    expect(migrated.llmConnections).toEqual([])
+    expect(migrated.defaultLlmConnection).toBeUndefined()
+    expect(migrated.authType).toBeUndefined()
   })
 
   it('preserves userDefined3Tier model subsets during startup migration', () => {
