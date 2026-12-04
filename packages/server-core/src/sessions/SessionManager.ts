@@ -21,6 +21,7 @@ import type {
   ManagedModelAccess,
 } from '@craft-agent/shared/agent/backend/types'
 import { getDefaultThinkingLevel } from '@craft-agent/shared/config'
+import type { SessionCreationOrigin } from '../handlers/session-manager-interface'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
   CHATGPT_PLAN_CONNECTION_SLUG,
@@ -125,7 +126,7 @@ import {
 } from './managed-gateway-auth-error'
 
 // Import from server-core domain utilities
-import { sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
+import { CHATGPT_PLAN_INTERACTIVE_ONLY, sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
 export { sanitizeForTitle }
 
 // Host-injected singletons (logger/platform/runtime hooks) live in
@@ -175,7 +176,6 @@ const METADATA_WRITE_GUARD_MS = 5000
  * the agent reads this, not the end user.
  */
 const PLAN_APPROVAL_MESSAGE = 'Plan approved, please execute.'
-const CHATGPT_PLAN_INTERACTIVE_ONLY = 'ChatGPT plan is only available for interactive use in the Storyflow desktop app.'
 
 // validateSpawnAttachmentPath removed — use shared validateFilePath from @craft-agent/server-core/handlers
 
@@ -1947,7 +1947,7 @@ export class SessionManager implements ISessionManager {
   async createSession(
     workspaceId: string,
     options?: CreateSessionOptions,
-    origin: 'interactive' | 'background' = 'interactive',
+    origin: SessionCreationOrigin = 'interactive',
   ): Promise<Session> {
     try {
       return await this.projectLifecycle.withProjectLifecycleLock(
@@ -1971,7 +1971,7 @@ export class SessionManager implements ISessionManager {
   private async createSessionLocked(
     workspaceId: string,
     options?: CreateSessionOptions,
-    origin: 'interactive' | 'background' = 'interactive',
+    origin: SessionCreationOrigin = 'interactive',
   ): Promise<Session> {
     const workspace = resolveRuntimeWorkspaceById(workspaceId)
       ?? getWorkspaces().find(candidate => candidate.id === workspaceId)
@@ -2040,7 +2040,10 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
       managedModel: resolvedModelOption,
     })
-    if (origin === 'background' && targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG) {
+    if (origin !== 'interactive' && (
+      options?.llmConnection === CHATGPT_PLAN_CONNECTION_SLUG
+      || targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG
+    )) {
       throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
     }
     const targetProviderType = targetBackendContext.connection?.providerType
@@ -3040,9 +3043,9 @@ export class SessionManager implements ISessionManager {
    * keep the effective connection that owns their history.
    * (Delegates to SessionCrudMetadata.)
    */
-  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void> {
+  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan = true): Promise<void> {
     await this.withSessionOperation(sessionId, undefined, () =>
-      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection))
+      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection, allowChatGptPlan))
   }
 
   /** Update a message's content in place (delegates to MessageEdits). */

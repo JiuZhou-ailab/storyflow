@@ -20,7 +20,7 @@ import {
 } from '@craft-agent/shared/workspaces'
 import { invalidateSkillsCache } from '@craft-agent/shared/skills'
 import { invalidateContextFileCache } from '@craft-agent/shared/prompts/system'
-import { canSwitchSessionModelConnection } from '@craft-agent/server-core/domain'
+import { assertChatGptPlanDesktopAccess, canSwitchSessionModelConnection } from '@craft-agent/server-core/domain'
 import { isValidWorkingDirectory } from '../utils/path-validation'
 import { resolveSupportsBranching, type ManagedSession } from './managed-session'
 import { getLastFinalOutputMessageId, getSessionLog } from './session-runtime'
@@ -375,7 +375,7 @@ export class SessionCrudMetadata {
    * @param connection - Optional LLM connection slug. Started sessions must
    * keep the effective connection that owns their history.
    */
-  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void> {
+  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan = true): Promise<void> {
     getSessionLog().info(`[updateSessionModel] sessionId=${sessionId}, model=${model}, connection=${connection}`)
     const managed = this.deps.getSession(sessionId)
     if (managed) {
@@ -400,6 +400,7 @@ export class SessionCrudMetadata {
       })
       const currentConnection = currentContext.connection?.slug
       const targetConnection = targetContext.connection?.slug
+      assertChatGptPlanDesktopAccess(targetConnection, allowChatGptPlan)
       const connectionLocked = !!managed.connectionLocked
         || managed.messages.length > 0
         || (managed.messageCount ?? 0) > 0
