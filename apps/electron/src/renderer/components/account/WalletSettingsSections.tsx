@@ -228,8 +228,9 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
       <SettingsCard divided={false}>
         {(page?.data.items.length || (!page && busy)) ? (
           <div aria-busy={busy}>
-            {/* Keep the absolutely positioned screen-reader amounts inside the scrolling viewport. */}
-            <div ref={tableViewport} className="relative isolate max-h-96 overflow-auto">
+            {/* Keep the columns and pager fixed when skeletons or a short last page change the row count. */}
+            <div ref={tableViewport} data-paginated={cursors.length > 1 || undefined}
+              className="relative isolate max-h-96 overflow-auto data-[paginated=true]:h-96 data-[paginated=true]:overflow-y-scroll">
               <table className="w-full table-fixed text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-background text-muted-foreground">
                   <tr>
