@@ -7,7 +7,7 @@ import { watch } from 'fs'
 import { join } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type NovelSelectionRewriteRequest, type SendMessageOptions, type SessionEvent, type SessionFile, type SessionRewindResult } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
-import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
+import { CHATGPT_PLAN_CONNECTION_SLUG, getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
 
@@ -232,9 +232,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   })
 
   // Create a new session
-  server.handle(RPC_CHANNELS.sessions.CREATE, async (_ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
+  server.handle(RPC_CHANNELS.sessions.CREATE, async (ctx, workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions) => {
     const end = perf.start('rpc.createSession', { workspaceId })
-    const session = await sessionManager.createSession(workspaceId, options)
+    const session = await sessionManager.createSession(workspaceId, options, ctx.desktopClient ? 'interactive' : 'rpc')
     end()
     return session
   })
@@ -440,6 +440,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return summarizeTurnCommentary(sessionManager, sessionId, command.messageIds, ctx.desktopClient)
       // Connection selection (locked after first message)
       case 'setConnection':
+        if (!ctx.desktopClient && command.connectionSlug === CHATGPT_PLAN_CONNECTION_SLUG) {
+          throw new Error('ChatGPT plan is only available for interactive use in the Storyflow desktop app.')
+        }
         log.info(`IPC: setConnection received for session ${sessionId}, connection: ${command.connectionSlug}`)
         return sessionManager.setSessionConnection(sessionId, command.connectionSlug)
       // Pending plan execution (Accept & Compact flow)

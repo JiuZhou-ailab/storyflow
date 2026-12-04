@@ -3,7 +3,7 @@
 // pos: Storyflow Product Host session boundary; Pi owns Agent turn execution
 
 import type { EventSink } from '@craft-agent/server-core/transport'
-import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput } from '@craft-agent/server-core/handlers'
+import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, SessionCreationOrigin } from '@craft-agent/server-core/handlers'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { join } from 'path'
 import { readFile, mkdir, rm } from 'fs/promises'
@@ -1947,7 +1947,7 @@ export class SessionManager implements ISessionManager {
   async createSession(
     workspaceId: string,
     options?: CreateSessionOptions,
-    origin: 'interactive' | 'background' = 'interactive',
+    origin: SessionCreationOrigin = 'interactive',
   ): Promise<Session> {
     try {
       return await this.projectLifecycle.withProjectLifecycleLock(
@@ -1971,7 +1971,7 @@ export class SessionManager implements ISessionManager {
   private async createSessionLocked(
     workspaceId: string,
     options?: CreateSessionOptions,
-    origin: 'interactive' | 'background' = 'interactive',
+    origin: SessionCreationOrigin = 'interactive',
   ): Promise<Session> {
     const workspace = resolveRuntimeWorkspaceById(workspaceId)
       ?? getWorkspaces().find(candidate => candidate.id === workspaceId)
@@ -2040,7 +2040,10 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
       managedModel: resolvedModelOption,
     })
-    if (origin === 'background' && targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG) {
+    if (origin !== 'interactive' && (
+      options?.llmConnection === CHATGPT_PLAN_CONNECTION_SLUG
+      || targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG
+    )) {
       throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
     }
     const targetProviderType = targetBackendContext.connection?.providerType
@@ -3040,9 +3043,12 @@ export class SessionManager implements ISessionManager {
    * keep the effective connection that owns their history.
    * (Delegates to SessionCrudMetadata.)
    */
-  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void> {
+  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, desktopClient?: boolean): Promise<void> {
+    if (!desktopClient && connection === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
     await this.withSessionOperation(sessionId, undefined, () =>
-      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection))
+      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection, desktopClient))
   }
 
   /** Update a message's content in place (delegates to MessageEdits). */
@@ -3233,8 +3239,15 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
-    if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+    const isChatGptPlan = resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG
+    if (!desktopClient && isChatGptPlan) {
       throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
+
+    // Internal desktop actions request a budget that the subscription API cannot accept.
+    if (isChatGptPlan && request.maxTokens !== undefined) {
+      const { maxTokens: _maxTokens, ...subscriptionRequest } = request
+      request = subscriptionRequest
     }
 
     try {

@@ -47,9 +47,9 @@ export const HANDLED_CHANNELS = [
 
 export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
-  const isAvailable = (connection: Parameters<typeof isAppManagedConnectionAvailable>[0]) => {
+  const isAvailable = (connection: Parameters<typeof isAppManagedConnectionAvailable>[0], desktopClient?: boolean) => {
     const slug = typeof connection === 'string' ? connection : connection?.slug
-    if (slug === CHATGPT_PLAN_CONNECTION_SLUG) return !!deps.platform.getChatGptPlanAccessToken
+    if (slug === CHATGPT_PLAN_CONNECTION_SLUG) return desktopClient === true && !!deps.platform.getChatGptPlanAccessToken
     return isAppManagedConnectionAvailable(connection, deps.managedModelAccessAvailable)
   }
   const managedUnavailable = { success: false, error: 'Managed connections are unavailable on shared or remote servers' }
@@ -390,8 +390,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   server.handle(RPC_CHANNELS.pi.GET_PROVIDER_MODELS, async (_ctx, provider: string) => {
     const { getModels } = await import('@earendil-works/pi-ai/compat')
+    const { normalizePiAuthProvider } = await import('@craft-agent/shared/config')
     try {
-      const models = getModels(provider as Parameters<typeof getModels>[0])
+      const models = getModels(normalizePiAuthProvider(provider) as Parameters<typeof getModels>[0])
       const sorted = [...models].sort((a, b) => b.cost.output - a.cost.output || b.cost.input - a.cost.input)
       return {
         models: sorted.map(m => ({
@@ -414,13 +415,13 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   // ============================================================
 
   // List all LLM connections (includes built-in and custom)
-  server.handle(RPC_CHANNELS.llmConnections.LIST, async (): Promise<LlmConnection[]> => {
-    return getLlmConnections().filter(isAvailable)
+  server.handle(RPC_CHANNELS.llmConnections.LIST, async (ctx): Promise<LlmConnection[]> => {
+    return getLlmConnections().filter(connection => isAvailable(connection, ctx.desktopClient))
   })
 
   // List all LLM connections with authentication status
-  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (): Promise<LlmConnectionWithStatus[]> => {
-    const connections = getLlmConnections().filter(isAvailable)
+  server.handle(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS, async (ctx): Promise<LlmConnectionWithStatus[]> => {
+    const connections = getLlmConnections().filter(connection => isAvailable(connection, ctx.desktopClient))
     const credentialManager = getCredentialManager()
     const defaultSlug = getDefaultLlmConnection()
 
@@ -438,9 +439,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Get a specific LLM connection by slug
-  server.handle(RPC_CHANNELS.llmConnections.GET, async (_ctx, slug: string): Promise<LlmConnection | null> => {
+  server.handle(RPC_CHANNELS.llmConnections.GET, async (ctx, slug: string): Promise<LlmConnection | null> => {
     const connection = getLlmConnection(slug)
-    return isAvailable(connection ?? slug) ? connection : null
+    return isAvailable(connection ?? slug, ctx.desktopClient) ? connection : null
   })
 
   // Get stored API key for an LLM connection (masked — for edit form display only)
@@ -458,13 +459,13 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
 
   // Save (create or update) an LLM connection
   // If connection.slug exists and is found, updates it; otherwise creates new
-  server.handle(RPC_CHANNELS.llmConnections.SAVE, async (_ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.SAVE, async (ctx, connection: LlmConnection): Promise<{ success: boolean; error?: string }> => {
     try {
       const { slug, defaultModel } = connection
       const existing = getLlmConnection(slug)
       const isPlan = slug === CHATGPT_PLAN_CONNECTION_SLUG
       if (isPlan) {
-        if (!isAvailable(slug)) return { success: false, error: 'ChatGPT plan is only available on this device.' }
+        if (!isAvailable(slug, ctx.desktopClient)) return { success: false, error: 'ChatGPT plan is only available in the Storyflow desktop app.' }
         if (!existing) return { success: false, error: 'Connection not found' }
         if (!defaultModel || !existing.models?.some(model => (typeof model === 'string' ? model : model.id) === defaultModel)) {
           return { success: false, error: 'The selected model is not available with this ChatGPT plan.' }
@@ -541,9 +542,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Test an LLM connection (validate credentials and connectivity with actual API call)
-  server.handle(RPC_CHANNELS.llmConnections.TEST, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.TEST, async (ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
-      if (!isAvailable(getLlmConnection(slug) ?? slug)) return managedUnavailable
+      if (!isAvailable(getLlmConnection(slug) ?? slug, ctx.desktopClient)) return managedUnavailable
       const result = await validateStoredBackendConnection({
         slug,
         hostRuntime: buildBackendHostRuntimeContext(deps.platform),
@@ -572,9 +573,9 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Set global default LLM connection
-  server.handle(RPC_CHANNELS.llmConnections.SET_DEFAULT, async (_ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.SET_DEFAULT, async (ctx, slug: string): Promise<{ success: boolean; error?: string }> => {
     try {
-      if (!isAvailable(getLlmConnection(slug) ?? slug)) return managedUnavailable
+      if (!isAvailable(getLlmConnection(slug) ?? slug, ctx.desktopClient)) return managedUnavailable
       const success = setDefaultLlmConnection(slug)
       if (success) {
         setSetupDeferred(false)
@@ -590,7 +591,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   })
 
   // Set workspace default LLM connection
-  server.handle(RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT, async (_ctx, workspaceId: string, slug: string | null): Promise<{ success: boolean; error?: string }> => {
+  server.handle(RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT, async (ctx, workspaceId: string, slug: string | null): Promise<{ success: boolean; error?: string }> => {
     try {
       // Validate connection exists if setting (not clearing)
       if (slug) {
@@ -598,7 +599,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         if (!connection) {
           return { success: false, error: 'Connection not found' }
         }
-        if (!isAvailable(connection)) return managedUnavailable
+        if (!isAvailable(connection, ctx.desktopClient)) return managedUnavailable
       }
 
       return await sessionManager.withProjectLifecycle(workspaceId, async workspace => {
