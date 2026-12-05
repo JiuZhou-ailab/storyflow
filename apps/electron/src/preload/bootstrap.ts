@@ -429,6 +429,7 @@ client.onConnectionStateChanged((state) => {
   await ipcRenderer.invoke(CLIENT_AUTH_IPC_CHANNELS.SIGN_OUT)
   await readClientAuthState()
 }
+;(api as ElectronAPI).requestClientWallet = (request, accountKey) => ipcRenderer.invoke(CLIENT_AUTH_IPC_CHANNELS.WALLET, request, accountKey)
 ;(api as ElectronAPI).onClientAuthStateChanged = (callback: (state: ClientAuthState) => void) => {
   const handler = (_event: unknown, nextState: ClientAuthState) => {
     callback(nextState)

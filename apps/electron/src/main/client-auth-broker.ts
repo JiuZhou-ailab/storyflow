@@ -7,6 +7,8 @@ import {
   isManagedAccessRefreshError,
   ManagedAccessRefreshError,
 } from '@craft-agent/shared/auth/managed-access'
+import type { WalletEntriesPage, WalletRequest } from '@craft-agent/shared/billing'
+import { isWalletDecimal, isWalletTopupId, type WalletReply } from '../shared/wallet'
 
 import type {
   ClientAuthBrokerClient,
@@ -162,6 +164,102 @@ export class DefaultClientAuthBrokerClient implements ClientAuthBrokerClient {
 
     return {
       toolAccessToken: requireStringValue(body.toolAccessToken, 'tool access token'),
+    }
+  }
+
+  async requestWallet(input: ClientAuthBrokerTokenRefreshInput, request: WalletRequest): Promise<WalletReply> {
+    const path = '/api/client-auth/wallet'
+    const descriptor = describeWalletRequest(request)
+    const endpoint = buildBrokerEndpointUrl(input.brokerUrl, path + descriptor.path)
+    const response = await fetch(endpoint, {
+      method: descriptor.method,
+      headers: {
+        Authorization: `Bearer ${input.appSessionToken}`,
+        Accept: 'application/json',
+        ...(descriptor.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: descriptor.body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    })
+    const body = await parseJsonObject(response)
+    if (!response.ok) {
+      const code = typeof body.code === 'string' && /^wallet_[a-z0-9_]{1,73}$/.test(body.code)
+        ? body.code : 'wallet_unavailable'
+      return { ok: false, code, status: response.status }
+    }
+    return readWalletReply(request.kind, body)
+  }
+}
+
+function describeWalletRequest(request: WalletRequest): { path: string; method: string; body?: string } {
+  switch (request.kind) {
+    case 'wallet': return { path: '', method: 'GET' }
+    case 'jumeng': return { path: '/jumeng', method: 'GET' }
+    case 'entries': return {
+      path: '/entries' + (request.cursor ? `?${new URLSearchParams({ cursor: request.cursor })}` : ''),
+      method: 'GET',
+    }
+    case 'autoTopup': return {
+      path: '/auto-topup', method: 'PATCH', body: JSON.stringify({ enabled: request.enabled }),
+    }
+    case 'createTopup': return {
+      path: '/topups', method: 'POST', body: JSON.stringify({ amount: request.amount, requestId: request.requestId }),
+    }
+    case 'topup': return { path: `/topups/${encodeURIComponent(request.id)}`, method: 'GET' }
+    case 'topupByRequestId': return { path: `/topups?${new URLSearchParams({ requestId: request.requestId })}`, method: 'GET' }
+  }
+}
+
+function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unknown>): WalletReply {
+  const unavailable = { ok: false, code: 'wallet_unavailable' } as const
+  switch (kind) {
+    case 'wallet':
+    case 'autoTopup': {
+      const { currency, balance, autoTopup, pendingTopup, autoTopupUnconfirmed } = body
+      const boundAccount = readObjectValue(body.jumeng)
+      const name = readStringValue(boundAccount?.name)
+      const phoneMasked = readStringValue(boundAccount?.phoneMasked)
+      if (currency !== 'JM_POINT' || !isWalletDecimal(balance) || typeof autoTopup !== 'boolean'
+        || typeof pendingTopup !== 'boolean' || (body.jumeng !== null && (!name || !phoneMasked))
+        || (autoTopupUnconfirmed !== undefined && typeof autoTopupUnconfirmed !== 'boolean')) return unavailable
+      const jumeng = name && phoneMasked ? { name, phoneMasked } : null
+      return { ok: true, data: {
+        currency, balance, autoTopup, pendingTopup, jumeng,
+        ...(autoTopupUnconfirmed === undefined ? {} : { autoTopupUnconfirmed }),
+      } }
+    }
+    case 'jumeng':
+      return isWalletDecimal(body.balance) ? { ok: true, data: { balance: body.balance } } : unavailable
+    case 'entries': {
+      const { nextCursor } = body
+      if (!Array.isArray(body.items) || (nextCursor !== null && typeof nextCursor !== 'string')) return unavailable
+      const items: WalletEntriesPage['items'] = []
+      for (const value of body.items) {
+        const entry = readObjectValue(value)
+        if (!entry) return unavailable
+        const { id, kind, amount, balanceAfter, model, createdAt } = entry
+        if (typeof id !== 'string' || !isWalletDecimal(amount) || !isWalletDecimal(balanceAfter)
+          || (kind !== 'manual_topup' && kind !== 'auto_topup' && kind !== 'model_usage')
+          || typeof createdAt !== 'number' || !Number.isFinite(createdAt)
+          || (model !== undefined && typeof model !== 'string')) return unavailable
+        items.push({ id, kind, amount, balanceAfter, createdAt, ...(model === undefined ? {} : { model }) })
+      }
+      return { ok: true, data: { items, nextCursor } }
+    }
+    case 'createTopup':
+    case 'topupByRequestId':
+    case 'topup': {
+      const { id, status, amount, creditedAmount, failureCode } = body
+      if (!isWalletTopupId(id) || !isWalletDecimal(amount)
+        || (status !== 'pending' && status !== 'succeeded' && status !== 'failed')
+        || (creditedAmount !== null && !isWalletDecimal(creditedAmount))) return unavailable
+      return { ok: true, data: {
+        id, status, amount, creditedAmount,
+        ...(failureCode === 'wallet_jumeng_insufficient_balance' || failureCode === 'wallet_insufficient_balance'
+          || failureCode === 'wallet_recharge_pending' || failureCode === 'wallet_unavailable'
+          || failureCode === 'wallet_recharge_unconfirmed' || failureCode === 'wallet_topup_limit' ? { failureCode } : {}),
+      } }
     }
   }
 }

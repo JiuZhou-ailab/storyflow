@@ -5,6 +5,7 @@
 import { ipcMain } from 'electron'
 import { CLIENT_AUTH_IPC_CHANNELS } from '../../shared/types'
 import type { ClientAuthService } from '../client-auth'
+import { readWalletRequest } from '../../shared/wallet'
 
 export function registerClientAuthIpc(authService: ClientAuthService): void {
   ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.GET_STATE, () => authService.getState())
@@ -49,4 +50,11 @@ export function registerClientAuthIpc(authService: ClientAuthService): void {
     authService.cancelFeishuSignIn()
   })
   ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.SIGN_OUT, () => authService.signOut())
+  ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.WALLET, (_event, input: unknown, accountKey: unknown) => {
+    const request = readWalletRequest(input)
+    if (!request || typeof accountKey !== 'string' || accountKey.length > 1024) {
+      return { ok: false, code: 'invalid_wallet_request', status: 400 }
+    }
+    return authService.requestWallet(request, accountKey)
+  })
 }

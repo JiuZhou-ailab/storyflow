@@ -10,6 +10,7 @@ import {
 import { setupI18n } from '@craft-agent/shared/i18n'
 import type { TypedError } from '@craft-agent/core/types'
 import { isManagedLlmConnectionSlug } from '@craft-agent/shared/config'
+import type { WalletErrorCode } from '@craft-agent/shared/billing'
 
 export const MANAGED_MODEL_ACCESS_UNAVAILABLE_MESSAGE =
   'Default AI access is unavailable on shared or remote servers. Use the local desktop runtime or configure a custom provider.'
@@ -43,6 +44,8 @@ export async function normalizeManagedDefaultGatewayAuthError(
   renew: () => Promise<ManagedAccessRenewal>,
 ): Promise<TypedError> {
   if (!isManagedDefaultGatewayConnection(connectionSlug)) return error
+  const walletCode = readGatewayWalletErrorCode(error.originalError)
+  if (walletCode) return presentWalletRejection(walletCode)
   const diagnostic = readAccessDiagnostic(error.originalError)
   if (diagnostic && ACCESS_REMOVED_REASONS.has(diagnostic.reason)) {
     return presentManagedAccessRecovery('access_removed', { diagnostic }, error)
@@ -97,6 +100,33 @@ export function presentManagedAccessRecovery(
     canRetry,
     details: reference ? [i18n.t('errors.managedAccessReference', { reference })] : undefined,
     originalError: JSON.stringify(evidenceRecord),
+  }
+}
+
+type GatewayWalletErrorCode = Exclude<WalletErrorCode, 'wallet_topup_limit'>
+
+export function readGatewayWalletErrorCode(raw: string | undefined): GatewayWalletErrorCode | undefined {
+  // SDKs may wrap the gateway body in JSON again; match only published code/type fields.
+  const code = raw?.match(/\\?"(?:code|type)\\?"\s*:\s*\\?"(wallet_insufficient_balance|wallet_recharge_pending|wallet_recharge_unconfirmed|wallet_jumeng_insufficient_balance|wallet_unavailable)\\?"/)?.[1]
+  return code as GatewayWalletErrorCode | undefined
+}
+
+function presentWalletRejection(code: GatewayWalletErrorCode): TypedError {
+  const i18n = setupI18n()
+  const messages: Record<GatewayWalletErrorCode, () => string> = {
+    wallet_insufficient_balance: () => i18n.t('settings.wallet.insufficient'),
+    wallet_recharge_pending: () => i18n.t('settings.wallet.rechargePending'),
+    wallet_recharge_unconfirmed: () => i18n.t('settings.wallet.rechargeUnconfirmed'),
+    wallet_jumeng_insufficient_balance: () => i18n.t('settings.wallet.jumengInsufficient'),
+    wallet_unavailable: () => i18n.t('settings.wallet.unavailable'),
+  }
+  return {
+    code: 'billing_error',
+    title: i18n.t('settings.wallet.title'),
+    message: messages[code](),
+    actions: [{ key: 'w', label: i18n.t('settings.wallet.open'), action: 'wallet' }],
+    canRetry: false,
+    originalError: JSON.stringify({ code }),
   }
 }
 

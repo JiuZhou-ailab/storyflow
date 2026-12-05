@@ -66,6 +66,7 @@ export const KEYS = {
 
   // Settings navigation
   lastSettingsSubpage: 'last-settings-subpage',
+  walletTopupIntent: 'wallet-topup-intent', // Account-scoped read-only recharge recovery
 
   // Appearance
   showConnectionIcons: 'show-connection-icons',

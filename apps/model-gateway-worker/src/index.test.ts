@@ -3,7 +3,8 @@
 // pos: Guards the edge boundary that keeps the NewAPI service key off desktop clients
 
 import { describe, expect, it, spyOn } from 'bun:test'
-import { handleRequest } from './index'
+import { handleRequest, handleScheduled, type Env } from './index'
+import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
 
 const CURRENT_MODEL_KEY_ID = 'model-access-2026-07'
@@ -70,6 +71,335 @@ function makeEnv() {
     CATALOG_ORIGIN_TOKEN: 'server-only-catalog-token',
   }
 }
+
+function billingEnv(overrides: Partial<BillingAuthority> = {}): Env {
+  return {
+    ...makeEnv(),
+    STORYFLOW_ACCESS_ENFORCEMENT: 'required',
+    ACCESS_AUTHORITY: {
+      async authorize(identity) {
+        return identity.sid === 'readiness' ? { reason: 'session_revoked' }
+          : { policy: { models: null, scopes: ['catalog:read', 'model:chat', 'model:video'] } }
+      },
+    },
+    STORYFLOW_BILLING_ENABLED: 'true',
+    BILLING_AUTHORITY: {
+      async ready() { return true },
+      async admit() { return { id: 'billing-1' } },
+      async recordUsage() {},
+      async pendingUsage() { return [] },
+      async settleUsage() { return true },
+      async deferUsage() {},
+      ...overrides,
+    },
+  }
+}
+
+function modelPost(token: string, model = 'gpt-5.6-sol'): Request {
+  return new Request('https://model.storyflow.example.com/v1/responses', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ model, input: [] }),
+  })
+}
+
+describe('model gateway wallet', () => {
+  it('gates a currently authorized, allowlisted model before forwarding', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const order: string[] = []
+    const upstream = new Response('data: done\n\n', {
+      headers: { 'x-oneapi-request-id': 'newapi-1', 'content-type': 'text/event-stream' },
+    })
+    const env = {
+      ...billingEnv({
+        async admit(input) {
+          expect(input).toEqual({ subject: 'neon:neon_user_123', model: 'gpt-5.6-sol' })
+          order.push('admit')
+          return { id: 'billing-1' }
+        },
+        async recordUsage(id, requestId) {
+          expect([id, requestId]).toEqual(['billing-1', 'newapi-1'])
+          expect(upstream.bodyUsed).toBe(false)
+          order.push('record')
+        },
+      }),
+      ACCESS_AUTHORITY: {
+        async authorize() {
+          order.push('authorize')
+          return { policy: { models: null, scopes: ['model:chat'] } }
+        },
+      },
+    }
+    const response = await handleRequest(modelPost(token), env, async (request) => {
+      expect(request.redirect).toBe('error')
+      order.push('forward')
+      return upstream
+    })
+    expect(order).toEqual(['authorize', 'admit', 'forward', 'record'])
+    expect(response).toBe(upstream)
+    expect(await response.text()).toBe('data: done\n\n')
+  })
+
+  it.each([
+    ['wallet_insufficient_balance', 402],
+    ['wallet_jumeng_insufficient_balance', 402],
+    ['wallet_recharge_pending', 409],
+    ['wallet_recharge_unconfirmed', 409],
+    ['wallet_unavailable', 503],
+  ] satisfies Array<[WalletErrorCode, number]>)('returns %s as a terminal wallet error', async (code, status) => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1', scopes: ['model:video'] })
+    const response = await handleRequest(new Request(
+      'https://model.storyflow.example.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent',
+      { method: 'POST', headers: { 'x-goog-api-key': token }, body: '{}' },
+    ), billingEnv({ async admit() { return { code } } }), async () => {
+      throw new Error('Wallet-denied Gemini request reached NewAPI')
+    })
+    expect(response.status).toBe(status)
+    expect(response.headers.get('x-should-retry')).toBe('false')
+    expect(await response.json()).toMatchObject({ type: 'error', error: { type: code, code, retryable: false } })
+  })
+
+  it('preserves the Anthropic error envelope and marks the wallet rejection non-retryable', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': token },
+      body: JSON.stringify({ model: 'claude-sonnet-5', messages: [] }),
+    }), billingEnv({ async admit() { return { code: 'wallet_unavailable' } } }), async () => {
+      throw new Error('Wallet-denied Anthropic request reached NewAPI')
+    })
+    expect(response.status).toBe(503)
+    expect(response.headers.get('x-should-retry')).toBe('false')
+    expect(await response.json()).toMatchObject({
+      type: 'error',
+      error: { type: 'wallet_unavailable', code: 'wallet_unavailable', retryable: false },
+    })
+  })
+
+  it('never bills catalog reads or requests rejected by access and protocol checks', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const catalogToken = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1', scopes: ['catalog:read'] })
+    const calls: string[] = []
+    const env = billingEnv({
+      async admit() { calls.push('admit'); return { code: 'wallet_unavailable' } },
+    })
+    const upstream = async (request: Request) => {
+      calls.push(new URL(request.url).pathname)
+      return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
+    }
+    expect((await handleRequest(modelPost('invalid'), env, upstream)).status).toBe(401)
+    expect((await handleRequest(modelPost(token, 'not-allowlisted'), env, upstream)).status).toBe(403)
+    for (const path of ['/v1/models', '/v2/catalog/sources']) {
+      expect((await handleRequest(new Request(`https://model.storyflow.example.com${path}`, {
+        headers: { authorization: `Bearer ${catalogToken}` },
+      }), env, upstream)).status).toBe(200)
+    }
+    expect(calls).toEqual(['/v1/models', '/v2/catalog/sources'])
+  })
+
+  it('fails closed if enabled without a working binding and never calls it by default', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const broken = billingEnv({
+      async admit() { throw new Error('RPC unavailable') },
+      async ready() { throw new Error('RPC unavailable') },
+    })
+    const missing = { ...broken, BILLING_AUTHORITY: undefined }
+    const calls: string[] = []
+    const upstream = async (request: Request) => {
+      calls.push(request.method)
+      return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
+    }
+    for (const env of [broken, missing]) {
+      const denied = await handleRequest(modelPost(token), env, upstream)
+      expect(denied.status).toBe(503)
+      expect(denied.headers.get('x-should-retry')).toBe('false')
+      expect(await denied.json()).toMatchObject({ error: { code: 'wallet_unavailable' } })
+      const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), env, upstream)
+      expect(readiness.status).toBe(503)
+    }
+    const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), billingEnv(), upstream)
+    expect(readiness.status).toBe(200)
+    const disabled = { ...broken, STORYFLOW_BILLING_ENABLED: undefined }
+    expect((await handleRequest(modelPost(token), disabled, upstream)).status).toBe(200)
+    expect(calls).toEqual(['GET', 'POST'])
+  })
+
+  it('rejects billing with legacy access even when the billing binding is healthy', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET)
+    const calls: string[] = []
+    const env = {
+      ...billingEnv({
+        async ready() { calls.push('ready'); return true },
+        async admit() { calls.push('admit'); return { id: 'billing-1' } },
+        async pendingUsage() { calls.push('pendingUsage'); return [] },
+      }),
+      STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+    }
+    const upstream = async () => {
+      calls.push('fetch')
+      return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
+    }
+    const denied = await handleRequest(modelPost(token), env, upstream)
+    expect(denied.status).toBe(503)
+    expect(await denied.json()).toMatchObject({ error: { code: 'wallet_unavailable', retryable: false } })
+    const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), env, upstream)
+    expect(readiness.status).toBe(503)
+    expect(await readiness.json()).toEqual({ status: 'not_ready', code: 'wallet_unavailable' })
+    await expect(handleScheduled(env, upstream)).rejects.toThrow('Wallet usage settlement is not configured')
+    expect(calls).toEqual([])
+  })
+
+  it('records unknown usage without masking the original response or retrying the POST', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const recorded: Array<[string, string | null]> = []
+    let forwards = 0
+    const env = billingEnv({
+      async recordUsage(id, requestId) {
+        recorded.push([id, requestId])
+        throw new Error('RPC unavailable')
+      },
+    })
+    const upstream = new Response('keep original', { headers: { 'x-request-id': 'provider-id' } })
+    const response = await handleRequest(modelPost(token), env, async () => {
+      forwards++
+      return upstream
+    })
+    const failed = await handleRequest(modelPost(token), env, async () => {
+      forwards++
+      throw new Error('Network unavailable')
+    })
+    expect(response).toBe(upstream)
+    expect(failed.status).toBe(502)
+    expect(forwards).toBe(2)
+    expect(recorded).toEqual([['billing-1', null], ['billing-1', null]])
+  })
+
+  it('looks up receipts with the gateway key and defers missing, mismatched, or failed receipts', async () => {
+    const requestIds = ['settled', 'missing', 'mismatched', 'network-error', 'invalid-json', 'last', '..']
+    const settled: Array<[string, string, unknown]> = []
+    const deferred: string[] = []
+    const lookedUp: string[] = []
+    const receiptFor = (requestId: string) => ({
+      request_id: requestId === 'mismatched' ? 'other-request' : requestId,
+      formatted_cost: '0.003271',
+    })
+    const pending = new Map(requestIds.map(requestId => [`bill-${requestId}`, { id: `bill-${requestId}`, requestId }]))
+    let scans = 0
+    const env = billingEnv({
+      async pendingUsage() {
+        scans++
+        return [...pending.values()]
+      },
+      async settleUsage(id, requestId, body) {
+        settled.push([id, requestId, body])
+        if (!body || typeof body !== 'object' || !('request_id' in body) || body.request_id !== requestId) return false
+        pending.delete(id)
+        return true
+      },
+      async deferUsage(id) {
+        deferred.push(id)
+        if (id === 'bill-network-error') throw new Error('RPC unavailable')
+        pending.delete(id)
+      },
+    })
+    await handleScheduled({ ...env, STORYFLOW_BILLING_ENABLED: 'false' }, async () => {
+      throw new Error('Disabled scheduler touched NewAPI')
+    })
+    expect(scans).toBe(0)
+    await handleScheduled(env, async (request) => {
+      const url = new URL(request.url)
+      const id = url.pathname.split('/').at(-1) ?? ''
+      expect(url.href).toBe(`https://jzapi.duanju.com/v1/chat/completions/usage/${id}`)
+      expect(request.method).toBe('GET')
+      expect(request.headers.get('authorization')).toBe('Bearer server-only-newapi-key')
+      lookedUp.push(id)
+      if (id === 'missing') return new Response(null, { status: 404 })
+      if (id === 'network-error') throw new Error('Network unavailable')
+      if (id === 'invalid-json') return new Response('invalid receipt')
+      return Response.json(receiptFor(id))
+    })
+    expect(scans).toBe(2)
+    expect([...pending.keys()]).toEqual(['bill-network-error'])
+    expect(lookedUp.sort()).toEqual(requestIds.filter(id => id !== '..').sort())
+    expect(settled.sort()).toEqual(['last', 'mismatched', 'settled'].map(id => [`bill-${id}`, id, receiptFor(id)]))
+    expect(deferred.sort()).toEqual(['bill-..', 'bill-invalid-json', 'bill-mismatched', 'bill-missing', 'bill-network-error'])
+  })
+
+  it.each([
+    { rows: 82, processed: 82, pages: [80, 2, 0] },
+    { rows: 321, processed: 320, pages: [80, 80, 80, 80] },
+  ])('drains live 80-row pages with bounded concurrency ($rows due)', async ({ rows, processed, pages }) => {
+    const pending = new Map(Array.from({ length: rows }, (_, index) => {
+      const id = `usage-${index}`
+      return [id, { id, requestId: id }] as const
+    }))
+    const pageSizes: number[] = []
+    let activeConnections = 0
+    let peakConnections = 0
+    const openConnection = () => {
+      activeConnections++
+      peakConnections = Math.max(peakConnections, activeConnections)
+    }
+    const env = billingEnv({
+      async pendingUsage() {
+        expect(activeConnections).toBe(0)
+        const page = [...pending.values()].slice(0, 80)
+        pageSizes.push(page.length)
+        return page
+      },
+      async settleUsage(id, requestId, receipt) {
+        openConnection()
+        await Promise.resolve()
+        activeConnections--
+        expect(receipt).toEqual({ request_id: requestId })
+        return pending.delete(id)
+      },
+      async deferUsage() { throw new Error('Unexpected deferral') },
+    })
+    await handleScheduled(env, async (request) => {
+      openConnection()
+      const requestId = request.url.split('/').at(-1)
+      return new Response(new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ request_id: requestId })))
+          controller.close()
+          activeConnections--
+        },
+      }))
+    })
+    expect(pageSizes).toEqual(pages)
+    expect([...pending.keys()]).toEqual(Array.from({ length: rows - processed }, (_, index) => `usage-${processed + index}`))
+    expect(peakConnections).toBe(4)
+    expect(activeConnections).toBe(0)
+  })
+
+  it('defers the rest of a selected page after the receipt lookup budget expires', async () => {
+    const now = spyOn(Date, 'now').mockReturnValue(1_000)
+    const pending = Array.from({ length: 80 }, (_, index) => {
+      const id = `usage-${index}`
+      return { id, requestId: id }
+    })
+    const settled: string[] = []
+    const deferred: string[] = []
+    let scans = 0
+    try {
+      await handleScheduled(billingEnv({
+        async pendingUsage() { scans++; return pending },
+        async settleUsage(id) {
+          settled.push(id)
+          now.mockReturnValue(50_000)
+          return true
+        },
+        async deferUsage(id) { deferred.push(id) },
+      }), async () => Response.json({ formatted_cost: '0.003271' }))
+      expect(scans).toBe(1)
+      expect(settled.sort()).toEqual(pending.slice(0, 4).map(({ id }) => id))
+      expect(deferred.sort()).toEqual(pending.slice(4).map(({ id }) => id).sort())
+    } finally {
+      now.mockRestore()
+    }
+  })
+})
 
 describe('model gateway worker', () => {
   it('reports readiness only after NewAPI answers its real probe', async () => {

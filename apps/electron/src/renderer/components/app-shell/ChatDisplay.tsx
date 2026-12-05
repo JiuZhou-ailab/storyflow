@@ -33,6 +33,7 @@ import {
   type DiffViewerSettings,
 } from "@craft-agent/ui"
 import { useFocusZone } from "@/hooks/keyboard"
+import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 import { useTheme } from "@/hooks/useTheme"
 import type { Session, Message, FileAttachment, PermissionRequest, CredentialRequest, CredentialResponse, UserQuestionRequest, UserQuestionResponse, LoadedSource, LoadedSkill, CreateSessionOptions, LlmConnectionWithStatus } from "../../../shared/types"
 import type { PermissionMode } from "@craft-agent/shared/agent/modes"
@@ -127,7 +128,7 @@ interface ChatDisplayProps {
     attachments?: FileAttachment[],
     skillSlugs?: string[],
     runtimeOptions?: { forceQueuePreview?: boolean },
-  ) => void
+  ) => SessionSendResult | void | Promise<SessionSendResult | void>
   onOpenFile: (path: string) => void
   onOpenUrl: (url: string) => void
   /** Presents this conversation's file changes in the host workspace instead of the fullscreen overlay. */
@@ -1403,7 +1404,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
-  const handleSubmit = (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
+  const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
     const hasBaseMessage = message.trim().length > 0
     const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
@@ -1415,9 +1416,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     // Force stick-to-bottom when user sends a message
     isStickToBottomRef.current = true
-    onSendMessage(normalizedMessage, attachments, skillSlugs, {
+    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
       forceQueuePreview: session?.isProcessing === true,
     })
+    if (outcome === 'rejected') return outcome
 
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
@@ -1454,6 +1456,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     requestAnimationFrame(() => {
       scrollViewportToBottom(scrollViewportRef.current, 'smooth')
     })
+    return outcome
   }
 
   const handleSaveAndSendFollowUp = useCallback((_target: {

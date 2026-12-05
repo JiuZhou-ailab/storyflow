@@ -1,0 +1,51 @@
+.wallet-recharge-sweep {
+  animation: wallet-recharge-sweep 1.2s ease-out both;
+}
+
+.wallet-recharge-petals {
+  position: absolute;
+  inset: 0;
+}
+
+.wallet-recharge-petals > svg {
+  position: absolute;
+  top: var(--petal-top);
+  left: var(--petal-left);
+  width: var(--petal-size);
+  height: var(--petal-size);
+  animation: wallet-recharge-petal 650ms var(--petal-delay) ease-out both;
+}
+
+.wallet-recharge-petals > :nth-child(1) {
+  --petal-top: 16%; --petal-left: 4%; --petal-size: 11px; --petal-delay: 40ms;
+}
+
+.wallet-recharge-petals > :nth-child(2) {
+  --petal-top: 59%; --petal-left: 17%; --petal-size: 7px; --petal-delay: 110ms;
+}
+
+.wallet-recharge-petals > :nth-child(3) {
+  --petal-top: 8%; --petal-left: 50%; --petal-size: 9px; --petal-delay: 185ms;
+}
+
+.wallet-recharge-petals > :nth-child(4) {
+  --petal-top: 48%; --petal-left: 64%; --petal-size: 12px; --petal-delay: 245ms;
+}
+
+@keyframes wallet-recharge-sweep {
+  from { clip-path: inset(0 100% 0 0); }
+  40% { clip-path: inset(0); }
+  76% { opacity: 1; }
+  to { clip-path: inset(0); opacity: 0; }
+}
+
+@keyframes wallet-recharge-petal {
+  from { opacity: 0; transform: translate(-6px, -3px) rotate(-20deg) scale(.55); }
+  35% { opacity: .85; }
+  to { opacity: 0; transform: translate(27px, 14px) rotate(45deg) scale(.85); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallet-recharge-sweep { animation: none; }
+  .wallet-recharge-petals { display: none; }
+}

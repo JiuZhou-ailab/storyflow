@@ -441,7 +441,6 @@ export function ClientSignInForm({
                         : <MessageSquareText className="size-4" />}
                       使用飞书登录
                     </Button>
-
                     <AnimatePresence initial={false}>
                       {feishuSubmitting ? (
                         <motion.div

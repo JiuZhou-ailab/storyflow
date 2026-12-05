@@ -2,6 +2,7 @@
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
+import type { BillingAuthority, PendingModelUsage, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
@@ -23,6 +24,8 @@ export interface Env extends AccessEnvironment {
   NEWAPI_UPSTREAM_BASE_URL?: string
   CATALOG_ORIGIN_URL?: string
   CATALOG_ORIGIN_TOKEN?: string
+  STORYFLOW_BILLING_ENABLED?: string
+  BILLING_AUTHORITY?: BillingAuthority
 }
 
 type FetchLike = (request: Request) => Promise<Response>
@@ -70,12 +73,20 @@ const MODEL_API_PATHS = new Set([
   '/v1/messages',
 ])
 const MANAGED_GEMINI_VIDEO_MODELS = new Set(['gemini-3.1-flash-lite'])
+const USAGE_SCAN_MAX_PAGES = 4
+const USAGE_SCAN_BUDGET_MS = 40_000
+const USAGE_RECEIPT_TIMEOUT_MS = 5_000
+// Each row uses one connection at a time, leaving room under Workers' six-connection limit.
+const USAGE_SCAN_CONCURRENCY = 4
 
 class ForbiddenGatewayTokenError extends Error {}
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handleRequest(request, env, fetch)
+  },
+  scheduled(_controller: unknown, env: Env): Promise<void> {
+    return handleScheduled(env, fetch)
   },
 }
 
@@ -97,7 +108,9 @@ export async function handleRequest(
     if (request.method !== 'GET') {
       return methodNotAllowed('GET')
     }
-    const readinessError = !await accessAuthorityReady(env) ? 'dependency_unavailable' : await getGatewayReadinessError(env, fetchImpl)
+    const readinessError = !await accessAuthorityReady(env) ? 'dependency_unavailable'
+      : !await billingAuthorityReady(env) ? 'wallet_unavailable'
+        : await getGatewayReadinessError(env, fetchImpl)
     return readinessError
       ? Response.json(
           { status: 'not_ready', code: readinessError },
@@ -236,17 +249,39 @@ export async function handleRequest(
     upstreamHeaders.set('authorization', `Bearer ${newApiKey}`)
   }
 
+  const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
     {
       method: 'POST',
       headers: upstreamHeaders,
       body: request.body,
+      // Do not let a redirect replay an admitted POST under the same billing record.
+      redirect: billingEnabled ? 'error' : undefined,
     },
   )
 
+  const billing = billingEnabled ? env.BILLING_AUTHORITY : undefined
+  let usageId: string | undefined
+  if (billingEnabled) {
+    if (!accessRequired(env) || !billing) return walletFailure('wallet_unavailable')
+    try {
+      const decision = await billing.admit({ subject: access.sub, model: requestedModel })
+      if ('code' in decision) return walletFailure(decision.code)
+      usageId = decision.id
+    } catch {
+      return walletFailure('wallet_unavailable')
+    }
+  }
+
+  let upstreamResponse: Response | undefined
+
   try {
-    const upstreamResponse = await fetchImpl(upstreamRequest)
+    upstreamResponse = await fetchImpl(upstreamRequest)
+    if (billing && usageId) {
+      const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
+      await recordUsage(billing, usageId, validNewApiRequestId(requestId) ? requestId : null)
+    }
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
     logGatewayRequest(startedAt, {
       stage: 'upstream',
@@ -262,6 +297,7 @@ export async function handleRequest(
     if (normalized) return normalized.response
     return upstreamResponse
   } catch (error) {
+    if (!upstreamResponse && billing && usageId) await recordUsage(billing, usageId, null)
     logGatewayRequest(startedAt, {
       stage: 'upstream',
       ...modelLogContext,
@@ -269,6 +305,106 @@ export async function handleRequest(
     })
     return Response.json({ error: 'NewAPI gateway is unavailable' }, { status: 502 })
   }
+}
+
+export async function handleScheduled(env: Env, fetchImpl: FetchLike = fetch): Promise<void> {
+  if (env.STORYFLOW_BILLING_ENABLED !== 'true') return
+  const billing = env.BILLING_AUTHORITY
+  const key = readRequiredEnv(env.NEWAPI_API_KEY)
+  const baseUrl = readRequiredEnv(env.NEWAPI_UPSTREAM_BASE_URL)
+  if (!accessRequired(env) || !billing || !key || !baseUrl) throw new Error('Wallet usage settlement is not configured')
+
+  const deadline = Date.now() + USAGE_SCAN_BUDGET_MS
+  const attempted = new Set<string>()
+  for (let page = 0; page < USAGE_SCAN_MAX_PAGES && Date.now() < deadline; page++) {
+    // The broker reselects from live pending rows; failed deferrals can return again.
+    const pending = (await billing.pendingUsage()).filter(({ id }) => !attempted.has(id))
+    if (pending.length === 0) break
+    for (let start = 0; start < pending.length; start += USAGE_SCAN_CONCURRENCY) {
+      await Promise.all(pending.slice(start, start + USAGE_SCAN_CONCURRENCY).map(usage => {
+        attempted.add(usage.id)
+        return settleOrDeferUsage(usage, billing, fetchImpl, baseUrl, key, deadline)
+      }))
+    }
+  }
+}
+
+async function settleOrDeferUsage(
+  { id, requestId }: PendingModelUsage,
+  billing: BillingAuthority,
+  fetchImpl: FetchLike,
+  baseUrl: string,
+  key: string,
+  deadline: number,
+): Promise<void> {
+  try {
+    const remainingMs = deadline - Date.now()
+    // Finish any selected page even after the lookup budget has expired.
+    if (remainingMs > 0 && validNewApiRequestId(requestId)) {
+      const response = await fetchImpl(new Request(
+        buildUpstreamUrl(baseUrl, `/v1/chat/completions/usage/${requestId}`, ''),
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${key}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(Math.min(remainingMs, USAGE_RECEIPT_TIMEOUT_MS)),
+        },
+      ))
+      if (response.ok) {
+        const receipt: unknown = await response.json()
+        if (await billing.settleUsage(id, requestId, receipt)) return
+      } else {
+        await response.body?.cancel()
+      }
+    }
+  } catch {
+    // The broker keeps the durable receipt lookup pending.
+  }
+  try {
+    await billing.deferUsage(id)
+  } catch {
+    console.error({ error: 'wallet_usage_defer_failed', usage_id: id })
+  }
+}
+
+function validNewApiRequestId(requestId: string | null): requestId is string {
+  return requestId !== null && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/.test(requestId)
+}
+
+async function recordUsage(billing: BillingAuthority, id: string, requestId: string | null): Promise<void> {
+  try {
+    await billing.recordUsage(id, requestId)
+  } catch {
+    // A billing RPC failure cannot undo an already-forwarded model request.
+    console.error({ error: 'wallet_usage_record_failed', usage_id: id })
+  }
+}
+
+async function billingAuthorityReady(env: Env): Promise<boolean> {
+  if (env.STORYFLOW_BILLING_ENABLED !== 'true') return true
+  if (!accessRequired(env)) return false
+  try {
+    return (await env.BILLING_AUTHORITY?.ready()) === true
+  } catch {
+    return false
+  }
+}
+
+const WALLET_FAILURES: Record<Exclude<WalletErrorCode, 'wallet_topup_limit'>, { status: number; message: string }> = {
+  wallet_insufficient_balance: { status: 402, message: 'Insufficient wallet balance' },
+  wallet_jumeng_insufficient_balance: { status: 402, message: 'Insufficient Jumeng balance' },
+  wallet_recharge_pending: { status: 409, message: 'Wallet recharge is pending' },
+  wallet_recharge_unconfirmed: { status: 409, message: 'Wallet recharge could not be confirmed' },
+  wallet_unavailable: { status: 503, message: 'Wallet is unavailable' },
+}
+
+function walletFailure(code: WalletErrorCode): Response {
+  const modelCode = code === 'wallet_topup_limit' ? 'wallet_unavailable' : code
+  const { status, message } = WALLET_FAILURES[modelCode]
+  return Response.json(
+    { type: 'error', error: { type: modelCode, code: modelCode, message, retryable: false } },
+    { status, headers: { 'x-should-retry': 'false' } },
+  )
 }
 
 export async function verifyGatewayJwt(
