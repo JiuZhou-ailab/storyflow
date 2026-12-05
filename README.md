@@ -80,7 +80,7 @@ bun run electron:start
 
 `electron:start` 会构建 Electron main process、preload scripts、renderer、内置资源，然后启动应用。
 
-Electron 首次启动时下载运行时。需要预先下载时，运行 `bun run install-electron`。
+Electron 首次启动时下载运行时。需要预先下载时，安装依赖后在仓库根目录运行 `node node_modules/electron/install.js`。
 
 ## 常用开发命令
 
@@ -100,7 +100,7 @@ Electron 首次启动时下载运行时。需要预先下载时，运行 `bun ru
 | `bun run marketing:dev` | 启动 Storyflow 官网 landing 页面 |
 | `bun run skills-market:verify` | 验证独立 Skills Registry 的在线包可被客户端校验、导入并发现 |
 | `bun run typecheck:all` | 对主要 packages 和 apps 做类型检查 |
-| `bun test` | 运行 Bun 测试 |
+| `bun run test` | 运行项目的全量 Bun 测试 |
 | `bun run validate:ci` | 运行更完整的验证套件 |
 | `bun run lint:i18n:coverage` | 检查字面量 i18n key 是否存在 |
 
