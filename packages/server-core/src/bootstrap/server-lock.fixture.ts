@@ -23,13 +23,24 @@ if (process.env.CRAFT_TEST_LISTEN_FAILURES) {
     return server
   } }))
 }
-if (process.env.CRAFT_TEST_IDENTITY_UNAVAILABLE === '1') {
+const identityUnavailable = process.env.CRAFT_TEST_IDENTITY_UNAVAILABLE === '1'
+if (identityUnavailable || process.env.CRAFT_TEST_FIXED_IDENTITY === '1') {
   const { mock } = await import('bun:test')
   const childProcess = { ...await import('node:child_process') }
   const fs = { ...await import('node:fs') }
-  mock.module('node:child_process', () => ({ ...childProcess, execFileSync() { throw new Error('Identity probe unavailable') } }))
+  mock.module('node:child_process', () => ({ ...childProcess, execFileSync(file: string, ...args: any[]) {
+    if (file === 'powershell.exe' || file === '/bin/ps') {
+      if (identityUnavailable) throw new Error('Identity probe unavailable')
+      return file === 'powershell.exe' ? '2025-01-01T00:00:00.0000000Z' : 'Wed Jan  1 00:00:00 2025'
+    }
+    return (childProcess.execFileSync as any)(file, ...args)
+  } }))
   mock.module('node:fs', () => ({ ...fs, readFileSync(path: any, ...args: any[]) {
-    if (typeof path === 'string' && path.startsWith('/proc/')) throw new Error('Identity probe unavailable')
+    if (typeof path === 'string' && path.startsWith('/proc/')) {
+      if (identityUnavailable) throw new Error('Identity probe unavailable')
+      if (/^\/proc\/\d+\/stat$/.test(path)) return `1 (bun) S${' 0'.repeat(18)} 1`
+      if (path === '/proc/sys/kernel/random/boot_id') return 'test-boot'
+    }
     return (fs.readFileSync as any)(path, ...args)
   } }))
 }
