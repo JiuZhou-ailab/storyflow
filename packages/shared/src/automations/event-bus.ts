@@ -55,6 +55,7 @@ export interface SessionStatusChangePayload extends BaseEventPayload {
 /** Scheduler tick payload */
 export interface SchedulerTickPayload extends BaseEventPayload {
   localTime: string;
+  /** Original scheduled minute in UTC */
   utcTime: string;
 }
 

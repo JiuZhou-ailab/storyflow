@@ -2,7 +2,7 @@
  * Tests for AutomationSystem facade
  */
 
-import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, jest, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,58 @@ describe('AutomationSystem', () => {
 
   afterEach(() => {
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('runs a queued scheduler rule once using its original cron and time window', async () => {
+    writeFileSync(join(tempDir, AUTOMATIONS_CONFIG_FILE), JSON.stringify({
+      automations: {
+        SchedulerTick: [
+          { cron: '0 9 * * *', timezone: 'UTC', actions: [{ type: 'prompt', prompt: 'first' }] },
+          {
+            cron: '1 9 * * *',
+            timezone: 'UTC',
+            conditions: [{ condition: 'time', after: '09:01', before: '09:02' }],
+            actions: [{ type: 'prompt', prompt: 'second' }],
+          },
+        ],
+      },
+    }));
+
+    const realSetImmediate = setImmediate;
+    jest.useFakeTimers({ now: new Date('2026-02-10T08:59:59Z') });
+    const first = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    const system = new AutomationSystem({
+      workspaceRootPath: tempDir,
+      workspaceId: 'test-workspace',
+      enableScheduler: true,
+      onPromptsReady: async (pending) => {
+        for (const { prompt } of pending) {
+          prompts.push(prompt);
+          if (prompt === 'first') await first.promise;
+        }
+      },
+    });
+
+    try {
+      jest.advanceTimersByTime(1_000); // 09:00
+      expect(prompts).toEqual(['first']);
+      jest.advanceTimersByTime(60_000); // 09:01, first is still running
+      jest.advanceTimersByTime(60_000); // 09:02, second rule's time window has closed
+      expect(prompts).toEqual(['first']);
+
+      first.resolve();
+      await new Promise<void>(resolve => realSetImmediate(resolve));
+      expect(prompts).toEqual(['first', 'second']);
+
+      jest.advanceTimersByTime(60_000); // 09:03
+      await new Promise<void>(resolve => realSetImmediate(resolve));
+      expect(prompts).toEqual(['first', 'second']);
+    } finally {
+      first.resolve();
+      await system.dispose();
+      jest.useRealTimers();
+    }
   });
 
   describe('constructor', () => {
