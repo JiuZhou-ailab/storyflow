@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "补扣欠款",
   "settings.wallet.emptyLedger": "暂无明细。",
   "settings.wallet.entry": "明细",
+  "settings.wallet.free": "免费",
   "settings.wallet.jumengAccount": "已绑定剧梦账号：{{name}}",
   "settings.wallet.jumengBalance": "剧梦余额",
   "settings.wallet.jumengInsufficient": "剧梦积分不足，请到剧梦补充积分后再发送。",

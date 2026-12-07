@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "Fizetés a fennálló tartozásra",
   "settings.wallet.emptyLedger": "Még nincsenek tárcaműveletek.",
   "settings.wallet.entry": "Művelet",
+  "settings.wallet.free": "Ingyenes",
   "settings.wallet.jumengAccount": "Kapcsolt Jumeng-fiók: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng-egyenleg",
   "settings.wallet.jumengInsufficient": "Nincs elég Jumeng-pontod. Újraküldés előtt töltsd fel a pontjaidat a Jumengben.",

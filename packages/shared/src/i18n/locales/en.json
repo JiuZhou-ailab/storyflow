@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "Payment toward outstanding balance",
   "settings.wallet.emptyLedger": "No wallet activity yet.",
   "settings.wallet.entry": "Activity",
+  "settings.wallet.free": "Free",
   "settings.wallet.jumengAccount": "Linked Jumeng account: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng balance",
   "settings.wallet.jumengInsufficient": "Not enough Jumeng points. Add points in Jumeng before sending again.",

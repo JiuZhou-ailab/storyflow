@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAtomValue } from 'jotai'
-import type { WalletBalance, WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
+import { isFreeHostedModel, type WalletBalance, type WalletEntriesPage, type WalletView } from '@craft-agent/shared/billing'
 import { isManagedLlmConnectionSlug } from '@config/llm-connections'
 import { llmConnectionsAtom } from '@/atoms/llm-connections'
 import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { SettingsCard, SettingsCardContent, SettingsSection } from '@/components/settings'
 import { formatWalletPoints, requestWallet } from './wallet'
@@ -245,6 +246,10 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
                         <td className="break-words px-4 py-2">
                           <div>{entryLabels[entry.kind]}{entry.model && (
                             <span title={entry.model}> · {getManagedModelDisplayName(entry.model, managedModelNames.get(entry.model))}</span>
+                          )}{entry.kind === 'model_usage' && entry.model && (
+                            <Badge variant="secondary" className="ml-1.5 whitespace-nowrap px-1.5 py-0 text-[11px]">
+                              {isFreeHostedModel(entry.model) ? t('settings.wallet.free') : '0.50x'}
+                            </Badge>
                           )}</div>
                           <div className="text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString(i18n.language)}</div>
                         </td>
