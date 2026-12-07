@@ -1,5 +1,5 @@
 {
-  "darwin-arm64": { "application": 466616320, "dmg": 174063616, "zip": 181403648 },
-  "darwin-x64": { "application": 497025024, "dmg": 187695104, "zip": 197132288 },
-  "win32-x64": { "application": 678428672, "exe": 175112192 }
+  "darwin-arm64": { "application": 499122176, "dmg": 190840832, "zip": 198180864 },
+  "darwin-x64": { "application": 524288000, "dmg": 203423744, "zip": 213909504 },
+  "win32-x64": { "application": 703594496, "exe": 193986560 }
 }
