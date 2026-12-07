@@ -246,7 +246,7 @@ function WalletLedger({ accountKey, refreshVersion }: { accountKey: string; refr
                         <td className="break-words px-4 py-2">
                           <div>{entryLabels[entry.kind]}{entry.model && (
                             <span title={entry.model}> · {getManagedModelDisplayName(entry.model, managedModelNames.get(entry.model))}</span>
-                          )}{entry.kind === 'model_usage' && entry.model && (
+                          )}{entry.kind === 'model_usage' && entry.model && (isFreeHostedModel(entry.model) || entry.discountMultiplier === 0.5) && (
                             <Badge variant="secondary" className="ml-1.5 whitespace-nowrap px-1.5 py-0 text-[11px]">
                               {isFreeHostedModel(entry.model) ? t('settings.wallet.free') : '0.50x'}
                             </Badge>

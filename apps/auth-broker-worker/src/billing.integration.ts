@@ -157,7 +157,7 @@ try {
   ])
   assert.equal(debits.length, 0) // Streaming request admission and receipt writes never call pointDeduct.
   assert.deepEqual((await entries()).items, [{
-    id: `usage:${zero}`, kind: 'model_usage', model: owner.model, amount: '0', createdAt: clock,
+    id: `usage:${zero}`, kind: 'model_usage', model: owner.model, amount: '0', createdAt: clock, discountMultiplier: 0.5,
   }])
 
   const sent = Promise.withResolvers<void>()
@@ -170,7 +170,8 @@ try {
     assert.deepEqual(debits.map(debit => debit.points), [2])
   } finally { release.resolve(); await worker; onDebit = undefined }
   assert.equal(balance, 38)
-  assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount]), [['model_usage', '-2'], ['model_usage', '0']])
+  assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount, row.discountMultiplier]),
+    [['model_usage', '-2', 0.5], ['model_usage', '0', 0.5]])
   const live = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
   assert.deepEqual(live, { balance: '38', asOf: clock, stale: false })
   failBalance = true
@@ -205,7 +206,8 @@ try {
   }
   assert.deepEqual(await firstAdmission, { code: 'wallet_jumeng_insufficient_balance' })
   assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2])
-  assert.deepEqual((await entries()).items.slice(0, 2).map(row => [row.kind, row.amount]), [['debt_collection', '-2'], ['model_usage', '-1']])
+  assert.deepEqual((await entries()).items.slice(0, 2).map(row => [row.kind, row.amount, row.discountMultiplier]),
+    [['debt_collection', '-2', undefined], ['model_usage', '-1', 0.5]])
   assert.equal((await view()).paymentStatus, 'ready')
 
   balance = 9
@@ -304,6 +306,14 @@ try {
   assert.equal((await entries()).items[0]?.amount, '-2')
   assert.equal((await entries()).items[1]?.amount, null)
 
+  const legacyPayment = await db.prepare(`INSERT INTO billing_payments
+    (request_id, usage_id, subject, user_id, kind, requested_points, status, confirmed_points, started_at, finished_at)
+    VALUES ('legacy-payment', 'full-price', ?, 7, 'model_usage', 6, 'confirmed', 6, 1, 1) RETURNING id`)
+    .bind(owner.subject).first<number>('id')
+  assert.deepEqual((await entries(token, page1.nextCursor)).items.find(row => row.id === String(legacyPayment)), {
+    id: String(legacyPayment), kind: 'model_usage', model: 'legacy-model', amount: '-6', createdAt: 1,
+  })
+
   // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
   Date.now = wallClock
   feishuOpenId = 'test-author'
@@ -385,7 +395,7 @@ try {
     const nativeEntries = async (token: string) => {
       const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${token}` } })
       assert.equal(ledger.status, 200)
-      return (await ledger.json() as WalletEntriesPage).items.map(item => [item.model, item.amount])
+      return (await ledger.json() as WalletEntriesPage).items.map(item => [item.model, item.amount, item.discountMultiplier])
     }
     const cron = async (host: string) => {
       const response = await native.dispatchFetch(`https://${host}/cdn-cgi/handler/scheduled`)
@@ -414,8 +424,8 @@ try {
       status: 'settled', cost_units: 2_000_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '2')), due_points: 1,
     })
     await cron('auth.test')
-    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '-1']])
-    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0']])
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '-1', 0.5]])
+    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0', undefined]])
     assert.equal(balance, 9)
     assert.equal((await call()).status, 200)
     redirectedPath = debitPath
@@ -436,7 +446,8 @@ try {
       status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-5', '0.999999999')), due_points: null,
     })
     await cron('auth.test')
-    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0'], ['gpt-5.6-sol', null], ['gpt-5.6-sol', '-1']])
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0', 0.5], ['gpt-5.6-sol', null, 0.5], ['gpt-5.6-sol', '-1', 0.5]])
+    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['gpt-5.6-sol', '0', undefined], ['deepseek-v4-flash', '0', undefined]])
     assert.equal(balance, 9)
     assert.equal(followed, 0)
     assert.equal(upstreamCalls, 5)

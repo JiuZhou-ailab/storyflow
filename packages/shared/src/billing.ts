@@ -24,6 +24,7 @@ export interface WalletEntriesPage {
     amount: string | null
     model: string
     createdAt: number
+    discountMultiplier?: 0.5
   }>
   nextCursor: string | null
 }

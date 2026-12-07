@@ -251,21 +251,28 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
       before = createdAt
     }
     // Settlement writes the cost and any charge together. A receipted usage without a charge cost the user zero.
+    // Match the rounded half-units from settlement before the charge is rounded to whole points.
     const { results } = await db.prepare(`SELECT p.id AS payment_id, '' AS usage_id, p.started_at AS created_at,
-        p.kind, -p.confirmed_points AS amount, u.model
+        p.kind, -p.confirmed_points AS amount, u.model,
+        CASE WHEN p.kind = 'model_usage' AND c.receipt_units < u.cost_units
+          AND c.receipt_units = (u.cost_units + 1) / 2 THEN 0.5 END AS discount_multiplier
       FROM billing_payments p JOIN billing_usage u ON u.id = p.usage_id
+      JOIN billing_charges c ON c.usage_id = u.id
       WHERE p.subject = ?1 AND p.status IN ('confirmed', 'unknown') AND (p.started_at, p.id) < (?2, ?3)
       UNION ALL
-      SELECT 0, u.id, u.created_at, 'model_usage', 0, u.model FROM billing_usage u
+      SELECT 0, u.id, u.created_at, 'model_usage', 0, u.model,
+        CASE WHEN u.charge_user = 1 THEN 0.5 END
+      FROM billing_usage u
       WHERE u.subject = ?1 AND u.status = 'settled' AND u.cost_units IS NOT NULL AND u.created_at <= ?2
         AND (?3 > 0 OR (u.created_at, u.id) < (?2, ?4))
         AND NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.usage_id = u.id)
       ORDER BY created_at DESC, payment_id DESC, usage_id DESC LIMIT ?5`)
       .bind(subject, before, paymentId, usageId, LEDGER_PAGE_SIZE + 1)
-      .all<{ payment_id: number; usage_id: string; created_at: number; kind: PaymentKind; amount: number | null; model: string }>()
+      .all<{ payment_id: number; usage_id: string; created_at: number; kind: PaymentKind; amount: number | null; model: string; discount_multiplier: 0.5 | null }>()
     const items = results.slice(0, LEDGER_PAGE_SIZE).map(row => ({
       id: row.payment_id ? String(row.payment_id) : `usage:${row.usage_id}`, kind: row.kind, model: row.model,
       amount: row.amount === null ? null : String(row.amount), createdAt: row.created_at,
+      ...(row.discount_multiplier === 0.5 && { discountMultiplier: row.discount_multiplier }),
     }))
     return Response.json({
       items,
