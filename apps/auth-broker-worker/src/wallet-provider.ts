@@ -23,7 +23,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
   const deductionType = env.JUMENG_WALLET_DEDUCTION_TYPE?.trim()
   let url: URL
   try { url = new URL(env.JUMENG_WALLET_BASE_URL ?? '') } catch { return null }
-  if (!key || !deductionType || deductionType === 'storyflow_topup'
+  if (!key || !deductionType
     || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null
   const base = url.toString().replace(/\/+$/, '')
 

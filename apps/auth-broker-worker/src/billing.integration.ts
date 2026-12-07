@@ -26,7 +26,7 @@ try {
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
     CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
-    JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_model_usage',
+    JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
   }
   let clock = Date.now()
   Date.now = () => clock
@@ -56,7 +56,7 @@ try {
       return Response.json({ code: '0', result: { userId: 7, balance } })
     }
     assert.equal(path, '/gw/storyboard/internal/pointDeduct')
-    assert.equal(body.deductionType, 'storyflow_model_usage')
+    assert.equal(body.deductionType, 'storyflow_topup')
     assert(Number.isSafeInteger(body.amount) && body.amount > 0)
     assert(!debits.some(debit => debit.id === body.requestId), 'Replayed a non-idempotent debit')
     debits.push({ id: body.requestId, points: body.amount })
@@ -79,7 +79,7 @@ try {
     return data.appSessionToken
   }
   assert(await billingReady(env))
-  assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup' }), false)
+  assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: undefined }), false)
   assert.equal((await http('wallet')).status, 401)
   assert.equal((await (await http('feishu/config')).json() as { scope: string }).scope, 'contact:user.id:readonly')
   const token = await signIn()
