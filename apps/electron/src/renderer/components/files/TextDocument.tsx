@@ -43,7 +43,7 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
   return <>
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 text-xs">
       {leading}
-      <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty || state.conflict ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
+      <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
       {trailing}
     </div>
     {error && <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
@@ -52,7 +52,7 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => {
           if (window.confirm(t('textDocument.discardQuestion')) && flushDocument(model)) {
-            updateDocument(model, { content: model.state.baseline }); void reloadDocument(model)
+            updateDocument(model, { content: model.state.baseline }); void reloadDocument(model, { discardConflict: true })
           }
         }}>{t('textDocument.reload')}</button>
       </>}
