@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/auth-broker-worker",
-  "version": "0.26.8",
+  "version": "0.26.9",
   "private": true,
   "type": "module",
   "scripts": {
