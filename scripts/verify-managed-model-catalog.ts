@@ -73,15 +73,16 @@ export function verifyManagedModelCatalog(body: unknown, expectedModels: readonl
 }
 
 if (import.meta.main) {
-  const path = process.env.MODEL_CATALOG_RESPONSE_PATH
-  if (!path) throw new Error('MODEL_CATALOG_RESPONSE_PATH is required')
-  // The existing workflow already writes the broker response beside the catalog.
-  // Re-fetch with the current desktop catalog version.
   const { dirname, join } = await import('node:path')
-  const tokenPath = process.env.MODEL_ACCESS_TOKEN_RESPONSE_PATH ?? join(dirname(path), 'token-response.json')
-  const { modelAccessToken } = await Bun.file(tokenPath).json()
-  if (typeof modelAccessToken !== 'string' || !modelAccessToken) throw new Error('Missing canary model capability')
+  const catalogPath = process.env.MODEL_CATALOG_RESPONSE_PATH
+  const tokenPath = process.env.MODEL_ACCESS_TOKEN_RESPONSE_PATH ?? (catalogPath && join(dirname(catalogPath), 'token-response.json'))
+  if (!tokenPath) throw new Error('MODEL_ACCESS_TOKEN_RESPONSE_PATH is required')
+  const { modelAccessToken, modelCanaryAccessToken } = await Bun.file(tokenPath).json()
+  if (typeof modelAccessToken !== 'string' || !modelAccessToken) throw new Error('Missing model catalog capability')
+  if (typeof modelCanaryAccessToken !== 'string' || !modelCanaryAccessToken) {
+    throw new Error('Missing release model canary capability. Deploy the updated managed auth services before verification.')
+  }
   const { verifyManagedModelsLive } = await import('./verify-managed-models-live')
-  await verifyManagedModelsLive(modelAccessToken)
+  await verifyManagedModelsLive({ catalogToken: modelAccessToken, generationToken: modelCanaryAccessToken })
   console.log(`Verified managed catalog v${MANAGED_MODEL_CATALOG_VERSION} and all native model calls`)
 }

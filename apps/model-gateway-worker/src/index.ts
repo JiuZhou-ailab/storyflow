@@ -2,6 +2,7 @@
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
+import { RELEASE_MODEL_CANARY_SCOPE } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
@@ -268,9 +269,11 @@ export async function handleRequest(
   )
 
   const billing = env.BILLING_AUTHORITY
-  const usage: BillingAdmission = { subject: access.sub, model: requestedModel }
+  // Only the broker-signed chat capability can attribute usage to the release canary.
+  const releaseCanary = requiredScope === 'model:chat' && Array.isArray(access.scopes) && access.scopes.includes(RELEASE_MODEL_CANARY_SCOPE)
+  const usage: BillingAdmission = { subject: releaseCanary ? 'release-canary' : access.sub, model: requestedModel }
   let paidUsageId: string | undefined
-  if (billThisModel) {
+  if (billThisModel && !releaseCanary) {
     if (!billing) return walletFailure('wallet_unavailable')
     try {
       const decision = await billing.admit(usage)

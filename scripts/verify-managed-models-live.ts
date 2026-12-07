@@ -1,4 +1,4 @@
-// input: A CI broker-issued canary capability (never logged or persisted here).
+// input: Broker-issued catalog and release model capabilities.
 // output: Native per-model generation checks for the current catalog plus v1 and v2 compatibility checks.
 // pos: Real-call deployment gate shared by the existing managed-auth workflow.
 import { MANAGED_MODEL_CATALOG, MANAGED_MODEL_CATALOG_VERSION, isRetiredManagedModel } from '../packages/shared/src/config/managed-model-catalog'
@@ -8,8 +8,12 @@ import type { PiInitMessage } from '../packages/shared/src/agent/backend/pi/prot
 import type { CustomEndpointApi, ModelDefinition } from '../packages/shared/src/config'
 
 type Fetch = typeof fetch
-export async function verifyManagedModelsLive(token: string, fetchImpl: Fetch = fetch, gateway = 'https://storyflow-model.zjding.com'): Promise<void> {
-  const headers = { Authorization: `Bearer ${token}`, 'x-storyflow-model-catalog-version': MANAGED_MODEL_CATALOG_VERSION }
+export async function verifyManagedModelsLive(
+  { catalogToken, generationToken }: { catalogToken: string; generationToken: string },
+  fetchImpl: Fetch = fetch,
+  gateway = 'https://storyflow-model.zjding.com',
+): Promise<void> {
+  const headers = { Authorization: `Bearer ${catalogToken}`, 'x-storyflow-model-catalog-version': MANAGED_MODEL_CATALOG_VERSION }
   const response = await fetchImpl(`${gateway}/v1/models`, { headers, signal: AbortSignal.timeout(30_000) })
   if (!response.ok) throw new Error(`v${MANAGED_MODEL_CATALOG_VERSION} catalog HTTP ${response.status}`)
   const catalog = await response.json() as { data: Array<{ id: string; api: string }> }
@@ -17,7 +21,7 @@ export async function verifyManagedModelsLive(token: string, fetchImpl: Fetch = 
   const retiredModel = catalog.data.find(model => isRetiredManagedModel(model.id))
   if (retiredModel) throw new Error(`Retired model exposed: ${retiredModel.id}`)
   for (const version of [1, 2]) {
-    const oldHeaders = new Headers({ Authorization: `Bearer ${token}` })
+    const oldHeaders = new Headers({ Authorization: `Bearer ${catalogToken}` })
     if (version === 2) oldHeaders.set('x-storyflow-model-catalog-version', '2')
     const oldResponse = await fetchImpl(`${gateway}/v1/models`, {
       headers: oldHeaders, signal: AbortSignal.timeout(30_000),
@@ -43,7 +47,7 @@ export async function verifyManagedModelsLive(token: string, fetchImpl: Fetch = 
       fallbackCapabilities: raw.fallback_capabilities as ModelDefinition['fallbackCapabilities'],
     }
     const config: PiInitMessage = {
-      type: 'init', apiKey: token, model: model.id, cwd: process.cwd(), thinkingLevel: 'low',
+      type: 'init', apiKey: generationToken, model: model.id, cwd: process.cwd(), thinkingLevel: 'low',
       workspaceRootPath: '', sessionId: 'model-canary', sessionPath: '', workingDirectory: process.cwd(), plansFolderPath: '',
       baseUrl: `${gateway}${api === 'google-generative-ai' ? '/v1beta' : api === 'anthropic-messages' ? '' : '/v1'}`,
       customEndpoint: { api }, customModels: [definition], managedConnection: { slug: 'storyflow-managed', autoFallback: false },

@@ -3,6 +3,9 @@
 // pos: Cross-Worker contract seam preventing issuer, audience, key, and token-class drift
 
 import { describe, expect, it } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { decodeJwt, SignJWT } from 'jose'
+import type { BillingAdmission, BillingAuthority } from '../../../packages/shared/src/billing'
 import { handleRequest as handleAuthBrokerRequest } from '../../auth-broker-worker/src/index'
 import { handleRequest as handleModelGatewayRequest } from './index'
 
@@ -11,6 +14,72 @@ const MODEL_ACCESS_SECRET = 'model-access-secret'
 const MODEL_ACCESS_KEY_ID = 'model-access-test'
 
 describe('managed auth flow', () => {
+  it('admits billable models for the CI probe and still denies an unbound normal capability', async () => {
+    const brokerEnv = {
+      STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+      STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: CLIENT_SESSION_SECRET,
+      STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: MODEL_ACCESS_KEY_ID,
+      STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: MODEL_ACCESS_SECRET,
+    }
+    const signingKey = new TextEncoder().encode(CLIENT_SESSION_SECRET)
+    const sessionToken = await new SignJWT({ scope: 'capability:issue', model_tier: 'standard' })
+      .setProtectedHeader({ alg: 'HS256', kid: 'current' })
+      .setIssuer('storyflow-auth-broker').setAudience('storyflow-client-auth').setSubject('release-canary')
+      .setIssuedAt().setExpirationTime('1d').sign(signingKey)
+    const prove = (session: string, expires: string) => new SignJWT({})
+      .setProtectedHeader({ alg: 'HS256' }).setAudience('storyflow-release-model-canary')
+      .setSubject(createHash('sha256').update(session).digest('base64'))
+      .setIssuedAt().setExpirationTime(expires).sign(signingKey)
+    const exchange = (proof?: string) => handleAuthBrokerRequest(
+      new Request('https://auth.example.com/api/client-auth/token', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, ...(proof === undefined ? {} : { 'x-storyflow-release-canary': proof }) },
+      }),
+      brokerEnv,
+    )
+
+    const ordinary = await (await exchange()).json() as { modelAccessToken: string; modelCanaryAccessToken?: string }
+    expect(ordinary.modelCanaryAccessToken).toBeUndefined()
+    const billed: BillingAdmission[] = []
+    const usage: BillingAdmission[] = []
+    const billing: BillingAuthority = {
+      async ready() { return true },
+      async admit(input) { billed.push(input); return { code: 'wallet_jumeng_unbound' } },
+      async recordUsage() { throw new Error('Unexpected paid usage') },
+      async recordUnchargedUsage(input) { usage.push(input) },
+      async pendingUsage() { return [] },
+      async settleUsage() { return false },
+      async deferUsage() {},
+    }
+    const model = 'gpt-6.1-sol'
+    const generate = async (token: string) => handleModelGatewayRequest(
+      new Request('https://model.example.com/v1/responses', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'x-storyflow-release-canary': 'true' },
+        body: JSON.stringify({ model }),
+      }),
+      { ...brokerEnv, STORYFLOW_BILLING_ENABLED: 'true', BILLING_AUTHORITY: billing,
+        NEWAPI_API_KEY: 'mock-upstream-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.example.com' },
+      async () => new Response('OK'),
+    )
+    const denied = await generate(ordinary.modelAccessToken)
+    expect(denied.status).toBe(402)
+    expect(await denied.json()).toMatchObject({ error: { code: 'wallet_jumeng_unbound' } })
+    expect((await exchange('true')).status).toBe(401)
+    expect((await exchange(await prove('another session', '2m'))).status).toBe(401)
+    expect((await exchange(await prove(sessionToken, '-1m'))).status).toBe(401)
+
+    const verified = await exchange(await prove(sessionToken, '2m'))
+    expect(verified.status).toBe(200)
+    const { modelCanaryAccessToken } = await verified.json() as { modelCanaryAccessToken: string }
+    const { exp, iat, scopes } = decodeJwt(modelCanaryAccessToken)
+    expect(scopes).toEqual(['model:chat', 'model:release-canary'])
+    expect(exp! - iat!).toBe(20 * 60)
+    expect(await (await generate(modelCanaryAccessToken)).text()).toBe('OK')
+    expect(billed).toEqual([{ subject: 'release-canary', model }])
+    expect(usage).toEqual([{ subject: 'release-canary', model }])
+  })
+
   it('accepts only the Broker model capability and keeps the NewAPI key server-side', async () => {
     const exchange = await handleAuthBrokerRequest(
       new Request('https://auth.example.com/api/client-auth/feishu/exchange', {
