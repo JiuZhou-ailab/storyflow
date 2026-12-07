@@ -24,7 +24,7 @@ test('deployment gate calls every catalog model using the desktop native protoco
       const data = catalog.filter((_, index) =>
         (MANAGED_MODEL_CATALOG[index]?.minimumCatalogVersion ?? 1) <= catalogVersion)
       const gemini = catalog.find(model => model.id === 'gemini-4-argon')!
-      if (version === '3' && staleV3Catalog) data.push({ ...gemini, id: 'gemini-4-hydrogen' })
+      if (version === '3' && staleV3Catalog) data.push({ ...gemini, id: 'gemini-3.7-flash' })
       if (version === '2' && extraV2Model) data.push({ ...gemini, id: 'gemini-3.6-pro-preview' })
       return Response.json({ data })
     }
@@ -52,14 +52,14 @@ test('deployment gate calls every catalog model using the desktop native protoco
     const argonCall = calls.find(call => call.id === 'gemini-4-argon')
     expect(argonCall?.path).toContain('gemini-4-argon:')
     expect(argonCall?.body.generationConfig.maxOutputTokens).toBe(4096)
-    expect(calls.some(call => call.id === 'gemini-4-hydrogen')).toBe(false)
+    expect(calls.find(call => call.id === 'gemini-4-hydrogen')?.path).toContain('gemini-4-hydrogen:')
     extraV2Model = true
     await expect(verifyManagedModelsLive('local-canary', fetch, `http://127.0.0.1:${server.port}`))
       .rejects.toThrow('v2 desktop catalog changed unexpectedly')
     staleV3Catalog = true
     calls.length = 0
     await expect(verifyManagedModelsLive('local-canary', fetch, `http://127.0.0.1:${server.port}`))
-      .rejects.toThrow('Retired model exposed: gemini-4-hydrogen')
+      .rejects.toThrow('Retired model exposed: gemini-3.7-flash')
     expect(calls).toHaveLength(0)
   } finally { server.stop(true) }
 }, 30_000)
