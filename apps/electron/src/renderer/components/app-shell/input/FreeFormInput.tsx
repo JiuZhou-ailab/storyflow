@@ -1832,7 +1832,7 @@ export function FreeFormInput({
         )}
       </StyledDropdownMenuSubTrigger>
       <StyledDropdownMenuSubContent minWidth="min-w-0" className={
-        connection && isManagedLlmConnectionSlug(connection.slug) ? 'w-64' : 'w-52'
+        connection && isManagedLlmConnectionSlug(connection.slug) ? 'w-72' : 'w-52'
       }>
         {series.models.map(model => renderModelMenuItem({
           modelId: model.id,
