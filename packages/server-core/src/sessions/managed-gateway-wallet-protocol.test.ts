@@ -22,6 +22,7 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
       await session.waitForIdle()
       expect(requests).toHaveLength(1)
       expect(notices).toHaveLength(0)
+      expect(requests[0]?.headers.get('user-agent')).toMatch(/(?:^|,\s*)Storyflow\/\d+\.\d+\.\d+/)
       expect(events).not.toContain('auto_retry_start')
       const message = session.messages.at(-1)
       if (message?.role !== 'assistant') throw new Error('Missing assistant outcome')
@@ -38,5 +39,14 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
       error: { code, type: code, message: 'Wallet payment rejected', retryable: false },
     }, { status, headers: { 'x-should-retry': 'false' } }), undefined,
     { api, models: [...modelsByProtocol[api]], providerRetries: 1 })
+  })
+
+  test(`${api} does not set the billing User-Agent on custom providers`, async () => {
+    await fixture(async ({ session, requests }) => {
+      await session.prompt('test')
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.headers.get('user-agent') ?? '').not.toContain('Storyflow/')
+    }, () => Response.json({ error: { message: 'Fixture rejected' } }, { status: 403 }), undefined,
+    { api, models: [...modelsByProtocol[api]], custom: true })
   })
 }

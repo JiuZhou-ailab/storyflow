@@ -11,6 +11,7 @@ const CURRENT_MODEL_KEY_ID = 'model-access-2026-07'
 const CURRENT_MODEL_SECRET = 'broker-signing-secret'
 const PREVIOUS_MODEL_KEY_ID = 'model-access-2026-06'
 const PREVIOUS_MODEL_SECRET = 'previous-broker-signing-secret'
+const WALLET_CLIENT_UA = 'Storyflow/0.26.8'
 
 async function signTestJwt(
   secret: string,
@@ -95,10 +96,10 @@ function billingEnv(overrides: Partial<BillingAuthority> = {}): Env {
   }
 }
 
-function modelPost(token: string, model = 'gpt-5.6-sol'): Request {
+function modelPost(token: string, model = 'gpt-5.6-sol', userAgent: string | null = WALLET_CLIENT_UA): Request {
   return new Request('https://model.storyflow.example.com/v1/responses', {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, ...(userAgent === null ? {} : { 'user-agent': userAgent }) },
     body: JSON.stringify({ model, input: [] }),
   })
 }
@@ -132,12 +133,54 @@ describe('model gateway wallet', () => {
     }
     const response = await handleRequest(modelPost(token), env, async (request) => {
       expect(request.redirect).toBe('error')
+      expect(request.headers.get('user-agent')).toBeNull()
       order.push('forward')
       return upstream
     })
     expect(order).toEqual(['authorize', 'admit', 'forward', 'record'])
     expect(response).toBe(upstream)
     expect(await response.text()).toBe('data: done\n\n')
+  })
+
+  it('uses request arrival time to end legacy free access, while upgraded clients always pay when armed', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const calls: string[] = []
+    const env = billingEnv({
+      async admit() { calls.push('admit'); return { id: 'billing-1' } },
+      async recordUsage() { calls.push('record') },
+    })
+    const upstream = async () => {
+      calls.push('forward')
+      return Response.json({ ok: true })
+    }
+    const cutoff = Date.parse('2027-01-03T16:00:00Z')
+    let clock = cutoff - 1
+    const now = spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      expect((await handleRequest(modelPost(token, undefined, 'Bun/1.4.5'), env, upstream)).status).toBe(200)
+      expect(calls.splice(0)).toEqual(['forward'])
+      for (const ua of [WALLET_CLIENT_UA, 'pi (darwin; arm64), Storyflow/0.26.8-beta.1+build']) {
+        expect((await handleRequest(modelPost(token, undefined, ua), env, upstream)).status).toBe(200)
+        expect(calls.splice(0)).toEqual(['admit', 'forward', 'record'])
+      }
+
+      clock = cutoff
+      for (const ua of [null, 'Storyflow/not-a-version']) {
+        const denied = await handleRequest(modelPost(token, undefined, ua), env, upstream)
+        expect(denied.status).toBe(403)
+        expect(denied.headers.get('x-should-retry')).toBe('false')
+        expect(await denied.json()).toMatchObject({ error: { code: 'storyflow_client_upgrade_required', retryable: false } })
+      }
+      expect(calls).toEqual([])
+      expect((await handleRequest(modelPost(token), env, upstream)).status).toBe(200)
+      expect(calls.splice(0)).toEqual(['admit', 'forward', 'record'])
+      expect((await handleRequest(modelPost(token, undefined, null), { ...env, STORYFLOW_BILLING_LEGACY_FREE_UNTIL: '2027-01-05T00:00:00+08:00' }, upstream)).status).toBe(200)
+      expect(calls.splice(0)).toEqual(['forward'])
+      expect((await handleRequest(modelPost(token), { ...env, STORYFLOW_BILLING_LEGACY_FREE_UNTIL: '2027-01-04' }, upstream)).status).toBe(503)
+      expect(calls).toEqual([])
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it.each([
@@ -149,7 +192,7 @@ describe('model gateway wallet', () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1', scopes: ['model:video'] })
     const response = await handleRequest(new Request(
       'https://model.storyflow.example.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent',
-      { method: 'POST', headers: { 'x-goog-api-key': token }, body: '{}' },
+      { method: 'POST', headers: { 'x-goog-api-key': token, 'user-agent': WALLET_CLIENT_UA }, body: '{}' },
     ), billingEnv({ async admit() { return { code } } }), async () => {
       throw new Error('Wallet-denied Gemini request reached NewAPI')
     })
@@ -162,7 +205,7 @@ describe('model gateway wallet', () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/messages', {
       method: 'POST',
-      headers: { 'x-api-key': token },
+      headers: { 'x-api-key': token, 'user-agent': WALLET_CLIENT_UA },
       body: JSON.stringify({ model: 'claude-sonnet-5', messages: [] }),
     }), billingEnv({ async admit() { return { code: 'wallet_unavailable' } } }), async () => {
       throw new Error('Wallet-denied Anthropic request reached NewAPI')
