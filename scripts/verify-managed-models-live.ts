@@ -56,20 +56,25 @@ export async function verifyManagedModelsLive(
     const models = await runtime.getModelsRuntime()
     const native = runtime.resolveModel(models, model.id, 'model-canary')
     if (!native) throw new Error(`Native model registration failed: ${model.id}`)
-    const result = await models.completeSimple(native, {
-      messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
-    }, {
-      reasoning: 'low',
-      maxTokens: 4096,
-      maxRetries: 0,
-      signal: AbortSignal.timeout(90_000),
-    })
-    // Never print provider errors or bodies: they may reflect request credentials.
-    if (result.stopReason === 'error' || result.stopReason === 'aborted'
-      || !result.content.some(block => block.type === 'text' && block.text.trim())) {
-      throw new Error(`Model canary ${model.id} (${model.api}) did not generate text (${result.stopReason})`)
+    const signal = AbortSignal.timeout(90_000)
+    for (const attempt of [1, 2]) {
+      const result = await models.completeSimple(native, {
+        messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
+      }, { reasoning: 'low', maxTokens: 4096, maxRetries: 0, signal })
+      if (result.stopReason !== 'error' && result.stopReason !== 'aborted'
+        && result.content.some(block => block.type === 'text' && block.text.trim())) break
+
+      // Log only known stop reasons and block counts. Provider bodies may reflect credentials.
+      if (attempt === 1 && model.id === 'claude-opus-5-5' && result.stopReason === 'stop') {
+        const rawReason = result.rawStopReason ?? ''
+        const reason = ['end_turn', 'pause_turn', 'stop_sequence'].includes(rawReason) ? rawReason : 'unknown'
+        const thinkingBlocks = result.content.filter(block => block.type === 'thinking').length
+        console.warn(`Model canary ${model.id} (${model.api}) stopped without text (${reason}, thinking blocks: ${thinkingBlocks}). Retrying once.`)
+        continue
+      }
+      throw new Error(`Model canary ${model.id} (${model.api}) did not generate text (${result.stopReason})${attempt === 2 ? ' after 2 attempts' : ''}`)
     }
     console.log(`Model canary OK: ${model.id} (${model.api})`)
   }
-  console.log(`Verified ${catalog.data.length} native generation calls and compatible v1 and v2 catalogs`)
+  console.log(`Verified native generation for ${catalog.data.length} models and compatible v1 and v2 catalogs`)
 }

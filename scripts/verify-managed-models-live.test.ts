@@ -3,12 +3,28 @@ import { MANAGED_MODEL_CATALOG } from '../packages/shared/src/config/managed-mod
 import { verifyManagedModelsLive } from './verify-managed-models-live'
 import { protocolCompletion } from '../packages/pi-agent-server/src/managed-fallback.fixture'
 
+function opusThinkingOnlyStream(model: string): Response {
+  const events = [
+    { type: 'message_start', message: { id: 'thinking-only', type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: 5, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'fixture-signature' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } },
+    { type: 'message_stop' },
+  ]
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
+
 test('deployment gate calls every catalog model using the desktop native protocol and metadata', async () => {
+  const opus = 'claude-opus-5-5'
   const calls: Array<{ id: string; path: string; body: any }> = []
   const catalogVersions: Array<string | null> = []
   let staleV3Catalog = false
   let extraV2Model = false
-  let failedModel = false
+  let failedModel: string | undefined
+  let emptyOpusAttempts = 0
   const catalog = MANAGED_MODEL_CATALOG.map(model => ({
     id: model.id, name: model.name, short_name: model.shortName, description: model.description,
     provider: model.provider, context_window: model.contextWindow, supports_thinking: model.supportsThinking,
@@ -40,9 +56,13 @@ test('deployment gate calls every catalog model using the desktop native protoco
       expect(body.generationConfig.thinkingConfig.thinkingBudget).toBeUndefined()
     } else if (model.api === 'anthropic-messages') {
       expect(request.headers.get('x-api-key')).toBe('local-canary')
-      if (id === 'claude-opus-5-5') expect(body.thinking.type).toBe('adaptive')
+      if (id === opus) expect(body.thinking.type).toBe('adaptive')
     } else expect(request.headers.get('authorization')).toBe('Bearer local-canary')
-    if (failedModel && id === 'gpt-6.1-sol') return new Response(null, { status: 503 })
+    if (id === failedModel) return new Response(null, { status: 503 })
+    if (id === opus && emptyOpusAttempts > 0) {
+      emptyOpusAttempts--
+      return opusThinkingOnlyStream(id)
+    }
     return protocolCompletion(model.api, id)
   } })
   const verify = () => verifyManagedModelsLive(
@@ -53,12 +73,29 @@ test('deployment gate calls every catalog model using the desktop native protoco
     expect(catalogVersions).toEqual(['3', null, '2'])
     expect(calls.map(call => call.id)).toEqual(MANAGED_MODEL_CATALOG.map(model => model.id))
     expect(calls.find(call => call.id === 'gpt-6.1-sol')?.path).toBe('/v1/responses')
-    expect(calls.find(call => call.id === 'claude-opus-5-5')?.path).toBe('/v1/messages')
+    expect(calls.find(call => call.id === opus)?.path).toBe('/v1/messages')
     const argonCall = calls.find(call => call.id === 'gemini-4-argon')
     expect(argonCall?.path).toContain('gemini-4-argon:')
     expect(argonCall?.body.generationConfig.maxOutputTokens).toBe(4096)
     expect(calls.find(call => call.id === 'gemini-4-hydrogen')?.path).toContain('gemini-4-hydrogen:')
-    failedModel = true
+    calls.length = 0
+    emptyOpusAttempts = 1
+    await verify()
+    const opusCalls = calls.filter(call => call.id === opus)
+    expect(opusCalls).toHaveLength(2)
+    expect(opusCalls[1]).toEqual(opusCalls[0])
+
+    calls.length = 0
+    emptyOpusAttempts = 3
+    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (stop)`)
+    expect(calls.filter(call => call.id === opus)).toHaveLength(2)
+
+    calls.length = 0
+    failedModel = opus
+    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (error)`)
+    expect(calls.filter(call => call.id === opus)).toHaveLength(1)
+
+    failedModel = 'gpt-6.1-sol'
     await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error)')
     extraV2Model = true
     await expect(verify())
