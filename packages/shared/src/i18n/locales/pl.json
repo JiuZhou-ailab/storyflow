@@ -1395,6 +1395,7 @@
   "settings.wallet.debtEntry": "Spłata zaległości",
   "settings.wallet.emptyLedger": "Brak aktywności w portfelu.",
   "settings.wallet.entry": "Operacja",
+  "settings.wallet.free": "Bezpłatnie",
   "settings.wallet.jumengAccount": "Połączone konto Jumeng: {{name}}",
   "settings.wallet.jumengBalance": "Saldo Jumeng",
   "settings.wallet.jumengInsufficient": "Nie masz wystarczającej liczby punktów. Doładuj punkty w Jumeng przed ponownym wysłaniem.",

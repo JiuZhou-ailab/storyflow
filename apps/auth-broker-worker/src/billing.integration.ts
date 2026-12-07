@@ -8,7 +8,7 @@ import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage,
 import type { WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 
 const costMigration = '0007_record_hosted_usage_costs.sql'
-const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql', costMigration]
+const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql', costMigration, '0008_wallet_history.sql']
 async function migrate(db: Awaited<ReturnType<Miniflare['getD1Database']>>, file: string) {
   const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
   await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
@@ -113,7 +113,7 @@ try {
     return response.json() as Promise<WalletView>
   }
   const entries = async (session = token, cursor?: string) => {
-    const reply = await http(`wallet/entries${cursor ? `?cursor=${cursor}` : ''}`, 'GET', session)
+    const reply = await http(`wallet/entries${cursor ? `?${new URLSearchParams({ cursor })}` : ''}`, 'GET', session)
     assert.equal(reply.status, 200)
     return reply.json() as Promise<WalletEntriesPage>
   }
@@ -148,7 +148,7 @@ try {
   assert.equal(await settleUsage(env, first, 'first', usage('first', '1', 'USD')), false)
   assert(await settleUsage(env, first, 'first', usage('first', '2.000000001')))
   assert(await settleUsage(env, first, 'first', usage('first', '2.000000001')))
-  await settle('zero', '0')
+  const zero = await settle('zero', '0')
   const exactCosts = await db.prepare(`SELECT upstream_id, cost_units FROM billing_usage
     WHERE upstream_id IN ('first', 'zero') ORDER BY upstream_id`).all()
   assert.deepEqual(exactCosts.results, [
@@ -156,7 +156,9 @@ try {
     { upstream_id: 'zero', cost_units: 0 },
   ])
   assert.equal(debits.length, 0) // Streaming request admission and receipt writes never call pointDeduct.
-  assert.deepEqual((await entries()).items, [])
+  assert.deepEqual((await entries()).items, [{
+    id: `usage:${zero}`, kind: 'model_usage', model: owner.model, amount: '0', createdAt: clock,
+  }])
 
   const sent = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -168,7 +170,7 @@ try {
     assert.deepEqual(debits.map(debit => debit.points), [2])
   } finally { release.resolve(); await worker; onDebit = undefined }
   assert.equal(balance, 38)
-  assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount]), [['model_usage', '-2']])
+  assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount]), [['model_usage', '-2'], ['model_usage', '0']])
   const live = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
   assert.deepEqual(live, { balance: '38', asOf: clock, stale: false })
   failBalance = true
@@ -270,18 +272,22 @@ try {
   assert.equal(bindings, 2)
   assert.equal(await db.prepare('SELECT balance_units FROM billing_wallets WHERE subject = ?').bind(owner.subject).first('balance_units'), 8_000_000_000)
 
-  // Populate older history to exercise the actual read contract at the page boundary.
+  // Give the newest payments and zero-point usages the same timestamp at the page boundary.
+  const boundaryUsages = (await Promise.all([settle('boundary-one', '0.9'), settle('boundary-two', '0.9')])).sort().reverse()
   await db.batch(Array.from({ length: 49 }, (_, i) => db.prepare(`INSERT INTO billing_payments
     (request_id, usage_id, subject, user_id, kind, requested_points, status, confirmed_points, started_at, finished_at)
     VALUES (?, ?, ?, 7, 'model_usage', 1, 'confirmed', 1, ?, ?)`)
     .bind(`history-${i}`, first, owner.subject, clock, clock)))
   const page1 = await entries()
   assert.equal(page1.items.length, 50)
-  assert(page1.nextCursor)
+  assert.equal(page1.nextCursor, `usage:${boundaryUsages[0]}`)
   const page2 = await entries(token, page1.nextCursor)
-  assert.equal(page2.items.length, 5)
+  assert.equal(page2.items.length, 8)
+  assert.equal(page2.items[0]?.id, `usage:${boundaryUsages[1]}`)
   assert.equal(page2.nextCursor, null)
-  assert.equal(new Set([...page1.items, ...page2.items].map(row => row.id)).size, 55)
+  assert.equal(new Set([...page1.items, ...page2.items].map(row => row.id)).size, 58)
+  assert.deepEqual((await entries(token, page1.items[48]!.id)).items, [page1.items[49], ...page2.items])
+  assert.deepEqual((await entries(other, page1.nextCursor)).items, [])
 
   await settle('debt-before-disconnect', '4')
   balance = 1
@@ -376,6 +382,11 @@ try {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),
     })
+    const nativeEntries = async (token: string) => {
+      const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${token}` } })
+      assert.equal(ledger.status, 200)
+      return (await ledger.json() as WalletEntriesPage).items.map(item => [item.model, item.amount])
+    }
     const cron = async (host: string) => {
       const response = await native.dispatchFetch(`https://${host}/cdn-cgi/handler/scheduled`)
       assert.equal(response.status, 200, await response.text())
@@ -403,9 +414,8 @@ try {
       status: 'settled', cost_units: 2_000_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '2')), due_points: 1,
     })
     await cron('auth.test')
-    const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${appSessionToken}` } })
-    assert.equal(ledger.status, 200)
-    assert.equal((await ledger.json() as WalletEntriesPage).items[0]?.amount, '-1')
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '-1']])
+    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0']])
     assert.equal(balance, 9)
     assert.equal((await call()).status, 200)
     redirectedPath = debitPath
@@ -426,6 +436,7 @@ try {
       status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-5', '0.999999999')), due_points: null,
     })
     await cron('auth.test')
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0'], ['gpt-5.6-sol', null], ['gpt-5.6-sol', '-1']])
     assert.equal(balance, 9)
     assert.equal(followed, 0)
     assert.equal(upstreamCalls, 5)

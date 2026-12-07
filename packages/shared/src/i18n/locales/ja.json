@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "未払い分のお支払い",
   "settings.wallet.emptyLedger": "ウォレットの利用履歴はまだありません。",
   "settings.wallet.entry": "取引",
+  "settings.wallet.free": "無料",
   "settings.wallet.jumengAccount": "連携済みの Jumeng アカウント：{{name}}",
   "settings.wallet.jumengBalance": "Jumeng 残高",
   "settings.wallet.jumengInsufficient": "Jumeng ポイントが不足しています。Jumeng でポイントを追加してから再送信してください。",

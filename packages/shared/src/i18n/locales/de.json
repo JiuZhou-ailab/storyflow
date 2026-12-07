@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "Zahlung auf offenen Betrag",
   "settings.wallet.emptyLedger": "Noch keine Wallet-Aktivitäten.",
   "settings.wallet.entry": "Aktivität",
+  "settings.wallet.free": "Kostenlos",
   "settings.wallet.jumengAccount": "Verknüpftes Jumeng-Konto: {{name}}",
   "settings.wallet.jumengBalance": "Jumeng-Guthaben",
   "settings.wallet.jumengInsufficient": "Nicht genügend Jumeng-Punkte. Lade dein Guthaben in Jumeng auf, bevor du erneut sendest.",

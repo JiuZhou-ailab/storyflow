@@ -1393,6 +1393,7 @@
   "settings.wallet.debtEntry": "Pago de saldo pendiente",
   "settings.wallet.emptyLedger": "Todavía no hay actividad en el monedero.",
   "settings.wallet.entry": "Actividad",
+  "settings.wallet.free": "Gratis",
   "settings.wallet.jumengAccount": "Cuenta de Jumeng vinculada: {{name}}",
   "settings.wallet.jumengBalance": "Saldo de Jumeng",
   "settings.wallet.jumengInsufficient": "No tienes suficientes puntos. Añade puntos en Jumeng antes de volver a enviar.",

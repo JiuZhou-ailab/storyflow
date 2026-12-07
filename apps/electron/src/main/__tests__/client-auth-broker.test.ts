@@ -220,11 +220,14 @@ describe('DefaultClientAuthBrokerClient', () => {
     })
   })
 
-  it('preserves stale balance, unknown amounts, and opaque ledger cursors on read-only requests', async () => {
+  it('preserves stale balance, zero and unknown amounts, and opaque ledger cursors on read-only requests', async () => {
     const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
     const balance = { balance: '0.001', asOf: 1760000000000, stale: true }
     const page: WalletEntriesPage = {
-      items: [{ id: 'debt', kind: 'debt_collection', amount: null, model: 'example', createdAt: balance.asOf }],
+      items: [
+        { id: 'debt', kind: 'debt_collection', amount: null, model: 'example', createdAt: balance.asOf },
+        { id: 'usage:flash', kind: 'model_usage', amount: '0', model: 'deepseek-v4-flash', createdAt: balance.asOf },
+      ],
       nextCursor: null,
     }
     const calls: string[] = []
