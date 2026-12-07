@@ -1,10 +1,10 @@
 // input: Desktop client-auth requests, current D1 access state and Feishu/Neon identity responses
 // output: Public auth config, verified desktop identity with company scope, revocable client sessions, and operation-safe capability JWTs
 // pos: HTTPS auth broker for packaged desktop login without shipping server secrets
-import { accessStateReady, openAccessSession, readAccess, revokeAccessSession, type AccessStateEnv } from './access-state'
+import { accessStateReady, grantReleaseGeminiCanary, openAccessSession, readAccess, revokeAccessSession, type AccessStateEnv } from './access-state'
 import { billingReady, bindJumengFromFeishu, walletRequest, type BillingEnv } from './billing'
 import { accessFailure, accessRequired, ManagedAccessError, tokenFailure, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
-import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, RELEASE_MODEL_CANARY_SCOPE, releaseModelCanarySessionHash } from '../../../packages/shared/src/auth/release-model-canary'
+import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, importPKCS8, jwtVerify, SignJWT, type JWTPayload } from 'jose'
 
 export interface Env extends AccessEnvironment, AccessStateEnv, BillingEnv {
@@ -327,7 +327,8 @@ async function refreshClientAuthToken(
   const canaryProof = request.headers.get(RELEASE_MODEL_CANARY_HEADER)
   let modelCanaryAccessToken: string | undefined
   if (canaryProof !== null) {
-    if (!await verifyReleaseModelCanaryProof(env, request, canaryProof)) {
+    const geminiTokenHash = await verifyReleaseModelCanaryProof(env, request, canaryProof)
+    if (!geminiTokenHash) {
       return Response.json({ code: 'release_model_canary_proof_invalid' }, { status: 401 })
     }
     if (session.scopes && !session.scopes.includes('model:chat')) return accessFailure('scope_denied', 'identity')
@@ -336,6 +337,7 @@ async function refreshClientAuthToken(
       session.authenticatedAtSeconds + CLIENT_SESSION_TOKEN_TTL_SECONDS, session.sid,
       ['model:chat', RELEASE_MODEL_CANARY_SCOPE], MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS,
     )
+    await grantReleaseGeminiCanary(env, geminiTokenHash, MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS)
   }
   return Response.json({
     ok: true,
@@ -352,21 +354,21 @@ async function refreshClientAuthToken(
   })
 }
 
-async function verifyReleaseModelCanaryProof(env: Env, request: Request, proof: string): Promise<boolean> {
+async function verifyReleaseModelCanaryProof(env: Env, request: Request, proof: string): Promise<string | undefined> {
   const key = getCurrentClientSessionKey(env)
   const token = readBearerToken(request.headers.get('authorization'))
-  if (!key || !token) return false
+  if (!key || !token) return
   try {
     const { payload } = await jwtVerify(proof, new TextEncoder().encode(key.secret), {
       algorithms: ['HS256'],
       audience: RELEASE_MODEL_CANARY_AUDIENCE,
       maxTokenAge: '2m',
-      requiredClaims: ['exp', 'sub'],
+      requiredClaims: ['exp', 'sub', 'gemini_token_hash'],
     })
-    return payload.sub === await releaseModelCanarySessionHash(token)
-  } catch {
-    return false
-  }
+    const hash = payload.gemini_token_hash
+    if (typeof hash !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(hash)) return
+    if (payload.sub === await releaseModelCanaryTokenHash(token)) return hash
+  } catch { return }
 }
 
 async function issueSkillsMarketToken(

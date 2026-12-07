@@ -3,7 +3,7 @@
 // pos: Platform entrypoint; authorization RPC is never exposed over HTTP
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import broker, { type Env } from './index'
-import { authorizeAccess } from './access-state'
+import { authorizeAccess, consumeReleaseGeminiCanary } from './access-state'
 import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUnchargedUsage, recordUsage, settleUsage } from './billing'
 import type { BillingAdmission, BillingAuthority as BillingContract } from '../../../packages/shared/src/billing'
 import type { AccessIdentity } from '../../../packages/shared/src/auth/managed-access'
@@ -12,6 +12,7 @@ export class AccessAuthority extends WorkerEntrypoint<Env> {
   authorize(identity: AccessIdentity, scope?: string, model?: string) {
     return authorizeAccess(this.env, identity, scope, model)
   }
+  consumeReleaseGeminiCanary(tokenHash: string) { return consumeReleaseGeminiCanary(this.env, tokenHash) }
 }
 export class BillingAuthority extends WorkerEntrypoint<Env> implements BillingContract {
   ready() { return billingReady(this.env) }

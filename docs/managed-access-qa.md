@@ -52,13 +52,13 @@ Mixed modes are a maintenance transition, never an accepted steady state. Do not
 
 Billing can run in either access mode; leave `STORYFLOW_ACCESS_ENFORCEMENT` unchanged for a billing-only release. With `legacy`, already-issued credentials can still be used until expiry; immediate session and account revocation requires the separate `required` cutover above.
 
-Keep `STORYFLOW_BILLING_ENABLED` off on both Workers during deployment and migration. Use the existing `storyflow-access` database. Check its migration history and apply pending migrations without rewriting earlier migrations. These migrations do not move or change Storyflow's own wallet balances or entries.
+Keep `STORYFLOW_BILLING_ENABLED` off on both Workers during deployment and migration. Use the existing `storyflow-access` database. Check its migration history and apply pending migrations, including `0009_release_gemini_canary.sql`, without rewriting earlier migrations. These migrations do not move or change Storyflow's own wallet balances or entries.
 
 The gateway records NewAPI model calls even with charging off. The Model Gateway cron fetches the final receipt; D1 `billing_usage` stores the raw receipt and exact cost (`cost_units`, in billionths of a JM_POINT). A missing or unconfirmed cost stays null; it is not a zero-cost call. Catalog reads, custom providers, and BYOK do not enter this journal.
 
 With charging on, `deepseek-v4-flash` still requires hosted authentication but not a Jumeng binding or balance. Storyflow covers its recorded NewAPI cost; it does not create a wallet charge or debit. Other hosted models go through wallet admission and settlement. The rule does not depend on desktop version or User-Agent; there is no old-client free period. Make the wallet-enabled candidate available before activating billing.
 
-Deploy managed auth with `deploy=true` before using the updated workflow in verify-only mode. The Broker uses the existing CI signing key and a valid canary session to issue a short-lived chat capability. Live generation goes through the Model Gateway and records its NewAPI cost under `release-canary` as uncharged usage. The ordinary model capability still verifies the deployed catalog.
+Deploy managed auth with `deploy=true` before using the updated verification script in verify-only mode. The Broker uses the existing CI signing key and a valid canary session to issue a short-lived chat capability. Live generation goes through the Model Gateway and records its NewAPI cost under `release-canary` as uncharged usage. The ordinary model capability verifies the deployed catalog and receives a one-use authorization for the workflow's fixed non-streaming Gemini probe.
 
 Before enabling billing:
 
