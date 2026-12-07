@@ -229,17 +229,47 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
         : walletError('wallet_unavailable', 503)
     }
     const cursor = url.searchParams.get('cursor')
-    if (cursor !== null && (!/^\d{1,16}$/.test(cursor) || !Number.isSafeInteger(Number(cursor)) || Number(cursor) < 1)) {
-      return walletError('wallet_invalid_cursor', 400)
+    let before = Number.MAX_SAFE_INTEGER
+    let paymentId = 0
+    let usageId = ''
+    if (cursor !== null) {
+      const usageMatch = /^usage:([\w-]{1,128})$/.exec(cursor)
+      let createdAt: number | null
+      if (usageMatch) {
+        usageId = usageMatch[1]!
+        createdAt = await db.prepare('SELECT created_at FROM billing_usage WHERE id = ? AND subject = ?')
+          .bind(usageId, subject).first<number>('created_at')
+      } else {
+        paymentId = Number(cursor)
+        if (!/^\d{1,16}$/.test(cursor) || !Number.isSafeInteger(paymentId) || paymentId < 1) {
+          return walletError('wallet_invalid_cursor', 400)
+        }
+        createdAt = await db.prepare('SELECT started_at FROM billing_payments WHERE id = ? AND subject = ?')
+          .bind(paymentId, subject).first<number>('started_at')
+      }
+      if (createdAt === null) return Response.json({ items: [], nextCursor: null } satisfies WalletEntriesPage, { headers })
+      before = createdAt
     }
-    const { results } = await db.prepare(`SELECT p.id, p.kind, p.confirmed_points, u.model, p.started_at FROM billing_payments p
-      JOIN billing_usage u ON u.id = p.usage_id WHERE p.subject = ? AND p.id < ? AND p.status IN ('confirmed', 'unknown')
-      ORDER BY p.id DESC LIMIT ?`).bind(subject, cursor === null ? Number.MAX_SAFE_INTEGER : Number(cursor), LEDGER_PAGE_SIZE + 1)
-      .all<{ id: number; kind: PaymentKind; confirmed_points: number | null; model: string; started_at: number }>()
+    // Settlement writes the cost and any charge together. A receipted usage without a charge cost the user zero.
+    const { results } = await db.prepare(`SELECT p.id AS payment_id, '' AS usage_id, p.started_at AS created_at,
+        p.kind, -p.confirmed_points AS amount, u.model
+      FROM billing_payments p JOIN billing_usage u ON u.id = p.usage_id
+      WHERE p.subject = ?1 AND p.status IN ('confirmed', 'unknown') AND (p.started_at, p.id) < (?2, ?3)
+      UNION ALL
+      SELECT 0, u.id, u.created_at, 'model_usage', 0, u.model FROM billing_usage u
+      WHERE u.subject = ?1 AND u.status = 'settled' AND u.cost_units IS NOT NULL AND u.created_at <= ?2
+        AND (?3 > 0 OR (u.created_at, u.id) < (?2, ?4))
+        AND NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.usage_id = u.id)
+      ORDER BY created_at DESC, payment_id DESC, usage_id DESC LIMIT ?5`)
+      .bind(subject, before, paymentId, usageId, LEDGER_PAGE_SIZE + 1)
+      .all<{ payment_id: number; usage_id: string; created_at: number; kind: PaymentKind; amount: number | null; model: string }>()
+    const items = results.slice(0, LEDGER_PAGE_SIZE).map(row => ({
+      id: row.payment_id ? String(row.payment_id) : `usage:${row.usage_id}`, kind: row.kind, model: row.model,
+      amount: row.amount === null ? null : String(row.amount), createdAt: row.created_at,
+    }))
     return Response.json({
-      items: results.slice(0, LEDGER_PAGE_SIZE).map(row => ({ id: String(row.id), kind: row.kind, model: row.model,
-        amount: row.confirmed_points === null ? null : String(-row.confirmed_points), createdAt: row.started_at })),
-      nextCursor: results.length > LEDGER_PAGE_SIZE ? String(results[LEDGER_PAGE_SIZE - 1]!.id) : null,
+      items,
+      nextCursor: results.length > LEDGER_PAGE_SIZE ? items[LEDGER_PAGE_SIZE - 1]!.id : null,
     } satisfies WalletEntriesPage, { headers })
   } catch { return walletError('wallet_unavailable', 503) }
 }
