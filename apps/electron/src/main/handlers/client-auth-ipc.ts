@@ -2,7 +2,7 @@
 // output: Account IPC for sign-in, sign-up, email verification, Feishu, and sign-out
 // pos: Main-process auth boundary; state broadcast stays with the shell that owns the windows
 
-import { ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { CLIENT_AUTH_IPC_CHANNELS } from '../../shared/types'
 import type { ClientAuthService } from '../client-auth'
 import { readWalletRequest } from '../../shared/wallet'
@@ -45,7 +45,16 @@ export function registerClientAuthIpc(authService: ClientAuthService): void {
       email: typeof record.email === 'string' ? record.email : '',
     })
   })
-  ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.SIGN_IN_WITH_FEISHU, () => authService.signInWithFeishu())
+  ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.SIGN_IN_WITH_FEISHU, async (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    const user = await authService.signInWithFeishu()
+    if (window && !window.isDestroyed()) {
+      if (window.isMinimized()) window.restore()
+      window.show()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+    }
+    return user
+  })
   ipcMain.handle(CLIENT_AUTH_IPC_CHANNELS.CANCEL_FEISHU_SIGN_IN, () => {
     authService.cancelFeishuSignIn()
   })

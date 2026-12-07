@@ -2,13 +2,20 @@
 // output: Channel inventory and input-coercion coverage after the move out of index.ts
 // pos: Guards the shell, auth, market, feedback, and Host IPC boundaries
 
-import { describe, expect, it, mock } from 'bun:test'
+import { beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { ClientAuthService } from '../../client-auth'
 import type { SessionManager } from '@craft-agent/server-core/sessions'
 import { CLIENT_AUTH_IPC_CHANNELS, MCP_MARKET_IPC_CHANNELS, SKILLS_MARKET_IPC_CHANNELS } from '../../../shared/types'
 
 const channels: string[] = []
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
+const authWindow = {
+  isDestroyed: () => false,
+  isMinimized: () => true,
+  restore: mock(() => {}),
+  show: mock(() => {}),
+}
+const fromWebContents = mock((_sender: unknown): typeof authWindow | null => null)
 
 mock.module('electron', () => ({
   ipcMain: {
@@ -21,9 +28,9 @@ mock.module('electron', () => ({
       handlers.set(channel, handler)
     },
   },
-  app: { relaunch() {}, quit() {} },
+  app: { relaunch() {}, quit() {}, focus() {} },
   BrowserWindow: {
-    fromWebContents: () => null,
+    fromWebContents,
     getFocusedWindow: () => null,
     getAllWindows: () => [],
   },
@@ -37,6 +44,11 @@ const { registerFeedbackIpc } = await import('../feedback-ipc')
 const { registerHostIpc } = await import('../host-ipc')
 
 describe('domain IPC registration', () => {
+  beforeEach(() => {
+    channels.length = 0
+    handlers.clear()
+  })
+
   it('registers the same channels index.ts used to register', async () => {
     const log = { info: mock(() => {}), warn: mock(() => {}), error: mock(() => {}) }
     const signIn = mock(async (input: unknown) => input)
@@ -103,5 +115,30 @@ describe('domain IPC registration', () => {
     await wallet({}, { kind: 'entries', cursor: 'opaque-cursor', appSessionToken: 'renderer-token' }, 'account-key')
     expect(requestWallet).toHaveBeenCalledTimes(1)
     expect(requestWallet).toHaveBeenCalledWith({ kind: 'entries', cursor: 'opaque-cursor' }, 'account-key')
+  })
+
+  it('restores the initiating window only after Feishu sign-in succeeds', async () => {
+    const user = { provider: 'feishu' as const, userId: 'wallet-qa' }
+    const auth = Promise.withResolvers<typeof user>()
+    const signInWithFeishu = mock(() => auth.promise)
+    registerClientAuthIpc({ signInWithFeishu } as unknown as ClientAuthService)
+
+    const sender = {}
+    const signIn = handlers.get(CLIENT_AUTH_IPC_CHANNELS.SIGN_IN_WITH_FEISHU)!
+    fromWebContents.mockReturnValueOnce(authWindow)
+    const pending = signIn({ sender })
+    expect(authWindow.restore).not.toHaveBeenCalled()
+    expect(authWindow.show).not.toHaveBeenCalled()
+
+    auth.resolve(user)
+    expect(await pending).toBe(user)
+    expect(authWindow.show).toHaveBeenCalledTimes(1)
+    expect(authWindow.restore).toHaveBeenCalledTimes(1)
+    expect(fromWebContents).toHaveBeenCalledWith(sender)
+
+    fromWebContents.mockReturnValueOnce(authWindow)
+    signInWithFeishu.mockRejectedValueOnce(new Error('Authorization failed'))
+    await expect(signIn({ sender })).rejects.toThrow('Authorization failed')
+    expect(authWindow.show).toHaveBeenCalledTimes(1)
   })
 })
