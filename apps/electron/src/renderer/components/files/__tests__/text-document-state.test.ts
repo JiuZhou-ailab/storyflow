@@ -118,6 +118,48 @@ describe('text document lifecycle', () => {
     expect(dirtyDocument(model)).toBe(false)
   })
 
+  it.each(['saved', 'write error', 'external edit'] as const)('keeps a draft undone to the original text: %s', async outcome => {
+    disk = { content: 'original', version: 'v0' }
+    const { saveTextDocument } = installApi()
+    const model = await loadedModel(`/p/keep-after-undo-${outcome}.md`)
+    updateDocument(model, { content: 'draft' })
+    disk = { content: 'external', version: 'v1-external' }
+    await reloadDocument(model)
+    expect(model.state.conflict).toBe(true)
+    updateDocument(model, { content: 'original' })
+    expect(dirtyDocument(model)).toBe(false)
+
+    const writeStarted = Promise.withResolvers<void>()
+    const finishWrite = Promise.withResolvers<void>()
+    const write = saveTextDocument.getMockImplementation()!
+    saveTextDocument.mockImplementationOnce(async request => {
+      writeStarted.resolve()
+      await finishWrite.promise
+      if (outcome === 'write error') throw new Error('ENOSPC')
+      if (outcome === 'external edit') disk = { content: 'new external edit', version: 'v2-external' }
+      return write(request)
+    })
+
+    try {
+      const saving = keepDraft(model)
+      expect(await Promise.race([writeStarted.promise.then(() => 'writing'), saving])).toBe('writing')
+      expect(model.state.conflict).toBe(true)
+      expect(model.state.saving).toBe(true)
+      expect(model.state.version).toBe('v0')
+      finishWrite.resolve()
+
+      expect(await saving).toBe(outcome === 'saved')
+      await reloadDocument(model)
+      expect(model.state.conflict).toBe(outcome !== 'saved')
+      expect(model.state.content).toBe('original')
+      expect(model.state.version).toBe(outcome === 'saved' ? disk.version : 'v0')
+      expect(disk.content).toBe(outcome === 'saved' ? 'original' : outcome === 'write error' ? 'external' : 'new external edit')
+    } finally {
+      finishWrite.resolve()
+      releaseDocument(model)
+    }
+  })
+
   it('flushes view-held edits before reporting dirtiness', async () => {
     disk = { content: 'a', version: 'v0' }
     installApi()
