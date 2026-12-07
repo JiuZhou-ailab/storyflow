@@ -2,6 +2,8 @@
 // output: A release gate rejecting missing models and incompatible protocol metadata
 // pos: Shared check for deployed gateway/client catalog compatibility
 import { isDeepStrictEqual } from 'node:util'
+import { SignJWT } from 'jose'
+import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, releaseModelCanaryTokenHash } from '../packages/shared/src/auth/release-model-canary'
 import { MANAGED_MODEL_CATALOG, MANAGED_MODEL_CATALOG_VERSION, type ManagedModelDefinition } from '../packages/shared/src/config/managed-model-catalog'
 
 const THINKING_LEVEL_KEYS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -73,15 +75,33 @@ export function verifyManagedModelCatalog(body: unknown, expectedModels: readonl
 }
 
 if (import.meta.main) {
-  const path = process.env.MODEL_CATALOG_RESPONSE_PATH
-  if (!path) throw new Error('MODEL_CATALOG_RESPONSE_PATH is required')
-  // The existing workflow already writes the broker response beside the catalog.
-  // Re-fetch with the current desktop catalog version.
   const { dirname, join } = await import('node:path')
-  const tokenPath = process.env.MODEL_ACCESS_TOKEN_RESPONSE_PATH ?? join(dirname(path), 'token-response.json')
-  const { modelAccessToken } = await Bun.file(tokenPath).json()
-  if (typeof modelAccessToken !== 'string' || !modelAccessToken) throw new Error('Missing canary model capability')
+  const catalogPath = process.env.MODEL_CATALOG_RESPONSE_PATH
+  const tokenPath = process.env.MODEL_ACCESS_TOKEN_RESPONSE_PATH ?? (catalogPath && join(dirname(catalogPath), 'token-response.json'))
+  if (!tokenPath) throw new Error('MODEL_ACCESS_TOKEN_RESPONSE_PATH is required')
+  const { appSessionToken, modelAccessToken } = await Bun.file(tokenPath).json()
+  if (typeof appSessionToken !== 'string' || !appSessionToken) throw new Error('Missing canary app session')
+  if (typeof modelAccessToken !== 'string' || !modelAccessToken) throw new Error('Missing model catalog capability')
+  const secret = process.env.STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET?.trim()
+  if (!secret) throw new Error('STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET is required')
+  const proof = await new SignJWT({ gemini_token_hash: await releaseModelCanaryTokenHash(modelAccessToken) })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setAudience(RELEASE_MODEL_CANARY_AUDIENCE)
+    .setSubject(await releaseModelCanaryTokenHash(appSessionToken))
+    .setIssuedAt()
+    .setExpirationTime('2m')
+    .sign(new TextEncoder().encode(secret))
+  const response = await fetch('https://storyflow-auth.zjding.com/api/client-auth/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${appSessionToken}`, [RELEASE_MODEL_CANARY_HEADER]: proof },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!response.ok) throw new Error(`Broker release model canary token exchange failed (HTTP ${response.status})`)
+  const { modelCanaryAccessToken } = await response.json() as { modelCanaryAccessToken?: string }
+  if (typeof modelCanaryAccessToken !== 'string' || !modelCanaryAccessToken) {
+    throw new Error('Missing release model canary capability. Deploy the updated managed auth services before verification.')
+  }
   const { verifyManagedModelsLive } = await import('./verify-managed-models-live')
-  await verifyManagedModelsLive(modelAccessToken)
+  await verifyManagedModelsLive({ catalogToken: modelAccessToken, generationToken: modelCanaryAccessToken })
   console.log(`Verified managed catalog v${MANAGED_MODEL_CATALOG_VERSION} and all native model calls`)
 }

@@ -1,7 +1,8 @@
 // input: Model requests, legacy Catalog reads, and broker-issued Storyflow capability JWTs plus current-access RPC
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
-import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
+import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessBinding, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
+import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
@@ -14,6 +15,7 @@ import {
 import type { CustomEndpointApi } from '@craft-agent/shared/config'
 
 export interface Env extends AccessEnvironment {
+  ACCESS_AUTHORITY?: AccessBinding & { consumeReleaseGeminiCanary?(tokenHash: string): Promise<boolean> }
   STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID?: string
   STORYFLOW_GATEWAY_JWT_CURRENT_SECRET?: string
   STORYFLOW_GATEWAY_JWT_PREVIOUS_KEY_ID?: string
@@ -73,6 +75,8 @@ const MODEL_API_PATHS = new Set([
   '/v1/messages',
 ])
 const MANAGED_GEMINI_VIDEO_MODELS = new Set(['gemini-3.1-flash-lite'])
+const RELEASE_GEMINI_PATH = '/v1beta/models/gemini-3.8-flash:generateContent'
+const RELEASE_GEMINI_BODY = '{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":64,"thinkingConfig":{"thinkingLevel":"low"}}}'
 const USAGE_SCAN_MAX_PAGES = 4
 const USAGE_SCAN_BUDGET_MS = 40_000
 const USAGE_RECEIPT_TIMEOUT_MS = 5_000
@@ -256,6 +260,10 @@ export async function handleRequest(
     return Response.json({ type: 'error', error: { code, type: code, message: 'Select the paid model explicitly to use it.', retryable: false } },
       { status: 403, headers: { 'x-should-retry': 'false' } })
   }
+  const releaseCanary = requiredScope === 'model:chat' && (
+    (Array.isArray(access.scopes) && access.scopes.includes(RELEASE_MODEL_CANARY_SCOPE))
+    || (billThisModel && await consumeReleaseGeminiCanary(request, requestUrl, token, env))
+  )
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
     {
@@ -268,9 +276,9 @@ export async function handleRequest(
   )
 
   const billing = env.BILLING_AUTHORITY
-  const usage: BillingAdmission = { subject: access.sub, model: requestedModel }
+  const usage: BillingAdmission = { subject: releaseCanary ? 'release-canary' : access.sub, model: requestedModel }
   let paidUsageId: string | undefined
-  if (billThisModel) {
+  if (billThisModel && !releaseCanary) {
     if (!billing) return walletFailure('wallet_unavailable')
     try {
       const decision = await billing.admit(usage)
@@ -314,6 +322,18 @@ export async function handleRequest(
       error: 'upstream_fetch_failed',
     })
     return Response.json({ error: 'NewAPI gateway is unavailable' }, { status: 502 })
+  }
+}
+
+async function consumeReleaseGeminiCanary(request: Request, url: URL, token: string, env: Env): Promise<boolean> {
+  // The existing workflow captures its ordinary token before invoking the script that grants this probe.
+  if (url.pathname !== RELEASE_GEMINI_PATH || url.search
+    || request.headers.get('content-length') !== String(RELEASE_GEMINI_BODY.length)) return false
+  try {
+    if (await request.clone().text() !== RELEASE_GEMINI_BODY) return false
+    return await env.ACCESS_AUTHORITY?.consumeReleaseGeminiCanary?.(await releaseModelCanaryTokenHash(token)) === true
+  } catch {
+    return false
   }
 }
 

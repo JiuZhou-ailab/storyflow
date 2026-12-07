@@ -3,6 +3,11 @@
 // pos: Cross-Worker contract seam preventing issuer, audience, key, and token-class drift
 
 import { describe, expect, it } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { decodeJwt, SignJWT } from 'jose'
+import { Miniflare } from 'miniflare'
+import type { BillingAdmission, BillingAuthority } from '../../../packages/shared/src/billing'
+import { authorizeAccess, consumeReleaseGeminiCanary } from '../../auth-broker-worker/src/access-state'
 import { handleRequest as handleAuthBrokerRequest } from '../../auth-broker-worker/src/index'
 import { handleRequest as handleModelGatewayRequest } from './index'
 
@@ -11,6 +16,100 @@ const MODEL_ACCESS_SECRET = 'model-access-secret'
 const MODEL_ACCESS_KEY_ID = 'model-access-test'
 
 describe('managed auth flow', () => {
+  it('admits the CI probes and preserves wallet admission for any other call', async () => {
+    const mf = new Miniflare({ modules: true, script: 'export default {}', d1Databases: ['ACCESS_DB'] })
+    try {
+      const db = await mf.getD1Database('ACCESS_DB')
+      const migration = await Bun.file(new URL('../../auth-broker-worker/migrations/0009_release_gemini_canary.sql', import.meta.url)).text()
+      await db.prepare(migration).run()
+      const brokerEnv = {
+        ACCESS_DB: db,
+        STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+        STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: CLIENT_SESSION_SECRET,
+        STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: MODEL_ACCESS_KEY_ID,
+        STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: MODEL_ACCESS_SECRET,
+      }
+      const signingKey = new TextEncoder().encode(CLIENT_SESSION_SECRET)
+      const signSession = (subject: string) => new SignJWT({ scope: 'capability:issue', model_tier: 'standard' })
+        .setProtectedHeader({ alg: 'HS256', kid: 'current' })
+        .setIssuer('storyflow-auth-broker').setAudience('storyflow-client-auth').setSubject(subject)
+        .setIssuedAt().setExpirationTime('1d').sign(signingKey)
+      const sessionToken = await signSession('release-canary')
+      const hash = (token: string) => createHash('sha256').update(token).digest('base64')
+      const prove = (session: string, modelToken: string, expires: string) => new SignJWT({ gemini_token_hash: hash(modelToken) })
+        .setProtectedHeader({ alg: 'HS256' }).setAudience('storyflow-release-model-canary')
+        .setSubject(hash(session))
+        .setIssuedAt().setExpirationTime(expires).sign(signingKey)
+      const exchange = (proof?: string, session = sessionToken) => handleAuthBrokerRequest(
+        new Request('https://auth.example.com/api/client-auth/token', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session}`, ...(proof === undefined ? {} : { 'x-storyflow-release-canary': proof }) },
+        }),
+        brokerEnv,
+      )
+
+      const ordinary = await (await exchange()).json() as { modelAccessToken: string; modelCanaryAccessToken?: string }
+      expect(ordinary.modelCanaryAccessToken).toBeUndefined()
+      const user = await (await exchange(undefined, await signSession('feishu:unbound-user'))).json() as { modelAccessToken: string }
+      const billed: BillingAdmission[] = []
+      const usage: BillingAdmission[] = []
+      const billing: BillingAuthority = {
+        async ready() { return true },
+        async admit(input) { billed.push(input); return { code: 'wallet_jumeng_unbound' } },
+        async recordUsage() { throw new Error('Unexpected paid usage') },
+        async recordUnchargedUsage(input) { usage.push(input) },
+        async pendingUsage() { return [] },
+        async settleUsage() { return false },
+        async deferUsage() {},
+      }
+      const model = 'gpt-6.1-sol'
+      const gateway = (request: Request) => handleModelGatewayRequest(
+        request,
+        { ...brokerEnv, STORYFLOW_BILLING_ENABLED: 'true', BILLING_AUTHORITY: billing,
+          ACCESS_AUTHORITY: {
+            authorize: identity => authorizeAccess(brokerEnv, identity),
+            consumeReleaseGeminiCanary: tokenHash => consumeReleaseGeminiCanary(brokerEnv, tokenHash),
+          },
+          NEWAPI_API_KEY: 'mock-upstream-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.example.com' },
+        async () => new Response('OK'),
+      )
+      const generate = (token: string) => gateway(new Request('https://model.example.com/v1/responses', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'x-storyflow-release-canary': 'true' },
+        body: JSON.stringify({ model }),
+      }))
+      const geminiBody = '{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":64,"thinkingConfig":{"thinkingLevel":"low"}}}'
+      const generateGemini = (token: string, body = geminiBody) => gateway(new Request(
+        'https://model.example.com/v1beta/models/gemini-3.8-flash:generateContent', {
+          method: 'POST',
+          headers: { 'x-goog-api-key': token, 'content-length': String(body.length) },
+          body,
+        },
+      ))
+      const denied = await generate(ordinary.modelAccessToken)
+      expect(denied.status).toBe(402)
+      expect(await denied.json()).toMatchObject({ error: { code: 'wallet_jumeng_unbound' } })
+      expect((await exchange('true')).status).toBe(401)
+      expect((await exchange(await prove('another session', ordinary.modelAccessToken, '2m'))).status).toBe(401)
+      expect((await exchange(await prove(sessionToken, ordinary.modelAccessToken, '-1m'))).status).toBe(401)
+
+      const verified = await exchange(await prove(sessionToken, ordinary.modelAccessToken, '2m'))
+      expect(verified.status).toBe(200)
+      const { modelCanaryAccessToken } = await verified.json() as { modelCanaryAccessToken: string }
+      const { exp, iat, scopes } = decodeJwt(modelCanaryAccessToken)
+      expect(scopes).toEqual(['model:chat', 'model:release-canary'])
+      expect(exp! - iat!).toBe(20 * 60)
+      expect(await (await generate(modelCanaryAccessToken)).text()).toBe('OK')
+      expect((await generateGemini(ordinary.modelAccessToken, geminiBody.replace('OK.', 'No.'))).status).toBe(402)
+      expect((await generateGemini(user.modelAccessToken)).status).toBe(402)
+      expect(await (await generateGemini(ordinary.modelAccessToken)).text()).toBe('OK')
+      expect((await generateGemini(ordinary.modelAccessToken)).status).toBe(402)
+      const gemini = { subject: 'release-canary', model: 'gemini-3.8-flash' }
+      expect(billed).toEqual([{ subject: 'release-canary', model }, gemini, { ...gemini, subject: 'feishu:unbound-user' }, gemini])
+      expect(usage).toEqual([{ subject: 'release-canary', model }, gemini])
+    } finally { await mf.dispose() }
+  })
+
   it('accepts only the Broker model capability and keeps the NewAPI key server-side', async () => {
     const exchange = await handleAuthBrokerRequest(
       new Request('https://auth.example.com/api/client-auth/feishu/exchange', {

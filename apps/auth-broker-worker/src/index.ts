@@ -1,9 +1,10 @@
 // input: Desktop client-auth requests, current D1 access state and Feishu/Neon identity responses
 // output: Public auth config, verified desktop identity with company scope, revocable client sessions, and operation-safe capability JWTs
 // pos: HTTPS auth broker for packaged desktop login without shipping server secrets
-import { accessStateReady, openAccessSession, readAccess, revokeAccessSession, type AccessStateEnv } from './access-state'
+import { accessStateReady, grantReleaseGeminiCanary, openAccessSession, readAccess, revokeAccessSession, type AccessStateEnv } from './access-state'
 import { billingReady, bindJumengFromFeishu, walletRequest, type BillingEnv } from './billing'
 import { accessFailure, accessRequired, ManagedAccessError, tokenFailure, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
+import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, importPKCS8, jwtVerify, SignJWT, type JWTPayload } from 'jose'
 
 export interface Env extends AccessEnvironment, AccessStateEnv, BillingEnv {
@@ -76,8 +77,10 @@ const DEFAULT_TOOL_GATEWAY_AUDIENCE = 'storyflow-tool-gateway'
 const STORYFLOW_ORGANIZATION_ID = 'storyflow'
 const DEFAULT_CURRENT_KEY_ID = 'current'
 const CLIENT_SESSION_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
+const MODEL_ACCESS_SCOPES = ['model:chat', 'model:video', 'catalog:read']
 const MODEL_ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60
 const MODEL_ACCESS_TOKEN_MIN_REMAINING_SECONDS = 12 * 60 * 60 + 5 * 60
+const MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS = 20 * 60
 const SKILLS_MARKET_TOKEN_TTL_SECONDS = 300
 const TOOL_ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60
 export default {
@@ -321,6 +324,21 @@ async function refreshClientAuthToken(
   const authorization = await authorizeClientSession(request, env)
   if (authorization instanceof Response) return authorization
   const { session } = authorization
+  const canaryProof = request.headers.get(RELEASE_MODEL_CANARY_HEADER)
+  let modelCanaryAccessToken: string | undefined
+  if (canaryProof !== null) {
+    const geminiTokenHash = await verifyReleaseModelCanaryProof(env, request, canaryProof)
+    if (!geminiTokenHash) {
+      return Response.json({ code: 'release_model_canary_proof_invalid' }, { status: 401 })
+    }
+    if (session.scopes && !session.scopes.includes('model:chat')) return accessFailure('scope_denied', 'identity')
+    modelCanaryAccessToken = await createModelAccessToken(
+      env, session.subject, session.modelTier, session.userName,
+      session.authenticatedAtSeconds + CLIENT_SESSION_TOKEN_TTL_SECONDS, session.sid,
+      ['model:chat', RELEASE_MODEL_CANARY_SCOPE], MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS,
+    )
+    await grantReleaseGeminiCanary(env, geminiTokenHash, MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS)
+  }
   return Response.json({
     ok: true,
     ...await createAuthTokens(
@@ -332,7 +350,25 @@ async function refreshClientAuthToken(
       session.authenticatedAtSeconds,
       session.sid,
     ),
+    ...(modelCanaryAccessToken ? { modelCanaryAccessToken } : {}),
   })
+}
+
+async function verifyReleaseModelCanaryProof(env: Env, request: Request, proof: string): Promise<string | undefined> {
+  const key = getCurrentClientSessionKey(env)
+  const token = readBearerToken(request.headers.get('authorization'))
+  if (!key || !token) return
+  try {
+    const { payload } = await jwtVerify(proof, new TextEncoder().encode(key.secret), {
+      algorithms: ['HS256'],
+      audience: RELEASE_MODEL_CANARY_AUDIENCE,
+      maxTokenAge: '2m',
+      requiredClaims: ['exp', 'sub', 'gemini_token_hash'],
+    })
+    const hash = payload.gemini_token_hash
+    if (typeof hash !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(hash)) return
+    if (payload.sub === await releaseModelCanaryTokenHash(token)) return hash
+  } catch { return }
 }
 
 async function issueSkillsMarketToken(
@@ -496,6 +532,7 @@ async function createAuthTokens(
   const clientSessionExpiresAt = authenticationTime + CLIENT_SESSION_TOKEN_TTL_SECONDS
   const sid = accessRequired(env) ? sessionId ?? await openAccessSession(env, subject, authenticationTime, clientSessionExpiresAt) : undefined
   const policy = accessRequired(env) ? await readAccess(env, { sub: subject, sid }) : undefined
+  const modelScopes = MODEL_ACCESS_SCOPES.filter(scope => !policy || policy.scopes.includes(scope))
   return {
     appSessionToken: await createClientSessionToken(
       env,
@@ -506,7 +543,7 @@ async function createAuthTokens(
       authenticationTime,
       sid,
     ),
-    modelAccessToken: await createModelAccessToken(env, subject, modelTier, userName, clientSessionExpiresAt, sid, policy?.scopes),
+    modelAccessToken: await createModelAccessToken(env, subject, modelTier, userName, clientSessionExpiresAt, sid, modelScopes),
   }
 }
 
@@ -546,22 +583,20 @@ async function createModelAccessToken(
   env: Env,
   subject: string,
   modelTier: 'standard' | 'pro',
-  userName?: string,
-  parentExpiresAtSeconds?: number,
-  sid?: string,
-  allowedScopes?: string[],
+  userName: string | undefined,
+  parentExpiresAtSeconds: number,
+  sid: string | undefined,
+  scopes: string[],
+  ttlSeconds = MODEL_ACCESS_TOKEN_TTL_SECONDS,
 ): Promise<string> {
   const key = getCurrentModelAccessKey(env)
   if (!key) throw new Error('Model access token signing is not configured')
   const nowSeconds = Math.floor(Date.now() / 1000)
-  const expiresAtSeconds = Math.min(
-    nowSeconds + MODEL_ACCESS_TOKEN_TTL_SECONDS,
-    parentExpiresAtSeconds ?? Number.POSITIVE_INFINITY,
-  )
+  const expiresAtSeconds = Math.min(nowSeconds + ttlSeconds, parentExpiresAtSeconds)
   if (expiresAtSeconds <= nowSeconds) throw new Error('Client session has reached its maximum lifetime')
 
   return new SignJWT({
-    scopes: ['model:chat', 'model:video', 'catalog:read'].filter(scope => !allowedScopes || allowedScopes.includes(scope)),
+    scopes,
     ...(sid ? { sid } : {}),
     model_tier: modelTier,
     ...(userName ? { user_name: userName } : {}),

@@ -27,6 +27,23 @@ async function stateIO<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+export async function grantReleaseGeminiCanary(env: AccessStateEnv, tokenHash: string, ttlSeconds: number): Promise<void> {
+  await stateIO(async () => {
+    const db = database(env)
+    await db.batch([
+      db.prepare('DELETE FROM release_gemini_canary WHERE expires_at <= unixepoch()'),
+      db.prepare(`INSERT INTO release_gemini_canary(token_hash, expires_at) VALUES (?, unixepoch() + ?)
+        ON CONFLICT(token_hash) DO UPDATE SET expires_at = excluded.expires_at`).bind(tokenHash, ttlSeconds),
+    ])
+  })
+}
+
+export async function consumeReleaseGeminiCanary(env: AccessStateEnv, tokenHash: string): Promise<boolean> {
+  const result = await database(env).prepare('DELETE FROM release_gemini_canary WHERE token_hash = ? AND expires_at > unixepoch()')
+    .bind(tokenHash).run()
+  return result.meta.changes === 1
+}
+
 export async function authorizeAccess(env: AccessStateEnv, identity: AccessIdentity, scope?: string, model?: string): Promise<AccessDecision> {
   try {
     const policy = await readAccess(env, identity)

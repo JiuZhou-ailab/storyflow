@@ -8,6 +8,7 @@ test('deployment gate calls every catalog model using the desktop native protoco
   const catalogVersions: Array<string | null> = []
   let staleV3Catalog = false
   let extraV2Model = false
+  let failedModel = false
   const catalog = MANAGED_MODEL_CATALOG.map(model => ({
     id: model.id, name: model.name, short_name: model.shortName, description: model.description,
     provider: model.provider, context_window: model.contextWindow, supports_thinking: model.supportsThinking,
@@ -17,7 +18,7 @@ test('deployment gate calls every catalog model using the desktop native protoco
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
     const path = new URL(request.url).pathname
     if (path === '/v1/models') {
-      expect(request.headers.get('authorization')).toBe('Bearer local-canary')
+      expect(request.headers.get('authorization')).toBe('Bearer local-catalog')
       const version = request.headers.get('x-storyflow-model-catalog-version')
       catalogVersions.push(version)
       const catalogVersion = Number(version ?? 1)
@@ -41,10 +42,14 @@ test('deployment gate calls every catalog model using the desktop native protoco
       expect(request.headers.get('x-api-key')).toBe('local-canary')
       if (id === 'claude-opus-5-5') expect(body.thinking.type).toBe('adaptive')
     } else expect(request.headers.get('authorization')).toBe('Bearer local-canary')
+    if (failedModel && id === 'gpt-6.1-sol') return new Response(null, { status: 503 })
     return protocolCompletion(model.api, id)
   } })
+  const verify = () => verifyManagedModelsLive(
+    { catalogToken: 'local-catalog', generationToken: 'local-canary' }, fetch, `http://127.0.0.1:${server.port}`,
+  )
   try {
-    await verifyManagedModelsLive('local-canary', fetch, `http://127.0.0.1:${server.port}`)
+    await verify()
     expect(catalogVersions).toEqual(['3', null, '2'])
     expect(calls.map(call => call.id)).toEqual(MANAGED_MODEL_CATALOG.map(model => model.id))
     expect(calls.find(call => call.id === 'gpt-6.1-sol')?.path).toBe('/v1/responses')
@@ -53,12 +58,14 @@ test('deployment gate calls every catalog model using the desktop native protoco
     expect(argonCall?.path).toContain('gemini-4-argon:')
     expect(argonCall?.body.generationConfig.maxOutputTokens).toBe(4096)
     expect(calls.find(call => call.id === 'gemini-4-hydrogen')?.path).toContain('gemini-4-hydrogen:')
+    failedModel = true
+    await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error)')
     extraV2Model = true
-    await expect(verifyManagedModelsLive('local-canary', fetch, `http://127.0.0.1:${server.port}`))
+    await expect(verify())
       .rejects.toThrow('v2 desktop catalog changed unexpectedly')
     staleV3Catalog = true
     calls.length = 0
-    await expect(verifyManagedModelsLive('local-canary', fetch, `http://127.0.0.1:${server.port}`))
+    await expect(verify())
       .rejects.toThrow('Retired model exposed: gemini-3.7-flash')
     expect(calls).toHaveLength(0)
   } finally { server.stop(true) }
