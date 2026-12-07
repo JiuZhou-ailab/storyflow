@@ -41,7 +41,7 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
     { api, models: [...modelsByProtocol[api]], providerRetries: 1 })
   })
 
-  test(`${api} does not set the billing User-Agent on custom providers`, async () => {
+  test(`${api} does not set the Storyflow User-Agent on custom providers`, async () => {
     await fixture(async ({ session, requests }) => {
       await session.prompt('test')
       expect(requests).toHaveLength(1)

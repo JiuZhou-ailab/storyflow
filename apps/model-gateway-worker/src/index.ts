@@ -25,7 +25,6 @@ export interface Env extends AccessEnvironment {
   CATALOG_ORIGIN_URL?: string
   CATALOG_ORIGIN_TOKEN?: string
   STORYFLOW_BILLING_ENABLED?: string
-  STORYFLOW_BILLING_LEGACY_FREE_UNTIL?: string
   BILLING_AUTHORITY?: BillingAuthority
 }
 
@@ -74,9 +73,6 @@ const MODEL_API_PATHS = new Set([
   '/v1/messages',
 ])
 const MANAGED_GEMINI_VIDEO_MODELS = new Set(['gemini-3.1-flash-lite'])
-const LEGACY_FREE_UNTIL = '2027-01-04T00:00:00+08:00'
-// Google GenAI combines its SDK User-Agent with the caller's token.
-const BILLING_CLIENT_USER_AGENT = /(?:^|,\s*)Storyflow\/\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?(?:[ \t,]|$)/
 const USAGE_SCAN_MAX_PAGES = 4
 const USAGE_SCAN_BUDGET_MS = 40_000
 const USAGE_RECEIPT_TIMEOUT_MS = 5_000
@@ -253,18 +249,7 @@ export async function handleRequest(
     upstreamHeaders.set('authorization', `Bearer ${newApiKey}`)
   }
 
-  let billingEnabled = false
-  if (env.STORYFLOW_BILLING_ENABLED === 'true') {
-    const cutoff = legacyBillingCutoff(env)
-    if (!Number.isFinite(cutoff)) return walletFailure('wallet_unavailable')
-    billingEnabled = BILLING_CLIENT_USER_AGENT.test(request.headers.get('user-agent') ?? '')
-    if (!billingEnabled && startedAt >= cutoff) {
-      const code = 'storyflow_client_upgrade_required'
-      const message = 'Update Storyflow to continue using hosted models.'
-      return Response.json({ type: 'error', error: { type: code, code, message, retryable: false } },
-        { status: 403, headers: { 'x-should-retry': 'false' } })
-    }
-  }
+  const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
     {
@@ -401,14 +386,8 @@ async function recordUsage(billing: BillingAuthority, id: string, requestId: str
   }
 }
 
-function legacyBillingCutoff(env: Env): number {
-  const cutoff = env.STORYFLOW_BILLING_LEGACY_FREE_UNTIL ?? LEGACY_FREE_UNTIL
-  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(cutoff) ? Date.parse(cutoff) : NaN
-}
-
 async function billingAuthorityReady(env: Env): Promise<boolean> {
   if (env.STORYFLOW_BILLING_ENABLED !== 'true') return true
-  if (!Number.isFinite(legacyBillingCutoff(env))) return false
   try {
     return (await env.BILLING_AUTHORITY?.ready()) === true
   } catch {

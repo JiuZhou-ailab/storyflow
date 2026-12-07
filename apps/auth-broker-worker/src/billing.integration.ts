@@ -330,7 +330,7 @@ try {
     assert.equal(session.status, 200)
     const { modelAccessToken, appSessionToken } = await session.json() as { modelAccessToken: string; appSessionToken: string }
     const call = () => native.dispatchFetch(`https://model.test${modelPath}`, {
-      method: 'POST', headers: { authorization: `Bearer ${modelAccessToken}`, 'user-agent': 'Storyflow/0.26.8', 'content-type': 'application/json' },
+      method: 'POST', headers: { authorization: `Bearer ${modelAccessToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),
     })
     const cron = async (host: string) => {
