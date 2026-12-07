@@ -13,7 +13,6 @@ export const requestWallet: RequestClientWallet = async (request, accountKey) =>
 
 export function getWalletPreflightMessage(wallet: WalletView) {
   if (wallet.jumeng === null) return 'settings.wallet.unbound'
-  if (wallet.paymentStatus === 'payment_unconfirmed') return 'settings.wallet.paymentUnconfirmed'
 }
 
 export function formatWalletPoints(value: string, locale: string): string {

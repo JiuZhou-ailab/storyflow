@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "Modellhasználat",
   "settings.wallet.open": "Tárca megnyitása",
   "settings.wallet.paymentDue": "Egy korábbi díj nincs vagy csak részben van kifizetve. Újraküldés előtt töltsd fel a pontjaidat a Jumengben.",
-  "settings.wallet.paymentUnconfirmed": "Az utolsó fizetést nem sikerült megerősíteni. Nézd meg a Jumeng-tranzakcióidat, és keresd a rendszergazdát. A szolgáltatott modellek a fizetés tisztázása után érhetők el újra.",
+  "settings.wallet.paymentUnconfirmed": "Az egyik terhelés még nincs megerősítve. Továbbra is használhatod a szolgáltatott modelleket. A részleteket a Jumeng-tranzakcióidnál találod.",
   "settings.wallet.points": "{{amount}} Jumeng-pont",
   "settings.wallet.reauthorize": "Feishu újbóli engedélyezése",
   "settings.wallet.reauthorizeFailed": "Nem sikerült a Feishu engedélyezése. Jelentkezz ki a profilmenüből, majd jelentkezz be a megfelelő Feishu-fiókkal.",

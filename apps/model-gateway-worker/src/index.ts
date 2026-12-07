@@ -394,7 +394,6 @@ const WALLET_FAILURES: Record<WalletErrorCode, { status: number; message: string
   wallet_jumeng_unbound: { status: 402, message: 'No Jumeng account is linked' },
   wallet_jumeng_insufficient_balance: { status: 402, message: 'Insufficient Jumeng balance' },
   wallet_payment_due: { status: 402, message: 'A previous Jumeng payment is still due' },
-  wallet_payment_unconfirmed: { status: 409, message: 'Jumeng payment could not be confirmed' },
   wallet_unavailable: { status: 503, message: 'Wallet is unavailable' },
 }
 

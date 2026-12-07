@@ -10,7 +10,7 @@ const mf = new Miniflare({ modules: true, script: 'export default {fetch() { ret
 const wallClock = Date.now
 try {
   const db = await mf.getD1Database('ACCESS_DB')
-  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql']) {
+  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql']) {
     if (file === '0004_jumeng_union_id.sql') {
       await db.batch([
         db.prepare("INSERT INTO billing_wallets(subject, balance_units) VALUES ('feishu:test-author', 8000000000)"),
@@ -164,13 +164,16 @@ try {
   await settle('backlog', '1.05')
   loseReceipt = true
   await maintainPayments(env, external)
-  assert.deepEqual(await admit(), { code: 'wallet_payment_unconfirmed' })
+  assert('id' in await admit())
   const unknown = debits[3]!
   assert.equal((await view()).paymentStatus, 'payment_unconfirmed')
-  assert.equal((await entries()).items[0]?.amount, null)
+  assert.deepEqual((await entries()).items.slice(0, 2).map(row => row.amount), ['-2', null])
   await http('wallet/jumeng', 'GET', token)
   await maintainPayments(env, external)
-  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2, 1])
+  assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2, 1, 2])
+  balance = 0
+  assert.deepEqual(await admit(), { code: 'wallet_jumeng_insufficient_balance' })
+  balance = 6
 
   // The documented operator action accepts independent transaction evidence, not a balance delta.
   await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 1, trace_id = ?,
@@ -189,7 +192,7 @@ try {
   await db.prepare(`INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
     VALUES ('crashed-claim', ?, ?, 7, 'model_usage', 1, ?)`).bind(crashed, owner.subject, clock).run()
   clock += 120_001
-  assert.deepEqual(await admit(), { code: 'wallet_payment_unconfirmed' })
+  assert('id' in await admit())
   await maintainPayments(env, external)
   assert.equal((await entries()).items[0]?.amount, null)
   await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?, reconciliation_note = 'provider confirmed no transaction'
@@ -232,6 +235,21 @@ try {
   assert.equal(page2.items.length, 5)
   assert.equal(page2.nextCursor, null)
   assert.equal(new Set([...page1.items, ...page2.items].map(row => row.id)).size, 55)
+
+  await settle('debt-before-disconnect', '2')
+  balance = 1
+  await maintainPayments(env, external)
+  balance = 5
+  loseReceipt = true
+  assert('id' in await admit()) // Old debt collection lost its reply. Positive live balance still allows the send.
+  const debtAttempt = debits.at(-1)!
+  assert.equal((await view()).paymentStatus, 'payment_unconfirmed')
+  await settle('independent-charge', '1.2')
+  await maintainPayments(env, external)
+  assert.equal(balance, 2)
+  assert.equal(debits.filter(debit => debit.id === debtAttempt.id).length, 1)
+  assert.equal((await entries()).items[0]?.amount, '-2')
+  assert.equal((await entries()).items[1]?.amount, null)
 } finally { Date.now = wallClock; await mf.dispose() }
 
 function usage(requestId: string, cost: string, currency = 'JM_POINT') {

@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "模型消费",
   "settings.wallet.open": "打开钱包",
   "settings.wallet.paymentDue": "上笔费用尚未付清，请到剧梦补充积分后再发送。",
-  "settings.wallet.paymentUnconfirmed": "上笔扣款结果未确认。请核对剧梦流水并联系管理员，核清后可继续使用托管模型。",
+  "settings.wallet.paymentUnconfirmed": "有扣款结果待确认，可继续使用托管模型。如需核对，请查看剧梦流水。",
   "settings.wallet.points": "{{amount}} 剧梦积分",
   "settings.wallet.reauthorize": "重新授权飞书",
   "settings.wallet.reauthorizeFailed": "飞书授权未完成。请从个人头像菜单退出，再用飞书重新登录。",

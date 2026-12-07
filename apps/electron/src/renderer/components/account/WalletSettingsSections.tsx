@@ -79,7 +79,7 @@ export function WalletSettingsSections({ accountKey, authorizationVersion, feish
               </div>
             )}
             {wallet && wallet.paymentStatus !== 'ready' && (
-              <p role="status" className="text-sm text-destructive">
+              <p role="status" className={wallet.paymentStatus === 'payment_due' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
                 {t(wallet.paymentStatus === 'payment_due' ? 'settings.wallet.paymentDue' : 'settings.wallet.paymentUnconfirmed')}
               </p>
             )}

@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "Modellnutzung",
   "settings.wallet.open": "Wallet öffnen",
   "settings.wallet.paymentDue": "Eine frühere Rechnung ist noch offen oder nur teilweise bezahlt. Lade dein Guthaben in Jumeng auf, bevor du erneut sendest.",
-  "settings.wallet.paymentUnconfirmed": "Die letzte Zahlung konnte nicht bestätigt werden. Prüfe den Transaktionsverlauf in Jumeng und kontaktiere die Administration. Gehostete Modelle sind erst nach Klärung wieder verfügbar.",
+  "settings.wallet.paymentUnconfirmed": "Eine Abbuchung ist noch nicht bestätigt. Du kannst gehostete Modelle weiter nutzen. Details findest du in deinem Jumeng-Transaktionsverlauf.",
   "settings.wallet.points": "{{amount}} Jumeng-Punkte",
   "settings.wallet.reauthorize": "Feishu erneut autorisieren",
   "settings.wallet.reauthorizeFailed": "Die Feishu-Autorisierung konnte nicht abgeschlossen werden. Melde dich über das Profilmenü ab und mit dem richtigen Feishu-Konto wieder an.",

@@ -46,7 +46,6 @@ it('presents only wallet gateway denials with a Wallet action and does not renew
     ['wallet_jumeng_unbound', 402, 'settings.wallet.unbound'],
     ['wallet_jumeng_insufficient_balance', 402, 'settings.wallet.jumengInsufficient'],
     ['wallet_payment_due', 402, 'settings.wallet.paymentDue'],
-    ['wallet_payment_unconfirmed', 409, 'settings.wallet.paymentUnconfirmed'],
     ['wallet_unavailable', 503, 'settings.wallet.unavailable'],
   ] as const
   for (const [walletCode, status, messageKey] of walletRejections) {

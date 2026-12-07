@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "Model usage",
   "settings.wallet.open": "Open Wallet",
   "settings.wallet.paymentDue": "A previous charge is unpaid or only partially paid. Add points in Jumeng before sending again.",
-  "settings.wallet.paymentUnconfirmed": "The last payment couldn't be confirmed. Check your Jumeng transactions and contact your administrator. Hosted models are available again once the payment is resolved.",
+  "settings.wallet.paymentUnconfirmed": "A payment is still unconfirmed. You can keep using hosted models. Check your Jumeng transactions for details.",
   "settings.wallet.points": "{{amount}} Jumeng points",
   "settings.wallet.reauthorize": "Reauthorize with Feishu",
   "settings.wallet.reauthorizeFailed": "Feishu authorization could not be completed. Sign out from your profile menu and sign in again with the correct Feishu account.",

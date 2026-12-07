@@ -8,11 +8,11 @@ const wallet: WalletView = {
 }
 
 describe('wallet presentation', () => {
-  test('guides only unbound accounts or explicitly unconfirmed payments; known debt goes to the gateway', () => {
+  test('only unbound accounts need preflight guidance; pending payments do not prevent sends', () => {
     expect(getWalletPreflightMessage(wallet)).toBeUndefined()
     expect(getWalletPreflightMessage({ ...wallet, jumeng: null })).toBe('settings.wallet.unbound')
     expect(getWalletPreflightMessage({ ...wallet, paymentStatus: 'payment_due' })).toBeUndefined()
-    expect(getWalletPreflightMessage({ ...wallet, paymentStatus: 'payment_unconfirmed' })).toBe('settings.wallet.paymentUnconfirmed')
+    expect(getWalletPreflightMessage({ ...wallet, paymentStatus: 'payment_unconfirmed' })).toBeUndefined()
   })
 
   test('displays two rounded fractional digits without converting balances to floating point', () => {

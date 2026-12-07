@@ -1,5 +1,5 @@
 export type WalletErrorCode = 'wallet_jumeng_unbound' | 'wallet_jumeng_insufficient_balance'
-  | 'wallet_payment_due' | 'wallet_payment_unconfirmed' | 'wallet_unavailable'
+  | 'wallet_payment_due' | 'wallet_unavailable'
 
 export interface WalletView {
   currency: 'JM_POINT'

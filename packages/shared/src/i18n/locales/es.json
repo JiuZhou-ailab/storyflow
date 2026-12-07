@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "Uso de modelos",
   "settings.wallet.open": "Abrir monedero",
   "settings.wallet.paymentDue": "Un cargo anterior está sin pagar o solo se ha pagado en parte. Añade puntos en Jumeng antes de volver a enviar.",
-  "settings.wallet.paymentUnconfirmed": "No se pudo confirmar el último pago. Revisa tus transacciones de Jumeng y contacta con tu administrador. Los modelos alojados volverán a estar disponibles cuando se aclare el pago.",
+  "settings.wallet.paymentUnconfirmed": "Hay un cobro pendiente de confirmación. Puedes seguir usando los modelos alojados. Consulta tus transacciones de Jumeng para más detalles.",
   "settings.wallet.points": "{{amount}} puntos de Jumeng",
   "settings.wallet.reauthorize": "Volver a autorizar con Feishu",
   "settings.wallet.reauthorizeFailed": "No se pudo completar la autorización de Feishu. Cierra sesión desde el menú de perfil y vuelve a iniciarla con la cuenta de Feishu correcta.",

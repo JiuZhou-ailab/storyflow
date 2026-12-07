@@ -1382,7 +1382,7 @@
   "settings.wallet.modelEntry": "Użycie modelu",
   "settings.wallet.open": "Otwórz portfel",
   "settings.wallet.paymentDue": "Wcześniejsza opłata nie została uregulowana w całości. Doładuj punkty w Jumeng przed ponownym wysłaniem.",
-  "settings.wallet.paymentUnconfirmed": "Nie udało się potwierdzić ostatniej płatności. Sprawdź transakcje w Jumeng i skontaktuj się z administratorem. Modele hostowane będą ponownie dostępne po wyjaśnieniu płatności.",
+  "settings.wallet.paymentUnconfirmed": "Jedno z obciążeń nie zostało jeszcze potwierdzone. Nadal możesz korzystać z modeli hostowanych. Szczegóły znajdziesz w historii transakcji Jumeng.",
   "settings.wallet.points": "Punkty Jumeng: {{amount}}",
   "settings.wallet.reauthorize": "Autoryzuj ponownie przez Feishu",
   "settings.wallet.reauthorizeFailed": "Nie udało się ukończyć autoryzacji Feishu. Wyloguj się z menu profilu i zaloguj się ponownie na właściwe konto Feishu.",

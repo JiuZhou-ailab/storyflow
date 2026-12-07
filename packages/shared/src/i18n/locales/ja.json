@@ -1380,7 +1380,7 @@
   "settings.wallet.modelEntry": "モデル利用",
   "settings.wallet.open": "ウォレットを開く",
   "settings.wallet.paymentDue": "前回の利用料に未払い分があります。Jumeng でポイントを追加してから再送信してください。",
-  "settings.wallet.paymentUnconfirmed": "前回のお支払いを確認できませんでした。Jumeng の取引履歴を確認し、管理者にお問い合わせください。支払いの確認後にホスト型モデルを再び利用できます。",
+  "settings.wallet.paymentUnconfirmed": "確認待ちの支払いがあります。ホスト型モデルは引き続き利用できます。詳細は Jumeng の取引履歴をご確認ください。",
   "settings.wallet.points": "{{amount}} Jumeng ポイント",
   "settings.wallet.reauthorize": "Feishu で再認証",
   "settings.wallet.reauthorizeFailed": "Feishu の認証を完了できませんでした。プロフィールメニューからサインアウトし、正しい Feishu アカウントで再度サインインしてください。",

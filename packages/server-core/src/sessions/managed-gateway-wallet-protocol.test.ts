@@ -12,7 +12,6 @@ const modelsByProtocol = {
 
 const walletRejections = [
   ['wallet_payment_due', 402],
-  ['wallet_payment_unconfirmed', 409],
   ['wallet_unavailable', 503],
 ] as const
 
