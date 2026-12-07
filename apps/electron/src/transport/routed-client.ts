@@ -167,8 +167,12 @@ export class RoutedClient implements RpcClient {
 
     // REMOTE_ELIGIBLE — subscribe on workspaceClient and track for re-subscription
     const unsub = this.workspaceClient.on(channel, callback)
-    // Standalone task changes remain local even while a remote Project is active.
-    const unsubLocal = channel === RPC_CHANNELS.automations.CHANGED
+    // Standalone task changes and local session-index readiness remain relevant
+    // even while a remote Project is active in the main window.
+    const unsubLocal = (
+      channel === RPC_CHANNELS.automations.CHANGED
+      || channel === RPC_CHANNELS.sessions.INDEX_READY
+    )
       ? this.localClient.on(channel, (...args) => {
           if (this.workspaceClient !== this.localClient) callback(...args)
         })

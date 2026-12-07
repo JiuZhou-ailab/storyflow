@@ -173,4 +173,10 @@ export class SessionBroadcaster {
     if (!this.eventSink) return
     this.eventSink(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED, { to: 'all' }, summary)
   }
+
+  /** Notify connected windows when workspace or full startup session indexing finishes. */
+  broadcastSessionsIndexReady(workspaceId?: string): void {
+    if (!this.eventSink) return
+    this.eventSink(RPC_CHANNELS.sessions.INDEX_READY, { to: 'all' }, workspaceId ? { workspaceId } : {})
+  }
 }

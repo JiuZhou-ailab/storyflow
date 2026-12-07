@@ -59,6 +59,8 @@ export interface PersistenceDeps {
   /** Boot services that stay in the Facade: auth env vars + per-workspace watchers/automations. */
   prepareBootServices: () => Promise<void>
   setInitialAutomationMetadata: (workspaceRootPath: string, sessionId: string, metadata: InitialAutomationMetadata) => void
+  onWorkspaceSessionsReady?: (workspaceId: string) => void
+  onInitReady?: () => void
 }
 
 export class SessionPersistence {
@@ -96,9 +98,13 @@ export class SessionPersistence {
       // Managed credentials are projected separately from client auth sessions.
       await seedBuiltinLlmConnectionFromDefaults()
 
-      // Migrate legacy credentials to LLM connection format (one-time migration)
-      // This ensures credentials saved before LLM connections are available via the new system
-      await migrateLegacyCredentials()
+      // Migrate legacy credentials to LLM connection format (one-time migration).
+      // Credential store / OS machine-id errors must not block local session history discovery.
+      try {
+        await migrateLegacyCredentials()
+      } catch (error) {
+        getSessionLog().error('Failed to migrate legacy credentials during startup (continuing):', error)
+      }
 
       // Set up authentication environment variables (critical for SDK to work)
       await this.deps.prepareBootServices()
@@ -112,6 +118,7 @@ export class SessionPersistence {
 
       // Signal that initialization is complete — IPC handlers waiting on initGate will proceed
       this.initGate.markReady()
+      this.deps.onInitReady?.()
     } catch (error) {
       this.initGate.markFailed(error)
       throw error
@@ -145,72 +152,83 @@ export class SessionPersistence {
           const workingDirectoryCache = new Map<string, string>()
 
           for (const meta of sessionMetadata) {
-            const existing = this.deps.getSession(meta.id)
-            if (existing) {
-              if (existing.workspace.id !== workspace.id) {
-                throw new Error(
-                  `Session ${meta.id} is already registered to Project ${existing.workspace.id}`,
-                )
+            let registered = false
+            try {
+              const existing = this.deps.getSession(meta.id)
+              if (existing) {
+                if (existing.workspace.id !== workspace.id) {
+                  throw new Error(
+                    `Session ${meta.id} is already registered to Project ${existing.workspace.id}`,
+                  )
+                }
+                continue
               }
-              continue
-            }
 
-            const requestedWorkingDirectory = meta.workingDirectory ?? wsDefaultWorkingDir
-            const workingDirectoryKey = requestedWorkingDirectory ?? workspace.rootPath
-            let workingDirectory = requestedWorkingDirectory
-            if (!isFreeConversationWorkspaceId(workspace.id)) {
-              workingDirectory = workingDirectoryCache.get(workingDirectoryKey)
-              if (!workingDirectory) {
-                workingDirectory = resolveVerifiedWorkspaceWorkingDirectory(
-                  workspace,
-                  workingDirectoryKey,
-                  true,
-                )
-                workingDirectoryCache.set(workingDirectoryKey, workingDirectory)
+              const requestedWorkingDirectory = meta.workingDirectory ?? wsDefaultWorkingDir
+              const workingDirectoryKey = requestedWorkingDirectory ?? workspace.rootPath
+              let workingDirectory = requestedWorkingDirectory
+              if (!isFreeConversationWorkspaceId(workspace.id)) {
+                workingDirectory = workingDirectoryCache.get(workingDirectoryKey)
+                if (!workingDirectory) {
+                  workingDirectory = resolveVerifiedWorkspaceWorkingDirectory(
+                    workspace,
+                    workingDirectoryKey,
+                    true,
+                  )
+                  workingDirectoryCache.set(workingDirectoryKey, workingDirectory)
+                }
               }
-            }
 
-            // Create managed session from metadata only (messages lazy-loaded on demand)
-            const managed = createManagedSession(meta, workspace, {
-              enabledSourceSlugs: undefined,
-              workingDirectory,
-              ...(meta.permissionMode === 'allow-all' && this.deps.hasExecuteGrant(workspace, meta)
-                ? { permissionMode: 'allow-all' }
-                : {}),
-            })
+              // Create managed session from metadata only (messages lazy-loaded on demand)
+              const managed = createManagedSession(meta, workspace, {
+                enabledSourceSlugs: undefined,
+                workingDirectory,
+                ...(meta.permissionMode === 'allow-all' && this.deps.hasExecuteGrant(workspace, meta)
+                  ? { permissionMode: 'allow-all' }
+                  : {}),
+              })
 
-            // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
-            if (managed.llmConnection) {
-              const conn = resolveSessionConnection(managed.llmConnection, undefined)
-              if (!conn) {
-                getSessionLog().warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
-                managed.llmConnection = undefined
-                managed.connectionLocked = false
+              // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
+              if (managed.llmConnection) {
+                const conn = resolveSessionConnection(managed.llmConnection, undefined)
+                if (!conn) {
+                  getSessionLog().warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
+                  managed.llmConnection = undefined
+                  managed.connectionLocked = false
+                }
               }
+
+              // Initialize mode-manager state for restored sessions even before agent creation.
+              // This keeps diagnostics/effective mode aligned with persisted session metadata.
+              const restoredPermissionMode = managed.permissionMode ?? 'ask'
+              setPermissionMode(meta.id, restoredPermissionMode, { changedBy: 'restore' })
+              if (managed.previousPermissionMode) {
+                hydratePreviousPermissionMode(meta.id, managed.previousPermissionMode)
+              }
+
+              this.deps.setSession(meta.id, managed)
+              registered = true
+
+              // Initialize session metadata in AutomationSystem for diffing
+              this.deps.setInitialAutomationMetadata(workspaceRootPath, meta.id, {
+                permissionMode: meta.permissionMode,
+                labels: meta.labels,
+                isFlagged: meta.isFlagged,
+                sessionStatus: meta.sessionStatus,
+                sessionName: managed.name,
+              })
+
+              loadedSessionIds.push(meta.id)
+              permissionModeCounts[restoredPermissionMode]++
+              totalSessions++
+            } catch (sessionError) {
+              if (registered) this.deps.deleteSession(meta.id)
+              getSessionLog().warn(
+                `Skipping Session ${meta.id} in Project ${workspace.id} due to load error:`,
+                sessionError,
+              )
             }
 
-            // Initialize mode-manager state for restored sessions even before agent creation.
-            // This keeps diagnostics/effective mode aligned with persisted session metadata.
-            const restoredPermissionMode = managed.permissionMode ?? 'ask'
-            setPermissionMode(meta.id, restoredPermissionMode, { changedBy: 'restore' })
-            permissionModeCounts[restoredPermissionMode]++
-            if (managed.previousPermissionMode) {
-              hydratePreviousPermissionMode(meta.id, managed.previousPermissionMode)
-            }
-
-            this.deps.setSession(meta.id, managed)
-            loadedSessionIds.push(meta.id)
-
-            // Initialize session metadata in AutomationSystem for diffing
-            this.deps.setInitialAutomationMetadata(workspaceRootPath, meta.id, {
-              permissionMode: meta.permissionMode,
-              labels: meta.labels,
-              isFlagged: meta.isFlagged,
-              sessionStatus: meta.sessionStatus,
-              sessionName: managed.name,
-            })
-
-            totalSessions++
             sessionsSinceYield++
             if (sessionsSinceYield >= 100) {
               sessionsSinceYield = 0
@@ -219,6 +237,7 @@ export class SessionPersistence {
           }
 
           this.initGate.markScopeReady(workspace.id)
+          this.deps.onWorkspaceSessionsReady?.(workspace.id)
         } catch (error) {
           for (const sessionId of loadedSessionIds) this.deps.deleteSession(sessionId)
           totalSessions -= loadedSessionIds.length

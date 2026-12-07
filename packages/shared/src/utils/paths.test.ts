@@ -1,0 +1,52 @@
+// input: Cross-platform and Windows-specific filesystem paths (drive letters, junctions, \\?\ extended prefixes)
+// output: Regression coverage for platform-aware path normalization and prefix authorization checks
+// pos: Guards pathStartsWith against Windows case, drive-root, and extended-length prefix mismatches
+
+import { describe, expect, it } from 'bun:test';
+import {
+  normalizePathForPlatform,
+  pathStartsWithForPlatform,
+} from './paths.ts';
+
+describe('Windows path normalization and containment', () => {
+  it('matches Windows paths regardless of drive/folder casing and separator direction', () => {
+    expect(
+      pathStartsWithForPlatform(
+        'c:\\users\\alice\\OneDrive\\Documents\\Novel\\chapters',
+        'C:/Users/Alice/OneDrive/Documents/Novel',
+        'win32',
+      ),
+    ).toBe(true);
+  });
+
+  it('strips \\\\?\\ and \\\\?\\UNC\\ extended-length prefixes before comparing', () => {
+    expect(
+      normalizePathForPlatform('\\\\?\\C:\\Users\\Alice\\OneDrive\\Documents\\Novel', 'win32'),
+    ).toBe('c:/users/alice/onedrive/documents/novel');
+    expect(
+      pathStartsWithForPlatform(
+        '\\\\?\\C:\\Users\\Alice\\OneDrive\\Documents\\Novel\\chapters',
+        'C:\\Users\\Alice\\OneDrive\\Documents\\Novel',
+        'win32',
+      ),
+    ).toBe(true);
+    expect(
+      pathStartsWithForPlatform(
+        '\\\\?\\UNC\\fileserver\\share\\Novel\\ch1',
+        '\\\\fileserver\\share\\Novel',
+        'win32',
+      ),
+    ).toBe(true);
+  });
+
+  it('handles Windows drive roots without double-slash mismatches and rejects sibling prefixes', () => {
+    expect(pathStartsWithForPlatform('C:\\Novel', 'C:\\', 'win32')).toBe(true);
+    expect(
+      pathStartsWithForPlatform(
+        'C:\\Users\\Alice\\Documents2\\Novel',
+        'C:\\Users\\Alice\\Documents',
+        'win32',
+      ),
+    ).toBe(false);
+  });
+});

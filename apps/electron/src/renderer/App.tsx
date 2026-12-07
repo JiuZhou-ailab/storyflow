@@ -48,6 +48,7 @@ import { coerceInputText } from './lib/input-text'
 import { getSessionsToRefreshAfterStaleReconnect } from './lib/reconnect-recovery'
 import {
   formatSessionLoadFailure,
+  resolveProjectHubSessionLoadError,
   shouldApplyCreatedSessionSnapshot,
   shouldAutoCreateBaseSession,
   shouldTreatSessionLoadFailureAsTransportFallback,
@@ -80,6 +81,8 @@ import {
   windowWorkspaceIdAtom,
   windowRuntimeWorkspaceAtom,
   windowWorkspacesAtom,
+  workspaceSessionLoadErrorsAtom,
+  workspaceSessionRetryTriggerAtom,
   type SessionMeta,
 } from '@/atoms/sessions'
 import {
@@ -138,8 +141,9 @@ type SessionRefreshResult = 'refreshed' | 'preserved_stale_messages' | 'failed'
 
 const SESSION_REFRESH_LOG_ID_LIMIT = 25
 const STARTUP_RPC_TIMEOUT_MS = 5000
-const SESSION_RPC_TIMEOUT_MS = 8000
+const SESSION_RPC_TIMEOUT_MS = 15000
 const WORKSPACE_SWITCH_RPC_TIMEOUT_MS = 5000
+const SHELL_INTERACTIVE_FALLBACK_MS = 300
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -188,7 +192,7 @@ function SessionLoadErrorBanner({
   const { t } = useTranslation()
 
   return (
-    <div className="flex items-center gap-3 border-b border-border/50 bg-background px-3 py-2 text-xs text-foreground/70">
+    <div role="alert" className="flex items-center gap-3 border-b border-border/50 bg-background px-3 py-2 text-xs text-foreground/70">
       <span className="min-w-0 flex-1 truncate" title={message}>
         {t("errors.failedToLoadSessionsDesc")}
       </span>
@@ -271,19 +275,26 @@ function AppContent() {
     if (appState === 'loading' || shellInteractiveReportedRef.current) return
     performance.mark(`storyflow.surface-committed:${appState}`)
 
+    const reportInteractive = () => {
+      if (shellInteractiveReportedRef.current) return
+      shellInteractiveReportedRef.current = true
+      window.electronAPI.notifyShellInteractive?.()
+    }
+
     // Two frames ensure React's committed product surface has reached the
-    // compositor before the main process begins synchronous session discovery.
+    // compositor before the main process begins session discovery. A short
+    // fallback timer ensures occluded/backgrounded windows (e.g. after Windows
+    // auto-update restart) do not stall waiting for requestAnimationFrame.
     let secondFrame = 0
     const firstFrame = window.requestAnimationFrame(() => {
-      secondFrame = window.requestAnimationFrame(() => {
-        shellInteractiveReportedRef.current = true
-        window.electronAPI.notifyShellInteractive?.()
-      })
+      secondFrame = window.requestAnimationFrame(reportInteractive)
     })
+    const fallbackTimer = window.setTimeout(reportInteractive, SHELL_INTERACTIVE_FALLBACK_MS)
 
     return () => {
       window.cancelAnimationFrame(firstFrame)
       if (secondFrame) window.cancelAnimationFrame(secondFrame)
+      window.clearTimeout(fallbackTimer)
     }
   }, [appState])
 
@@ -305,6 +316,7 @@ function AppContent() {
   const activeViewingSessionIdRef = useRef<string | null>(null)
   const sessionRefreshInFlightRef = useRef<Map<string, Promise<SessionRefreshResult>>>(new Map())
   const sessionListMetadataRefreshInFlightRef = useRef<Map<string, Promise<SessionListMetadataRefreshResult>>>(new Map())
+  const loadSessionsInFlightRef = useRef<string | null>(null)
   const baseSessionCreationRef = useRef<Map<string, Promise<string>>>(new Map())
 
   // Helper to update a session by ID with partial fields
@@ -321,6 +333,8 @@ function AppContent() {
   }, [updateSessionDirect])
 
   const [workspaces, setWorkspaces] = useAtom(windowWorkspacesAtom)
+  const workspaceSessionLoadErrors = useAtomValue(workspaceSessionLoadErrorsAtom)
+  const triggerWorkspaceSessionRetry = useSetAtom(workspaceSessionRetryTriggerAtom)
   // Window's workspace ID — shared atom so Root/ThemeProvider stays in sync on switch
   const [windowWorkspaceId, setWindowWorkspaceId] = useAtom(windowWorkspaceIdAtom)
   const [runtimeWorkspace, setRuntimeWorkspace] = useAtom(windowRuntimeWorkspaceAtom)
@@ -587,6 +601,7 @@ function AppContent() {
     const loadingWorkspaceId = workspaceIdForLoad
     const creationSource = hydrationSourceRef.current
     const optionsBeforeLoad = store.get(sessionOptionsAtom)
+    loadSessionsInFlightRef.current = loadingWorkspaceId ?? '__none__'
     setSessionLoadError(null)
     store.set(sessionMetadataReadyAtom, false)
 
@@ -642,7 +657,7 @@ function AppContent() {
 
       if (shouldTreatSessionLoadFailureAsTransportFallback(transportState)) {
         console.error('[App] Treating session load failure as transport fallback:', transportState)
-        store.set(sessionMetadataReadyAtom, true)
+        store.set(sessionMetadataReadyAtom, false)
         setSessionsLoaded(true)
         setSessionLoadError(null)
         lastLoadedSessionsWorkspaceRef.current = loadingWorkspaceId
@@ -650,10 +665,14 @@ function AppContent() {
       }
 
       setSessionLoadError(formatSessionLoadFailure(err))
-      store.set(sessionMetadataReadyAtom, true)
+      store.set(sessionMetadataReadyAtom, false)
       setSessionsLoaded(true)
       lastLoadedSessionsWorkspaceRef.current = loadingWorkspaceId
       return []
+    } finally {
+      if (selectionGeneration === workspaceSelectionGenerationRef.current) {
+        loadSessionsInFlightRef.current = null
+      }
     }
   }, [createSessionOnServer, initializeSessions, initialSessionId, reconcilePermissionModeState, store, windowWorkspaceId])
 
@@ -931,6 +950,23 @@ function AppContent() {
 
     void loadSessionsFromServer()
   }, [appState, loadSessionsFromServer, sessionsLoaded, windowWorkspaceId])
+
+  // Auto-refresh active workspace sessions if initial hydration failed or timed out
+  // before deferred background initialization completed.
+  const handleSessionsIndexReady = useCallback((data?: { workspaceId?: string }) => {
+    if (appState !== 'ready' || !windowWorkspaceId) return
+    if (data?.workspaceId && data.workspaceId !== windowWorkspaceId) return
+    if (workspaceSwitchInFlightRef.current === windowWorkspaceId) return
+    if (loadSessionsInFlightRef.current !== null) return
+    if (!sessionLoadError && store.get(sessionMetadataReadyAtom)) return
+
+    void loadSessionsFromServer(windowWorkspaceId)
+  }, [appState, loadSessionsFromServer, sessionLoadError, store, windowWorkspaceId])
+
+  useEffect(() => {
+    if (typeof window.electronAPI.onSessionsIndexReady !== 'function') return
+    return window.electronAPI.onSessionsIndexReady(handleSessionsIndexReady)
+  }, [handleSessionsIndexReady])
 
   // Subscribe to theme change events (live updates when theme.json changes)
   useEffect(() => {
@@ -2106,7 +2142,7 @@ function AppContent() {
       setWorkspaceOpenError(formatSessionLoadFailure(error))
       if (selectionGeneration === undefined) return
       setSessionLoadError(formatSessionLoadFailure(error))
-      store.set(sessionMetadataReadyAtom, true)
+      store.set(sessionMetadataReadyAtom, false)
       setSessionsLoaded(true)
     } finally {
       if (selectionGeneration === workspaceSelectionGenerationRef.current) {
@@ -2675,6 +2711,11 @@ function AppContent() {
 
   // Project catalog — browsing stays in the rail; the main surface no longer duplicates it.
   if (appState === 'project-hub') {
+    const projectHubSessionLoadError = resolveProjectHubSessionLoadError(
+      sessionLoadError,
+      workspaceSessionLoadErrors,
+      workspaces,
+    )
     const hasActiveProjects = workspaces.some(workspace => (
       workspace.id !== FREE_CONVERSATION_WORKSPACE_ID
       && !workspace.archivedAt
@@ -2692,38 +2733,53 @@ function AppContent() {
             {...activityRailProjectProps}
             onSignOut={clientAuthState?.user ? handleClientSignOut : undefined}
           >
-            <div className="flex h-full min-h-0 flex-col items-center justify-center bg-[radial-gradient(ellipse_at_50%_30%,color-mix(in_oklab,var(--foreground)_4%,transparent),transparent_55%)] px-6 py-12">
-              {openingWorkspace ? <p role="status" className="mb-4 text-sm text-muted-foreground">{t('workspace.opening')}</p> : null}
-              {startupError || workspaceOpenError ? (
-                <div role="alert" className="mb-4 max-w-lg rounded-lg border border-destructive/30 p-4 text-sm">
-                  <p>{t(startupError ? 'workspace.startupFailed' : 'workspace.openFailed')}</p>
-                  <p className="mt-1 text-muted-foreground">{startupError ?? workspaceOpenError}</p>
-                  <Button variant="outline" className="mt-3" disabled={!!openingWorkspace} onClick={() => {
-                    if (startupError) {
-                      setAppState('loading')
-                      setStartupAttempt(attempt => attempt + 1)
-                    } else if (workspaceOpenTargetRef.current) {
-                      const target = workspaceOpenTargetRef.current
-                      void activateRuntimeWorkspace(target.id, target.route, target.options)
+            <div className="flex h-full min-h-0 flex-col">
+              {projectHubSessionLoadError ? (
+                <SessionLoadErrorBanner
+                  message={projectHubSessionLoadError}
+                  onRetry={() => {
+                    triggerWorkspaceSessionRetry(count => count + 1)
+                    if (sessionLoadError && windowWorkspaceId) {
+                      void loadSessionsFromServer(windowWorkspaceId)
+                    } else if (sessionLoadError) {
+                      setSessionLoadError(null)
                     }
-                  }}>{t('common.retry')}</Button>
-                </div>
+                  }}
+                />
               ) : null}
-              <p className="text-[14px] font-medium text-foreground/80">
-                {hasActiveProjects ? '从左侧展开项目并选择对话' : '还没有项目'}
-              </p>
-              <p className="mt-1.5 text-[12px] text-muted-foreground">
-                使用左侧“项目”旁的 + 添加本地文件夹
-              </p>
-              {activeProjectId && returnDestination ? (
-                <button
-                  type="button"
-                  className="mt-5 text-[12px] text-muted-foreground/80 transition-colors hover:text-foreground"
-                  onClick={handleReturnToActiveProject}
-                >
-                  返回 · {returnDestination}
-                </button>
-              ) : null}
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[radial-gradient(ellipse_at_50%_30%,color-mix(in_oklab,var(--foreground)_4%,transparent),transparent_55%)] px-6 py-12">
+                {openingWorkspace ? <p role="status" className="mb-4 text-sm text-muted-foreground">{t('workspace.opening')}</p> : null}
+                {startupError || workspaceOpenError ? (
+                  <div role="alert" className="mb-4 max-w-lg rounded-lg border border-destructive/30 p-4 text-sm">
+                    <p>{t(startupError ? 'workspace.startupFailed' : 'workspace.openFailed')}</p>
+                    <p className="mt-1 text-muted-foreground">{startupError ?? workspaceOpenError}</p>
+                    <Button variant="outline" className="mt-3" disabled={!!openingWorkspace} onClick={() => {
+                      if (startupError) {
+                        setAppState('loading')
+                        setStartupAttempt(attempt => attempt + 1)
+                      } else if (workspaceOpenTargetRef.current) {
+                        const target = workspaceOpenTargetRef.current
+                        void activateRuntimeWorkspace(target.id, target.route, target.options)
+                      }
+                    }}>{t('common.retry')}</Button>
+                  </div>
+                ) : null}
+                <p className="text-[14px] font-medium text-foreground/80">
+                  {hasActiveProjects ? '从左侧展开项目并选择对话' : '还没有项目'}
+                </p>
+                <p className="mt-1.5 text-[12px] text-muted-foreground">
+                  使用左侧“项目”旁的 + 添加本地文件夹
+                </p>
+                {activeProjectId && returnDestination ? (
+                  <button
+                    type="button"
+                    className="mt-5 text-[12px] text-muted-foreground/80 transition-colors hover:text-foreground"
+                    onClick={handleReturnToActiveProject}
+                  >
+                    返回 · {returnDestination}
+                  </button>
+                ) : null}
+              </div>
             </div>
           </ActivityRailFrame>
           <AccountSettingsProvider value={{

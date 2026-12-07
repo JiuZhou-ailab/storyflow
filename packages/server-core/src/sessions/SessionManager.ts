@@ -336,7 +336,13 @@ export class SessionManager implements ISessionManager {
     hasExecuteGrant: (workspace, session) => this.permissionModePreferences.hasExecuteGrant(workspace, session),
     onQueuedRecovery: sessionId => this.processNextQueuedMessage(sessionId),
     prepareBootServices: async () => {
-      await this.reinitializeAuth()
+      try {
+        await this.reinitializeAuth()
+      } catch (error) {
+        // Credential decryption failures (e.g. Windows MachineGuid unavailable) must not
+        // prevent reading local conversation history; auth health is surfaced separately.
+        getSessionLog().error('Failed to initialize auth during startup (continuing session discovery):', error)
+      }
       // Eagerly activate ConfigWatcher + AutomationSystem for every workspace so
       // the scheduler and event handlers start at boot — not lazily on first
       // client connect. This is critical for headless servers where no UI may
@@ -350,13 +356,18 @@ export class SessionManager implements ISessionManager {
           })
         } catch (error) {
           if (error instanceof ProjectLifecycleTransitionError) continue
-          throw error
+          getSessionLog().error(`Failed to initialize runtime services for Project ${workspace.id} (continuing):`, error)
         }
       }
       getSessionLog().info('Initialized workspace runtime services', { workspaceCount: workspaces.length })
     },
     setInitialAutomationMetadata: (workspaceRootPath, sessionId, metadata) =>
       this.automationSystems.get(workspaceRootPath)?.setInitialSessionMetadata(sessionId, metadata),
+    onWorkspaceSessionsReady: workspaceId => this.broadcaster.broadcastSessionsIndexReady(workspaceId),
+    onInitReady: () => {
+      this.broadcaster.broadcastSessionsIndexReady()
+      this.emitUnreadSummaryChanged()
+    },
   })
   // Config watchers for live updates (sources, etc.) - one per workspace
   private configWatchers: Map<string, ConfigWatcher> = new Map()

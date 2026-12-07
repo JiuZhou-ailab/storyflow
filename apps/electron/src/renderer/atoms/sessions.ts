@@ -141,6 +141,12 @@ export const sessionMetaMapAtom = atom<Map<string, SessionMeta>>(new Map())
  */
 export const sessionMetadataReadyAtom = atom(false)
 
+/** Per-workspace session list load errors observed by sidebar/catalog surfaces (keyed by workspaceId). */
+export const workspaceSessionLoadErrorsAtom = atom<Record<string, string>>({})
+
+/** Monotonic retry signal triggered from Project Hub error banner to retry failed sidebar loads. */
+export const workspaceSessionRetryTriggerAtom = atom(0)
+
 export const sessionMetaAtomFamily = atomFamily(
   (sessionId: string) => atom((get) => get(sessionMetaMapAtom).get(sessionId)),
   (a, b) => a === b

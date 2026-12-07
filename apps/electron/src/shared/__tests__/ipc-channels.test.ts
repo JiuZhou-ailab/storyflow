@@ -225,6 +225,7 @@ const EXPECTED_CHANNELS: string[] = [
   'sessions:getUnreadSummary',
   'sessions:import',
   'sessions:importRemoteTransfer',
+  'sessions:indexReady',
   'sessions:killShell',
   'sessions:listByWorkspace',
   'sessions:markAllRead',

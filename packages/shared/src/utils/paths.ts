@@ -10,7 +10,7 @@
  */
 
 import { homedir } from 'os';
-import { resolve, join, normalize, isAbsolute } from 'path';
+import { resolve, join, normalize, isAbsolute, posix, win32 } from 'path';
 import { existsSync } from 'fs';
 
 /**
@@ -130,15 +130,56 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, '/');
 }
 
+function stripWindowsExtendedPrefix(inputPath: string): string {
+  if (inputPath.startsWith('\\\\?\\UNC\\') || inputPath.startsWith('//?/UNC/')) {
+    return '\\\\' + inputPath.slice(8);
+  }
+  if (inputPath.startsWith('\\\\?\\') || inputPath.startsWith('//?/')) {
+    return inputPath.slice(4);
+  }
+  return inputPath;
+}
+
+/**
+ * Normalize a path for comparison using an explicit platform semantics.
+ * Useful both on native Windows and in cross-platform win32 unit tests.
+ */
+export function normalizePathForPlatform(
+  inputPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    const stripped = stripWindowsExtendedPrefix(inputPath);
+    const resolved = win32.resolve(stripped);
+    return normalizePath(resolved).toLowerCase();
+  }
+  return normalizePath(posix.resolve(inputPath));
+}
+
 /**
  * Normalize a path for cross-platform comparison.
  * - Resolve to absolute
+ * - Strip Windows extended-length prefixes (\\?\, \\?\UNC\)
  * - Convert backslashes to forward slashes
  * - Lowercase on Windows
  */
 export function normalizePathForComparison(path: string): string {
-  const normalized = normalizePath(resolve(path));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  return normalizePathForPlatform(path, process.platform);
+}
+
+/**
+ * Check if a file path starts with a directory path using explicit platform semantics.
+ */
+export function pathStartsWithForPlatform(
+  filePath: string,
+  dirPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const normalizedFile = normalizePathForPlatform(filePath, platform);
+  const normalizedDir = normalizePathForPlatform(dirPath, platform);
+  if (normalizedFile === normalizedDir) return true;
+  const prefix = normalizedDir.endsWith('/') ? normalizedDir : `${normalizedDir}/`;
+  return normalizedFile.startsWith(prefix);
 }
 
 /**
@@ -151,9 +192,7 @@ export function normalizePathForComparison(path: string): string {
  * pathStartsWith('/home/user2/file.txt', '/home/user')         // false
  */
 export function pathStartsWith(filePath: string, dirPath: string): boolean {
-  const normalizedFile = normalizePathForComparison(filePath);
-  const normalizedDir = normalizePathForComparison(dirPath);
-  return normalizedFile.startsWith(normalizedDir + '/') || normalizedFile === normalizedDir;
+  return pathStartsWithForPlatform(filePath, dirPath, process.platform);
 }
 
 /**
@@ -167,8 +206,9 @@ export function pathStartsWith(filePath: string, dirPath: string): boolean {
 export function stripPathPrefix(filePath: string, prefix: string): string {
   const normalizedFile = normalizePathForComparison(filePath);
   const normalizedPrefix = normalizePathForComparison(prefix);
-  if (normalizedFile.startsWith(normalizedPrefix + '/')) {
-    return normalizedFile.slice(normalizedPrefix.length + 1);
+  const normalizedPrefixWithSlash = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
+  if (normalizedFile.startsWith(normalizedPrefixWithSlash)) {
+    return normalizedFile.slice(normalizedPrefixWithSlash.length);
   }
   return filePath;
 }

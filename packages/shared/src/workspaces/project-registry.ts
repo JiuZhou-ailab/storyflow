@@ -139,6 +139,22 @@ export function resolveWorkspaceWorkingDirectory(
   )
 }
 
+function isWorkingDirectoryAuthorized(
+  canonicalWorkingDirectory: string,
+  canonicalRoot: string,
+  grantedRoots: readonly string[],
+): boolean {
+  if (pathStartsWith(canonicalWorkingDirectory, canonicalRoot)) return true
+  return grantedRoots.some((root) => {
+    if (pathStartsWith(canonicalWorkingDirectory, root)) return true
+    try {
+      return pathStartsWith(canonicalWorkingDirectory, canonicalizeProjectRoot(root, true))
+    } catch {
+      return false
+    }
+  })
+}
+
 function resolveVerifiedWorkspaceWorkingDirectoryFromRoot(
   workspace: Workspace,
   canonicalRoot: string,
@@ -147,10 +163,7 @@ function resolveVerifiedWorkspaceWorkingDirectoryFromRoot(
 ): string {
   const canonicalWorkingDirectory = canonicalizeProjectRoot(requestedPath, allowMissing)
   const grantedRoots = workspace.grantedWorkingDirectoryRoots ?? []
-  if (
-    !pathStartsWith(canonicalWorkingDirectory, canonicalRoot)
-    && !grantedRoots.some(root => pathStartsWith(canonicalWorkingDirectory, root))
-  ) {
+  if (!isWorkingDirectoryAuthorized(canonicalWorkingDirectory, canonicalRoot, grantedRoots)) {
     throw new Error('Working directory is not authorized for this Project. Select the folder again.')
   }
   return canonicalWorkingDirectory
@@ -165,9 +178,10 @@ export function resolveVerifiedWorkspaceWorkingDirectory(
   if (workspace.remoteServer) {
     throw new Error('Remote Project working directories must be resolved by their Host.')
   }
+  const canonicalRoot = canonicalizeProjectRoot(workspace.rootPath, allowMissing)
   return resolveVerifiedWorkspaceWorkingDirectoryFromRoot(
     workspace,
-    workspace.rootPath,
+    canonicalRoot,
     requestedPath,
     allowMissing,
   )
@@ -185,10 +199,7 @@ export function grantWorkspaceWorkingDirectory(projectId: string, requestedPath:
   const canonicalRoot = canonicalizeProjectRoot(project.rootPath)
   const canonicalWorkingDirectory = canonicalizeProjectRoot(requestedPath)
   const grantedRoots = project.grantedWorkingDirectoryRoots ?? []
-  if (
-    pathStartsWith(canonicalWorkingDirectory, canonicalRoot)
-    || grantedRoots.some(root => pathStartsWith(canonicalWorkingDirectory, root))
-  ) {
+  if (isWorkingDirectoryAuthorized(canonicalWorkingDirectory, canonicalRoot, grantedRoots)) {
     return { workspace: { ...project }, workingDirectory: canonicalWorkingDirectory }
   }
 

@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSession, deleteSession, getSessionFilePath, listSessions, listSessionsAsync, loadSession, setSessionFileReplacementActive } from '../storage.ts';
+import { createSession, deleteSession, getSessionFilePath, listSessions, listSessionsAsync, loadSession, recoverSessionFile, setSessionFileReplacementActive } from '../storage.ts';
 
 let workspaceRoot: string | undefined;
 let otherWorkspaceRoot: string | undefined;
@@ -55,13 +55,38 @@ describe('session storage listing', () => {
     expect(await listSessionsAsync(workspaceRoot)).toEqual(listSessions(workspaceRoot));
   });
 
-  it.each(['.tmp', '.bak'])('rejects dangling %s symlinks during listing', async (suffix) => {
+  it.each(['.tmp', '.bak'])('rejects dangling %s symlinks on direct recovery while skipping only that session during listing', async (suffix) => {
     workspaceRoot = mkdtempSync(join(tmpdir(), 'session-listing-link-'));
-    const created = await createSession(workspaceRoot);
-    const file = getSessionFilePath(workspaceRoot, created.id);
+    const healthy = await createSession(workspaceRoot, { name: 'healthy' });
+    const compromised = await createSession(workspaceRoot, { name: 'compromised' });
+    const file = getSessionFilePath(workspaceRoot, compromised.id);
     symlinkSync(join(workspaceRoot, 'missing-file'), file + suffix);
 
-    await expect(listSessionsAsync(workspaceRoot)).rejects.toThrow(/symbolic link/);
+    expect(() => recoverSessionFile(file, workspaceRoot!)).toThrow(/symbolic link/);
+    expect(() => loadSession(workspaceRoot!, compromised.id)).toThrow(/symbolic link/);
+    expect((await listSessionsAsync(workspaceRoot)).map(session => session.id)).toEqual([healthy.id]);
+    expect(listSessions(workspaceRoot).map(session => session.id)).toEqual([healthy.id]);
+  });
+
+  it('skips a session whose session.jsonl is a symlink without hiding sibling sessions', async () => {
+    workspaceRoot = mkdtempSync(join(tmpdir(), 'session-listing-jsonl-link-'));
+    externalRoot = mkdtempSync(join(tmpdir(), 'session-listing-jsonl-external-'));
+    const healthy = await createSession(workspaceRoot, { name: 'healthy' });
+    const externalJsonl = join(externalRoot, 'session.jsonl');
+    writeFileSync(externalJsonl, JSON.stringify({
+      id: 'symlinked',
+      workspaceRootPath: workspaceRoot,
+      createdAt: 1,
+      lastUsedAt: 2,
+      messageCount: 1,
+    }) + '\n');
+    const symlinkSessionDir = join(workspaceRoot, '.craft-agent', 'sessions', 'symlinked');
+    mkdirSync(symlinkSessionDir, { recursive: true });
+    symlinkSync(externalJsonl, join(symlinkSessionDir, 'session.jsonl'));
+
+    expect(() => loadSession(workspaceRoot!, 'symlinked')).toThrow(/symbolic link/);
+    expect((await listSessionsAsync(workspaceRoot)).map(session => session.id)).toEqual([healthy.id]);
+    expect(listSessions(workspaceRoot).map(session => session.id)).toEqual([healthy.id]);
   });
 
   it('lists the committed backup during an active replacement without promoting a partial temp file', async () => {
