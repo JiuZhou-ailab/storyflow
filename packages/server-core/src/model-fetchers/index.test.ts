@@ -408,7 +408,7 @@ describe('ModelRefreshService credentials', () => {
 })
 
 // The deployed gateway can lag the desktop catalog during rollout.
-it('does not resurrect retired Gemini models from an older live gateway', () => {
+it('refreshes Hydrogen while excluding retired Gemini models from the live catalog', () => {
   const configDir = setupManagedModelRefreshConfigDir()
   const output = runModelRefreshEval(configDir, `
     const { updateLlmConnection, getLlmConnection } = await import('@craft-agent/shared/config');
@@ -421,7 +421,7 @@ it('does not resurrect retired Gemini models from an older live gateway', () => 
     await service.refreshNow('storyflow-managed');
     console.log(JSON.stringify(getLlmConnection('storyflow-managed').models.map(m => m.id)));
   `)
-  expect(JSON.parse(output)).toEqual(['gemini-3.8-flash'])
+  expect(JSON.parse(output)).toEqual(['gemini-4-hydrogen', 'gemini-3.8-flash'])
 })
 
 // A deployed catalog upgrade must replace a stale single-model cache per protocol.

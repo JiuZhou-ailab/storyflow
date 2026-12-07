@@ -637,7 +637,7 @@ describe('model gateway worker', () => {
     }))
   }, 10_000)
 
-  it('preserves the legacy and v2 catalogs and excludes Hydrogen from v3', async () => {
+  it('advertises Hydrogen in v3 and preserves the legacy and v2 catalogs', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)
     const get = async (version?: string) => {
       const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
@@ -655,7 +655,9 @@ describe('model gateway worker', () => {
       'gemini-3.8-flash', 'gemini-4-argon', 'deepseek-v4-pro', 'deepseek-v4-flash',
     ]
     expect(await get('2')).toEqual(v2)
-    expect(await get('3')).toEqual(v2)
+    expect(await get('3')).toEqual([
+      ...v2.slice(0, 6), 'gemini-4-hydrogen', ...v2.slice(6),
+    ])
   })
 
   it('rejects missing or invalid model access tokens before calling NewAPI', async () => {
@@ -925,8 +927,7 @@ describe('model gateway worker', () => {
     expect(upstreamRequests[1]?.headers.get('x-goog-api-key')).toBe('server-only-newapi-key')
   })
 
-  it('routes Gemini 4 Argon with the exact model ID and existing GenAI credentials', async () => {
-    const modelId = 'gemini-4-argon'
+  it.each(['gemini-4-argon', 'gemini-4-hydrogen'])('routes %s with the exact model ID and existing GenAI credentials', async modelId => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)
     for (const action of ['generateContent', 'streamGenerateContent?alt=sse']) {
       let forwarded: Request | undefined
