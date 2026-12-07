@@ -18,9 +18,9 @@ const LATE_HEADERS = 20 * 60 * 1000
 const PAYMENT_CONFIRMATION_WINDOW = 2 * 60 * 1000
 const LEDGER_PAGE_SIZE = 50
 
-// The attempt freezes its charge, not all activity by the account.
-const chargeCanBeCollected = `NOT EXISTS (SELECT 1 FROM billing_payments p
-  WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown'))`
+// An unknown outcome isolates its own charge; a known debt still blocks admission while collection is in flight.
+const chargeHasNoUnknownPayment = `NOT EXISTS (SELECT 1 FROM billing_payments p
+  WHERE p.usage_id = c.usage_id AND p.status = 'unknown')`
 
 export async function billingReady(env: BillingEnv): Promise<boolean> {
   try {
@@ -68,9 +68,13 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       const deadline = Date.now() + 8_000
       for (;;) {
         const charge = await db.prepare(`SELECT usage_id, due_points - paid_points AS remainder FROM billing_charges c
-          WHERE subject = ? AND status = 'debt' AND ${chargeCanBeCollected} ORDER BY rowid LIMIT 1`).bind(subject)
+          WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment} ORDER BY rowid LIMIT 1`).bind(subject)
           .first<{ usage_id: string; remainder: number }>()
-        if (!charge) break
+        if (!charge) {
+          // A concurrent collection can clear the debt after the initial balance read.
+          balance = await provider.balance(account.user_id)
+          break
+        }
         if (balance < charge.remainder || Date.now() >= deadline) return { code: 'wallet_payment_due' }
         const result = await sendPayment(db, provider, charge.usage_id, account.user_id, 'debt_collection')
         if (!result) {
@@ -93,7 +97,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     const admitted = await db.prepare(`INSERT INTO billing_usage(id, subject, model, created_at, next_attempt_at)
       SELECT ?, b.subject, ?, ?, ? FROM billing_jumeng_bindings b WHERE b.subject = ? AND b.user_id = ?
       AND NOT EXISTS (SELECT 1 FROM billing_charges c
-        WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeCanBeCollected})`)
+        WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment})`)
       .bind(id, model, now, now + LATE_HEADERS, subject, account.user_id).run()
     if (admitted.meta.changes === 1) return { id }
     return { code: (await debits(db, subject)).debt > 0 ? 'wallet_payment_due' : 'wallet_unavailable' }
@@ -157,7 +161,7 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
       JOIN billing_jumeng_bindings b USING(subject)
       WHERE c.rowid IN (SELECT MIN(c.rowid) FROM billing_charges c
         JOIN billing_jumeng_bindings account USING(subject) WHERE c.status = 'pending'
-        AND ${chargeCanBeCollected}
+        AND ${chargeHasNoUnknownPayment}
         AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.user_id = account.user_id AND p.status = 'sending')
         GROUP BY account.user_id ORDER BY MIN(c.rowid) LIMIT 4)`)
       .all<{ usage_id: string; user_id: number }>()
@@ -235,7 +239,7 @@ function binding(db: Database, subject: string): Promise<Binding | null> {
 async function debits(db: Database, subject: string): Promise<Debits> {
   return (await db.prepare(`SELECT
     (SELECT COALESCE(SUM(due_points - paid_points), 0) FROM billing_charges c
-      WHERE subject = ? AND status = 'debt' AND ${chargeCanBeCollected}) AS debt,
+      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt,
     EXISTS (SELECT 1 FROM billing_payments p JOIN billing_jumeng_bindings b ON b.user_id = p.user_id
       WHERE b.subject = ? AND p.status IN ('sending', 'unknown') AND (p.status = 'unknown' OR p.started_at <= ?)) AS unconfirmed`)
     .bind(subject, subject, Date.now() - PAYMENT_CONFIRMATION_WINDOW).first<Debits>())!

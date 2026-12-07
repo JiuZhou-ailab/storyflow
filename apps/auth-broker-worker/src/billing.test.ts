@@ -16,7 +16,14 @@ test('direct wallet invoices exact usage and reconciles uncertain debits without
         builder.onResolve({ filter: /^miniflare$/ }, () => ({ path: import.meta.resolve('miniflare').replace('file://', ''), external: true }))
       } }],
     })
-    const result = Bun.spawnSync(['node', runner, new URL('..', import.meta.url).pathname], { stdout: 'pipe', stderr: 'pipe' })
+    await Promise.all([
+      ['./worker.ts', 'broker.js'],
+      ['../../model-gateway-worker/src/index.ts', 'model.js'],
+    ].map(([entry, name]) => build({
+      entryPoints: [new URL(entry!, import.meta.url).pathname], outfile: join(directory, name!),
+      bundle: true, format: 'esm', platform: 'browser', external: ['cloudflare:workers'],
+    })))
+    const result = Bun.spawnSync(['node', runner, new URL('..', import.meta.url).pathname, directory], { stdout: 'pipe', stderr: 'pipe' })
     if (result.exitCode !== 0) throw new Error(result.stdout.toString() + result.stderr.toString())
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 20_000)

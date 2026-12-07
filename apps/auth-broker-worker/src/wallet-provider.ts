@@ -31,11 +31,15 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     const response = await fetchImpl(base + path, {
       method: 'POST',
       headers: { 'x-internal-key': key!, 'content-type': 'application/json' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(6500),
       body: JSON.stringify(payload),
     })
-    const body = response.ok ? object(await response.json()) : undefined
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error('Jumeng wallet unavailable')
+    }
+    const body = object(await response.json())
     if (!body) throw new Error('Jumeng wallet unavailable')
     return body
   }

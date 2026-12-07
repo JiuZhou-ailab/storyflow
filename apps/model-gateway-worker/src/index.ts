@@ -272,7 +272,7 @@ export async function handleRequest(
       headers: upstreamHeaders,
       body: request.body,
       // Do not let a redirect replay an admitted POST under the same billing record.
-      redirect: billingEnabled ? 'error' : undefined,
+      redirect: billingEnabled ? 'manual' : undefined,
     },
   )
 
@@ -294,6 +294,12 @@ export async function handleRequest(
   try {
     upstreamResponse = await fetchImpl(upstreamRequest)
     if (billing && usageId) {
+      if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+        await recordUsage(billing, usageId, null)
+        void upstreamResponse.body?.cancel().catch(() => {})
+        logGatewayRequest(startedAt, { stage: 'upstream', ...modelLogContext, upstream_status: upstreamResponse.status, error: 'upstream_redirect' })
+        return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
+      }
       const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
       await recordUsage(billing, usageId, validNewApiRequestId(requestId) ? requestId : null)
     }
@@ -335,7 +341,7 @@ export async function handleScheduled(env: Env, fetchImpl: FetchLike = fetch): P
     // The broker reselects from live pending rows; failed deferrals can return again.
     const pending = (await billing.pendingUsage()).filter(({ id }) => !attempted.has(id))
     if (pending.length === 0) break
-    for (let start = 0; start < pending.length; start += USAGE_SCAN_CONCURRENCY) {
+    for (let start = 0; start < pending.length && Date.now() < deadline; start += USAGE_SCAN_CONCURRENCY) {
       await Promise.all(pending.slice(start, start + USAGE_SCAN_CONCURRENCY).map(usage => {
         attempted.add(usage.id)
         return settleOrDeferUsage(usage, billing, fetchImpl, baseUrl, key, deadline)
@@ -352,16 +358,16 @@ async function settleOrDeferUsage(
   key: string,
   deadline: number,
 ): Promise<void> {
+  const remainingMs = deadline - Date.now()
+  if (remainingMs <= 0) return
   try {
-    const remainingMs = deadline - Date.now()
-    // Finish any selected page even after the lookup budget has expired.
-    if (remainingMs > 0 && validNewApiRequestId(requestId)) {
+    if (validNewApiRequestId(requestId)) {
       const response = await fetchImpl(new Request(
         buildUpstreamUrl(baseUrl, `/v1/chat/completions/usage/${requestId}`, ''),
         {
           method: 'GET',
           headers: { authorization: `Bearer ${key}` },
-          redirect: 'error',
+          redirect: 'manual',
           signal: AbortSignal.timeout(Math.min(remainingMs, USAGE_RECEIPT_TIMEOUT_MS)),
         },
       ))

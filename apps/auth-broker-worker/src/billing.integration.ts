@@ -2,16 +2,22 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { exportPKCS8, generateKeyPair } from 'jose'
-import { Miniflare } from 'miniflare'
+import { Miniflare, type Request as WorkerRequest } from 'miniflare'
 import { handleRequest, type Env } from './index'
 import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
 import type { WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
+
+const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql']
+async function migrate(db: Awaited<ReturnType<Miniflare['getD1Database']>>, file: string) {
+  const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
+  await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
+}
 
 const mf = new Miniflare({ modules: true, script: 'export default {fetch() { return new Response() }}', d1Databases: ['ACCESS_DB'] })
 const wallClock = Date.now
 try {
   const db = await mf.getD1Database('ACCESS_DB')
-  for (const file of ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql']) {
+  for (const file of migrationFiles) {
     if (file === '0004_jumeng_union_id.sql') {
       await db.batch([
         db.prepare("INSERT INTO billing_wallets(subject, balance_units) VALUES ('feishu:test-author', 8000000000)"),
@@ -19,12 +25,11 @@ try {
         db.prepare("INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at) VALUES ('legacy', 'feishu:test-author', 'legacy-model', 'pending', 'legacy-receipt', 1, 1)"),
       ])
     }
-    const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
-    await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
+    await migrate(db, file)
   }
   const { privateKey } = await generateKeyPair('ES256', { extractable: true })
-  const env: Env = {
-    ACCESS_DB: db, STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
+  const brokerBindings = {
+    STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
     CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
@@ -32,6 +37,7 @@ try {
     STORYFLOW_SKILLS_MARKET_JWT_CURRENT_SECRET: 'fake-market-secret',
     JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
   }
+  const env: Env = { ...brokerBindings, ACCESS_DB: db }
   let clock = Date.now()
   Date.now = () => clock
   let feishuOpenId = 'test-author'
@@ -66,8 +72,8 @@ try {
     debits.push({ id: body.requestId, points: body.amount })
     if (balance === 0) return Response.json({ code: '500', msg: 'point balance is insufficient' })
     const amount = Math.min(body.amount, balance)
-    balance -= amount
     if (onDebit) await onDebit()
+    balance -= amount
     if (loseReceipt) { loseReceipt = false; throw new Error('provider deducted before disconnect') }
     return Response.json({ code: '0', result: { amount, ...(omitBalance ? {} : { balance }), operation: 'deduct' }, traceId: `receipt-${body.requestId}` })
   }
@@ -161,7 +167,21 @@ try {
   assert.deepEqual(await admit(), { code: 'wallet_payment_due' })
   assert.equal(debits.length, 2)
   balance = 2
-  assert.deepEqual(await admit(), { code: 'wallet_jumeng_insufficient_balance' })
+  const collecting = Promise.withResolvers<void>()
+  const finishCollection = Promise.withResolvers<void>()
+  onDebit = () => { collecting.resolve(); return finishCollection.promise }
+  const firstAdmission = admit()
+  try {
+    await Promise.race([collecting.promise, firstAdmission.then(() => { throw new Error('Expected debt collection to be in flight') })])
+    assert.equal(balance, 2)
+    assert.deepEqual(await admit(), { code: 'wallet_payment_due' })
+    assert.equal(debits.length, 3)
+  } finally {
+    finishCollection.resolve()
+    onDebit = undefined
+    await firstAdmission
+  }
+  assert.deepEqual(await firstAdmission, { code: 'wallet_jumeng_insufficient_balance' })
   assert.deepEqual(debits.map(debit => debit.points), [2, 3, 2])
   assert.deepEqual((await entries()).items.slice(0, 2).map(row => [row.kind, row.amount]), [['debt_collection', '-2'], ['model_usage', '-1']])
   assert.equal((await view()).paymentStatus, 'ready')
@@ -257,6 +277,95 @@ try {
   assert.equal(debits.filter(debit => debit.id === debtAttempt.id).length, 1)
   assert.equal((await entries()).items[0]?.amount, '-2')
   assert.equal((await entries()).items[1]?.amount, null)
+
+  // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
+  Date.now = wallClock
+  feishuOpenId = 'test-author'
+  unionId = 'on_author'
+  balance = 10
+  const modelPath = '/v1/responses'
+  const receiptPath = '/v1/chat/completions/usage/'
+  const debitPath = '/gw/storyboard/internal/pointDeduct'
+  let redirectedPath = ''
+  let upstreamCalls = 0
+  let debitCalls = 0
+  let followed = 0
+  const redirect = () => new Response(null, { status: 307, headers: { location: 'https://redirect.test/replay', 'x-oneapi-request-id': 'redirect-receipt' } })
+  const native = new Miniflare({ unsafeTriggerHandlers: true, workers: [
+    { name: 'broker', modules: true, script: await readFile(join(process.argv[3]!, 'broker.js'), 'utf8'), compatibilityDate: '2026-05-28',
+      routes: ['auth.test/*'], d1Databases: ['ACCESS_DB'], bindings: brokerBindings,
+      outboundService: async (request: WorkerRequest) => {
+        const url = new URL(request.url)
+        if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
+        if (url.pathname === debitPath) debitCalls++
+        if (url.pathname === redirectedPath) return redirect()
+        return external(request.url, { headers: [...request.headers], body: await request.text() })
+      },
+    },
+    { name: 'model', modules: true, script: await readFile(join(process.argv[3]!, 'model.js'), 'utf8'), compatibilityDate: '2026-05-28',
+      routes: ['model.test/*'],
+      bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
+        STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
+        NEWAPI_API_KEY: 'fake-newapi-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test' },
+      serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
+      outboundService: (request: WorkerRequest) => {
+        const url = new URL(request.url)
+        if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
+        if (url.pathname === modelPath) {
+          upstreamCalls++
+          return redirectedPath === modelPath ? redirect() : Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-${upstreamCalls}` } })
+        }
+        assert(url.pathname.startsWith(receiptPath), url.pathname)
+        return redirectedPath === receiptPath ? redirect() : Response.json(usage(url.pathname.slice(receiptPath.length), '0.25'))
+      },
+    },
+  ] })
+  try {
+    const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
+    for (const file of migrationFiles) await migrate(nativeDb, file)
+    const session = await native.dispatchFetch('https://auth.test/api/client-auth/feishu/exchange', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' }),
+    })
+    assert.equal(session.status, 200)
+    const { modelAccessToken, appSessionToken } = await session.json() as { modelAccessToken: string; appSessionToken: string }
+    const call = () => native.dispatchFetch(`https://model.test${modelPath}`, {
+      method: 'POST', headers: { authorization: `Bearer ${modelAccessToken}`, 'user-agent': 'Storyflow/0.26.8', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),
+    })
+    const cron = async (host: string) => {
+      const response = await native.dispatchFetch(`https://${host}/cdn-cgi/handler/scheduled`)
+      assert.equal(response.status, 200, await response.text())
+    }
+    assert.equal((await call()).status, 200)
+    redirectedPath = modelPath
+    const rejected = await call()
+    assert.equal(rejected.status, 502)
+    assert.equal(rejected.headers.get('location'), null)
+    assert.equal(rejected.headers.get('x-should-retry'), 'false')
+    assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE status = 'unconfirmed' AND upstream_id IS NULL").first('status'), 'unconfirmed')
+    redirectedPath = receiptPath
+    await cron('model.test')
+    assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE upstream_id = 'native-1'").first('status'), 'pending')
+    await nativeDb.prepare("UPDATE billing_usage SET next_attempt_at = 0 WHERE upstream_id = 'native-1'").run()
+    redirectedPath = ''
+    await cron('model.test')
+    await cron('auth.test')
+    const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${appSessionToken}` } })
+    assert.equal(ledger.status, 200)
+    assert.equal((await ledger.json() as WalletEntriesPage).items[0]?.amount, '-1')
+    assert.equal(balance, 9)
+    assert.equal((await call()).status, 200)
+    redirectedPath = debitPath
+    await cron('model.test')
+    await cron('auth.test')
+    await cron('auth.test')
+    assert.equal(await nativeDb.prepare("SELECT status FROM billing_payments WHERE status = 'unknown'").first('status'), 'unknown')
+    assert.equal(balance, 9)
+    assert.equal(followed, 0)
+    assert.equal(upstreamCalls, 3)
+    assert.equal(debitCalls, 2)
+  } finally { await native.dispose() }
 } finally { Date.now = wallClock; await mf.dispose() }
 
 function usage(requestId: string, cost: string, currency = 'JM_POINT') {

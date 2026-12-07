@@ -132,7 +132,7 @@ describe('model gateway wallet', () => {
       },
     }
     const response = await handleRequest(modelPost(token), env, async (request) => {
-      expect(request.redirect).toBe('error')
+      expect(request.redirect).toBe('manual')
       expect(request.headers.get('user-agent')).toBeNull()
       order.push('forward')
       return upstream
@@ -415,7 +415,7 @@ describe('model gateway wallet', () => {
     expect(activeConnections).toBe(0)
   })
 
-  it('defers the rest of a selected page after the receipt lookup budget expires', async () => {
+  it('leaves unqueried receipts untouched when the lookup budget expires mid-page', async () => {
     const now = spyOn(Date, 'now').mockReturnValue(1_000)
     const pending = Array.from({ length: 80 }, (_, index) => {
       const id = `usage-${index}`
@@ -423,6 +423,7 @@ describe('model gateway wallet', () => {
     })
     const settled: string[] = []
     const deferred: string[] = []
+    const lookedUp: string[] = []
     let scans = 0
     try {
       await handleScheduled(billingEnv({
@@ -433,10 +434,15 @@ describe('model gateway wallet', () => {
           return true
         },
         async deferUsage(id) { deferred.push(id) },
-      }), async () => Response.json({ formatted_cost: '0.003271' }))
+      }), async (request) => {
+        const id = new URL(request.url).pathname.split('/').at(-1)!
+        lookedUp.push(id)
+        return id === pending[0]!.id ? new Response(null, { status: 404 }) : Response.json({ request_id: id })
+      })
       expect(scans).toBe(1)
-      expect(settled.sort()).toEqual(pending.slice(0, 4).map(({ id }) => id))
-      expect(deferred.sort()).toEqual(pending.slice(4).map(({ id }) => id).sort())
+      expect(lookedUp).toEqual(pending.slice(0, 4).map(({ id }) => id))
+      expect(settled.sort()).toEqual(pending.slice(1, 4).map(({ id }) => id))
+      expect(deferred).toEqual([pending[0]!.id])
     } finally {
       now.mockRestore()
     }
