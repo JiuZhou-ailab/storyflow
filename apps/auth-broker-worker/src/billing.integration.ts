@@ -28,6 +28,12 @@ try {
     }
     if (file === costMigration) {
       assert.equal(await billingReady({ ACCESS_DB: db }), false)
+      await db.batch([
+        db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at)
+          VALUES ('full-price', 'feishu:test-author', 'legacy-model', 'settled', 'full-price-receipt', 1, 1)`),
+        db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points, paid_points, status)
+          VALUES ('full-price', 'feishu:test-author', 6000000000, 6, 6, 'settled')`),
+      ])
     }
     await migrate(db, file)
   }
@@ -119,6 +125,9 @@ try {
   assert.equal((await http('wallet/entries?cursor=nope', 'GET', token)).status, 400)
   assert.deepEqual(await pendingUsage(env), [])
   assert(await settleUsage(env, 'legacy', 'legacy-receipt', usage('legacy-receipt', '6')))
+  assert(await settleUsage(env, 'full-price', 'full-price-receipt', usage('full-price-receipt', '6')))
+  assert.deepEqual(await db.prepare("SELECT due_points, paid_points FROM billing_charges WHERE usage_id = 'full-price'").first(),
+    { due_points: 6, paid_points: 6 })
 
   const owner = { subject: 'feishu:test-author', model: 'gpt-5.6-sol' }
   const admit = () => admitBilling(env, owner, external)
@@ -137,13 +146,13 @@ try {
   assert.deepEqual(await pendingUsage(env), [{ id: first, requestId: 'first' }])
   assert.equal(await settleUsage(env, first, 'first', usage('other', '50')), false)
   assert.equal(await settleUsage(env, first, 'first', usage('first', '1', 'USD')), false)
-  assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
-  assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
+  assert(await settleUsage(env, first, 'first', usage('first', '2.000000001')))
+  assert(await settleUsage(env, first, 'first', usage('first', '2.000000001')))
   await settle('zero', '0')
   const exactCosts = await db.prepare(`SELECT upstream_id, cost_units FROM billing_usage
     WHERE upstream_id IN ('first', 'zero') ORDER BY upstream_id`).all()
   assert.deepEqual(exactCosts.results, [
-    { upstream_id: 'first', cost_units: 1_100_000_001 },
+    { upstream_id: 'first', cost_units: 2_000_000_001 },
     { upstream_id: 'zero', cost_units: 0 },
   ])
   assert.equal(debits.length, 0) // Streaming request admission and receipt writes never call pointDeduct.
@@ -169,7 +178,7 @@ try {
   failBalance = false
 
   balance = 1
-  await settle('partial', '2.000000001')
+  await settle('partial', '4.000000001')
   await maintainPayments(env, external)
   assert.deepEqual(debits.map(debit => debit.points), [2, 3])
   assert.equal((await entries()).items[0]?.amount, '-1')
@@ -198,8 +207,8 @@ try {
   assert.equal((await view()).paymentStatus, 'ready')
 
   balance = 9
-  await settle('unknown', '0.001')
-  await settle('backlog', '1.05')
+  await settle('unknown', '1')
+  await settle('backlog', '2.1')
   loseReceipt = true
   await maintainPayments(env, external)
   assert('id' in await admit())
@@ -274,7 +283,7 @@ try {
   assert.equal(page2.nextCursor, null)
   assert.equal(new Set([...page1.items, ...page2.items].map(row => row.id)).size, 55)
 
-  await settle('debt-before-disconnect', '2')
+  await settle('debt-before-disconnect', '4')
   balance = 1
   await maintainPayments(env, external)
   balance = 5
@@ -282,7 +291,7 @@ try {
   assert('id' in await admit()) // Old debt collection lost its reply. Positive live balance still allows the send.
   const debtAttempt = debits.at(-1)!
   assert.equal((await view()).paymentStatus, 'payment_unconfirmed')
-  await settle('independent-charge', '1.2')
+  await settle('independent-charge', '2.4')
   await maintainPayments(env, external)
   assert.equal(balance, 2)
   assert.equal(debits.filter(debit => debit.id === debtAttempt.id).length, 1)
@@ -302,6 +311,7 @@ try {
   let upstreamCalls = 0
   let debitCalls = 0
   let followed = 0
+  const receiptCosts: Record<string, string> = { 'native-free': '3', 'native-4': '3', 'native-5': '0.999999999' }
   const redirect = () => new Response(null, { status: 307, headers: { location: 'https://redirect.test/replay', 'x-oneapi-request-id': 'redirect-receipt' } })
   const modelScript = await readFile(join(process.argv[3]!, 'model.js'), 'utf8')
   const modelWorker = (name: string, billingEnabled: string) => ({
@@ -320,7 +330,8 @@ try {
         return redirectedPath === modelPath ? redirect() : Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-${upstreamCalls}` } })
       }
       assert(url.pathname.startsWith(receiptPath), url.pathname)
-      return redirectedPath === receiptPath ? redirect() : Response.json(usage(url.pathname.slice(receiptPath.length), '0.25'))
+      const requestId = url.pathname.slice(receiptPath.length)
+      return redirectedPath === receiptPath ? redirect() : Response.json(usage(requestId, receiptCosts[requestId] ?? '2'))
     },
   })
   const native = new Miniflare({ unsafeTriggerHandlers: true, workers: [
@@ -386,10 +397,10 @@ try {
     const recorded = (id: string) => nativeDb.prepare(`SELECT u.status, u.cost_units, u.charge_user, u.receipt,
       c.due_points FROM billing_usage u LEFT JOIN billing_charges c ON c.usage_id = u.id WHERE u.upstream_id = ?`).bind(id).first()
     assert.deepEqual(await recorded('native-free'), {
-      status: 'settled', cost_units: 250_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-free', '0.25')), due_points: null,
+      status: 'settled', cost_units: 3_000_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-free', '3')), due_points: null,
     })
     assert.deepEqual(await recorded('native-1'), {
-      status: 'settled', cost_units: 250_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '0.25')), due_points: 1,
+      status: 'settled', cost_units: 2_000_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '2')), due_points: 1,
     })
     await cron('auth.test')
     const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${appSessionToken}` } })
@@ -407,12 +418,17 @@ try {
     assert.equal((await call('cost-only.test', unbound.modelAccessToken)).status, 200)
     await cron('cost-only.test')
     assert.deepEqual(await recorded('native-4'), {
-      status: 'settled', cost_units: 250_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-4', '0.25')), due_points: null,
+      status: 'settled', cost_units: 3_000_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-4', '3')), due_points: null,
+    })
+    assert.equal((await call()).status, 200)
+    await cron('model.test')
+    assert.deepEqual(await recorded('native-5'), {
+      status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-5', '0.999999999')), due_points: null,
     })
     await cron('auth.test')
     assert.equal(balance, 9)
     assert.equal(followed, 0)
-    assert.equal(upstreamCalls, 4)
+    assert.equal(upstreamCalls, 5)
     assert.equal(debitCalls, 2)
   } finally { await native.dispose() }
 } finally { Date.now = wallClock; await mf.dispose() }

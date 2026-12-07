@@ -153,11 +153,13 @@ export async function settleUsage(env: BillingEnv, id: string, requestId: string
   const db = database(env)
   const exactCostUnits = Number(units)
   const statements = []
-  if (units > 0n) {
+  if (units >= SCALE) {
+    // Round fractional half-units up to preserve the points ceiling. The raw cost stays in billing_usage.
+    const chargeUnits = (units + 1n) / 2n
     statements.push(db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points)
       SELECT id, subject, ?, ? FROM billing_usage WHERE id = ? AND upstream_id = ? AND status = 'pending'
         AND charge_user = 1
-      ON CONFLICT(usage_id) DO NOTHING`).bind(exactCostUnits, Number((units + SCALE - 1n) / SCALE), id, requestId))
+      ON CONFLICT(usage_id) DO NOTHING`).bind(Number(chargeUnits), Number((chargeUnits + SCALE - 1n) / SCALE), id, requestId))
   }
   statements.push(db.prepare(`UPDATE billing_usage SET status = 'settled', receipt = ?, cost_units = ?
     WHERE id = ? AND upstream_id = ? AND status = 'pending'`).bind(JSON.stringify(receipt), exactCostUnits, id, requestId))
