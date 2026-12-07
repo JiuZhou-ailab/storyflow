@@ -17,9 +17,11 @@ import {
   Image as ImageIcon,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
+import { isFreeHostedModel } from '@craft-agent/shared/billing'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 
 import * as storage from '@/lib/local-storage'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   InlineSlashCommand,
@@ -1745,6 +1747,9 @@ export function FreeFormInput({
   }) => {
     const showVisionToggle = !!connection && isCompatProvider(connection.providerType)
     const visionOn = !!connection && showVisionToggle && modelSupportsImages(connection, modelId)
+    const priceLabel = connection && isManagedLlmConnectionSlug(connection.slug)
+      ? (isFreeHostedModel(modelId) ? t('chat.modelPicker.limitedTimeFree') : '0.50x')
+      : undefined
 
     return (
       <StyledDropdownMenuItem
@@ -1763,6 +1768,9 @@ export function FreeFormInput({
           )}
         </div>
         <div className="ml-3 flex shrink-0 items-center gap-1">
+          {priceLabel && (
+            <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[11px]">{priceLabel}</Badge>
+          )}
           {showVisionToggle && connection && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1823,7 +1831,9 @@ export function FreeFormInput({
           <Check className="h-3.5 w-3.5 text-foreground" />
         )}
       </StyledDropdownMenuSubTrigger>
-      <StyledDropdownMenuSubContent minWidth="min-w-0" className="w-52">
+      <StyledDropdownMenuSubContent minWidth="min-w-0" className={
+        connection && isManagedLlmConnectionSlug(connection.slug) ? 'w-72' : 'w-52'
+      }>
         {series.models.map(model => renderModelMenuItem({
           modelId: model.id,
           modelName: model.name,
