@@ -224,12 +224,12 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       for (const value of body.items) {
         const entry = readObjectValue(value)
         if (!entry) return unavailable
-        const { id, kind, amount, model, createdAt } = entry
+        const { id, kind, amount, model, createdAt, discountMultiplier } = entry
         if (typeof id !== 'string' || (amount !== null && !isWalletDecimal(amount))
           || (kind !== 'debt_collection' && kind !== 'model_usage')
           || typeof createdAt !== 'number' || !Number.isFinite(createdAt)
           || typeof model !== 'string') return unavailable
-        items.push({ id, kind, amount, createdAt, model })
+        items.push({ id, kind, amount, createdAt, model, ...(discountMultiplier === 0.5 && { discountMultiplier }) })
       }
       return { ok: true, data: { items, nextCursor } }
     }
