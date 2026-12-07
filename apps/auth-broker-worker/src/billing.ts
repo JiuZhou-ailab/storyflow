@@ -1,12 +1,10 @@
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import type { BillingAdmission, BillingAdmissionResult, PendingModelUsage, WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
-import { accessRequired } from '../../../packages/shared/src/auth/managed-access'
 import { object, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
 export interface BillingEnv extends WalletProviderEnv {
   ACCESS_DB?: D1Database
   STORYFLOW_BILLING_ENABLED?: string
-  STORYFLOW_ACCESS_ENFORCEMENT?: string
 }
 
 type Database = D1DatabaseSession
@@ -169,7 +167,7 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
 }
 
 export async function walletRequest(request: Request, env: BillingEnv, subject: string, fetchImpl: FetchLike): Promise<Response> {
-  if (env.STORYFLOW_BILLING_ENABLED !== 'true') return walletError('wallet_unavailable', 404)
+  if (!active(env)) return walletError('wallet_unavailable', 404)
   const url = new URL(request.url)
   const path = url.pathname.slice('/api/client-auth/wallet'.length)
   if (path !== '' && path !== '/jumeng' && path !== '/entries') return walletError('wallet_not_found', 404)
@@ -227,7 +225,7 @@ function database(env: BillingEnv): Database {
 }
 
 function active(env: BillingEnv): boolean {
-  return env.STORYFLOW_BILLING_ENABLED === 'true' && accessRequired(env)
+  return env.STORYFLOW_BILLING_ENABLED === 'true'
 }
 
 function binding(db: Database, subject: string): Promise<Binding | null> {

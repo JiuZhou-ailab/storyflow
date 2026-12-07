@@ -279,7 +279,7 @@ export async function handleRequest(
   const billing = billingEnabled ? env.BILLING_AUTHORITY : undefined
   let usageId: string | undefined
   if (billingEnabled) {
-    if (!accessRequired(env) || !billing) return walletFailure('wallet_unavailable')
+    if (!billing) return walletFailure('wallet_unavailable')
     try {
       const decision = await billing.admit({ subject: access.sub, model: requestedModel })
       if ('code' in decision) return walletFailure(decision.code)
@@ -327,7 +327,7 @@ export async function handleScheduled(env: Env, fetchImpl: FetchLike = fetch): P
   const billing = env.BILLING_AUTHORITY
   const key = readRequiredEnv(env.NEWAPI_API_KEY)
   const baseUrl = readRequiredEnv(env.NEWAPI_UPSTREAM_BASE_URL)
-  if (!accessRequired(env) || !billing || !key || !baseUrl) throw new Error('Wallet usage settlement is not configured')
+  if (!billing || !key || !baseUrl) throw new Error('Wallet usage settlement is not configured')
 
   const deadline = Date.now() + USAGE_SCAN_BUDGET_MS
   const attempted = new Set<string>()
@@ -402,7 +402,7 @@ function legacyBillingCutoff(env: Env): number {
 
 async function billingAuthorityReady(env: Env): Promise<boolean> {
   if (env.STORYFLOW_BILLING_ENABLED !== 'true') return true
-  if (!accessRequired(env) || !Number.isFinite(legacyBillingCutoff(env))) return false
+  if (!Number.isFinite(legacyBillingCutoff(env))) return false
   try {
     return (await env.BILLING_AUTHORITY?.ready()) === true
   } catch {

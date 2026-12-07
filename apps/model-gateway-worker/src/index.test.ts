@@ -230,6 +230,8 @@ describe('model gateway wallet', () => {
       return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
     }
     expect((await handleRequest(modelPost('invalid'), env, upstream)).status).toBe(401)
+    const revoked = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'readiness' })
+    expect((await handleRequest(modelPost(revoked), env, upstream)).status).toBe(401)
     expect((await handleRequest(modelPost(token, 'not-allowlisted'), env, upstream)).status).toBe(403)
     for (const path of ['/v1/models', '/v2/catalog/sources']) {
       expect((await handleRequest(new Request(`https://model.storyflow.example.com${path}`, {
@@ -266,29 +268,27 @@ describe('model gateway wallet', () => {
     expect(calls).toEqual(['GET', 'POST'])
   })
 
-  it('rejects billing with legacy access even when the billing binding is healthy', async () => {
+  it('authenticates and records paid requests in legacy mode without a session binding', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)
     const calls: string[] = []
     const env = {
       ...billingEnv({
         async ready() { calls.push('ready'); return true },
-        async admit() { calls.push('admit'); return { id: 'billing-1' } },
-        async pendingUsage() { calls.push('pendingUsage'); return [] },
+        async admit({ subject }) { calls.push(`admit:${subject}`); return { id: 'billing-1' } },
+        async recordUsage(id, requestId) { calls.push(`record:${id}:${requestId}`) },
       }),
       STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+      ACCESS_AUTHORITY: undefined,
     }
-    const upstream = async () => {
-      calls.push('fetch')
-      return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
+    const upstream = async (request: Request) => {
+      calls.push(request.method)
+      return Response.json({ data: [{ id: 'gpt-5.6-sol' }] }, { headers: { 'x-oneapi-request-id': 'legacy-receipt' } })
     }
-    const denied = await handleRequest(modelPost(token), env, upstream)
-    expect(denied.status).toBe(503)
-    expect(await denied.json()).toMatchObject({ error: { code: 'wallet_unavailable', retryable: false } })
     const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), env, upstream)
-    expect(readiness.status).toBe(503)
-    expect(await readiness.json()).toEqual({ status: 'not_ready', code: 'wallet_unavailable' })
-    await expect(handleScheduled(env, upstream)).rejects.toThrow('Wallet usage settlement is not configured')
-    expect(calls).toEqual([])
+    expect(readiness.status).toBe(200)
+    expect((await handleRequest(modelPost('invalid'), env, upstream)).status).toBe(401)
+    expect((await handleRequest(modelPost(token), env, upstream)).status).toBe(200)
+    expect(calls).toEqual(['ready', 'GET', 'admit:neon:neon_user_123', 'POST', 'record:billing-1:legacy-receipt'])
   })
 
   it('records unknown usage without masking the original response or retrying the POST', async () => {
@@ -316,7 +316,7 @@ describe('model gateway wallet', () => {
     expect(recorded).toEqual([['billing-1', null], ['billing-1', null]])
   })
 
-  it('looks up receipts with the gateway key and defers missing, mismatched, or failed receipts', async () => {
+  it('settles receipts in legacy mode and defers missing, mismatched, or failed receipts', async () => {
     const requestIds = ['settled', 'missing', 'mismatched', 'network-error', 'invalid-json', 'last', '..']
     const settled: Array<[string, string, unknown]> = []
     const deferred: string[] = []
@@ -348,7 +348,7 @@ describe('model gateway wallet', () => {
       throw new Error('Disabled scheduler touched NewAPI')
     })
     expect(scans).toBe(0)
-    await handleScheduled(env, async (request) => {
+    await handleScheduled({ ...env, STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', ACCESS_AUTHORITY: undefined }, async (request) => {
       const url = new URL(request.url)
       const id = url.pathname.split('/').at(-1) ?? ''
       expect(url.href).toBe(`https://jzapi.duanju.com/v1/chat/completions/usage/${id}`)

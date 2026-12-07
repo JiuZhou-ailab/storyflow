@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { exportPKCS8, generateKeyPair } from 'jose'
 import { Miniflare } from 'miniflare'
 import { handleRequest, type Env } from './index'
 import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
@@ -21,11 +22,14 @@ try {
     const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
     await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
   }
+  const { privateKey } = await generateKeyPair('ES256', { extractable: true })
   const env: Env = {
-    ACCESS_DB: db, STORYFLOW_ACCESS_ENFORCEMENT: 'required', STORYFLOW_BILLING_ENABLED: 'true',
+    ACCESS_DB: db, STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
     CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
+    STORYFLOW_TOOL_GATEWAY_JWT_PRIVATE_KEY: await exportPKCS8(privateKey),
+    STORYFLOW_SKILLS_MARKET_JWT_CURRENT_SECRET: 'fake-market-secret',
     JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
   }
   let clock = Date.now()
@@ -80,6 +84,9 @@ try {
   }
   assert(await billingReady(env))
   assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: undefined }), false)
+  const readyRequest = () => new Request('https://auth.test/ready')
+  assert.equal((await handleRequest(readyRequest(), env, external)).status, 200)
+  assert.equal((await handleRequest(readyRequest(), { ...env, ACCESS_DB: undefined }, external)).status, 503)
   assert.equal((await http('wallet')).status, 401)
   assert.equal((await (await http('feishu/config')).json() as { scope: string }).scope, 'contact:user.id:readonly')
   const token = await signIn()

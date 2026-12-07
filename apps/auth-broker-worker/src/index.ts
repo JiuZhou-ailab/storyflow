@@ -173,9 +173,6 @@ async function routeRequest(
   if (url.pathname === '/api/client-auth/wallet' || url.pathname.startsWith('/api/client-auth/wallet/')) {
     const auth = await authorizeClientSession(request, env, 0)
     if (auth instanceof Response) return auth
-    if (env.STORYFLOW_BILLING_ENABLED === 'true' && !accessRequired(env)) {
-      return Response.json({ code: 'wallet_unavailable', error: 'wallet_unavailable' }, { status: 503 })
-    }
     return walletRequest(request, env, auth.session.subject, fetchImpl)
   }
 
@@ -653,7 +650,7 @@ function getTokenIssuanceConfigError(env: Env): string | null {
 
 async function getBrokerReadinessError(env: Env): Promise<string | null> {
   if (accessRequired(env) && !await accessStateReady(env)) return 'Authorization state is unavailable'
-  if (env.STORYFLOW_BILLING_ENABLED === 'true' && (!accessRequired(env) || !await billingReady(env))) return 'Wallet is unavailable'
+  if (env.STORYFLOW_BILLING_ENABLED === 'true' && !await billingReady(env)) return 'Wallet is unavailable'
   const tokenError = getTokenIssuanceConfigError(env)
   if (tokenError) return tokenError
   const toolTokenError = await getToolAccessTokenConfigError(env)
