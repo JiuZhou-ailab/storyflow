@@ -4,7 +4,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import broker, { type Env } from './index'
 import { authorizeAccess } from './access-state'
-import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
+import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUnchargedUsage, recordUsage, settleUsage } from './billing'
 import type { BillingAdmission, BillingAuthority as BillingContract } from '../../../packages/shared/src/billing'
 import type { AccessIdentity } from '../../../packages/shared/src/auth/managed-access'
 
@@ -17,6 +17,9 @@ export class BillingAuthority extends WorkerEntrypoint<Env> implements BillingCo
   ready() { return billingReady(this.env) }
   admit(input: BillingAdmission) { return admitBilling(this.env, input) }
   recordUsage(id: string, requestId: string | null) { return recordUsage(this.env, id, requestId) }
+  recordUnchargedUsage(input: BillingAdmission, requestId: string | null) {
+    return recordUnchargedUsage(this.env, input, requestId)
+  }
   pendingUsage() { return pendingUsage(this.env) }
   settleUsage(id: string, requestId: string, receipt: unknown) { return settleUsage(this.env, id, requestId, receipt) }
   deferUsage(id: string) { return deferUsage(this.env, id) }

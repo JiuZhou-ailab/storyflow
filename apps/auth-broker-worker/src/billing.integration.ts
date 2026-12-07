@@ -7,7 +7,8 @@ import { handleRequest, type Env } from './index'
 import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
 import type { WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 
-const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql']
+const costMigration = '0007_record_hosted_usage_costs.sql'
+const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql', costMigration]
 async function migrate(db: Awaited<ReturnType<Miniflare['getD1Database']>>, file: string) {
   const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
   await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
@@ -24,6 +25,9 @@ try {
         db.prepare("INSERT INTO billing_jumeng_bindings(subject, user_id, name, phone_masked) VALUES ('feishu:test-author', 999, 'Legacy binding', 'legacy')"),
         db.prepare("INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at) VALUES ('legacy', 'feishu:test-author', 'legacy-model', 'pending', 'legacy-receipt', 1, 1)"),
       ])
+    }
+    if (file === costMigration) {
+      assert.equal(await billingReady({ ACCESS_DB: db }), false)
     }
     await migrate(db, file)
   }
@@ -90,6 +94,7 @@ try {
   }
   assert(await billingReady(env))
   assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: undefined }), false)
+  assert(await billingReady({ ACCESS_DB: db, STORYFLOW_BILLING_ENABLED: 'false' }))
   const readyRequest = () => new Request('https://auth.test/ready')
   assert.equal((await handleRequest(readyRequest(), env, external)).status, 200)
   assert.equal((await handleRequest(readyRequest(), { ...env, ACCESS_DB: undefined }, external)).status, 503)
@@ -135,6 +140,12 @@ try {
   assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
   assert(await settleUsage(env, first, 'first', usage('first', '1.100000001')))
   await settle('zero', '0')
+  const exactCosts = await db.prepare(`SELECT upstream_id, cost_units FROM billing_usage
+    WHERE upstream_id IN ('first', 'zero') ORDER BY upstream_id`).all()
+  assert.deepEqual(exactCosts.results, [
+    { upstream_id: 'first', cost_units: 1_100_000_001 },
+    { upstream_id: 'zero', cost_units: 0 },
+  ])
   assert.equal(debits.length, 0) // Streaming request admission and receipt writes never call pointDeduct.
   assert.deepEqual((await entries()).items, [])
 
@@ -292,6 +303,26 @@ try {
   let debitCalls = 0
   let followed = 0
   const redirect = () => new Response(null, { status: 307, headers: { location: 'https://redirect.test/replay', 'x-oneapi-request-id': 'redirect-receipt' } })
+  const modelScript = await readFile(join(process.argv[3]!, 'model.js'), 'utf8')
+  const modelWorker = (name: string, billingEnabled: string) => ({
+    name, modules: true, script: modelScript, compatibilityDate: '2026-05-28',
+    routes: [`${name}.test/*`],
+    bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: billingEnabled,
+      STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
+      NEWAPI_API_KEY: 'fake-newapi-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test' },
+    serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
+    outboundService: (request: WorkerRequest) => {
+      const url = new URL(request.url)
+      if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
+      if (url.pathname === flashPath) return Response.json({ text: 'native free Flash' }, { headers: { 'x-oneapi-request-id': 'native-free' } })
+      if (url.pathname === modelPath) {
+        upstreamCalls++
+        return redirectedPath === modelPath ? redirect() : Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-${upstreamCalls}` } })
+      }
+      assert(url.pathname.startsWith(receiptPath), url.pathname)
+      return redirectedPath === receiptPath ? redirect() : Response.json(usage(url.pathname.slice(receiptPath.length), '0.25'))
+    },
+  })
   const native = new Miniflare({ unsafeTriggerHandlers: true, workers: [
     { name: 'broker', modules: true, script: await readFile(join(process.argv[3]!, 'broker.js'), 'utf8'), compatibilityDate: '2026-05-28',
       routes: ['auth.test/*'], d1Databases: ['ACCESS_DB'], bindings: brokerBindings,
@@ -303,24 +334,8 @@ try {
         return external(request.url, { headers: [...request.headers], body: await request.text() })
       },
     },
-    { name: 'model', modules: true, script: await readFile(join(process.argv[3]!, 'model.js'), 'utf8'), compatibilityDate: '2026-05-28',
-      routes: ['model.test/*'],
-      bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
-        STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
-        NEWAPI_API_KEY: 'fake-newapi-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test' },
-      serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
-      outboundService: (request: WorkerRequest) => {
-        const url = new URL(request.url)
-        if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
-        if (url.pathname === flashPath) return Response.json({ text: 'native free Flash' }, { headers: { 'x-oneapi-request-id': 'native-free' } })
-        if (url.pathname === modelPath) {
-          upstreamCalls++
-          return redirectedPath === modelPath ? redirect() : Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-${upstreamCalls}` } })
-        }
-        assert(url.pathname.startsWith(receiptPath), url.pathname)
-        return redirectedPath === receiptPath ? redirect() : Response.json(usage(url.pathname.slice(receiptPath.length), '0.25'))
-      },
-    },
+    modelWorker('model', 'true'),
+    modelWorker('cost-only', 'false'),
   ] })
   try {
     const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
@@ -342,12 +357,12 @@ try {
     })
     assert.equal(free.status, 200)
     assert.deepEqual(await free.json(), { text: 'native free Flash' })
-    assert.equal(await nativeDb.prepare("SELECT COUNT(*) AS count FROM billing_usage").first('count'), 0)
+    assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE upstream_id = 'native-free'").first('status'), 'pending')
     feishuOpenId = 'test-author'
     unionId = 'on_author'
     const { modelAccessToken, appSessionToken } = await loginNative()
-    const call = () => native.dispatchFetch(`https://model.test${modelPath}`, {
-      method: 'POST', headers: { authorization: `Bearer ${modelAccessToken}`, 'content-type': 'application/json' },
+    const call = (host = 'model.test', token = modelAccessToken) => native.dispatchFetch(`https://${host}${modelPath}`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),
     })
     const cron = async (host: string) => {
@@ -360,13 +375,22 @@ try {
     assert.equal(rejected.status, 502)
     assert.equal(rejected.headers.get('location'), null)
     assert.equal(rejected.headers.get('x-should-retry'), 'false')
-    assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE status = 'unconfirmed' AND upstream_id IS NULL").first('status'), 'unconfirmed')
+    assert.deepEqual(await nativeDb.prepare("SELECT status, cost_units FROM billing_usage WHERE upstream_id IS NULL").first(),
+      { status: 'unconfirmed', cost_units: null })
     redirectedPath = receiptPath
     await cron('model.test')
     assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE upstream_id = 'native-1'").first('status'), 'pending')
-    await nativeDb.prepare("UPDATE billing_usage SET next_attempt_at = 0 WHERE upstream_id = 'native-1'").run()
+    await nativeDb.prepare("UPDATE billing_usage SET next_attempt_at = 0 WHERE upstream_id IN ('native-1', 'native-free')").run()
     redirectedPath = ''
     await cron('model.test')
+    const recorded = (id: string) => nativeDb.prepare(`SELECT u.status, u.cost_units, u.charge_user, u.receipt,
+      c.due_points FROM billing_usage u LEFT JOIN billing_charges c ON c.usage_id = u.id WHERE u.upstream_id = ?`).bind(id).first()
+    assert.deepEqual(await recorded('native-free'), {
+      status: 'settled', cost_units: 250_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-free', '0.25')), due_points: null,
+    })
+    assert.deepEqual(await recorded('native-1'), {
+      status: 'settled', cost_units: 250_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '0.25')), due_points: 1,
+    })
     await cron('auth.test')
     const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${appSessionToken}` } })
     assert.equal(ledger.status, 200)
@@ -379,8 +403,16 @@ try {
     await cron('auth.test')
     assert.equal(await nativeDb.prepare("SELECT status FROM billing_payments WHERE status = 'unknown'").first('status'), 'unknown')
     assert.equal(balance, 9)
+    redirectedPath = ''
+    assert.equal((await call('cost-only.test', unbound.modelAccessToken)).status, 200)
+    await cron('cost-only.test')
+    assert.deepEqual(await recorded('native-4'), {
+      status: 'settled', cost_units: 250_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-4', '0.25')), due_points: null,
+    })
+    await cron('auth.test')
+    assert.equal(balance, 9)
     assert.equal(followed, 0)
-    assert.equal(upstreamCalls, 3)
+    assert.equal(upstreamCalls, 4)
     assert.equal(debitCalls, 2)
   } finally { await native.dispose() }
 } finally { Date.now = wallClock; await mf.dispose() }

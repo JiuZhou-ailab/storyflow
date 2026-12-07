@@ -49,6 +49,7 @@ export interface BillingAuthority {
   ready(): Promise<boolean>
   admit(input: BillingAdmission): Promise<BillingAdmissionResult>
   recordUsage(id: string, upstreamRequestId: string | null): Promise<void>
+  recordUnchargedUsage(input: BillingAdmission, upstreamRequestId: string | null): Promise<void>
   pendingUsage(): Promise<PendingModelUsage[]>
   settleUsage(id: string, requestId: string, receipt: unknown): Promise<boolean>
   deferUsage(id: string): Promise<void>

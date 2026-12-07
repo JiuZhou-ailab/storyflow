@@ -2,7 +2,7 @@
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
-import { isFreeHostedModel, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
+import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
@@ -249,8 +249,7 @@ export async function handleRequest(
     upstreamHeaders.set('authorization', `Bearer ${newApiKey}`)
   }
 
-  const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
-  const billThisModel = billingEnabled && !isFreeHostedModel(requestedModel)
+  const billThisModel = env.STORYFLOW_BILLING_ENABLED === 'true' && !isFreeHostedModel(requestedModel)
   // Older desktops can still request a paid fallback. The header can only deny a charge, never waive one.
   if (billThisModel && isFreeHostedModel(modelLogContext.requested_model)) {
     const code = 'paid_model_fallback_not_allowed'
@@ -263,19 +262,20 @@ export async function handleRequest(
       method: 'POST',
       headers: upstreamHeaders,
       body: request.body,
-      // Do not let redirects replay hosted POSTs once billing is enabled.
-      redirect: billingEnabled ? 'manual' : undefined,
+      // A redirect must not replay a model POST under another upstream request ID.
+      redirect: 'manual',
     },
   )
 
-  const billing = billThisModel ? env.BILLING_AUTHORITY : undefined
-  let usageId: string | undefined
+  const billing = env.BILLING_AUTHORITY
+  const usage: BillingAdmission = { subject: access.sub, model: requestedModel }
+  let paidUsageId: string | undefined
   if (billThisModel) {
     if (!billing) return walletFailure('wallet_unavailable')
     try {
-      const decision = await billing.admit({ subject: access.sub, model: requestedModel })
+      const decision = await billing.admit(usage)
       if ('code' in decision) return walletFailure(decision.code)
-      usageId = decision.id
+      paidUsageId = decision.id
     } catch {
       return walletFailure('wallet_unavailable')
     }
@@ -285,16 +285,13 @@ export async function handleRequest(
 
   try {
     upstreamResponse = await fetchImpl(upstreamRequest)
-    if (billingEnabled && upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
-      if (billing && usageId) await recordUsage(billing, usageId, null)
+    if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+      await recordModelUsage(billing, usage, paidUsageId, null)
       void upstreamResponse.body?.cancel().catch(() => {})
       logGatewayRequest(startedAt, { stage: 'upstream', ...modelLogContext, upstream_status: upstreamResponse.status, error: 'upstream_redirect' })
       return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
     }
-    if (billing && usageId) {
-      const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
-      await recordUsage(billing, usageId, validNewApiRequestId(requestId) ? requestId : null)
-    }
+    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'))
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
     logGatewayRequest(startedAt, {
       stage: 'upstream',
@@ -310,7 +307,7 @@ export async function handleRequest(
     if (normalized) return normalized.response
     return upstreamResponse
   } catch (error) {
-    if (!upstreamResponse && billing && usageId) await recordUsage(billing, usageId, null)
+    if (!upstreamResponse) await recordModelUsage(billing, usage, paidUsageId, null)
     logGatewayRequest(startedAt, {
       stage: 'upstream',
       ...modelLogContext,
@@ -321,11 +318,10 @@ export async function handleRequest(
 }
 
 export async function handleScheduled(env: Env, fetchImpl: FetchLike = fetch): Promise<void> {
-  if (env.STORYFLOW_BILLING_ENABLED !== 'true') return
   const billing = env.BILLING_AUTHORITY
   const key = readRequiredEnv(env.NEWAPI_API_KEY)
   const baseUrl = readRequiredEnv(env.NEWAPI_UPSTREAM_BASE_URL)
-  if (!billing || !key || !baseUrl) throw new Error('Wallet usage settlement is not configured')
+  if (!billing || !key || !baseUrl) throw new Error('NewAPI receipt collection is not configured')
 
   const deadline = Date.now() + USAGE_SCAN_BUDGET_MS
   const attempted = new Set<string>()
@@ -384,17 +380,24 @@ function validNewApiRequestId(requestId: string | null): requestId is string {
   return requestId !== null && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/.test(requestId)
 }
 
-async function recordUsage(billing: BillingAuthority, id: string, requestId: string | null): Promise<void> {
+async function recordModelUsage(
+  billing: BillingAuthority | undefined,
+  usage: BillingAdmission,
+  paidUsageId: string | undefined,
+  requestId: string | null,
+): Promise<void> {
+  const receiptId = validNewApiRequestId(requestId) ? requestId : null
   try {
-    await billing.recordUsage(id, requestId)
+    if (!billing) throw new Error('Billing authority is not configured')
+    if (paidUsageId) await billing.recordUsage(paidUsageId, receiptId)
+    else await billing.recordUnchargedUsage(usage, receiptId)
   } catch {
-    // A billing RPC failure cannot undo an already-forwarded model request.
-    console.error({ error: 'wallet_usage_record_failed', usage_id: id })
+    // Registration failure cannot undo an already-forwarded model request.
+    console.error({ error: 'wallet_usage_record_failed', usage_id: paidUsageId, model: usage.model })
   }
 }
 
 async function billingAuthorityReady(env: Env): Promise<boolean> {
-  if (env.STORYFLOW_BILLING_ENABLED !== 'true') return true
   try {
     return (await env.BILLING_AUTHORITY?.ready()) === true
   } catch {

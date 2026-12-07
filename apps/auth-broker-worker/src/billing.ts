@@ -24,8 +24,8 @@ const chargeHasNoUnknownPayment = `NOT EXISTS (SELECT 1 FROM billing_payments p
 
 export async function billingReady(env: BillingEnv): Promise<boolean> {
   try {
-    if (!active(env) || !walletProvider(env)) return false
-    await database(env).prepare(`SELECT p.provider_balance, c.paid_points FROM billing_wallets w
+    if (active(env) && !walletProvider(env)) return false
+    await database(env).prepare(`SELECT u.charge_user, u.cost_units, p.provider_balance, c.paid_points FROM billing_wallets w
       LEFT JOIN billing_jumeng_bindings b USING(subject) LEFT JOIN billing_usage u USING(subject)
       LEFT JOIN billing_charges c ON c.usage_id = u.id LEFT JOIN billing_payments p ON p.usage_id = c.usage_id LIMIT 0`).all()
     return true
@@ -106,11 +106,28 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
 
 export async function recordUsage(env: BillingEnv, id: string, requestId: string | null): Promise<void> {
   const db = database(env)
-  if (requestId && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/.test(requestId)) {
+  if (validNewApiRequestId(requestId)) {
     await db.prepare(`UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
       WHERE id = ? AND status = 'started'`).bind(requestId, Date.now(), id).run()
   }
   await db.prepare(`UPDATE billing_usage SET status = 'unconfirmed' WHERE id = ? AND status = 'started'`).bind(id).run()
+}
+
+export async function recordUnchargedUsage(env: BillingEnv, { subject, model }: BillingAdmission, requestId: string | null): Promise<void> {
+  const db = database(env)
+  const upstreamId = validNewApiRequestId(requestId) ? requestId : null
+  const now = Date.now()
+  await db.batch([
+    // Usage needs a subject row, not a linked Jumeng account or a balance.
+    db.prepare('INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING').bind(subject),
+    db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(upstream_id) DO NOTHING`)
+      .bind(crypto.randomUUID(), subject, model, upstreamId ? 'pending' : 'unconfirmed', upstreamId, now, now),
+  ])
+}
+
+function validNewApiRequestId(requestId: string | null): requestId is string {
+  return requestId !== null && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/.test(requestId)
 }
 
 export async function pendingUsage(env: BillingEnv): Promise<PendingModelUsage[]> {
@@ -134,14 +151,16 @@ export async function settleUsage(env: BillingEnv, id: string, requestId: string
   const units = receiptUnits(receipt, requestId)
   if (units === null) return false
   const db = database(env)
+  const exactCostUnits = Number(units)
   const statements = []
   if (units > 0n) {
     statements.push(db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points)
       SELECT id, subject, ?, ? FROM billing_usage WHERE id = ? AND upstream_id = ? AND status = 'pending'
-      ON CONFLICT(usage_id) DO NOTHING`).bind(Number(units), Number((units + SCALE - 1n) / SCALE), id, requestId))
+        AND charge_user = 1
+      ON CONFLICT(usage_id) DO NOTHING`).bind(exactCostUnits, Number((units + SCALE - 1n) / SCALE), id, requestId))
   }
-  statements.push(db.prepare(`UPDATE billing_usage SET status = 'settled', receipt = ?
-    WHERE id = ? AND upstream_id = ? AND status = 'pending'`).bind(JSON.stringify(receipt), id, requestId))
+  statements.push(db.prepare(`UPDATE billing_usage SET status = 'settled', receipt = ?, cost_units = ?
+    WHERE id = ? AND upstream_id = ? AND status = 'pending'`).bind(JSON.stringify(receipt), exactCostUnits, id, requestId))
   await db.batch(statements)
   return true
 }

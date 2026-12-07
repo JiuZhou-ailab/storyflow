@@ -57,6 +57,16 @@ function base64UrlEncodeBytes(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 }
 
+const billingAuthority: BillingAuthority = {
+  async ready() { return true },
+  async admit() { return { id: 'billing-1' } },
+  async recordUsage() {},
+  async recordUnchargedUsage() {},
+  async pendingUsage() { return [] },
+  async settleUsage() { return true },
+  async deferUsage() {},
+}
+
 function makeEnv() {
   return {
     STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
@@ -69,6 +79,7 @@ function makeEnv() {
     NEWAPI_UPSTREAM_BASE_URL: 'https://jzapi.duanju.com',
     CATALOG_ORIGIN_URL: 'https://storyflow-catalog-origin.zjding.com',
     CATALOG_ORIGIN_TOKEN: 'server-only-catalog-token',
+    BILLING_AUTHORITY: billingAuthority,
   }
 }
 
@@ -83,15 +94,7 @@ function billingEnv(overrides: Partial<BillingAuthority> = {}): Env {
       },
     },
     STORYFLOW_BILLING_ENABLED: 'true',
-    BILLING_AUTHORITY: {
-      async ready() { return true },
-      async admit() { return { id: 'billing-1' } },
-      async recordUsage() {},
-      async pendingUsage() { return [] },
-      async settleUsage() { return true },
-      async deferUsage() {},
-      ...overrides,
-    },
+    BILLING_AUTHORITY: { ...billingAuthority, ...overrides },
   }
 }
 
@@ -156,23 +159,30 @@ describe('model gateway wallet', () => {
     expect(calls).toEqual(['admit', 'forward', 'record'])
   })
 
-  it('forwards authenticated Flash without wallet admission or a usage record', async () => {
+  it.each([
+    { model: 'deepseek-v4-flash', billing: 'true' },
+    { model: 'gpt-5.6-sol', billing: 'false' },
+  ])('records $model with billing=$billing without wallet admission', async ({ model, billing }) => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
-    const journaled: string[] = []
-    const env = billingEnv({
-      async admit() { throw new Error('Free Flash reached the billing authority') },
-      async recordUsage(id) { journaled.push(id) },
-    })
-    const request = new Request('https://model.storyflow.example.com/v1/chat/completions', {
-      method: 'POST', headers: { authorization: `Bearer ${token}` },
-      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
-    })
+    const journaled: unknown[] = []
+    const env = {
+      ...billingEnv({
+        async recordUnchargedUsage(usage, requestId) { journaled.push({ ...usage, requestId }) },
+      }),
+      STORYFLOW_BILLING_ENABLED: billing,
+    }
+    const request = model === 'deepseek-v4-flash'
+      ? new Request('https://model.storyflow.example.com/v1/chat/completions', {
+        method: 'POST', headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ model, messages: [] }),
+      })
+      : modelPost(token, model)
     const response = await handleRequest(request, env, async (upstream) => {
-      expect((await upstream.json() as { model: string }).model).toBe('deepseek-v4-flash')
-      return Response.json({ text: 'free reply' }, { headers: { 'x-oneapi-request-id': 'free-receipt' } })
+      expect((await upstream.json() as { model: string }).model).toBe(model)
+      return Response.json({ text: 'unbilled reply' }, { headers: { 'x-oneapi-request-id': 'uncharged-receipt' } })
     })
-    expect(await response.json()).toEqual({ text: 'free reply' })
-    expect(journaled).toEqual([])
+    expect(await response.json()).toEqual({ text: 'unbilled reply' })
+    expect(journaled).toEqual([{ subject: 'neon:neon_user_123', model, requestId: 'uncharged-receipt' }])
   })
 
   it('keeps Flash behind authentication and current model permissions', async () => {
@@ -268,11 +278,12 @@ describe('model gateway wallet', () => {
     expect(calls).toEqual(['/v1/models', '/v2/catalog/sources'])
   })
 
-  it('fails closed if enabled without a working binding and never calls it by default', async () => {
+  it('degrades readiness without the usage journal, but does not fail a forwarded uncharged request', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     const broken = billingEnv({
       async admit() { throw new Error('RPC unavailable') },
       async ready() { throw new Error('RPC unavailable') },
+      async recordUnchargedUsage() { throw new Error('RPC unavailable') },
     })
     const missing = { ...broken, BILLING_AUTHORITY: undefined }
     const calls: string[] = []
@@ -290,9 +301,12 @@ describe('model gateway wallet', () => {
     }
     const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), billingEnv(), upstream)
     expect(readiness.status).toBe(200)
-    const disabled = { ...broken, STORYFLOW_BILLING_ENABLED: undefined }
-    expect((await handleRequest(modelPost(token), disabled, upstream)).status).toBe(200)
-    expect(calls).toEqual(['GET', 'POST'])
+    for (const env of [broken, missing]) {
+      const disabled = { ...env, STORYFLOW_BILLING_ENABLED: 'false' }
+      expect((await handleRequest(new Request('https://model.storyflow.example.com/ready'), disabled, upstream)).status).toBe(503)
+      expect((await handleRequest(modelPost(token), disabled, upstream)).status).toBe(200)
+    }
+    expect(calls).toEqual(['GET', 'POST', 'POST'])
   })
 
   it('authenticates and records paid requests in legacy mode without a session binding', async () => {
@@ -343,7 +357,7 @@ describe('model gateway wallet', () => {
     expect(recorded).toEqual([['billing-1', null], ['billing-1', null]])
   })
 
-  it('settles receipts in legacy mode and defers missing, mismatched, or failed receipts', async () => {
+  it('collects costs even with charging off and defers missing, mismatched, or failed receipts', async () => {
     const requestIds = ['settled', 'missing', 'mismatched', 'network-error', 'invalid-json', 'last', '..']
     const settled: Array<[string, string, unknown]> = []
     const deferred: string[] = []
@@ -371,11 +385,7 @@ describe('model gateway wallet', () => {
         pending.delete(id)
       },
     })
-    await handleScheduled({ ...env, STORYFLOW_BILLING_ENABLED: 'false' }, async () => {
-      throw new Error('Disabled scheduler touched NewAPI')
-    })
-    expect(scans).toBe(0)
-    await handleScheduled({ ...env, STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', ACCESS_AUTHORITY: undefined }, async (request) => {
+    await handleScheduled({ ...env, STORYFLOW_BILLING_ENABLED: 'false', STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', ACCESS_AUTHORITY: undefined }, async (request) => {
       const url = new URL(request.url)
       const id = url.pathname.split('/').at(-1) ?? ''
       expect(url.href).toBe(`https://jzapi.duanju.com/v1/chat/completions/usage/${id}`)
