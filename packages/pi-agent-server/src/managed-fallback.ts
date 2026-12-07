@@ -15,6 +15,7 @@ import {
   isRetryableAssistantError,
   isContextOverflow,
 } from "@earendil-works/pi-ai/compat";
+import { isFreeHostedModel } from "../../shared/src/billing.ts";
 import {
   MANAGED_FALLBACK_FAMILIES,
   MANAGED_MODEL_CATALOG,
@@ -95,6 +96,7 @@ export function createManagedFallback(
         if (
           !model ||
           model.id === source.id ||
+          (isFreeHostedModel(source.id) && !isFreeHostedModel(model.id)) ||
           attempted.has(model.id) ||
           cooling(model)
         )

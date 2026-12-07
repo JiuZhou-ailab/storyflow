@@ -1,4 +1,4 @@
-import type { WalletView } from '@craft-agent/shared/billing'
+import { isFreeHostedModel, type WalletView } from '@craft-agent/shared/billing'
 import type { RequestClientWallet } from '../../../shared/wallet'
 
 const unavailable = { ok: false, code: 'wallet_unavailable' } as const
@@ -11,8 +11,9 @@ export const requestWallet: RequestClientWallet = async (request, accountKey) =>
   }
 }
 
-export function getWalletPreflightMessage(wallet: WalletView) {
-  if (wallet.jumeng === null) return 'settings.wallet.unbound'
+export async function getWalletPreflightMessage(modelId: string | undefined, readWallet: () => Promise<WalletView | null>) {
+  if (isFreeHostedModel(modelId)) return
+  if ((await readWallet())?.jumeng === null) return 'settings.wallet.unbound'
 }
 
 export function formatWalletPoints(value: string, locale: string): string {

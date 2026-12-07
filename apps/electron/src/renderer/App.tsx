@@ -1606,9 +1606,13 @@ function AppContent() {
           return 'rejected' as const
         }
         if (auth?.user) {
-          const wallet = await withTimeout(requestWallet({ kind: 'wallet' }, walletAccountKey(auth.user)), WALLET_PREFLIGHT_TIMEOUT_MS, 'wallet preflight')
-            .catch(() => null)
-          const walletMessage = wallet?.ok ? getWalletPreflightMessage(wallet.data) : undefined
+          const accountKey = walletAccountKey(auth.user)
+          const modelId = session?.model || llmConnections.find(connection => connection.slug === connectionSlug)?.defaultModel
+          const walletMessage = await getWalletPreflightMessage(modelId, async () => {
+            const wallet = await withTimeout(requestWallet({ kind: 'wallet' }, accountKey), WALLET_PREFLIGHT_TIMEOUT_MS, 'wallet preflight')
+              .catch(() => null)
+            return wallet?.ok ? wallet.data : null
+          })
           if (walletMessage) {
             toast.info(t(walletMessage), {
               className: 'wallet-notice',

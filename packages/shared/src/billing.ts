@@ -1,3 +1,7 @@
+export function isFreeHostedModel(modelId: string | undefined): boolean {
+  return modelId === 'deepseek-v4-flash'
+}
+
 export type WalletErrorCode = 'wallet_jumeng_unbound' | 'wallet_jumeng_insufficient_balance'
   | 'wallet_payment_due' | 'wallet_unavailable'
 

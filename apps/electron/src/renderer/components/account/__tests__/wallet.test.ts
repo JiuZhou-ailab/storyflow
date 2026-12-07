@@ -8,11 +8,17 @@ const wallet: WalletView = {
 }
 
 describe('wallet presentation', () => {
-  test('only unbound accounts need preflight guidance; pending payments do not prevent sends', () => {
-    expect(getWalletPreflightMessage(wallet)).toBeUndefined()
-    expect(getWalletPreflightMessage({ ...wallet, jumeng: null })).toBe('settings.wallet.unbound')
-    expect(getWalletPreflightMessage({ ...wallet, paymentStatus: 'payment_due' })).toBeUndefined()
-    expect(getWalletPreflightMessage({ ...wallet, paymentStatus: 'payment_unconfirmed' })).toBeUndefined()
+  test('free Flash never queries the wallet, even for unbound users', async () => {
+    const readWallet = async () => { throw new Error('Free Flash queried the wallet') }
+    expect(await getWalletPreflightMessage('deepseek-v4-flash', readWallet)).toBeUndefined()
+  })
+
+  test('paid models still guide unbound users without blocking on payment status', async () => {
+    const model = 'deepseek-v4-pro'
+    expect(await getWalletPreflightMessage(model, async () => wallet)).toBeUndefined()
+    expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, jumeng: null }))).toBe('settings.wallet.unbound')
+    expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_due' }))).toBeUndefined()
+    expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_unconfirmed' }))).toBeUndefined()
   })
 
   test('displays two rounded fractional digits without converting balances to floating point', () => {

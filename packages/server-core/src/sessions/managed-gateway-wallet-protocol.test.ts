@@ -4,7 +4,7 @@ import { fixture } from '../../../pi-agent-server/src/managed-fallback.fixture'
 import { normalizeManagedDefaultGatewayAuthError } from './managed-gateway-auth-error'
 
 const modelsByProtocol = {
-  'openai-completions': ['deepseek-v4-flash', 'deepseek-v4-pro'],
+  'openai-completions': ['deepseek-v4-pro', 'deepseek-v4-flash'],
   'openai-responses': ['gpt-5.6-sol', 'gpt-6.1-sol'],
   'anthropic-messages': ['claude-sonnet-5', 'claude-opus-5-5'],
   'google-generative-ai': ['gemini-3.8-flash', 'gemini-4-argon'],

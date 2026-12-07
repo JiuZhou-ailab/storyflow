@@ -284,6 +284,7 @@ try {
   unionId = 'on_author'
   balance = 10
   const modelPath = '/v1/responses'
+  const flashPath = '/v1/chat/completions'
   const receiptPath = '/v1/chat/completions/usage/'
   const debitPath = '/gw/storyboard/internal/pointDeduct'
   let redirectedPath = ''
@@ -311,6 +312,7 @@ try {
       outboundService: (request: WorkerRequest) => {
         const url = new URL(request.url)
         if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
+        if (url.pathname === flashPath) return Response.json({ text: 'native free Flash' }, { headers: { 'x-oneapi-request-id': 'native-free' } })
         if (url.pathname === modelPath) {
           upstreamCalls++
           return redirectedPath === modelPath ? redirect() : Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-${upstreamCalls}` } })
@@ -323,12 +325,27 @@ try {
   try {
     const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
     for (const file of migrationFiles) await migrate(nativeDb, file)
-    const session = await native.dispatchFetch('https://auth.test/api/client-auth/feishu/exchange', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' }),
+    const loginNative = async () => {
+      const session = await native.dispatchFetch('https://auth.test/api/client-auth/feishu/exchange', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 'authorization', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'desktop-verifier' }),
+      })
+      assert.equal(session.status, 200)
+      return session.json() as Promise<{ modelAccessToken: string; appSessionToken: string }>
+    }
+    feishuOpenId = 'unbound-user'
+    unionId = undefined
+    const unbound = await loginNative()
+    const free = await native.dispatchFetch(`https://model.test${flashPath}`, {
+      method: 'POST', headers: { authorization: `Bearer ${unbound.modelAccessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
     })
-    assert.equal(session.status, 200)
-    const { modelAccessToken, appSessionToken } = await session.json() as { modelAccessToken: string; appSessionToken: string }
+    assert.equal(free.status, 200)
+    assert.deepEqual(await free.json(), { text: 'native free Flash' })
+    assert.equal(await nativeDb.prepare("SELECT COUNT(*) AS count FROM billing_usage").first('count'), 0)
+    feishuOpenId = 'test-author'
+    unionId = 'on_author'
+    const { modelAccessToken, appSessionToken } = await loginNative()
     const call = () => native.dispatchFetch(`https://model.test${modelPath}`, {
       method: 'POST', headers: { authorization: `Bearer ${modelAccessToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),

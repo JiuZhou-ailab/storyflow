@@ -156,6 +156,60 @@ describe('model gateway wallet', () => {
     expect(calls).toEqual(['admit', 'forward', 'record'])
   })
 
+  it('forwards authenticated Flash without wallet admission or a usage record', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const journaled: string[] = []
+    const env = billingEnv({
+      async admit() { throw new Error('Free Flash reached the billing authority') },
+      async recordUsage(id) { journaled.push(id) },
+    })
+    const request = new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+    })
+    const response = await handleRequest(request, env, async (upstream) => {
+      expect((await upstream.json() as { model: string }).model).toBe('deepseek-v4-flash')
+      return Response.json({ text: 'free reply' }, { headers: { 'x-oneapi-request-id': 'free-receipt' } })
+    })
+    expect(await response.json()).toEqual({ text: 'free reply' })
+    expect(journaled).toEqual([])
+  })
+
+  it('keeps Flash behind authentication and current model permissions', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const env = {
+      ...billingEnv(),
+      ACCESS_AUTHORITY: { async authorize() { return { reason: 'model_denied' as const } } },
+    }
+    const flash = (credential: string) => new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST', headers: { authorization: `Bearer ${credential}` },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+    })
+    const upstream = async () => { throw new Error('Unauthorized Flash request reached NewAPI') }
+    expect((await handleRequest(flash('invalid'), env, upstream)).status).toBe(401)
+    expect((await handleRequest(flash(token), env, upstream)).status).toBe(403)
+  })
+
+  it('rejects a legacy Flash-to-Pro fallback but still bills an explicitly selected Pro', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const admitted: string[] = []
+    const env = billingEnv({
+      async admit({ model }) { admitted.push(model); return { code: 'wallet_jumeng_unbound' } },
+    })
+    const pro = (preferred?: string) => new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, ...(preferred ? { 'x-storyflow-requested-model': preferred } : {}) },
+      body: JSON.stringify({ model: 'deepseek-v4-pro', messages: [] }),
+    })
+    const upstream = async () => { throw new Error('Rejected Pro request reached NewAPI') }
+    const fallback = await handleRequest(pro('deepseek-v4-flash'), env, upstream)
+    expect(fallback.status).toBe(403)
+    expect(fallback.headers.get('x-should-retry')).toBe('false')
+    expect(await fallback.json()).toMatchObject({ error: { code: 'paid_model_fallback_not_allowed', retryable: false } })
+    expect((await handleRequest(pro('deepseek-v4-pro'), env, upstream)).status).toBe(402)
+    expect(admitted).toEqual(['deepseek-v4-pro'])
+  })
+
   it.each([
     ['wallet_jumeng_unbound', 402],
     ['wallet_jumeng_insufficient_balance', 402],

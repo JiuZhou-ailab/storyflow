@@ -2,7 +2,7 @@
 // output: Currently authorized model calls plus a one-release Catalog compatibility proxy
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
-import type { BillingAuthority, PendingModelUsage, WalletErrorCode } from '../../../packages/shared/src/billing'
+import { isFreeHostedModel, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
@@ -250,20 +250,27 @@ export async function handleRequest(
   }
 
   const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
+  const billThisModel = billingEnabled && !isFreeHostedModel(requestedModel)
+  // Older desktops can still request a paid fallback. The header can only deny a charge, never waive one.
+  if (billThisModel && isFreeHostedModel(modelLogContext.requested_model)) {
+    const code = 'paid_model_fallback_not_allowed'
+    return Response.json({ type: 'error', error: { code, type: code, message: 'Select the paid model explicitly to use it.', retryable: false } },
+      { status: 403, headers: { 'x-should-retry': 'false' } })
+  }
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
     {
       method: 'POST',
       headers: upstreamHeaders,
       body: request.body,
-      // Do not let a redirect replay an admitted POST under the same billing record.
+      // Do not let redirects replay hosted POSTs once billing is enabled.
       redirect: billingEnabled ? 'manual' : undefined,
     },
   )
 
-  const billing = billingEnabled ? env.BILLING_AUTHORITY : undefined
+  const billing = billThisModel ? env.BILLING_AUTHORITY : undefined
   let usageId: string | undefined
-  if (billingEnabled) {
+  if (billThisModel) {
     if (!billing) return walletFailure('wallet_unavailable')
     try {
       const decision = await billing.admit({ subject: access.sub, model: requestedModel })
@@ -278,13 +285,13 @@ export async function handleRequest(
 
   try {
     upstreamResponse = await fetchImpl(upstreamRequest)
+    if (billingEnabled && upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
+      if (billing && usageId) await recordUsage(billing, usageId, null)
+      void upstreamResponse.body?.cancel().catch(() => {})
+      logGatewayRequest(startedAt, { stage: 'upstream', ...modelLogContext, upstream_status: upstreamResponse.status, error: 'upstream_redirect' })
+      return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
+    }
     if (billing && usageId) {
-      if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
-        await recordUsage(billing, usageId, null)
-        void upstreamResponse.body?.cancel().catch(() => {})
-        logGatewayRequest(startedAt, { stage: 'upstream', ...modelLogContext, upstream_status: upstreamResponse.status, error: 'upstream_redirect' })
-        return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
-      }
       const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
       await recordUsage(billing, usageId, validNewApiRequestId(requestId) ? requestId : null)
     }
