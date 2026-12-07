@@ -30,7 +30,7 @@ export interface DocumentModel {
   flush?: () => boolean
 }
 const documents = new Map<string, DocumentModel>()
-export const dirtyDocument = (model: DocumentModel) => model.state.content !== model.state.baseline
+export const dirtyDocument = (model: DocumentModel) => model.state.conflict || model.state.content !== model.state.baseline
 export const flushDocument = (model: DocumentModel) => model.flush?.() ?? true
 export function documentModel(workspaceId: string, target: TextDocumentTarget): DocumentModel {
   const key = JSON.stringify([workspaceId, target.sessionId, target.path])
@@ -62,7 +62,7 @@ export async function reloadDocument(model: DocumentModel, { discardConflict = f
   try {
     const result: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
     if (generation !== model.generation) return
-    if (dirtyDocument(model)) {
+    if (model.state.content !== model.state.baseline) {
       if (result.version !== model.state.version) updateDocument(model, { conflict: true, error: 'conflict' })
       return
     }
@@ -160,8 +160,8 @@ export function requestDocumentLeave(): Promise<boolean> {
       if (choice === 'cancel') return false
       if (choice === 'save' && (!await (model.state.conflict ? keepDraft(model) : saveDocument(model)) || dirtyDocument(model))) return false
       if (choice === 'discard') {
-        updateDocument(model, { content: model.state.baseline })
-        void reloadDocument(model, { discardConflict: true })
+        updateDocument(model, { content: model.state.baseline, conflict: false, error: null, saveFailure: undefined })
+        void reloadDocument(model)
       }
       releaseDocument(model)
     }

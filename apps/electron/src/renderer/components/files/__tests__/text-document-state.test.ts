@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import {
+  answerLeavePrompt,
   documentModel,
   dirtyDocument,
   getLeavePrompt,
@@ -102,6 +103,8 @@ describe('text document lifecycle', () => {
     expect(model.state.content).toBe('mine')
     expect(model.state.conflict).toBe(true)
     updateDocument(model, { content: model.state.baseline })
+    await reloadDocument(model, { discardConflict: true })
+    releaseDocument(model)
   })
 
   it('keeps the draft over the newer disk content only when asked', async () => {
@@ -118,6 +121,37 @@ describe('text document lifecycle', () => {
     expect(dirtyDocument(model)).toBe(false)
   })
 
+  it.each(['cancel', 'save', 'discard'] as const)('requires a leave decision after undoing a conflict: %s', async choice => {
+    disk = { content: 'original', version: 'v0' }
+    const { saveTextDocument } = installApi()
+    const model = await loadedModel(`/p/leave-after-undo-${choice}.md`)
+    model.autosave = true
+    updateDocument(model, { content: 'draft' })
+    disk = { content: 'external', version: 'v1-external' }
+    await reloadDocument(model)
+    updateDocument(model, { content: model.state.baseline })
+
+    try {
+      expect(model.state.conflict).toBe(true)
+      expect(hasDirtyDocuments()).toBe(true)
+      releaseDocument(model)
+      expect(documentModel('ws', model.target)).toBe(model)
+
+      const leaving = requestDocumentLeave()
+      const prompted = getLeavePrompt()
+      answerLeavePrompt(choice)
+      expect(await leaving).toBe(choice !== 'cancel')
+      expect(prompted).toBe(model)
+      expect(hasDirtyDocuments()).toBe(choice === 'cancel')
+      expect(saveTextDocument).toHaveBeenCalledTimes(choice === 'save' ? 1 : 0)
+      expect(disk.content).toBe(choice === 'save' ? 'original' : 'external')
+      expect(model.state.conflict).toBe(choice === 'cancel')
+    } finally {
+      await reloadDocument(model, { discardConflict: true })
+      releaseDocument(model)
+    }
+  })
+
   it.each(['saved', 'write error', 'external edit'] as const)('keeps a draft undone to the original text: %s', async outcome => {
     disk = { content: 'original', version: 'v0' }
     const { saveTextDocument } = installApi()
@@ -127,7 +161,7 @@ describe('text document lifecycle', () => {
     await reloadDocument(model)
     expect(model.state.conflict).toBe(true)
     updateDocument(model, { content: 'original' })
-    expect(dirtyDocument(model)).toBe(false)
+    expect(dirtyDocument(model)).toBe(true)
 
     const writeStarted = Promise.withResolvers<void>()
     const finishWrite = Promise.withResolvers<void>()
@@ -156,6 +190,7 @@ describe('text document lifecycle', () => {
       expect(disk.content).toBe(outcome === 'saved' ? 'original' : outcome === 'write error' ? 'external' : 'new external edit')
     } finally {
       finishWrite.resolve()
+      await reloadDocument(model, { discardConflict: true })
       releaseDocument(model)
     }
   })

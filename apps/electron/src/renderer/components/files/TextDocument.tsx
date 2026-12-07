@@ -38,7 +38,7 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
   const { t } = useTranslation()
   const documentError = state.error ?? state.saveFailure?.message
   const error = state.snapshotError ?? (documentError === 'conflict' || documentError === 'missing' || documentError === 'readOnly' ? t(`textDocument.${documentError}`) : documentError)
-  const dirty = !!state.snapshotError || state.conflict || dirtyDocument(model)
+  const dirty = !!state.snapshotError || dirtyDocument(model)
   const status = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
   return <>
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 text-xs">
