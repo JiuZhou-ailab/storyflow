@@ -1466,7 +1466,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     if (isInputDisabled || disableSend || connectionUnavailable) {
       toast.error(t('toast.cannotSendRightNow'), {
-        description: 'Sending is currently disabled for this session.',
+        description: t('chat.sendingDisabled'),
       })
       return
     }
@@ -1477,7 +1477,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         detail: { sessionId: session.id },
       }))
     }, 0)
-  }, [session, isInputDisabled, disableSend, connectionUnavailable])
+  }, [session, isInputDisabled, disableSend, connectionUnavailable, t])
 
   // Handle stop request from InputContainer
   // silent=true when redirecting (sending new message), silent=false when user clicks Stop button
@@ -1501,7 +1501,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     removeQueuedMessage(messageId).catch(error => {
       console.error('[ChatDisplay] Failed to remove queued message:', error)
       toast.error(t('toast.cannotSendRightNow'), {
-        description: error instanceof Error ? error.message : 'Unknown error',
+        description: error instanceof Error ? error.message : t('toast.unknownError'),
       })
     })
   }, [removeQueuedMessage, t])
@@ -1634,7 +1634,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (rewindPendingRef.current) return
 
     if (!onDraftInputChange) {
-      toast.error(t('chat.rewindUnavailable', 'This message cannot be safely rewound.'))
+      toast.error(t('chat.rewindUnavailable'))
       return
     }
 
@@ -1666,10 +1666,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       }
       const draftText = result.draftText ?? content ?? ''
       restoreDraft(draftText)
-      toast.success(t('chat.rewindReady', 'Edit the restored message, then send to regenerate.'))
+      toast.success(t('chat.rewindReady'))
     } catch (error) {
       console.error('[ChatDisplay] Failed to rewind conversation:', error)
-      toast.error(t('chat.rewindFailed', 'Could not rewind conversation'))
+      toast.error(t('chat.rewindFailed'))
     } finally {
       rewindPendingRef.current = false
     }
@@ -1893,7 +1893,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                           } as React.CSSProperties}
                         >
                           <AlertTriangle className="mx-auto mb-2 h-4 w-4 text-destructive/70" />
-                          <div className="text-sm font-medium text-destructive">Failed to load conversation</div>
+                          <div className="text-sm font-medium text-destructive">{t('errors.failedToLoadSession')}</div>
                           <p className="mt-1 break-words text-xs text-destructive/70">{messagesLoadError}</p>
                           {onRetryMessagesLoad && (
                             <button
@@ -1902,7 +1902,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                               disabled={messagesRetrying}
                               className="mt-3 rounded border border-destructive/20 px-2 py-0.5 text-xs text-destructive/70 transition-colors hover:border-destructive/40 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                              {messagesRetrying ? 'Retrying…' : 'Retry'}
+                              {messagesRetrying ? t('chat.messagesRetrying') : t('common.retry')}
                             </button>
                           )}
                         </div>
@@ -1944,8 +1944,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     <div className="flex h-64 items-center justify-center px-4 text-center">
                       <div className="max-w-sm rounded-[8px] border border-border/50 bg-foreground/[0.03] px-4 py-3">
                         <CircleAlert className="mx-auto mb-2 h-4 w-4 text-foreground/50" />
-                        <div className="text-sm font-medium text-foreground/70">Conversation loaded, but no renderable messages were found.</div>
-                        <p className="mt-1 text-xs text-foreground/50">Try reloading the session. If this persists, the message history may contain an unsupported format.</p>
+                        <div className="text-sm font-medium text-foreground/70">{t('chat.noRenderableMessages')}</div>
+                        <p className="mt-1 text-xs text-foreground/50">{t('chat.noRenderableMessagesDescription')}</p>
                       </div>
                     </div>
                   )}
@@ -2099,7 +2099,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                               {
                                 branchFromMessageId: messageId,
                                 branchFromSessionId: session.id,
-                                name: `Branch of ${session.name || 'Untitled'}`,
+                                name: t('chat.branchName', { name: session.name || t('chat.titlePlaceholder') }),
                                 // Keep branch on the same backend/provider by inheriting parent session settings.
                                 llmConnection: session.llmConnection,
                                 model: session.model,
@@ -2110,10 +2110,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             )
                             navigate(routes.view.allSessions(child.id), { newPanel: resolveBranchNewPanelOption(options) })
                           } catch (error) {
-                            const rawMessage = error instanceof Error ? error.message : 'Failed to create branch'
+                            const rawMessage = error instanceof Error ? error.message : t('toast.unknownError')
                             const message = rawMessage.includes('source and target providers must match')
                               || rawMessage.includes('same provider/backend')
-                              ? 'Branching is only supported within the same provider/backend. Switch this panel connection and try again.'
+                              ? t('chat.branchProviderMismatch')
                               : rawMessage
                             toast.error(t('toast.couldNotCreateBranch'), { description: message })
                           }
@@ -2128,7 +2128,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotSaveHighlight'), {
-                              description: error instanceof Error ? error.message : 'Unknown error',
+                              description: error instanceof Error ? error.message : t('toast.unknownError'),
                             })
                             throw error
                           }
@@ -2143,7 +2143,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotRemoveHighlight'), {
-                              description: error instanceof Error ? error.message : 'Unknown error',
+                              description: error instanceof Error ? error.message : t('toast.unknownError'),
                             })
                           }
                         }}
@@ -2158,7 +2158,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotUpdateHighlight'), {
-                              description: error instanceof Error ? error.message : 'Unknown error',
+                              description: error instanceof Error ? error.message : t('toast.unknownError'),
                             })
                             throw error
                           }
@@ -2335,7 +2335,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           isOpen={true}
           onClose={handleCloseOverlay}
           cards={overlayCards}
-          title={overlayState.activity.displayName || overlayState.activity.toolName || 'Activity'}
+          title={overlayState.activity.displayName || overlayState.activity.toolName || t('chat.activity')}
           theme={isDark ? 'dark' : 'light'}
           onOpenUrl={onOpenUrl}
           onOpenFile={onOpenFile}
@@ -2468,7 +2468,7 @@ function ErrorMessage({ message, onOpenUrl, sessionId, onRetry }: { message: Mes
                   <div key={i}>{detail}</div>
                 ))}
                 {message.errorOriginal && !message.errorDetails?.some(d => d.includes('Raw error:')) && (
-                  <div className="mt-1">Raw: {message.errorOriginal.slice(0, 200)}{message.errorOriginal.length > 200 ? '...' : ''}</div>
+                  <div className="mt-1">{t('chat.rawError')} {message.errorOriginal.slice(0, 200)}{message.errorOriginal.length > 200 ? '...' : ''}</div>
                 )}
               </div>
             </AnimatedCollapsibleContent>
@@ -2579,7 +2579,7 @@ function MessageBubble({
         <div className="flex items-center gap-3 my-12 px-3">
           <div className="flex-1 h-px bg-border" />
           <span className="text-sm text-muted-foreground/70 select-none">
-            Conversation Compacted
+            {t('chat.conversationCompacted')}
           </span>
           <div className="flex-1 h-px bg-border" />
         </div>
@@ -2611,7 +2611,7 @@ function MessageBubble({
       <div className="flex justify-start">
         <div className="max-w-[80%] bg-info/10 rounded-[8px] pl-5 pr-4 pt-2 pb-2.5 break-words select-none">
           <div className="text-xs text-info/50 mb-0.5 font-semibold">
-            Warning
+            {t('chat.warning')}
           </div>
           <p className="text-sm text-info">{message.content}</p>
         </div>
