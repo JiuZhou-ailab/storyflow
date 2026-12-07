@@ -28,7 +28,7 @@ import {
   renameSync,
 } from 'fs';
 import { readdir, rmdir } from 'fs/promises';
-import { classifyFsError, retryTransientFs } from '../utils/files.ts';
+import { classifyFsError, retryTransientFs, retryTransientFsErrorSync } from '../utils/files.ts';
 import { join } from 'path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -445,13 +445,20 @@ export function listSessions(workspaceRootPath: string): SessionMetadata[] {
         const sessionDir = join(sessionsDir, sessionId);
         const jsonlFile = join(sessionDir, 'session.jsonl');
 
-        const readablePath = recoverSessionFile(jsonlFile, workspaceRootPath);
-        if (readablePath) {
-          const header = readSessionHeader(readablePath);
-          if (header) {
-            const metadata = headerToMetadata(header, workspaceRootPath);
-            if (metadata) sessionsById.set(metadata.id, metadata);
+        try {
+          const readablePath = retryTransientFsErrorSync(() => recoverSessionFile(jsonlFile, workspaceRootPath));
+          if (readablePath) {
+            const header = readSessionHeader(readablePath);
+            if (header) {
+              const metadata = headerToMetadata(header, workspaceRootPath);
+              if (metadata) sessionsById.set(metadata.id, metadata);
+            }
           }
+        } catch (error) {
+          console.warn(
+            `[sessions] Skipping unreadable or unsafe session "${sessionId}" in ${workspaceRootPath}:`,
+            error,
+          );
         }
       }
     }
@@ -492,11 +499,19 @@ export async function listSessionsAsync(
       const batch = entries.slice(index, index + 32);
       const metadataBatch = await Promise.all(batch.map(async (entry) => {
         const jsonlFile = join(sessionsDir, entry.name, 'session.jsonl');
-        const readablePath = recoverSessionFile(jsonlFile, workspaceRootPath);
-        if (!readablePath) return null;
+        try {
+          const readablePath = await retryTransientFs(() => recoverSessionFile(jsonlFile, workspaceRootPath));
+          if (!readablePath) return null;
 
-        const header = await readSessionHeaderAsync(readablePath);
-        return header ? headerToMetadata(header, workspaceRootPath) : null;
+          const header = await readSessionHeaderAsync(readablePath);
+          return header ? headerToMetadata(header, workspaceRootPath) : null;
+        } catch (error) {
+          console.warn(
+            `[sessions] Skipping unreadable or unsafe session "${entry.name}" in ${workspaceRootPath}:`,
+            error,
+          );
+          return null;
+        }
       }));
 
       for (const metadata of metadataBatch) {

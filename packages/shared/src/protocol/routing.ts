@@ -213,6 +213,7 @@ export const CHANNEL_ROUTING = {
   'sessions:getUnreadSummary': 'REMOTE_ELIGIBLE',
   'sessions:markAllRead': 'REMOTE_ELIGIBLE',
   'sessions:unreadSummaryChanged': 'REMOTE_ELIGIBLE',
+  'sessions:indexReady': 'REMOTE_ELIGIBLE',
   'sessions:create': 'REMOTE_ELIGIBLE',
   'sessions:delete': 'REMOTE_ELIGIBLE',
   'sessions:rewind': 'REMOTE_ELIGIBLE',

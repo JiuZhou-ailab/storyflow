@@ -439,6 +439,7 @@ export interface ElectronAPI {
   // Event listeners
   onSessionEvent(callback: (event: SessionEvent) => void): () => void
   onUnreadSummaryChanged(callback: (summary: UnreadSummary) => void): () => void
+  onSessionsIndexReady(callback: (data: { workspaceId?: string }) => void): () => void
 
   // File operations
   readFile(path: string): Promise<string>

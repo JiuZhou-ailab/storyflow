@@ -157,7 +157,7 @@ export function createDemoAdapter(notice: (message: string) => void) {
   const quietEvents = new Set<string>([
     'onClientAuthStateChanged', 'onTransportConnectionStateChanged', 'onReconnected',
     'onAppThemeChange', 'onLlmConnectionsChanged', 'onSystemThemeChange',
-    'onSourcesChanged', 'onSkillsChanged', 'onUnreadSummaryChanged', 'onMenuNewChat',
+    'onSourcesChanged', 'onSkillsChanged', 'onUnreadSummaryChanged', 'onSessionsIndexReady', 'onMenuNewChat',
     'onMenuOpenSettings', 'onMenuKeyboardShortcuts', 'onMenuToggleSidebar', 'onCloseRequested',
     'onNotificationNavigate', 'onUpdateAvailable', 'onUpdateDownloadProgress',
     'onThemePreferencesChange', 'onWorkspaceThemeChange',

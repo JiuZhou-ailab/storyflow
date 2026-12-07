@@ -354,4 +354,52 @@ describe('explicit session owner routing', () => {
       .rejects.toThrow('Workspace not found')
     expect(remote.invoke).not.toHaveBeenCalled()
   })
+
+  it('translates remote sessions:indexReady workspace IDs to the local catalog ID across switches', async () => {
+    const localListeners = new Map<string, Set<(...args: any[]) => void>>()
+    const remoteListeners = new Map<string, Set<(...args: any[]) => void>>()
+    const attach = (registry: Map<string, Set<(...args: any[]) => void>>) => mock((channel: string, cb: (...args: any[]) => void) => {
+      let set = registry.get(channel)
+      if (!set) {
+        set = new Set()
+        registry.set(channel, set)
+      }
+      set.add(cb)
+      return () => { set!.delete(cb) }
+    })
+    const local = stubClient({
+      invoke: mock(async (channel: string) => (
+        channel === RPC_CHANNELS.window.SWITCH_WORKSPACE
+          ? {
+              workspaceId: 'catalog-remote-1',
+              remoteServer: { url: 'wss://remote', credentialRef: 'cred', remoteWorkspaceId: 'host-ws-9' },
+            }
+          : undefined
+      )),
+      on: attach(localListeners),
+    })
+    const remote = stubClient({
+      on: attach(remoteListeners),
+    })
+    const routed = new RoutedClient(local, local)
+    routed.setClientFactory(() => remote)
+
+    const received: Array<{ workspaceId?: string }> = []
+    routed.on(RPC_CHANNELS.sessions.INDEX_READY, (data: { workspaceId?: string }) => {
+      received.push(data)
+    })
+
+    // Switch to remote workspace; RoutedClient re-subscribes wrapped listeners on remote client.
+    await routed.invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE, 'catalog-remote-1')
+
+    // Remote host emits its own remoteWorkspaceId -> translated to local catalog ID.
+    for (const cb of remoteListeners.get(RPC_CHANNELS.sessions.INDEX_READY) ?? []) cb({ workspaceId: 'host-ws-9' })
+    // Local host emits Free Conversations ready while remote project is active -> forwarded unchanged.
+    for (const cb of localListeners.get(RPC_CHANNELS.sessions.INDEX_READY) ?? []) cb({ workspaceId: '__storyflow_free__' })
+
+    expect(received).toEqual([
+      { workspaceId: 'catalog-remote-1' },
+      { workspaceId: '__storyflow_free__' },
+    ])
+  })
 })

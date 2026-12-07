@@ -27,6 +27,7 @@ export const RPC_CHANNELS = {
     GET_UNREAD_SUMMARY: 'sessions:getUnreadSummary',
     MARK_ALL_READ: 'sessions:markAllRead',
     UNREAD_SUMMARY_CHANGED: 'sessions:unreadSummaryChanged',
+    INDEX_READY: 'sessions:indexReady',
     CREATE: 'sessions:create',
     DELETE: 'sessions:delete',
     REWIND: 'sessions:rewind',

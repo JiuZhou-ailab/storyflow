@@ -281,4 +281,244 @@ describe('Project Session initialization isolation', () => {
       rmSync(parent, { recursive: true, force: true })
     }
   })
+
+  it('loads project sessions when workspace.rootPath goes through a directory junction', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-session-junction-'))
+    const configDir = join(parent, 'host')
+    const oneDriveDocs = join(parent, 'OneDrive', 'Documents')
+    const realProjectRoot = join(oneDriveDocs, 'Novel')
+    const logicalDocs = join(parent, 'Documents')
+    const logicalProjectRoot = join(logicalDocs, 'Novel')
+    writeProjectConfig(realProjectRoot, 'directory-novel')
+    symlinkSync(oneDriveDocs, logicalDocs, process.platform === 'win32' ? 'junction' : 'dir')
+    for (const [id, workingDirectory] of [
+      ['s1', undefined],
+      ['s2', logicalProjectRoot],
+    ] as const) {
+      const sessionDir = join(realProjectRoot, '.craft-agent', 'sessions', id)
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'session.jsonl'), `${JSON.stringify({
+        id, createdAt: 1, lastUsedAt: 2, messageCount: 1, workingDirectory,
+        workspaceRootPath: logicalProjectRoot,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+      })}\n`)
+    }
+    mkdirSync(configDir)
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [{
+        id: 'project-novel', name: 'Novel', slug: 'novel', rootPath: logicalProjectRoot,
+        createdAt: 1, directoryConfigId: 'directory-novel', grantedWorkingDirectoryRoots: [],
+      }],
+      activeWorkspaceId: 'project-novel', activeSessionId: null,
+    }))
+
+    try {
+      const run = Bun.spawnSync([
+        process.execPath,
+        '--eval',
+        `
+          import { SessionManager } from '${SESSION_MANAGER_MODULE_PATH}';
+          const manager = new SessionManager();
+          await manager.persistence.loadSessionsFromDisk();
+          await manager.waitForInit('project-novel');
+          console.log('JUNCTION_RESULT=' + JSON.stringify({
+            ids: manager.getSessions('project-novel').map(session => session.id).sort(),
+          }));
+          manager.cleanup();
+        `,
+      ], {
+        env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
+        stdout: 'pipe', stderr: 'pipe',
+      })
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+      const match = run.stdout.toString().match(/JUNCTION_RESULT=(\{.*\})/)
+      if (!match) throw new Error(`Missing junction result:\n${run.stdout.toString()}`)
+      expect(JSON.parse(match[1])).toEqual({ ids: ['s1', 's2'] })
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+
+  it('skips only bad individual sessions (unauthorized cwd or symlink) in both Project and Free Conversation workspaces', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-session-per-entry-isolation-'))
+    const configDir = join(parent, 'host')
+    const projectRoot = join(parent, 'project')
+    const outsideDir = join(parent, 'outside')
+    const freeRoot = join(configDir, 'runtime', 'free')
+    writeProjectConfig(projectRoot, 'directory-project')
+    mkdirSync(outsideDir, { recursive: true })
+    const canonicalProjectRoot = realpathSync(projectRoot)
+    const externalJsonl = join(outsideDir, 'stolen.jsonl')
+    writeFileSync(externalJsonl, `${JSON.stringify({
+      id: 'bad-symlink', createdAt: 1, lastUsedAt: 3, messageCount: 1,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    })}\n`)
+
+    // Project sessions: two healthy, one unauthorized cwd, one symlinked session.jsonl
+    for (const [id, workingDirectory] of [
+      ['proj-good-1', undefined],
+      ['proj-good-2', canonicalProjectRoot],
+      ['proj-bad-cwd', outsideDir],
+    ] as const) {
+      const dir = join(projectRoot, '.craft-agent', 'sessions', id)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'session.jsonl'), `${JSON.stringify({
+        id, createdAt: 1, lastUsedAt: 2, messageCount: 1, workingDirectory,
+        workspaceRootPath: canonicalProjectRoot,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+      })}\n`)
+    }
+    const projSymlinkDir = join(projectRoot, '.craft-agent', 'sessions', 'proj-bad-link')
+    mkdirSync(projSymlinkDir, { recursive: true })
+    symlinkSync(externalJsonl, join(projSymlinkDir, 'session.jsonl'))
+
+    // Free Conversation sessions: one healthy, one symlinked session.jsonl
+    const freeGoodDir = join(freeRoot, '.craft-agent', 'sessions', 'free-good')
+    mkdirSync(freeGoodDir, { recursive: true })
+    writeFileSync(join(freeGoodDir, 'session.jsonl'), `${JSON.stringify({
+      id: 'free-good', createdAt: 1, lastUsedAt: 2, messageCount: 1,
+      workspaceRootPath: freeRoot,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    })}\n`)
+    const freeSymlinkDir = join(freeRoot, '.craft-agent', 'sessions', 'free-bad-link')
+    mkdirSync(freeSymlinkDir, { recursive: true })
+    symlinkSync(externalJsonl, join(freeSymlinkDir, 'session.jsonl'))
+
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [{
+        id: 'project-1', name: 'Project', slug: 'project', rootPath: canonicalProjectRoot,
+        createdAt: 1, directoryConfigId: 'directory-project', grantedWorkingDirectoryRoots: [],
+      }],
+      activeWorkspaceId: 'project-1', activeSessionId: null,
+    }))
+
+    try {
+      const run = Bun.spawnSync([
+        process.execPath,
+        '--eval',
+        `
+          import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol';
+          import { SessionManager } from '${SESSION_MANAGER_MODULE_PATH}';
+          const manager = new SessionManager();
+          await manager.persistence.loadSessionsFromDisk();
+          await manager.waitForInit('project-1');
+          await manager.waitForInit(FREE_CONVERSATION_WORKSPACE_ID);
+          console.log('PER_SESSION_RESULT=' + JSON.stringify({
+            projectIds: manager.getSessions('project-1').map(session => session.id).sort(),
+            freeIds: manager.getSessions(FREE_CONVERSATION_WORKSPACE_ID).map(session => session.id).sort(),
+          }));
+          manager.cleanup();
+        `,
+      ], {
+        env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
+        stdout: 'pipe', stderr: 'pipe',
+      })
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+      const match = run.stdout.toString().match(/PER_SESSION_RESULT=(\{.*\})/)
+      if (!match) throw new Error(`Missing per-session result:\n${run.stdout.toString()}`)
+      expect(JSON.parse(match[1])).toEqual({
+        projectIds: ['proj-good-1', 'proj-good-2'],
+        freeIds: ['free-good'],
+      })
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+
+  it('still loads history and broadcasts sessions:indexReady when boot auth fails during deferred startup', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-session-boot-auth-fail-'))
+    const configDir = join(parent, 'host')
+    const projectRoot = join(parent, 'project')
+    const freeRoot = join(configDir, 'runtime', 'free')
+    writeProjectConfig(projectRoot, 'directory-project')
+    const canonicalProjectRoot = realpathSync(projectRoot)
+    const projSessionDir = join(projectRoot, '.craft-agent', 'sessions', 'proj-history')
+    mkdirSync(projSessionDir, { recursive: true })
+    writeFileSync(join(projSessionDir, 'session.jsonl'), `${JSON.stringify({
+      id: 'proj-history', createdAt: 1, lastUsedAt: 2, messageCount: 2,
+      workspaceRootPath: canonicalProjectRoot,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    })}\n`)
+    const freeSessionDir = join(freeRoot, '.craft-agent', 'sessions', 'free-history')
+    mkdirSync(freeSessionDir, { recursive: true })
+    writeFileSync(join(freeSessionDir, 'session.jsonl'), `${JSON.stringify({
+      id: 'free-history', createdAt: 1, lastUsedAt: 2, messageCount: 2,
+      workspaceRootPath: freeRoot,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    })}\n`)
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [{
+        id: 'project-1', name: 'Project', slug: 'project', rootPath: canonicalProjectRoot,
+        createdAt: 1, directoryConfigId: 'directory-project', grantedWorkingDirectoryRoots: [],
+      }],
+      activeWorkspaceId: 'project-1', activeSessionId: null,
+    }))
+
+    try {
+      const run = Bun.spawnSync([
+        process.execPath,
+        '--eval',
+        `
+          import { randomBytes } from 'node:crypto';
+          import { FREE_CONVERSATION_WORKSPACE_ID, RPC_CHANNELS } from '@craft-agent/shared/protocol';
+          import { bootstrapServer } from '${SERVER_BOOTSTRAP_MODULE_PATH}';
+          import { SessionManager } from '${SESSION_MANAGER_MODULE_PATH}';
+          const manager = new SessionManager();
+          manager.reinitializeAuth = async () => {
+            throw new Error('Machine identity unavailable (simulated Windows MachineGuid failure)');
+          };
+          manager.setupConfigWatcher = () => {};
+          const indexReadyEvents = [];
+          const instance = await bootstrapServer({
+            serverToken: randomBytes(32).toString('hex'),
+            rpcHost: '127.0.0.1',
+            rpcPort: 0,
+            deferRuntimeInitialization: true,
+            createSessionManager: () => manager,
+            createHandlerDeps: () => ({}),
+            registerAllRpcHandlers: () => {},
+            initializeSessionManager: current => current.initialize(),
+            setSessionEventSink: (current, sink) => {
+              current.setEventSink((channel, target, ...args) => {
+                if (channel === RPC_CHANNELS.sessions.INDEX_READY) {
+                  indexReadyEvents.push({ target, payload: args[0] });
+                }
+                sink(channel, target, ...args);
+              });
+            },
+            initModelRefreshService: () => ({ startAll() {}, stopAll() {} }),
+            cleanupSessionManager: current => current.cleanup(),
+          });
+          // Before startRuntime(), history is not yet loaded; once deferred startup runs,
+          // both workspaces become available and sessions:indexReady broadcasts fire.
+          const beforeCount = manager.getSessions('project-1').length;
+          await instance.startRuntime();
+          await manager.waitForInit('project-1');
+          await manager.waitForInit(FREE_CONVERSATION_WORKSPACE_ID);
+          console.log('DEFERRED_RESULT=' + JSON.stringify({
+            beforeCount,
+            projectIds: manager.getSessions('project-1').map(session => session.id),
+            freeIds: manager.getSessions(FREE_CONVERSATION_WORKSPACE_ID).map(session => session.id),
+            indexReadyWorkspaces: indexReadyEvents.map(event => event.payload?.workspaceId ?? '__all__'),
+          }));
+          await instance.stop();
+        `,
+      ], {
+        env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
+        stdout: 'pipe', stderr: 'pipe',
+      })
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+      const match = run.stdout.toString().match(/DEFERRED_RESULT=(\{.*\})/)
+      if (!match) throw new Error(`Missing deferred result:\n${run.stdout.toString()}`)
+      const result = JSON.parse(match[1])
+      expect(result.beforeCount).toBe(0)
+      expect(result.projectIds).toEqual(['proj-history'])
+      expect(result.freeIds).toEqual(['free-history'])
+      expect(result.indexReadyWorkspaces).toContain('project-1')
+      expect(result.indexReadyWorkspaces).toContain('__storyflow_free__')
+      expect(result.indexReadyWorkspaces.at(-1)).toBe('__all__')
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
 })
