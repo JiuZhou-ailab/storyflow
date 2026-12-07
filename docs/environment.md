@@ -8,16 +8,18 @@ Storyflow has several environment-variable lifecycles. Treating them as one flat
 ## Local Development
 
 Local `.env` files are for developer machines only. They may configure local
-model credentials, local MCP endpoints, and local auth experiments.
+model credentials and local auth experiments.
 
 Common local values:
 
 ```dotenv
 ANTHROPIC_API_KEY=sk-ant-...
-CRAFT_MCP_URL=http://localhost:3000/v1/links/YOUR_SECRET_LINK_ID/mcp
-CRAFT_MCP_TOKEN=your-bearer-token-here
 CRAFT_DEV_RUNTIME=1
 ```
+
+To connect a local or hosted MCP endpoint, follow the [MCP source configuration
+guide](../apps/electron/resources/docs/sources.md#mcp-sources). If it requires a
+Bearer token, follow the [credential entry steps](../apps/electron/resources/docs/sources.md#6-test-and-validate-mandatory).
 
 Local env files are layered without overriding explicit shell or CI variables:
 

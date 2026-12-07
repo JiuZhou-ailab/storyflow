@@ -2239,7 +2239,8 @@ function AppShellContent({
   const ensureNovelDocumentSaved = React.useCallback(async (): Promise<boolean> => {
     // The Project draft saves silently; other open documents go through the shared leave gate.
     if (!await saveSelectedNovelDocument()) {
-      const error = selectedNovelDocumentModel?.state.snapshotError ?? selectedNovelDocumentModel?.state.error
+      const state = selectedNovelDocumentModel?.state
+      const error = state?.snapshotError ?? state?.error ?? state?.saveFailure?.message
       toast.error(t('writing.autoSaveFailed', 'Failed to save document'), {
         description: error === 'conflict' || error === 'missing' ? t(`textDocument.${error}`) : error ?? undefined,
       })
@@ -3147,6 +3148,7 @@ function AppShellContent({
                   <TextDocumentBar
                     model={selectedNovelDocumentModel}
                     state={selectedNovelDocumentState}
+                    save={saveSelectedNovelDocument}
                     leading={(
                       <p className="min-w-0 truncate font-mono text-muted-foreground" title={selectedNovelFile.path}>
                         {selectedNovelFile.relativePath}

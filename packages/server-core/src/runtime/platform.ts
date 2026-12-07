@@ -45,6 +45,9 @@ export interface PlatformServices {
   // -- App metadata --
   appVersion: string
 
+  /** Only privately bound desktop hosts may supply an authorized ChatGPT plan bearer. */
+  getChatGptPlanAccessToken?(): Promise<string>
+
   // -- Image processing (nativeImage on Electron, sharp on headless) --
   imageProcessor: ImageProcessor
 

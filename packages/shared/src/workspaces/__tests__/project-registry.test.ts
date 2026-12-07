@@ -24,7 +24,7 @@ import { loadLabelConfig } from '../../labels/storage.ts'
 import { downloadStatusIcon, loadStatusConfig } from '../../statuses/storage.ts'
 import { rebasePathWithinProjectRoot } from '../paths.ts'
 import { getLegacyConflictRelativePath, loadWorkspaceConfig } from '../storage.ts'
-import { isWorkspaceRootAvailable } from '../project-registry.ts'
+import { isWorkspaceRootAvailable, resolveVerifiedWorkspaceWorkingDirectory } from '../project-registry.ts'
 
 const REGISTRY_MODULE_PATH = pathToFileURL(join(import.meta.dir, '..', 'project-registry.ts')).href
 const CONFIG_STORAGE_MODULE_PATH = pathToFileURL(join(import.meta.dir, '..', '..', 'config', 'storage.ts')).href
@@ -1244,6 +1244,89 @@ describe('Project availability under transient file-sharing errors', () => {
       read.mockRestore()
       warn.mockRestore()
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('authorizes working directories when workspace.rootPath goes through a Windows-style directory junction', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-project-junction-root-'))
+    const oneDriveDocs = join(parent, 'OneDrive', 'Documents')
+    const realProjectRoot = join(oneDriveDocs, 'Novel')
+    const realChapters = join(realProjectRoot, 'chapters')
+    const logicalDocs = join(parent, 'Documents')
+    const logicalProjectRoot = join(logicalDocs, 'Novel')
+    const logicalChapters = join(logicalProjectRoot, 'chapters')
+    const outsideDir = join(parent, 'Outside')
+    const realGrantedDir = join(parent, 'OneDrive', 'Reference')
+
+    mkdirSync(realChapters, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    mkdirSync(realGrantedDir, { recursive: true })
+    writeProjectConfig(realProjectRoot, { id: 'directory-novel', name: 'Novel' })
+    symlinkSync(oneDriveDocs, logicalDocs, process.platform === 'win32' ? 'junction' : 'dir')
+
+    try {
+      const canonicalProjectRoot = realpathSync(realProjectRoot)
+      const canonicalChapters = realpathSync(realChapters)
+      const canonicalGrantedDir = realpathSync(realGrantedDir)
+      const workspace = {
+        id: 'project-novel',
+        name: 'Novel',
+        slug: 'novel',
+        rootPath: logicalProjectRoot,
+        directoryConfigId: 'directory-novel',
+        grantedWorkingDirectoryRoots: [canonicalGrantedDir],
+        createdAt: 1,
+      }
+
+      expect(resolveVerifiedWorkspaceWorkingDirectory(workspace, logicalProjectRoot, true)).toBe(canonicalProjectRoot)
+      expect(resolveVerifiedWorkspaceWorkingDirectory(workspace, logicalChapters, true)).toBe(canonicalChapters)
+      expect(resolveVerifiedWorkspaceWorkingDirectory(workspace, realChapters, true)).toBe(canonicalChapters)
+      expect(resolveVerifiedWorkspaceWorkingDirectory(workspace, join(logicalProjectRoot, 'drafts'), true)).toBe(
+        join(canonicalProjectRoot, 'drafts'),
+      )
+      expect(resolveVerifiedWorkspaceWorkingDirectory(workspace, realGrantedDir, true)).toBe(canonicalGrantedDir)
+      expect(() => resolveVerifiedWorkspaceWorkingDirectory(workspace, outsideDir, true)).toThrow(
+        'Working directory is not authorized for this Project. Select the folder again.',
+      )
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a retargeted granted directory replaced with a symlink or junction to another location', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-project-retargeted-grant-'))
+    const projectRoot = join(parent, 'Project')
+    const grantedDir = join(parent, 'Granted')
+    const secretDir = join(parent, 'Secret')
+    mkdirSync(projectRoot, { recursive: true })
+    mkdirSync(grantedDir, { recursive: true })
+    mkdirSync(secretDir, { recursive: true })
+    writeProjectConfig(projectRoot, { id: 'directory-project', name: 'Project' })
+
+    try {
+      const canonicalGrantedDir = realpathSync(grantedDir)
+      const workspace = {
+        id: 'project-1',
+        name: 'Project',
+        slug: 'project',
+        rootPath: realpathSync(projectRoot),
+        directoryConfigId: 'directory-project',
+        grantedWorkingDirectoryRoots: [canonicalGrantedDir],
+        createdAt: 1,
+      }
+
+      // Replace the previously granted directory with a symlink/junction pointing elsewhere.
+      rmSync(grantedDir, { recursive: true, force: true })
+      symlinkSync(secretDir, grantedDir, process.platform === 'win32' ? 'junction' : 'dir')
+
+      expect(() => resolveVerifiedWorkspaceWorkingDirectory(workspace, grantedDir, true)).toThrow(
+        'Working directory is not authorized for this Project. Select the folder again.',
+      )
+      expect(() => resolveVerifiedWorkspaceWorkingDirectory(workspace, secretDir, true)).toThrow(
+        'Working directory is not authorized for this Project. Select the folder again.',
+      )
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
     }
   })
 })

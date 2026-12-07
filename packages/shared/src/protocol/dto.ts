@@ -256,6 +256,8 @@ export interface SendMessageOptions {
   oneTimeContext?: string
   /** Send to the model without creating or persisting a visible user-message bubble. */
   hideUserMessage?: boolean
+  /** Host-verified non-interactive ingress, never trusted as a client authorization. */
+  externalTrigger?: 'automation' | 'messaging' | 'delegated' | 'rpc'
 }
 
 export type ConversationRewindErrorCode = 'REWIND_UNAVAILABLE_LEGACY'
@@ -331,7 +333,7 @@ export type SessionCommand =
   | { type: 'markPendingPlanExecutionDispatched' }
   | { type: 'clearPendingPlanExecution' }
   | { type: 'sendQueuedMessageNow'; messageId: string }
-  | { type: 'removeQueuedMessage'; messageId: string }
+  | { type: 'removeQueuedMessage'; messageId: string; activeOnly?: true }
   | { type: 'rewriteNovelSelection'; request: NovelSelectionRewriteRequest }
   | { type: 'addAnnotation'; messageId: string; annotation: AnnotationV1 }
   | { type: 'removeAnnotation'; messageId: string; annotationId: string }

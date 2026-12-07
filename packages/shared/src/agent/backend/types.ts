@@ -179,6 +179,7 @@ export interface BackendHostRuntimeContext {
   isPackaged: boolean;
   /** Optional runtime override for Node/Bun executable */
   nodeRuntimePath?: string;
+  getChatGptPlanAccessToken?: () => Promise<string>;
 }
 
 /**
@@ -219,6 +220,8 @@ export interface CoreBackendConfig {
 
   /** Host-owned managed model access. It is process memory, never provider credential storage. */
   managedModelAccess?: ManagedModelAccess;
+  /** Present only for the local, connected ChatGPT plan provider. */
+  getChatGptPlanAccessToken?: () => Promise<string>;
 
   /** Headless mode flag (disables interactive tools) */
   isHeadless?: boolean;

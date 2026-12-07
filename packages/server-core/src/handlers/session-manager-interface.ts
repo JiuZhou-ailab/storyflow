@@ -36,6 +36,8 @@ import type {
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
 import type { EventSink } from '../transport'
 
+export type SessionCreationOrigin = 'interactive' | 'background' | 'external'
+
 export interface ISessionManager {
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -56,7 +58,7 @@ export interface ISessionManager {
   getSession(sessionId: string): Promise<Session | null>
   /** Drop idle in-memory transcripts (renderer working-set dual). */
   releaseIdleSessionMessages(sessionId: string): Promise<boolean>
-  createSession(workspaceId: string, options?: CreateSessionOptions): Promise<Session>
+  createSession(workspaceId: string, options?: CreateSessionOptions, origin?: SessionCreationOrigin): Promise<Session>
   deleteSession(sessionId: string): Promise<void>
   /** Atomic, non-destructive cleanup: false when content or in-flight work exists. */
   deleteEmptySession(sessionId: string): Promise<boolean>
@@ -93,7 +95,7 @@ export interface ISessionManager {
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): Promise<void>
   setSessionConnection(sessionId: string, connectionSlug: string): Promise<void>
-  updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void>
+  updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan?: boolean): Promise<void>
 
   // ---------------------------------------------------------------------------
   // Messaging
@@ -108,11 +110,11 @@ export interface ISessionManager {
     existingMessageId?: string | null,
     onAck?: (messageId: string) => void,
   ): Promise<void>
-  queryOnce(sessionId: string, request: OneShotLlmRequest): Promise<OneShotLlmResult>
-  rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest): Promise<NovelSelectionRewriteResult>
+  queryOnce(sessionId: string, request: OneShotLlmRequest, desktopClient?: boolean): Promise<OneShotLlmResult>
+  rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest, desktopClient?: boolean): Promise<NovelSelectionRewriteResult>
   cancelProcessing(sessionId: string, silent?: boolean): Promise<void>
-  sendQueuedMessageNow(sessionId: string, messageId: string): Promise<void>
-  removeQueuedMessage(sessionId: string, messageId: string): Promise<void>
+  sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void>
+  removeQueuedMessage(sessionId: string, messageId: string, activeOnly?: boolean): Promise<void>
   killShell(sessionId: string, shellId: string): Promise<{ success: boolean; error?: string }>
   getTaskOutput(taskId: string): Promise<string | null>
   addMessageAnnotation(sessionId: string, messageId: string, annotation: AnnotationV1): Promise<void>
@@ -215,7 +217,7 @@ export interface ISessionManager {
     work: (sessionPath: string) => Promise<T>,
   ): Promise<T>
   reloadSessions(workspaceId?: string): Promise<void>
-  refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }>
+  refreshTitle(sessionId: string, desktopClient?: boolean): Promise<{ success: boolean; title?: string; error?: string }>
   refreshBadge(): void
   getUnreadSummary(): UnreadSummary
 

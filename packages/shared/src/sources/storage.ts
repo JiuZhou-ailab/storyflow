@@ -12,7 +12,7 @@
  * Project callers pass the Host-owned projectId separately from the mutable root path.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, readdirSync, rmSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import type {
@@ -26,8 +26,9 @@ import type {
 import { validateSourceConfig } from '../config/validators.ts';
 import { CONFIG_DIR } from '../config/paths.ts';
 import { debug } from '../utils/debug.ts';
-import { readJsonFileSync } from '../utils/files.ts';
+import { atomicWriteFileSync, readJsonFileSync } from '../utils/files.ts';
 import { expandPath, toPortablePath } from '../utils/paths.ts';
+import { replaceProtectedFileSync } from '../utils/protected-replacement.ts';
 import {
   ensureProjectOwnedDirectory,
   getLegacyWorkspaceSourcesPath,
@@ -82,11 +83,13 @@ function ensureOwnedSourceDirectory(rootPath: string, targetPath: string): strin
   return targetPath;
 }
 
-function ensureOwnedSourceWriteTarget(rootPath: string, targetPath: string): void {
+function ensureOwnedSourceWriteTarget(rootPath: string, targetPath: string) {
   ensureOwnedSourceDirectory(rootPath, dirname(targetPath));
-  if (lstatSync(targetPath, { throwIfNoEntry: false })) {
+  const existing = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (existing) {
     resolveOwnedSourcePath(rootPath, targetPath);
   }
+  return existing;
 }
 
 function getSourcesPathForRoot(rootPath: string): string {
@@ -269,7 +272,7 @@ export function saveSourceConfig(
 
   const dir = getSourceWritePath(targetRootPath, config.slug);
   const configPath = join(dir, 'config.json');
-  ensureOwnedSourceWriteTarget(targetRootPath, configPath);
+  const existing = ensureOwnedSourceWriteTarget(targetRootPath, configPath);
 
   // Convert local source paths to portable form
   const storageConfig: FolderSourceConfig = { ...config, updatedAt: Date.now() };
@@ -280,7 +283,18 @@ export function saveSourceConfig(
     };
   }
 
-  writeFileSync(configPath, JSON.stringify(storageConfig, null, 2));
+  const serialized = JSON.stringify(storageConfig, null, 2);
+  if (!existing) {
+    atomicWriteFileSync(configPath, serialized);
+    return;
+  }
+
+  // Project symlinks are rejected above. Follow allowed global links so the
+  // atomic rename updates their target and preserves the link.
+  const targetPath = existing.isSymbolicLink() ? realpathSync(configPath) : configPath;
+  accessSync(targetPath, constants.W_OK);
+  const mismatch = replaceProtectedFileSync(targetPath, serialized);
+  if (mismatch) throw new Error(`Cannot replace ${targetPath}: ${mismatch}`);
 }
 
 // ============================================================

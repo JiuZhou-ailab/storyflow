@@ -46,6 +46,10 @@ type ApiToChannelMapKeys = Exclude<
   | 'signOutClient' // direct IPC to main process — clears process-local auth state
   | 'requestClientWallet' // direct IPC to main process — wallet authorization stays with desktop client auth
   | 'onClientAuthStateChanged' // direct IPC listener — cross-window client auth state sync
+  | 'getChatGptPlanStatus' // desktop-only IPC; no WebSocket credential or status surface
+  | 'connectChatGptPlan'
+  | 'cancelChatGptPlan'
+  | 'disconnectChatGptPlan'
   | 'transferSessionToWorkspace' // direct IPC to main process — orchestrated remote transfer
   | 'changeLanguage' // direct IPC to main process — syncs i18n language
   | 'getFilePath' // renderer-local — webUtils.getPathForFile, no IPC round-trip

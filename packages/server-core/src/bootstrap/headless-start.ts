@@ -25,6 +25,7 @@ interface ModelRefreshServiceLike {
 
 export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   serverToken?: string
+  desktopToken?: string
   rpcHost?: string
   rpcPort?: number
   bundledAssetsRoot?: string
@@ -268,7 +269,7 @@ async function startServer<TSessionManager, THandlerDeps>(
     if (!Number.isInteger(rpcPort) || rpcPort < 0 || rpcPort > 65535) throw new Error(`Invalid RPC port: ${rpcPort}`)
     wsServer = new WsRpcServer({
       host: rpcHost, port: rpcPort, requireAuth: true,
-      validateToken: async (t) => t === serverToken,
+      validateToken: async token => token === options.desktopToken ? 'desktop' : token === serverToken,
       validateSessionCookie: options.validateSessionCookie,
       serverId: options.serverId ?? 'headless', serverVersion: options.serverVersion,
       tls: options.tls, httpHandler: options.httpHandler,

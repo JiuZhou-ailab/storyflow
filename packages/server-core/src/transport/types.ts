@@ -10,6 +10,8 @@ export interface RequestContext {
   clientId: string
   workspaceId: string | null
   webContentsId: number | null
+  /** Authentication with the in-process desktop's private loopback token. */
+  desktopClient?: boolean
 }
 
 export type HandlerFn = (ctx: RequestContext, ...args: any[]) => Promise<any> | any

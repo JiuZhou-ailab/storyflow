@@ -382,4 +382,47 @@ describe('Project Automations trust', () => {
       labelConfigExists: false,
     })
   })
+
+  it('does not start or leave a conversation when an automation would use the personal ChatGPT plan', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'storyflow-automation-personal-plan-'))
+    const configDir = join(parent, 'host')
+    const projectRoot = join(parent, 'project')
+    mkdirSync(join(projectRoot, '.craft-agent'), { recursive: true })
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(projectRoot, '.craft-agent', 'config.json'), JSON.stringify({
+      id: 'directory-1', name: 'Project', slug: 'project', createdAt: 1, updatedAt: 1,
+      defaults: { defaultLlmConnection: 'chatgpt-plan' },
+    }))
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      workspaces: [{
+        id: 'project-1', name: 'Project', slug: 'project', rootPath: projectRoot,
+        createdAt: 1, directoryConfigId: 'directory-1', automationsEnabled: true,
+      }],
+      activeWorkspaceId: 'project-1',
+      activeSessionId: null,
+      llmConnections: [{
+        slug: 'chatgpt-plan', name: 'ChatGPT Plan', providerType: 'pi',
+        authType: 'oauth', piAuthProvider: 'openai', models: [], createdAt: 1,
+      }],
+    }))
+    try {
+      const result = runIsolatedJson(configDir, 'PROBE', `
+        import { ensureConfigDir } from '@craft-agent/shared/config';
+        import { SessionManager } from '${SESSION_MANAGER_MODULE_PATH}';
+        ensureConfigDir();
+        const manager = new SessionManager();
+        let error;
+        try {
+          await manager.executePromptAutomation({
+            workspaceId: 'project-1', workspaceRootPath: ${JSON.stringify(projectRoot)}, prompt: 'Write a draft',
+          });
+        } catch (cause) { error = cause.message; }
+        console.log('PROBE=' + JSON.stringify({ error, sessions: manager.getSessions('project-1').length }));
+        manager.cleanup();
+      `)
+      expect(result).toEqual({ error: expect.stringContaining('only available for interactive use'), sessions: 0 })
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
 })

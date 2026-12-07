@@ -173,6 +173,11 @@ export interface FollowUpInputItem {
   color?: string
 }
 
+export interface ComposerAttachmentDraft {
+  hasAttachments: () => boolean
+  discardPending: () => void
+}
+
 export interface FreeFormInputProps {
   /** Placeholder text(s) for the textarea - can be array for rotation */
   placeholder?: string | string[]
@@ -210,6 +215,7 @@ export interface FreeFormInputProps {
   attachmentsValue?: FileAttachment[]
   /** Callback when attachment list changes (add, remove, clear on send) */
   onAttachmentsChange?: (attachments: FileAttachment[]) => void
+  attachmentDraftRef?: React.Ref<ComposerAttachmentDraft>
   /** When true, removes container styling (shadow, bg, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
   /** Callback when component height changes (for external animation sync) */
@@ -320,6 +326,7 @@ export function FreeFormInput({
   onInputChange,
   attachmentsValue,
   onAttachmentsChange,
+  attachmentDraftRef,
   unstyled = false,
   onHeightChange,
   onFocusChange,
@@ -659,6 +666,12 @@ export function FreeFormInput({
 
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const [loadingCount, setLoadingCount] = React.useState(0)
+  const pendingAttachmentWork = React.useRef(0)
+  const attachmentDraftVersion = React.useRef(0)
+  React.useImperativeHandle(attachmentDraftRef, () => ({
+    hasAttachments: () => attachments.length > 0 || loadingCount > 0 || pendingAttachmentWork.current > 0,
+    discardPending: () => { attachmentDraftVersion.current++ },
+  }), [attachments.length, loadingCount])
   const [sourceDropdownOpen, setSourceDropdownOpen] = React.useState(false)
   const [, setIsFocused] = React.useState(false)
   const [inputMaxHeight, setInputMaxHeight] = React.useState(540)
@@ -728,6 +741,7 @@ export function FreeFormInput({
   // Used by components that want to pre-fill the input with text
   React.useEffect(() => {
     const handleInsertText = (e: CustomEvent<{ text: string; sessionId?: string }>) => {
+      if (disabled) return
       const targetSessionId = e.detail?.sessionId
       if (!shouldHandleScopedInputEvent({ sessionId, isFocusedPanel, targetSessionId })) return
 
@@ -744,7 +758,7 @@ export function FreeFormInput({
 
     window.addEventListener('craft:insert-text', handleInsertText as EventListener)
     return () => window.removeEventListener('craft:insert-text', handleInsertText as EventListener)
-  }, [sessionId, isFocusedPanel, syncToParent, richInputRef])
+  }, [disabled, sessionId, isFocusedPanel, syncToParent, richInputRef])
 
   const clearInputDraft = React.useCallback(() => {
     setInput('')
@@ -1240,6 +1254,8 @@ export function FreeFormInput({
       return
     }
 
+    const draftVersion = attachmentDraftVersion.current
+    pendingAttachmentWork.current++
     setLoadingCount(prev => prev + files.length)
     try {
       const loadedAttachments = await readAttachmentBatch(files, async (file, index) => {
@@ -1251,9 +1267,10 @@ export function FreeFormInput({
         }
       })
       if (loadedAttachments.length > 0) {
-        setAttachments(prev => [...prev, ...loadedAttachments])
+        setAttachments(prev => draftVersion === attachmentDraftVersion.current ? [...prev, ...loadedAttachments] : prev)
       }
     } finally {
+      pendingAttachmentWork.current--
       setLoadingCount(prev => prev - files.length)
     }
   }
@@ -1266,7 +1283,7 @@ export function FreeFormInput({
 
   const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files
-    if (!files || files.length === 0) return
+    if (disabled || !files || files.length === 0) return
 
     await processFileAttachments(Array.from(files))
 
@@ -1350,8 +1367,11 @@ export function FreeFormInput({
     setIsDraggingOver(false)
     if (disabled) return
 
+    const draftVersion = attachmentDraftVersion.current
+    pendingAttachmentWork.current++
     try {
       const droppedFiles = await collectDroppedFiles(e.dataTransfer)
+      if (draftVersion !== attachmentDraftVersion.current) return
       if (droppedFiles.skippedSensitiveFiles > 0) {
         toast.warning(`Skipped ${droppedFiles.skippedSensitiveFiles} sensitive file${droppedFiles.skippedSensitiveFiles === 1 ? '' : 's'}.`)
       }
@@ -1363,6 +1383,8 @@ export function FreeFormInput({
       toast.error(limitError === 'too_many_files'
         ? `You can attach up to ${MAX_DROPPED_ATTACHMENT_FILES} files at once.`
         : 'Attachments can total up to 200 MB at once.')
+    } finally {
+      pendingAttachmentWork.current--
     }
   }
 
@@ -2098,6 +2120,7 @@ export function FreeFormInput({
             ref={fileInputRef}
             type="file"
             multiple
+            disabled={disabled}
             className="hidden"
             onChange={handleFileInputChange}
           />
@@ -2447,6 +2470,7 @@ export function FreeFormInput({
               size="icon"
               variant="secondary"
               aria-label={t('chat.stopResponse')}
+              disabled={disabled}
               className="send-btn h-7 w-7 rounded-full shrink-0 hover:bg-foreground/15 active:bg-foreground/20 ml-2"
               onClick={() => handleStop(false)}
             >

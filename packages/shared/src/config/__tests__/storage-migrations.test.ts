@@ -1,40 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { inferModelSelectionMode, shouldMigratePiOpenAiProvider, shouldRepairPiApiKeyCodexProvider } from '../storage'
-
-describe('shouldMigratePiOpenAiProvider', () => {
-  it('migrates legacy Pi OAuth OpenAI connections to openai-codex', () => {
-    expect(shouldMigratePiOpenAiProvider({
-      providerType: 'pi',
-      piAuthProvider: 'openai',
-      authType: 'oauth',
-    })).toBe(true)
-  })
-
-  it('does not migrate Pi API key OpenAI connections', () => {
-    expect(shouldMigratePiOpenAiProvider({
-      providerType: 'pi',
-      piAuthProvider: 'openai',
-      authType: 'api_key',
-    })).toBe(false)
-  })
-
-  it('does not migrate Pi custom endpoint connections', () => {
-    expect(shouldMigratePiOpenAiProvider({
-      providerType: 'pi',
-      piAuthProvider: 'openai',
-      authType: 'oauth',
-      baseUrl: 'https://custom.gateway.example/v1',
-    })).toBe(false)
-  })
-
-  it('does not migrate already-correct openai-codex connections', () => {
-    expect(shouldMigratePiOpenAiProvider({
-      providerType: 'pi',
-      piAuthProvider: 'openai-codex',
-      authType: 'oauth',
-    })).toBe(false)
-  })
-})
+import { inferModelSelectionMode, shouldRepairPiApiKeyCodexProvider } from '../storage'
 
 describe('shouldRepairPiApiKeyCodexProvider', () => {
   it('repairs Pi API key connections that were incorrectly set to openai-codex', () => {

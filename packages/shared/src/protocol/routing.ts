@@ -213,6 +213,7 @@ export const CHANNEL_ROUTING = {
   'sessions:getUnreadSummary': 'REMOTE_ELIGIBLE',
   'sessions:markAllRead': 'REMOTE_ELIGIBLE',
   'sessions:unreadSummaryChanged': 'REMOTE_ELIGIBLE',
+  'sessions:indexReady': 'REMOTE_ELIGIBLE',
   'sessions:create': 'REMOTE_ELIGIBLE',
   'sessions:delete': 'REMOTE_ELIGIBLE',
   'sessions:rewind': 'REMOTE_ELIGIBLE',
@@ -252,6 +253,7 @@ export const CHANNEL_ROUTING = {
 
   'file:read': 'REMOTE_ELIGIBLE',
   'file:write': 'REMOTE_ELIGIBLE',
+  'file:create': 'REMOTE_ELIGIBLE',
   'file:delete': 'REMOTE_ELIGIBLE',
   'file:createDirectory': 'REMOTE_ELIGIBLE',
   'file:readDataUrl': 'REMOTE_ELIGIBLE',
@@ -282,12 +284,6 @@ export const CHANNEL_ROUTING = {
   'LLM_Connection:setWorkspaceDefault': 'REMOTE_ELIGIBLE',
   'LLM_Connection:refreshModels': 'REMOTE_ELIGIBLE',
   'LLM_Connection:changed': 'REMOTE_ELIGIBLE',
-
-  'chatgpt:startOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:completeOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:cancelOAuth': 'REMOTE_ELIGIBLE',
-  'chatgpt:getAuthStatus': 'REMOTE_ELIGIBLE',
-  'chatgpt:logout': 'REMOTE_ELIGIBLE',
 
   'copilot:startOAuth': 'REMOTE_ELIGIBLE',
   'copilot:cancelOAuth': 'REMOTE_ELIGIBLE',

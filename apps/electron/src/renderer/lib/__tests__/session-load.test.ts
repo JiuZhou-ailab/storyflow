@@ -3,6 +3,7 @@ import { FREE_CONVERSATION_WORKSPACE_ID, type Session, type TransportConnectionS
 import {
   deriveSessionMessagesLoadState,
   formatSessionLoadFailure,
+  resolveProjectHubSessionLoadError,
   shouldApplyCreatedSessionSnapshot,
   shouldAutoCreateBaseSession,
   shouldTreatSessionLoadFailureAsTransportFallback,
@@ -190,5 +191,48 @@ describe('formatSessionLoadFailure', () => {
 
   it('falls back to a generic message', () => {
     expect(formatSessionLoadFailure(null)).toBe('Unknown error')
+  })
+})
+
+describe('resolveProjectHubSessionLoadError', () => {
+  it('prefers an explicit runtime sessionLoadError when present', () => {
+    expect(resolveProjectHubSessionLoadError(
+      'runtime failure',
+      { [FREE_CONVERSATION_WORKSPACE_ID]: 'free failure' },
+      [],
+    )).toBe('runtime failure')
+  })
+
+  it('surfaces sidebar errors for Free Conversations and available active Projects on project-hub', () => {
+    expect(resolveProjectHubSessionLoadError(
+      null,
+      { [FREE_CONVERSATION_WORKSPACE_ID]: 'Machine identity unavailable' },
+      [],
+    )).toBe('Machine identity unavailable')
+
+    expect(resolveProjectHubSessionLoadError(
+      null,
+      {
+        archived: 'stale error',
+        unavailable: 'missing root',
+        active: 'Project sessions unreadable',
+      },
+      [
+        { id: 'archived', archivedAt: 123, rootAvailable: true },
+        { id: 'unavailable', rootAvailable: false },
+        { id: 'active', rootAvailable: true },
+      ],
+    )).toBe('Project sessions unreadable')
+  })
+
+  it('returns null when only archived or unavailable Projects have stale errors', () => {
+    expect(resolveProjectHubSessionLoadError(
+      null,
+      { archived: 'old', unavailable: 'missing' },
+      [
+        { id: 'archived', archivedAt: 123, rootAvailable: true },
+        { id: 'unavailable', rootAvailable: false },
+      ],
+    )).toBeNull()
   })
 })

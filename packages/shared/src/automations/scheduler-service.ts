@@ -9,6 +9,9 @@
  * Automations can subscribe using cron expressions in automations.json.
  */
 
+const MINUTE_MS = 60_000;
+const MAX_PENDING_TICKS = 30;
+
 export interface SchedulerTickPayload {
   /** ISO 8601 UTC timestamp */
   timestamp: string;
@@ -28,6 +31,7 @@ export class SchedulerService {
   private timer: NodeJS.Timeout | null = null;
   private alignmentTimer: NodeJS.Timeout | null = null;
   private isTicking = false;
+  private readonly pendingTicks: Date[] = [];
   private onTick: (payload: SchedulerTickPayload) => Promise<void>;
 
   constructor(onTick: (payload: SchedulerTickPayload) => Promise<void>) {
@@ -43,8 +47,8 @@ export class SchedulerService {
 
     this.alignmentTimer = setTimeout(() => {
       this.alignmentTimer = null;
+      this.timer = setInterval(() => this.tick(), MINUTE_MS);
       this.tick();
-      this.timer = setInterval(() => this.tick(), 60_000);
     }, msUntilNextMinute);
   }
 
@@ -57,33 +61,44 @@ export class SchedulerService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.pendingTicks.length = 0;
   }
 
   private async tick(): Promise<void> {
-    if (this.isTicking) {
-      console.warn('[SchedulerService] Previous tick still running, skipping');
+    const scheduledTime = new Date(Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS);
+    if (this.pendingTicks.length >= MAX_PENDING_TICKS) {
+      console.warn(`[SchedulerService] Backlog full (${MAX_PENDING_TICKS} ticks), dropping ${scheduledTime.toISOString()}`);
       return;
     }
-    this.isTicking = true;
+    this.pendingTicks.push(scheduledTime);
+    if (this.isTicking) return;
 
+    this.isTicking = true;
     try {
-      const now = new Date();
+      while (this.pendingTicks.length > 0) {
+        await this.emitTick(this.pendingTicks.shift()!);
+      }
+    } finally {
+      this.isTicking = false;
+    }
+  }
+
+  private async emitTick(scheduledTime: Date): Promise<void> {
+    try {
       const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
       const payload: SchedulerTickPayload = {
-        timestamp: now.toISOString(),
-        localTime: now.toTimeString().slice(0, 5), // HH:MM
-        hour: now.getHours(),
-        minute: now.getMinutes(),
-        dayOfWeek: now.getDay(),
-        dayName: days[now.getDay()]!, // getDay() always returns 0-6
+        timestamp: scheduledTime.toISOString(),
+        localTime: scheduledTime.toTimeString().slice(0, 5), // HH:MM
+        hour: scheduledTime.getHours(),
+        minute: scheduledTime.getMinutes(),
+        dayOfWeek: scheduledTime.getDay(),
+        dayName: days[scheduledTime.getDay()]!, // getDay() always returns 0-6
       };
 
       await this.onTick(payload);
     } catch (error) {
       console.error('[SchedulerService] Tick failed:', error);
-    } finally {
-      this.isTicking = false;
     }
   }
 }

@@ -1,4 +1,5 @@
 import type { TextDocumentTarget, TextDocumentSave, TextDocumentSnapshot, TextDocumentSaveResult } from '@craft-agent/shared/protocol'
+import type { ChatGptPlanStatus } from './chatgpt-plan-ipc'
 // input: Shared package DTOs and renderer-facing Electron API contracts
 // output: Re-exported GUI types plus typed preload API and Skills Market surface
 // pos: Type boundary between Electron renderer, preload, and shared protocol packages
@@ -441,10 +442,12 @@ export interface ElectronAPI {
   // Event listeners
   onSessionEvent(callback: (event: SessionEvent) => void): () => void
   onUnreadSummaryChanged(callback: (summary: UnreadSummary) => void): () => void
+  onSessionsIndexReady(callback: (data: { workspaceId?: string }) => void): () => void
 
   // File operations
   readFile(path: string): Promise<string>
   writeFile(path: string, content: string): Promise<void>
+  createFile(path: string, content: string): Promise<'created' | 'exists'>
   readTextDocument(target: TextDocumentTarget): Promise<TextDocumentSnapshot>
   saveTextDocument(request: TextDocumentSave): Promise<TextDocumentSaveResult>
   deleteFile(path: string): Promise<void>
@@ -561,11 +564,10 @@ export interface ElectronAPI {
   /** Defer onboarding setup — user chose "Setup later" */
   deferSetup(): Promise<{ success: boolean }>
 
-  // ChatGPT OAuth (for Codex chatgptAuthTokens mode)
-  startChatGptOAuth(connectionSlug: string): Promise<{ success: boolean; error?: string }>
-  cancelChatGptOAuth(): Promise<{ success: boolean }>
-  getChatGptAuthStatus(connectionSlug: string): Promise<{ authenticated: boolean; expiresAt?: number; hasRefreshToken?: boolean }>
-  chatGptLogout(connectionSlug: string): Promise<{ success: boolean }>
+  getChatGptPlanStatus(): Promise<ChatGptPlanStatus>
+  connectChatGptPlan(differentAccount?: boolean): Promise<{ success: boolean; error?: string }>
+  cancelChatGptPlan(): Promise<void>
+  disconnectChatGptPlan(): Promise<{ success: boolean; error?: string }>
 
   // GitHub Copilot OAuth
   startCopilotOAuth(connectionSlug: string): Promise<{ success: boolean; error?: string }>

@@ -129,14 +129,14 @@ describe('Pi connection/runtime APIs', () => {
       slug: 'openai-direct',
       name: 'OpenAI',
       providerType: 'pi',
-      authType: 'oauth',
-      piAuthProvider: 'openai-codex',
+      authType: 'api_key',
+      piAuthProvider: 'openai',
       defaultModel: 'gpt-5.5',
       createdAt: Date.now(),
     };
 
     const config = resolvePiAgentConfig({
-      context: { connection, authType: 'oauth', resolvedModel: 'gpt-5.5' },
+      context: { connection, authType: 'api_key', resolvedModel: 'gpt-5.5' },
       coreConfig: createTestConfig(),
       hostRuntime: { appRootPath: process.cwd(), isPackaged: false },
     });
@@ -144,7 +144,18 @@ describe('Pi connection/runtime APIs', () => {
     expect(config.providerType).toBe('pi');
     expect(config.connectionSlug).toBe('openai-direct');
     expect(config.model).toBe('gpt-5.5');
-    expect(config.runtime?.piAuthProvider).toBe('openai-codex');
+    expect(config.runtime?.piAuthProvider).toBe('openai');
+  });
+
+  it.each(['openai', 'openai-codex'])('rejects retired OpenAI OAuth for %s at runtime', (piAuthProvider) => {
+    const connection: LlmConnection = {
+      slug: 'retired', name: 'Retired', providerType: 'pi', authType: 'oauth', piAuthProvider, createdAt: 1,
+    };
+    expect(() => resolvePiAgentConfig({
+      context: { connection, authType: 'oauth', resolvedModel: 'gpt-5.5' },
+      coreConfig: createTestConfig(),
+      hostRuntime: { appRootPath: process.cwd(), isPackaged: false },
+    })).toThrow('This legacy OpenAI OAuth connection is no longer supported.');
   });
 
   it('resolveBackendContext remains connection-only without a stored connection', () => {

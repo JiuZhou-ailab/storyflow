@@ -2,7 +2,8 @@
 // output: Initial composer creation policy, safe hydration decisions, and renderer message-loading state
 // pos: Renderer boundary against stale transcript and transport fallback projections
 
-import type { Session, TransportConnectionState } from '../../shared/types'
+import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
+import type { Session, TransportConnectionState, Workspace } from '../../shared/types'
 
 interface MessageLoadMeta {
   messageCount?: number
@@ -113,4 +114,26 @@ export function formatSessionLoadFailure(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message
   if (typeof error === 'string' && error.trim()) return error
   return 'Unknown error'
+}
+
+export function resolveProjectHubSessionLoadError(
+  sessionLoadError: string | null,
+  workspaceSessionLoadErrors: Readonly<Record<string, string>>,
+  workspaces: readonly Pick<Workspace, 'id' | 'archivedAt' | 'rootAvailable'>[],
+): string | null {
+  if (sessionLoadError) return sessionLoadError
+  const activeWorkspaceIds = new Set<string>([
+    FREE_CONVERSATION_WORKSPACE_ID,
+    ...workspaces
+      .filter(workspace => (
+        workspace.id !== FREE_CONVERSATION_WORKSPACE_ID
+        && !workspace.archivedAt
+        && workspace.rootAvailable !== false
+      ))
+      .map(workspace => workspace.id),
+  ])
+  for (const [workspaceId, message] of Object.entries(workspaceSessionLoadErrors)) {
+    if (activeWorkspaceIds.has(workspaceId) && message) return message
+  }
+  return null
 }

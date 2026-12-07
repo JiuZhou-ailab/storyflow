@@ -1,0 +1,591 @@
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index e54a4db..8f3a2da 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -520,6 +520,7 @@ export const stream = (model, context, options) => {
+                 maxRetries: 0,
+             };
+             const send = (body) => retryProviderRequest(() => client.beta.messages.create(body, requestOptions).asResponse(), {
++                beforeRetry: async () => { requestOptions.headers = await options?.refreshHeaders?.(); },
+                 maxRetries: options?.maxRetries,
+                 maxRetryDelayMs: options?.maxRetryDelayMs,
+                 signal: options?.signal,
+@@ -864,11 +865,12 @@ export const streamSimple = (model, context, options) => {
+     // Do not coerce to 0 here, or the thinking budget would become the entire max_tokens value.
+     const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets);
+     const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
++    const thinkingBudget = Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024));
+     return stream(model, context, {
+         ...base,
+         maxTokens,
+-        thinkingEnabled: true,
+-        thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
++        thinkingEnabled: thinkingBudget >= 1024,
++        thinkingBudgetTokens: thinkingBudget,
+     });
+ };
+ function isOAuthToken(apiKey) {
+diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+index 127be2f..423685c 100644
+--- a/dist/api/bedrock-converse-stream.js
++++ b/dist/api/bedrock-converse-stream.js
+@@ -452,13 +452,14 @@ export const streamSimple = (model, context, options) => {
+         // Do not coerce to 0 here, or the thinking budget would become the entire maxTokens value.
+         const adjusted = adjustMaxTokensForThinking(base.maxTokens, model.maxTokens, options.reasoning, options.thinkingBudgets);
+         const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
++        const thinkingBudget = Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024));
+         return stream(model, context, {
+             ...base,
+             maxTokens,
+-            reasoning: options.reasoning,
++            reasoning: thinkingBudget >= 1024 ? options.reasoning : undefined,
+             thinkingBudgets: {
+                 ...(options.thinkingBudgets || {}),
+-                [clampReasoning(options.reasoning)]: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
++                [clampReasoning(options.reasoning)]: thinkingBudget,
+             },
+         });
+     }
+diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
+index 47af0d3..681460e 100644
+--- a/dist/api/google-generative-ai.js
++++ b/dist/api/google-generative-ai.js
+@@ -43,7 +43,14 @@ export const stream = (model, context, options) => {
+             if (nextParams !== undefined) {
+                 params = nextParams;
+             }
+-            const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), model, options);
++            const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), model, {
++                ...options,
++                beforeRetry: async () => {
++                    const headers = await options?.refreshHeaders?.();
++                    if (headers)
++                        params.config = { ...params.config, httpOptions: { ...params.config?.httpOptions, headers: providerHeadersToRecord(headers) } };
++                },
++            });
+             stream.push({ type: "start", partial: output });
+             let currentBlock = null;
+             let receivedChunkCount = 0;
+diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
+index c57270a..109612c 100644
+--- a/dist/api/google-shared.js
++++ b/dist/api/google-shared.js
+@@ -227,6 +227,7 @@ export function convertMessages(model, context) {
+         }
+         else if (msg.role === "assistant") {
+             const parts = [];
++            let firstToolCall = true;
+             // Check if message is from same provider and model - only then keep thinking blocks
+             const isSameProviderAndModel = msg.provider === model.provider && msg.model === model.id;
+             for (const block of msg.content) {
+@@ -268,7 +269,10 @@ export function convertMessages(model, context) {
+                     }
+                 }
+                 else if (block.type === "toolCall") {
+-                    const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thoughtSignature);
++                    // Gemini validates the first function call in each model step, including replayed history.
++                    const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thoughtSignature) ??
++                        (firstToolCall && (getGeminiMajorVersion(model.id) ?? 0) >= 3 ? "skip_thought_signature_validator" : undefined);
++                    firstToolCall = false;
+                     const part = {
+                         functionCall: {
+                             name: block.name,
+@@ -552,6 +556,7 @@ export function retryGoogleRequest(request, model, options) {
+             throw error;
+         }
+     }, {
++        beforeRetry: options?.beforeRetry,
+         maxRetries: options?.maxRetries,
+         maxRetryDelayMs: options?.maxRetryDelayMs,
+         signal: options?.signal,
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 433aa30..ea6f0f4 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -134,6 +134,7 @@ export const stream = (model, context, options) => {
+                 maxRetries: 0,
+             };
+             const { data: openaiStream, response } = await retryProviderRequest(() => client.chat.completions.create(params, requestOptions).withResponse(), {
++                beforeRetry: async () => { requestOptions.headers = await options?.refreshHeaders?.(); },
+                 maxRetries: options?.maxRetries,
+                 maxRetryDelayMs: options?.maxRetryDelayMs,
+                 signal: options?.signal,
+diff --git a/dist/api/openai-responses-shared.d.ts b/dist/api/openai-responses-shared.d.ts
+index 53a5ce6..f83a484 100644
+--- a/dist/api/openai-responses-shared.d.ts
++++ b/dist/api/openai-responses-shared.d.ts
+@@ -11,6 +11,8 @@ export interface OpenAIResponsesStreamOptions {
+ }
+ export interface ConvertResponsesMessagesOptions {
+     grammarToolInputProperties?: ReadonlyMap<string, string>;
++    /** Sign in with ChatGPT requires developer instructions even for non-reasoning models. */
++    forceDeveloperRole?: boolean;
+     /** Whether later system messages are sent in place; otherwise they are folded into the leading prompt. */
+     supportsMidConvoSystemMessages?: boolean;
+     supportsAdditionalTools?: boolean;
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+index 7b58756..71a45a0 100644
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -186,7 +186,7 @@ function renderResponsesTranscript(model, context, allowedToolCallProviders, opt
+         });
+     };
+     const compat = model.compat;
+-    const instructionRole = model.reasoning && compat?.supportsDeveloperRole !== false ? "developer" : "system";
++    const instructionRole = options?.forceDeveloperRole || (model.reasoning && compat?.supportsDeveloperRole !== false) ? "developer" : "system";
+     let msgIndex = 0;
+     let sourceIndex = 0;
+     let systemIndex = 0;
+diff --git a/dist/api/openai-responses.js b/dist/api/openai-responses.js
+index 78abc6e..2a11777 100644
+--- a/dist/api/openai-responses.js
++++ b/dist/api/openai-responses.js
+@@ -62,17 +62,17 @@ function resolveCacheRetention(cacheRetention, env) {
+     }
+     return "short";
+ }
+-function getCompat(model) {
++function getCompat(model, chatGPTSignIn = false) {
+     return {
+         supportsDeveloperRole: model.compat?.supportsDeveloperRole ?? true,
+-        supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
++        supportsMidConvoSystemMessages: chatGPTSignIn || (model.compat?.supportsMidConvoSystemMessages ?? false),
+         sessionAffinityFormat: model.compat?.sessionAffinityFormat ?? detectSessionAffinityFormat(model),
+         promptCacheKeyMode: model.compat?.promptCacheKeyMode ?? "auto",
+         supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
+         supportsStrictMode: model.compat?.supportsStrictMode ?? false,
+         supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
+-        supportsAdditionalTools: model.compat?.supportsAdditionalTools ?? false,
+-        supportsToolSearch: model.compat?.supportsToolSearch ?? false,
++        supportsAdditionalTools: chatGPTSignIn || (model.compat?.supportsAdditionalTools ?? false),
++        supportsToolSearch: !chatGPTSignIn && (model.compat?.supportsToolSearch ?? false),
+         supportsExplicitPromptCacheMode: model.compat?.supportsExplicitPromptCacheMode ?? false,
+         supportsMaxOutputTokens: model.compat?.supportsMaxOutputTokens ?? true,
+         supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
+@@ -107,10 +107,11 @@ function getPromptCacheOptions(compat, cacheRetention) {
+  */
+ export const stream = (model, context, options) => {
+     const stream = new AssistantMessageEventStream();
+-    const normalizedContext = resolveTranscript(context, getCompat(model).supportsMidConvoSystemMessages);
++    const chatGPTSignIn = isChatGPTSignIn(model, options?.apiKey);
++    const compat = getCompat(model, chatGPTSignIn);
++    const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
+     // Start async processing
+     (async () => {
+-        const compat = getCompat(model);
+         const configurationUpdateEffort = getConfigurationUpdateEffort(model, options, compat);
+         const output = {
+             role: "assistant",
+@@ -137,7 +138,7 @@ export const stream = (model, context, options) => {
+             const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
+             const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
+             const client = createClient(model, normalizedContext, apiKey, options?.headers, options?.identity, options?.fetch, cacheSessionId);
+-            let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties, configurationUpdateEffort);
++            let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties, configurationUpdateEffort, chatGPTSignIn);
+             const nextParams = await options?.onPayload?.(params, model);
+             if (nextParams !== undefined) {
+                 params = nextParams;
+@@ -148,6 +149,7 @@ export const stream = (model, context, options) => {
+                 maxRetries: 0,
+             };
+             const { data: openaiStream, response } = await retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {
++                beforeRetry: async () => { requestOptions.headers = await options?.refreshHeaders?.(); },
+                 maxRetries: options?.maxRetries,
+                 maxRetryDelayMs: options?.maxRetryDelayMs,
+                 signal: options?.signal,
+@@ -157,7 +159,7 @@ export const stream = (model, context, options) => {
+             stream.push({ type: "start", partial: output });
+             await processResponsesStream(openaiStream, output, stream, model, {
+                 onProviderStreamEvent: options?.onProviderStreamEvent,
+-                serviceTier: options?.serviceTier,
++                serviceTier: chatGPTSignIn ? undefined : options?.serviceTier,
+                 grammarToolInputProperties,
+                 applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+             });
+@@ -240,9 +242,10 @@ function createClient(model, context, apiKey, optionsHeaders, identity, fetch, s
+         defaultHeaders: headers,
+     });
+ }
+-function buildParams(model, context, options, compat, grammarToolInputProperties, configurationUpdateEffort) {
++function buildParams(model, context, options, compat, grammarToolInputProperties, configurationUpdateEffort, chatGPTSignIn) {
+     const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+         grammarToolInputProperties,
++        forceDeveloperRole: chatGPTSignIn,
+         supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
+         supportsAdditionalTools: compat.supportsAdditionalTools,
+         supportsToolSearch: compat.supportsToolSearch,
+@@ -255,7 +258,7 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
+     const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
+     const sendPromptCacheKey = cacheRetention !== "none" && compat.promptCacheKeyMode !== "disabled";
+     // Sign in with ChatGPT rejects these request fields.
+-    const omitUnsupportedFields = isChatGPTSignIn(model, options?.apiKey);
++    const omitUnsupportedFields = chatGPTSignIn;
+     const params = {
+         model: model.id,
+         input,
+@@ -271,7 +274,7 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
+     if (options?.temperature !== undefined && !omitUnsupportedFields) {
+         params.temperature = options?.temperature;
+     }
+-    if (options?.serviceTier !== undefined) {
++    if (options?.serviceTier !== undefined && !omitUnsupportedFields) {
+         params.service_tier = options.serviceTier;
+     }
+     if (requestTools.length > 0)
+@@ -301,7 +304,7 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
+             params.include = ["reasoning.encrypted_content"];
+     }
+     // Last so model and request sampling parameters override named request fields.
+-    const samplingParams = resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
++    const samplingParams = omitUnsupportedFields ? undefined : resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
+     if (samplingParams) {
+         Object.assign(params, samplingParams);
+     }
+diff --git a/dist/api/simple-options.js b/dist/api/simple-options.js
+index a119bf9..5b14d51 100644
+--- a/dist/api/simple-options.js
++++ b/dist/api/simple-options.js
+@@ -43,6 +43,7 @@ export function buildBaseOptions(model, context, options, apiKey) {
+         sessionId: options?.sessionId,
+         disableContinuation: options?.disableContinuation,
+         headers: options?.headers,
++        refreshHeaders: options?.refreshHeaders,
+         identity: options?.identity,
+         onPayload: options?.onPayload,
+         onResponse: options?.onResponse,
+@@ -79,7 +80,7 @@ export function adjustMaxTokensForThinking(
+ // Undefined means no explicit caller cap. Use the model cap and fit thinking inside it.
+ baseMaxTokens, modelMaxTokens, reasoningLevel, customBudgets) {
+     let thinkingBudget = thinkingBudgetForLevel(reasoningLevel, customBudgets);
+-    const maxTokens = baseMaxTokens === undefined ? modelMaxTokens : Math.min(baseMaxTokens + thinkingBudget, modelMaxTokens);
++    const maxTokens = baseMaxTokens === undefined ? modelMaxTokens : Math.min(baseMaxTokens, modelMaxTokens);
+     if (maxTokens <= thinkingBudget) {
+         thinkingBudget = clampThinkingBudgetToAnswerRoom(thinkingBudget, maxTokens);
+     }
+diff --git a/dist/utils/provider-retry.js b/dist/utils/provider-retry.js
+index 649a6a9..b99b8f4 100644
+--- a/dist/utils/provider-retry.js
++++ b/dist/utils/provider-retry.js
+@@ -1,5 +1,24 @@
+ import { headersToRecord } from "./headers.js";
+ const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
++// Some SDKs (notably Google) discard HTTP headers but preserve a JSON error body.
++// Read only bounded, typed retry metadata; ordinary provider text stays opaque.
++function readRetryMetadata(error) {
++    let body = error.error;
++    if (!body || typeof body !== "object") {
++        const message = error.message;
++        // Allow the gateway's bounded 16 KiB body plus its added metadata/envelope.
++        if (typeof message !== "string" || message.length > 32_768) return {};
++        try { body = JSON.parse(message.slice(message.indexOf("{"), message.lastIndexOf("}") + 1)); }
++        catch { return {}; }
++    }
++    if (!body || typeof body !== "object" || Array.isArray(body)) return {};
++    const metadata = body.error && typeof body.error === "object" ? body.error : body;
++    return {
++        retryable: typeof metadata.retryable === "boolean" ? metadata.retryable : undefined,
++        delay: typeof metadata.retry_after_ms === "number" && Number.isFinite(metadata.retry_after_ms)
++            && metadata.retry_after_ms >= 0 ? metadata.retry_after_ms : undefined,
++    };
++}
+ function isProviderError(error) {
+     if (!(error instanceof Error) || !("status" in error) || !("headers" in error))
+         return false;
+@@ -9,10 +28,10 @@ function isProviderError(error) {
+ /** Mirrors the pinned OpenAI/Anthropic SDK retry policy; review when either SDK is upgraded. */
+ function isRetryableProviderError(error) {
+     const shouldRetry = error.headers?.get("x-should-retry");
++    if (error.status === 401 || error.status === 403 || shouldRetry === "false" || readRetryMetadata(error).retryable === false)
++        return false;
+     if (shouldRetry === "true")
+         return true;
+-    if (shouldRetry === "false")
+-        return false;
+     if (error.status === undefined)
+         return true;
+     return (error.status === 408 ||
+@@ -22,7 +41,7 @@ function isRetryableProviderError(error) {
+ }
+ function validateServerRetryDelayMs(delayMs, maxRetryDelayMs, providerErrorMessage) {
+     const maxDelayMs = maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+-    if (maxDelayMs > 0 && delayMs > maxDelayMs) {
++    if (delayMs > 2_147_483_647 || (maxDelayMs > 0 && delayMs > maxDelayMs)) {
+         throw new Error(`Server requested ${Math.ceil(delayMs / 1000)}s retry delay (max: ${Math.ceil(maxDelayMs / 1000)}s). ${providerErrorMessage}`);
+     }
+     return delayMs;
+@@ -41,6 +60,8 @@ function getRetryDelayMs(error, retryIndex, maxRetryDelayMs) {
+         if (Number.isFinite(delayMs))
+             return validateServerRetryDelayMs(delayMs, maxRetryDelayMs, error.message);
+     }
++    const bodyDelay = readRetryMetadata(error).delay;
++    if (bodyDelay !== undefined) return validateServerRetryDelayMs(bodyDelay, maxRetryDelayMs, error.message);
+     const exponentialDelay = Math.min(0.5 * 2 ** retryIndex, 8) * 1000;
+     return exponentialDelay * (1 - Math.random() * 0.25);
+ }
+@@ -80,6 +101,7 @@ export async function retryProviderRequest(request, options = {}) {
+     for (;;) {
+         try {
+             // Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
++            if (retriesRemaining < maxRetries) await options.beforeRetry?.();
+             return await request();
+         }
+         catch (error) {
+diff --git a/dist/utils/retry.js b/dist/utils/retry.js
+index a2b1fd3..43a2be9 100644
+--- a/dist/utils/retry.js
++++ b/dist/utils/retry.js
+@@ -2,6 +2,10 @@ function buildProviderErrorPattern(patterns) {
+     return new RegExp(patterns.join("|"), "i");
+ }
+ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
++    // Deterministic gateway denials take precedence over an outer 502 wrapper.
++    "upstream_auth_failed",
++    "model_not_allowed",
++    '"retryable"\\s*:\\s*false',
+     // OpenCode Go/free-tier limits returned as 429 JSON error types by OpenCode's
+     // Zen API. These are subscription/account limits, not transient throttles.
+     "GoUsageLimitError",
+@@ -27,6 +31,9 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
+     '"code"\\s*:\\s*"?1308(?![0-9])',
+ ]);
+ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
++    // Gateway origin failures remain identifiable when an SDK drops HTTP status.
++    // The permanent-rejection pattern above still takes precedence.
++    '\"code\"\\s*:\\s*\"upstream_origin_error\"',
+     // Generic provider load, HTTP status, and server-side transient failures.
+     "overloaded",
+     "server_busy",
+diff --git a/dist/auth/oauth/openai-chatgpt.js b/dist/auth/oauth/openai-chatgpt.js
+index a351c28f..2babf92a 100644
+--- a/dist/auth/oauth/openai-chatgpt.js
++++ b/dist/auth/oauth/openai-chatgpt.js
+@@ -9,7 +9,6 @@ import { createServer } from "node:http";
+ import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.js";
+ import { getProviderEnvValue } from "../../utils/provider-env.js";
+ import { generatePKCE } from "./pkce.js";
+-// every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
+ const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
+ const AGENT_NAME_HINT = "Pi";
+ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+@@ -27,7 +26,7 @@ const EXPIRY_MARGIN_MS = 3 * 60 * 1000;
+ function randomValue() {
+     return randomBytes(32).toString("base64url");
+ }
+-function authorizationResultFromCallback(url, expectedState) {
++function authorizationResultFromCallback(url, expectedState, expectedClientId) {
+     const code = url.searchParams.get("code");
+     if (!code)
+         throw new Error("Missing authorization code");
+@@ -36,12 +35,12 @@ function authorizationResultFromCallback(url, expectedState) {
+         throw new Error("Missing OAuth state");
+     if (state !== expectedState)
+         throw new Error("OAuth state mismatch");
+-    const clientId = url.searchParams.get("client_id")?.trim();
+-    if (!clientId)
+-        throw new Error("OpenAI OAuth registration callback did not contain an issued client ID");
++    const clientId = url.searchParams.get("client_id")?.trim() || expectedClientId;
++    if (!clientId || clientId === DYNAMIC_CLIENT_ID || (expectedClientId && clientId !== expectedClientId))
++        throw new Error("OpenAI OAuth callback did not match the client registration");
+     return { code, clientId };
+ }
+-function authorizationResultFromManualInput(input, expectedState) {
++function authorizationResultFromManualInput(input, expectedState, expectedClientId, redirectUri) {
+     let url;
+     try {
+         url = new URL(input.trim());
+@@ -49,20 +48,20 @@ function authorizationResultFromManualInput(input, expectedState) {
+     catch {
+         throw new Error("Paste the full callback URL from the browser");
+     }
+-    const expected = new URL(REDIRECT_URI);
++    const expected = new URL(redirectUri);
+     if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+-        throw new Error(`The pasted callback URL must start with ${REDIRECT_URI}`);
++        throw new Error(`The pasted callback URL must start with ${redirectUri}`);
+     }
+     const error = url.searchParams.get("error");
+-    if (error)
++    if (error && url.searchParams.get("state") === expectedState)
+         throw new Error(`ChatGPT authorization failed: ${error}`);
+-    return authorizationResultFromCallback(url, expectedState);
++    return authorizationResultFromCallback(url, expectedState, expectedClientId);
+ }
+ function sendHtml(response, status, body) {
+     response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+     response.end(body);
+ }
+-function startCallbackServer(expectedState) {
++function startCallbackServer(expectedState, expectedClientId, port, host, renderCallbackPage) {
+     return new Promise((resolve, reject) => {
+         let resolveResult;
+         let rejectResult;
+@@ -75,32 +74,32 @@ function startCallbackServer(expectedState) {
+                 const url = new URL(request.url || "", REDIRECT_URI);
+                 if (url.pathname !== CALLBACK_PATH) {
+-                    sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
++                    sendHtml(response, 404, renderCallbackPage?.(false) ?? oauthErrorHtml("Callback route not found."));
+                     return;
+                 }
+                 const error = url.searchParams.get("error");
+-                if (error) {
+-                    sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
++                if (error && url.searchParams.get("state") === expectedState) {
++                    sendHtml(response, 400, renderCallbackPage?.(false) ?? oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
+                     rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
+                     return;
+                 }
+                 let authorizationResult;
+                 try {
+-                    authorizationResult = authorizationResultFromCallback(url, expectedState);
++                    authorizationResult = authorizationResultFromCallback(url, expectedState, expectedClientId);
+                 }
+                 catch (error) {
+                     const message = error instanceof Error ? error.message : "Invalid callback";
+-                    sendHtml(response, 400, oauthErrorHtml(message));
++                    sendHtml(response, 400, renderCallbackPage?.(false) ?? oauthErrorHtml(message));
+                     return;
+                 }
+-                sendHtml(response, 200, oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
++                sendHtml(response, 200, renderCallbackPage?.(true) ?? oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
+                 resolveResult(authorizationResult);
+             }
+             catch {
+-                sendHtml(response, 500, oauthErrorHtml("Internal error while processing the callback."));
++                sendHtml(response, 500, renderCallbackPage?.(false) ?? oauthErrorHtml("Internal error while processing the callback."));
+             }
+         });
+         server.once("error", reject);
+-        server.listen(CALLBACK_PORT, CALLBACK_HOST, () => {
++        server.listen(port, host, () => {
+             server.removeListener("error", reject);
+             server.on("error", rejectResult);
+             resolve({ server, result });
+@@ -114,12 +113,15 @@ async function requestToken(body, signal) {
+             accept: "application/json",
+             "content-type": "application/x-www-form-urlencoded",
+         },
++        redirect: "error",
+         body,
+         signal,
+     });
+     if (!response.ok) {
+-        const responseBody = await response.text().catch(() => "");
+-        throw new Error(`OpenAI OAuth token request failed (${response.status}): ${responseBody || response.statusText}`);
++        const responseBody = await response.json().catch(() => undefined);
++        throw new Error(`OpenAI OAuth token request failed (${response.status})`, {
++            cause: typeof responseBody?.error === "string" ? responseBody.error : undefined,
++        });
+     }
+     const data = await response.json();
+     if (typeof data !== "object" || data === null || Array.isArray(data)) {
+@@ -153,21 +155,20 @@ function credentialFromTokenResponse(token, clientId) {
+         scopes,
+     };
+ }
+-async function exchangeAuthorizationCode(code, verifier, clientId, signal) {
++async function exchangeAuthorizationCode(code, verifier, clientId, redirectUri, nonce, signal) {
+     const token = await requestToken(new URLSearchParams({
+         grant_type: "authorization_code",
+         client_id: clientId,
+         code,
+         code_verifier: verifier,
+-        redirect_uri: REDIRECT_URI,
++        redirect_uri: redirectUri,
+         resource: RESOURCE,
+     }), signal);
+-    // Pi does not use the ID token to identify the user or read profile data.
+-    // Keep the presence check as part of the token-response contract.
+     if (typeof token.id_token !== "string" || token.id_token.trim().length === 0) {
+         throw new Error("OpenAI OAuth token response did not contain an ID token");
+     }
+-    return credentialFromTokenResponse(token, clientId);
++    // Desktop hosts verify identity before persisting the credential.
++    return { ...credentialFromTokenResponse(token, clientId), ...(nonce ? { idToken: token.id_token, nonce } : {}) };
+ }
+ async function refreshAccessToken(credential, signal) {
+     const clientId = credential.clientId;
+@@ -194,20 +195,23 @@ async function loginOpenAIChatGPT(interaction, options) {
+     const { verifier, challenge } = await generatePKCE();
+     const state = randomValue();
+     const nonce = randomValue();
++    const desktop = options?.openaiChatGPT;
+     // Without this server, the browser's callback would reach whatever else holds the port (another
+     // pending login or the Codex CLI), which rejects it as a state mismatch. Fail with a clear error instead.
+-    const callback = await startCallbackServer(state).catch((error) => {
++    const callback = await startCallbackServer(state, desktop?.clientId, desktop ? 0 : CALLBACK_PORT, desktop ? "127.0.0.1" : CALLBACK_HOST, desktop?.renderCallbackPage).catch((error) => {
+         if (!(error instanceof Error && "code" in error && error.code === "EADDRINUSE"))
+             throw error;
+         throw new Error(`Port ${CALLBACK_PORT} is in use, probably by an unfinished login in another pi session or by the Codex CLI. Cancel that login and try again.`);
+     });
++    const redirectUri = desktop ? `http://127.0.0.1:${callback.server.address().port}${CALLBACK_PATH}` : REDIRECT_URI;
+     const authorizationUrl = new URL(AUTHORIZE_URL);
+     authorizationUrl.search = new URLSearchParams({
+-        client_id: DYNAMIC_CLIENT_ID,
+-        agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
++        client_id: desktop?.clientId ?? DYNAMIC_CLIENT_ID,
++        ...(desktop?.clientId ? {} : { agent_name_hint: options?.agentName ?? AGENT_NAME_HINT }),
++        ...(desktop?.idTokenHint ? { id_token_hint: desktop.idTokenHint } : {}),
+         ext_agent_host_id: hostId,
+         response_type: "code",
+-        redirect_uri: REDIRECT_URI,
++        redirect_uri: redirectUri,
+         resource: RESOURCE,
+         scope: SCOPE,
+         state,
+@@ -215,24 +219,25 @@ async function loginOpenAIChatGPT(interaction, options) {
+         code_challenge_method: "S256",
+         nonce,
+     }).toString();
+-    interaction.notify({
+-        type: "auth_url",
+-        url: authorizationUrl.toString(),
+-        instructions: "Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
+-    });
+     const manualAbort = new AbortController();
+-    const manualCode = interaction
+-        .prompt({
+-        type: "manual_code",
+-        message: "Complete login in your browser, or paste the final redirect URL here:",
+-        placeholder: REDIRECT_URI,
+-        signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
+-    })
+-        .then((input) => authorizationResultFromManualInput(input, state));
+     try {
++        interaction.signal.throwIfAborted();
++        interaction.notify({
++            type: "auth_url",
++            url: authorizationUrl.toString(),
++            instructions: "Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
++        });
++        const manualCode = interaction
++            .prompt({
++            type: "manual_code",
++            message: "Complete login in your browser, or paste the final redirect URL here:",
++            placeholder: redirectUri,
++            signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
++        })
++            .then((input) => authorizationResultFromManualInput(input, state, desktop?.clientId, redirectUri));
+         const result = await Promise.race([callback.result, manualCode]);
+         interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
+-        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, interaction.signal);
++        return await exchangeAuthorizationCode(result.code, verifier, result.clientId, redirectUri, desktop ? nonce : undefined, interaction.signal);
+     }
+     catch (error) {
+         if (interaction.signal.aborted)
+diff --git a/dist/auth/types.d.ts b/dist/auth/types.d.ts
+index 7bd4423e..ec6a2028 100644
+--- a/dist/auth/types.d.ts
++++ b/dist/auth/types.d.ts
+@@ -211,6 +211,12 @@ export interface LoginOptions {
+      * Codex originator. Defaults to pi's own name.
+      */
+     agentName?: string;
++    /** Desktop OpenAI auth: loopback on a free port, optionally reusing an issued registration. */
++    openaiChatGPT?: {
++        clientId?: string;
++        idTokenHint?: string;
++        renderCallbackPage?: (isSuccess: boolean) => string;
++    };
+ }
+ /**
+  * OAuth auth. The `refresh`/`toAuth` split lets `Models` own the locked

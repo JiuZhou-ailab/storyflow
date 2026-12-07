@@ -11,6 +11,7 @@ export interface DocumentState {
   readOnly: boolean
   saving: boolean
   error: string | null
+  saveFailure?: { content: string; message: string }
   snapshotError?: string
   conflict: boolean
 }
@@ -29,7 +30,7 @@ export interface DocumentModel {
   flush?: () => boolean
 }
 const documents = new Map<string, DocumentModel>()
-export const dirtyDocument = (model: DocumentModel) => model.state.content !== model.state.baseline
+export const dirtyDocument = (model: DocumentModel) => model.state.conflict || model.state.content !== model.state.baseline
 export const flushDocument = (model: DocumentModel) => model.flush?.() ?? true
 export function documentModel(workspaceId: string, target: TextDocumentTarget): DocumentModel {
   const key = JSON.stringify([workspaceId, target.sessionId, target.path])
@@ -48,47 +49,77 @@ export function releaseDocument(model: DocumentModel) {
   }
 }
 export function updateDocument(model: DocumentModel, change: Partial<DocumentState>) {
-  if (change.content !== undefined && change.content !== model.state.content) model.generation += 1
+  if (change.content !== undefined && change.content !== model.state.content) {
+    model.generation += 1
+    change = { saveFailure: undefined, ...change }
+  }
   model.state = { ...model.state, ...change }
   for (const listener of model.listeners) listener()
 }
-export async function reloadDocument(model: DocumentModel) {
-  if (model.state.saving || !flushDocument(model)) return
+export async function reloadDocument(model: DocumentModel, { discardConflict = false } = {}) {
+  if (model.state.saving || (model.state.conflict && !discardConflict) || !flushDocument(model)) return
   const generation = ++model.generation
   try {
     const result: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
     if (generation !== model.generation) return
-    if (dirtyDocument(model)) {
+    if (model.state.content !== model.state.baseline) {
       if (result.version !== model.state.version) updateDocument(model, { conflict: true, error: 'conflict' })
       return
     }
     model.format = result.format
-    updateDocument(model, { content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, conflict: false })
+    updateDocument(model, { content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, saveFailure: undefined, conflict: false })
   } catch (error) {
     if (generation === model.generation) updateDocument(model, { loading: false, readOnly: dirtyDocument(model) ? model.state.readOnly : true, error: String(error).includes('ENOENT') ? 'missing' : String(error) })
   }
 }
-export async function saveDocument(model: DocumentModel): Promise<boolean> {
-  if (model.savePromise) { await model.savePromise; return saveDocument(model) }
+export async function saveDocument(model: DocumentModel, { keepConflictDraft = false } = {}): Promise<boolean> {
+  if (model.savePromise) {
+    if (keepConflictDraft) return model.savePromise
+    await model.savePromise
+    return saveDocument(model)
+  }
   if (!flushDocument(model)) return false
-  if (!dirtyDocument(model)) return true
+  if (!keepConflictDraft) {
+    if (model.state.conflict) return false
+    if (!dirtyDocument(model)) return true
+  }
   if (model.state.loading || model.state.readOnly) return false
   model.generation += 1
-  const content = model.state.content
-  const version = model.state.version
-  updateDocument(model, { saving: true, error: null })
+  updateDocument(model, { saving: true, error: keepConflictDraft ? model.state.error : null })
   const task = (async () => {
+    let version = model.state.version
+    let format = model.format
+    if (keepConflictDraft) {
+      try {
+        const current: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
+        if (current.readOnly) { updateDocument(model, { error: current.reason ?? 'readOnly' }); return false }
+        version = current.version
+        format = current.format
+      } catch (error) {
+        if (!String(error).includes('ENOENT')) { updateDocument(model, { error: String(error) }); return false }
+        version = ''
+      }
+      if (!flushDocument(model)) return false
+    }
+    const content = model.state.content
     try {
-      const result = await window.electronAPI.saveTextDocument({ ...model.target, version, content, format: model.format })
+      const result = await window.electronAPI.saveTextDocument({ ...model.target, version, content, format })
       if (result.status !== 'saved') {
         updateDocument(model, { conflict: true, error: result.status })
         return false
       }
-      updateDocument(model, { baseline: content, version: result.version, conflict: false })
+      model.format = format
+      updateDocument(model, { baseline: content, version: result.version, error: null, saveFailure: undefined, conflict: false })
       return true
-    } catch (error) { updateDocument(model, { error: String(error) }); return false }
-    finally { updateDocument(model, { saving: false }); model.savePromise = undefined }
-  })()
+    } catch (error) {
+      if (keepConflictDraft) updateDocument(model, { error: String(error) })
+      else if (dirtyDocument(model)) updateDocument(model, { saveFailure: { content, message: String(error) } })
+      return false
+    }
+  })().finally(() => {
+    model.savePromise = undefined
+    updateDocument(model, { saving: false })
+  })
   model.savePromise = task
   return task
 }
@@ -97,20 +128,8 @@ export async function saveDocument(model: DocumentModel): Promise<boolean> {
  * Resolves a conflict in favour of the draft: it replaces what is on disk now,
  * or recreates a deleted file. A write landing in between still conflicts.
  */
-export async function keepDraft(model: DocumentModel): Promise<boolean> {
-  if (!flushDocument(model)) return false
-  let version = ''
-  try {
-    const current: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
-    if (current.readOnly) { updateDocument(model, { error: current.reason ?? 'readOnly' }); return false }
-    version = current.version
-    model.format = current.format
-  } catch (error) {
-    if (!String(error).includes('ENOENT')) { updateDocument(model, { error: String(error) }); return false }
-  }
-  if (!flushDocument(model)) return false
-  updateDocument(model, { version, conflict: false, error: null })
-  return saveDocument(model)
+export function keepDraft(model: DocumentModel): Promise<boolean> {
+  return saveDocument(model, { keepConflictDraft: true })
 }
 
 let leavePromise: Promise<boolean> | undefined
@@ -141,7 +160,7 @@ export function requestDocumentLeave(): Promise<boolean> {
       if (choice === 'cancel') return false
       if (choice === 'save' && (!await (model.state.conflict ? keepDraft(model) : saveDocument(model)) || dirtyDocument(model))) return false
       if (choice === 'discard') {
-        updateDocument(model, { content: model.state.baseline })
+        updateDocument(model, { content: model.state.baseline, conflict: false, error: null, saveFailure: undefined })
         void reloadDocument(model)
       }
       releaseDocument(model)

@@ -9,8 +9,10 @@ import type { HandlerDeps } from '../handler-deps'
 
 const searchCalls: Array<{ query: string; sessionsDir: string }> = []
 const workspaceExports = await import('@craft-agent/shared/workspaces')
+const configExports = await import('@craft-agent/shared/config')
 
 mock.module('@craft-agent/shared/config', () => ({
+  ...configExports,
   getWorkspaceByNameOrId: (idOrName: string) => idOrName === 'Workspace'
     ? { id: 'workspace-1', name: 'Workspace', rootPath: '/workspace-root', slug: 'workspace' }
     : null,

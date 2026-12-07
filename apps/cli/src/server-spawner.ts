@@ -1,8 +1,8 @@
 /**
  * Server spawner — start a headless Craft Agent server as a child process.
  *
- * Spawns `bun run <serverEntry>`, reads stdout for the `CRAFT_SERVER_URL=`
- * and `CRAFT_SERVER_TOKEN=` lines, and returns a handle to stop the server.
+ * Supplies a generated token to the server, reads stdout for `CRAFT_SERVER_URL=`,
+ * and returns a handle to stop the server.
  */
 
 import { resolve, join } from 'node:path'
@@ -102,9 +102,6 @@ export async function spawnServer(opts?: SpawnServerOptions): Promise<SpawnedSer
       for (const line of lines) {
         if (line.startsWith('CRAFT_SERVER_URL=')) {
           url = line.slice('CRAFT_SERVER_URL='.length).trim()
-        }
-        if (line.startsWith('CRAFT_SERVER_TOKEN=')) {
-          // Server echoes the token — we already have it but this confirms ready
         }
         // Once we have the URL, the server is ready
         if (url) {

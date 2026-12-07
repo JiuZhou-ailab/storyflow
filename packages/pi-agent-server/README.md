@@ -31,7 +31,7 @@ candidate. Parent and subagent output budgets follow Pi's native model capacity,
 remaining context and explicit caller limits; Storyflow adds no global output cap.
 See [QA](../../docs/model-fallback-qa.md) and [pinned Pi patches](patches/README.md).
 
-Pi 0.87.1 owns compaction defaults and history projection. Startup errors preserve
+Pi owns compaction defaults and history projection. Startup errors preserve
 the existing session; no JSONL sanitizer or error-text retry hook runs. Cache warming
 is stopped through the native decision event without changing Pi CLI preferences.
 Startup and reload leave user package lists and npm commands untouched; Pi owns

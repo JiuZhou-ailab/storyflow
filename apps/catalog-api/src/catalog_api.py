@@ -117,7 +117,10 @@ class CatalogRepository:
             and not source_series_id
             and self.reelshort_search is not None
         ):
-            page["seriesSearch"] = self.reelshort_search.search(search, limit)
+            try:
+                page["seriesSearch"] = self.reelshort_search.search(search, limit)
+            except ReelShortSearchError:
+                page["seriesSearch"] = {"status": "unavailable", "returned": 0, "matches": []}
         return page
 
     def snapshots(self, source: str, ranking_kind: str) -> list[dict[str, object]]:
@@ -209,11 +212,6 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         except ValueError as error:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
-        except ReelShortSearchError:
-            self._json(
-                HTTPStatus.BAD_GATEWAY,
-                {"version": 2, "error": "reelshort_search_unavailable"},
-            )
         except pymysql.MySQLError:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "catalog_unavailable"})
 

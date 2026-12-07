@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Message } from '@craft-agent/core/types'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { launchApp, evalOn, callOn, waitFor, type LaunchedApp } from '../perf/launch'
 
 const temporaryDir = join(execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim(), 'tmp')
@@ -88,6 +89,12 @@ try {
   }
   const dropImages = (...names: string[]) => dropFiles(png, 'image/png', ...names)
   const waitForQueueSize = (size: number) => waitFor(live, `${editButtons}.length === ${size}`)
+  const capture = async (name: string) => {
+    const directory = process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR
+    if (!directory) return
+    const { data } = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
+    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, 'base64'))
+  }
 
   await waitFor(live, `(${composer}) && !document.querySelector('.z-splash')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
@@ -116,10 +123,154 @@ try {
   await dropImages('with-text.png')
   await send()
   await waitForQueueSize(2)
-  await getQueued(2)
-  await evalOn(live, `${editButtons}[1].click()`)
+  const queuedBeforeEdit = await getQueued(2)
+  const keepDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(保留草稿|Keep draft)$/.test(button.textContent))`
+  const replaceDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(替换草稿|Replace draft)$/.test(button.textContent))`
+  const openDraftConfirmation = async () => {
+    await evalOn(live, `${editButtons}[1].click()`)
+    await waitFor(live, `(${keepDraft})?.closest('[role="dialog"]')?.dataset.state === 'open'`)
+  }
+  const waitForDraftConfirmationClosed = () => waitFor(live, `!(${keepDraft})`)
+  const clearDraftText = async () => {
+    await evalOn(live, `(${composer}).focus(); window.getSelection().selectAllChildren(${composer})`)
+    for (const type of ['keyDown', 'keyUp']) {
+      await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
+    }
+    await waitFor(live, `(${composer}).textContent === ''`)
+  }
+  const removeDraftImage = async (name: string) => {
+    await evalOn(live, `(() => {
+      const remove = (${preview(name)}).parentElement.parentElement.querySelector('button');
+      remove.addEventListener('click', event => event.preventDefault(), { once: true });
+      remove.click();
+    })()`)
+    await waitFor(live, `!(${preview(name)})`)
+  }
+
+  // Hold a request at the preload transport, then send it to the real Host.
+  const contexts: Array<{ id: number; name: string }> = []
+  live.cdp.on('Runtime.executionContextCreated', event => contexts.push(event.context))
+  await live.cdp.send('Runtime.disable', {}, live.sid)
+  await live.cdp.send('Runtime.enable', {}, live.sid)
+  const preload = contexts.find(context => context.name === 'Electron Isolated Context')
+  assert.ok(preload)
+  const transport = async (expression: string) => {
+    const { exceptionDetails, result } = await live.cdp.send('Runtime.evaluate', {
+      contextId: preload.id, expression, returnByValue: true,
+    }, live.sid)
+    assert.equal(exceptionDetails, undefined)
+    return result.value
+  }
+  await transport(`(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function(data) {
+      const request = JSON.parse(data);
+      const held = globalThis.queuedEditHeldRequest;
+      if (request.type === 'request' && request.channel === held?.channel &&
+          (!held.command || request.args?.[1]?.type === held.command) &&
+          (!held.path || request.args?.[0] === held.path)) {
+        globalThis.queuedEditHeldRequest = null;
+        const socket = this;
+        globalThis.queuedEditRelease = () => send.call(socket, data);
+        return;
+      }
+      return send.call(this, data);
+    };
+  })()`)
+  const withHeldRequest = async (
+    request: { channel: string; command?: string; path?: string },
+    act: () => Promise<unknown>,
+    whileWaiting: () => Promise<void>,
+  ) => {
+    await transport(`globalThis.queuedEditHeldRequest = ${JSON.stringify(request)}`)
+    try {
+      await act()
+      const deadline = Date.now() + 5_000
+      while (!await transport('Boolean(globalThis.queuedEditRelease)')) {
+        if (Date.now() >= deadline) throw new Error(`Host request did not reach the hold for ${request.channel}`)
+        await Bun.sleep(20)
+      }
+      await whileWaiting()
+    } finally {
+      await transport('globalThis.queuedEditRelease?.(); globalThis.queuedEditRelease = null; globalThis.queuedEditHeldRequest = null')
+    }
+  }
+
+  const editDuringAttachmentRead = async (enterDraft: () => Promise<void>) => {
+    const attachment = queuedBeforeEdit[1]!.attachments![0]!
+    const path = attachment.representations?.find(item => item.kind === 'original')?.path ?? attachment.storedPath
+    await withHeldRequest({ channel: RPC_CHANNELS.file.READ_BINARY, path }, () => evalOn(live, `${editButtons}[1].click()`), async () => {
+      assert.equal(await evalOn(live, `(${composer}).textContent`), '')
+      assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+      await enterDraft()
+    })
+    await waitFor(live, `(${keepDraft})?.closest('[role="dialog"]')?.dataset.state === 'open' || ${editButtons}.length === 1`)
+  }
+
+  await editDuringAttachmentRead(async () => {
+    await typeText('读取附件时输入的草稿')
+    await dropImages('during-read.png')
+  })
+  if (process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR) {
+    await Bun.sleep(250)
+    await capture('queued-edit-during-read')
+  }
+  assert.equal(await evalOn(live, `Boolean(${keepDraft})`), true, 'Draft entered during the Host read must prompt before queue removal')
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  await evalOn(live, `(${keepDraft}).click()`)
+  await waitForDraftConfirmationClosed()
+  assert.equal(await evalOn(live, `(${composer}).textContent === '读取附件时输入的草稿' && Boolean(${preview('during-read.png')})`), true)
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: keeping a draft created during attachment read preserves its text, attachment and queue')
+
+  await clearDraftText()
+  await removeDraftImage('during-read.png')
+
+  await typeText('仅正文的草稿')
+  await openDraftConfirmation()
+  for (const type of ['keyDown', 'keyUp']) {
+    await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, live.sid)
+  }
+  await waitForDraftConfirmationClosed()
+  assert.equal(await evalOn(live, `(${composer}).textContent`), '仅正文的草稿')
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: a text-only draft prompts before editing and Escape preserves it')
+
+  await clearDraftText()
+  await dropImages('draft.png')
+  await openDraftConfirmation()
+  assert.equal(await evalOn(live, `document.activeElement === (${keepDraft})`), true)
+  await evalOn(live, `(${keepDraft}).click()`)
+  await waitForDraftConfirmationClosed()
+  assert.equal(await evalOn(live, `Boolean(${preview('draft.png')}) && (${composer}).textContent === ''`), true)
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: an attachment-only draft prompts before editing and can be kept')
+
+  await typeText('下一条草稿')
+  await openDraftConfirmation()
+  await waitFor(live, `(${composer}).textContent === '下一条草稿' && Boolean(${preview('draft.png')})`)
+  if (process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR) {
+    await Bun.sleep(250) // Let the dialog finish its entrance animation before capture.
+    await capture('queued-edit-confirmation')
+  }
+  await evalOn(live, `(${keepDraft}).click()`)
+  await waitForDraftConfirmationClosed()
+  await waitFor(live, `document.activeElement === ${editButtons}[1]`)
+  assert.equal(await evalOn(live, `(${composer}).textContent === '下一条草稿' && Boolean(${preview('draft.png')})`), true)
+  assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  console.log('PASS: keeping a draft preserves its text, attachment and queue, and returns focus to Edit')
+
+  await clearDraftText()
+  await removeDraftImage('draft.png')
+  await editDuringAttachmentRead(() => dropImages('draft.png'))
+  assert.equal(await evalOn(live, `Boolean(${keepDraft})`), true, 'Attachment-only draft added during the Host read must prompt')
+  await withHeldRequest({ channel: RPC_CHANNELS.sessions.COMMAND, command: 'removeQueuedMessage' }, () => evalOn(live, `(${replaceDraft}).click()`), async () => {
+    assert.equal(await evalOn(live, `Boolean(${composer})`), false, 'The composer must be locked until the Host acknowledges removal')
+    assert.deepEqual(await getQueued(2), queuedBeforeEdit)
+  })
   await waitFor(live, `${preview('with-text.png')} && (${composer}).textContent === '正文与附件' && ${editButtons}.length === 1`)
-  console.log('PASS: edit restores both text and attachment')
+  assert.equal(await evalOn(live, `Boolean(${preview('draft.png')})`), false)
+  console.log('PASS: replacing an attachment-only draft added during the read restores the queued text and attachment')
 
   await dropImages('missing.png')
   await send()
@@ -180,12 +331,6 @@ try {
       await Bun.sleep(50)
     }
     throw new Error('Expected Stop to finish on the Host')
-  }
-  const capture = async (name: string) => {
-    const directory = process.env.STORYFLOW_QUEUE_SCREENSHOT_DIR
-    if (!directory) return
-    const { data } = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
-    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, 'base64'))
   }
   // A small valid PDF for the same file-only path described in #190.
   const objects = [

@@ -119,24 +119,33 @@ test('retries transient liveness listen failures before publishing an endpoint',
 })
 
 test.each([false, true])('exhausted liveness retries publish a protected endpoint-free lease (identity unavailable: %s)', async (identityUnavailable) => {
-  const first = contender(identityUnavailable, { CRAFT_TEST_LISTEN_FAILURES: '99' })
+  const identityEnv = { CRAFT_TEST_FIXED_IDENTITY: identityUnavailable ? '0' : '1' }
+  const first = contender(identityUnavailable, { ...identityEnv, CRAFT_TEST_LISTEN_FAILURES: '99' })
+  const second = contender(identityUnavailable, identityEnv)
   try {
     expect(await first.command('legacy-before-boot')).toMatchObject({ ok: true })
     const result = await first.command('acquire')
     expect(result).toMatchObject({ ok: true, listenAttempts: 3 })
     expect(result.errors).toEqual(['[bootstrap] Host liveness listen failed after 3 attempts (EACCES); continuing with process identity; unverifiable owners remain protected'])
-    const previous = readFileSync(lockPath, 'utf8')
-    for (const path of [lockPath, join(leasePath, readdirSync(leasePath)[0]!)]) {
-      const owner = JSON.parse(readFileSync(path, 'utf8'))
+    const markers = readdirSync(leasePath)
+    expect(markers).toHaveLength(1)
+    const paths = [lockPath, join(leasePath, markers[0]!)]
+    const previous = paths.map(path => readFileSync(path, 'utf8'))
+    for (const record of previous) {
+      const owner = JSON.parse(record)
       expect(owner).toMatchObject({ pid: first.process.pid, leaseVersion: 3 })
       expect(owner.livenessEndpoint).toBeUndefined()
+      if (identityUnavailable) expect(owner.processIdentity).toBeUndefined()
+      else expect(owner.processIdentity).toBeString()
     }
-    await expect(acquireServerLock(logger)).rejects.toMatchObject({ code: identityUnavailable ? 'OWNER_UNKNOWN' : 'OWNER_ACTIVE' })
-    expect(readFileSync(lockPath, 'utf8')).toBe(previous)
+    expect(await second.command('acquire')).toMatchObject({ ok: false, code: identityUnavailable ? 'OWNER_UNKNOWN' : 'OWNER_ACTIVE' })
+    expect(readdirSync(leasePath)).toEqual(markers)
+    expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(previous)
     expect(readdirSync(configDir).filter(name => name.startsWith('.server-acquire-'))).toHaveLength(0)
     expect(await first.command('release')).toMatchObject({ ok: true })
-    await acquireServerLock(logger)
-  } finally { await first.close() }
+    expect(await second.command('acquire')).toMatchObject({ ok: true })
+    expect(await second.command('release')).toMatchObject({ ok: true })
+  } finally { await first.close(); await second.close() }
 })
 
 test.each(['startedAt', 'mtime', 'clock-margin'])('keeps ambiguous legacy timestamps unknown: %s', async (timestamp) => {

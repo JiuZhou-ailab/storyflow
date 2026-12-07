@@ -83,6 +83,7 @@ export interface PiInitMessage {
   customEndpoint?: { api: PiCustomEndpointApi; supportsImages?: boolean };
   customModels?: CustomEndpointModelConfig[];
   piAuth?: { provider: string; credential: PiCredential };
+  chatGptPlan?: { modelIds: string[] };
   enable1MContext?: boolean;
   managedConnection?: { slug: string; autoFallback: boolean };
 }

@@ -1491,11 +1491,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }
 
-  const removeQueuedMessage = useCallback((messageId: string) => {
+  const removeQueuedMessage = useCallback((messageId: string, activeOnly?: true) => {
     if (!session?.id) return Promise.resolve()
     return window.electronAPI.sessionCommand(session.id, {
       type: 'removeQueuedMessage',
       messageId,
+      ...(activeOnly ? { activeOnly } : {}),
     })
   }, [session?.id])
 
@@ -1508,36 +1509,37 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }, [removeQueuedMessage, t])
 
-  const queuedEditScopeRef = React.useRef<{ pending: boolean } | null>(null)
+  const queuedEditScopeRef = React.useRef<symbol | null>(null)
   React.useLayoutEffect(() => {
-    queuedEditScopeRef.current = { pending: false }
+    queuedEditScopeRef.current = Symbol()
     return () => { queuedEditScopeRef.current = null }
   }, [session?.id])
 
-  const handleEditQueuedMessage = useCallback(async (message: QueuedInputMessage) => {
+  const handleEditQueuedMessage = useCallback(async (message: QueuedInputMessage, confirmDraft: () => Promise<boolean>) => {
     if (message.isStoppedQueue && session?.id) {
       window.dispatchEvent(new CustomEvent('craft:retry-stopped-message', {
         detail: { sessionId: session.id, message },
       }))
-      return
+      return false
     }
     const scope = queuedEditScopeRef.current
-    if (!scope || scope.pending || !onInputChange) return
-    if (message.attachments?.length && !onAttachmentsChange) return
+    if (!scope || !onInputChange) return false
+    if (message.attachments?.length && !onAttachmentsChange) return false
 
-    scope.pending = true
     let attachments: FileAttachment[] | undefined
     try {
       const restored = await readQueuedAttachments(message.attachments ?? [], () => queuedEditScopeRef.current === scope)
-      if (queuedEditScopeRef.current !== scope) return
       attachments = restored
-      // Leave the queue intact until every original can be used in the composer.
-      await removeQueuedMessage(message.id)
+      if (queuedEditScopeRef.current !== scope) return false
+      const confirmed = await confirmDraft()
+      if (!confirmed || queuedEditScopeRef.current !== scope) return false
+      await removeQueuedMessage(message.id, true)
       onInputChange(message.content)
       onAttachmentsChange?.(attachments)
       requestAnimationFrame(() => {
         if (queuedEditScopeRef.current === scope) textareaRef.current?.focus()
       })
+      return true
     } catch (error) {
       console.error('[ChatDisplay] Failed to edit queued message:', error)
       if (queuedEditScopeRef.current === scope) {
@@ -1545,8 +1547,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           description: error instanceof Error ? error.message : undefined,
         })
       }
-    } finally {
-      scope.pending = false
+      return false
     }
   }, [onAttachmentsChange, onInputChange, removeQueuedMessage, session?.id, t, textareaRef])
 

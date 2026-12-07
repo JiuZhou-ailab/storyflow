@@ -483,6 +483,11 @@ export function ProjectFolderRow({
               className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground/75"
               aria-label={loadingSessions ? '正在加载对话' : '项目中有对话正在运行'}
             />
+          ) : sessionsFailed ? (
+            <ShieldAlert
+              className="h-3.5 w-3.5 shrink-0 text-destructive"
+              aria-label={t('sessions.load.failed')}
+            />
           ) : hasUnread ? (
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label="有未读对话" />
           ) : null}
@@ -562,7 +567,7 @@ export function ProjectFolderRow({
               <button type="button" disabled={loadingSessions} onClick={onRetrySessions} className="mt-1 rounded underline focus-visible:ring-1 focus-visible:ring-ring">{t('common.retry')}</button>
             </div>
           ) : loadingSessions && !sessions ? (
-            <div className="sr-only" role="status">正在加载对话…</div>
+            <div className="py-1.5 pl-[30px] pr-2 text-[11px] text-muted-foreground/70" role="status">正在加载对话…</div>
           ) : (
             <ActivityRailSessionList
               sessions={sessions ?? []}

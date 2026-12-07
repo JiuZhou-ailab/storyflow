@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/server-core",
-  "version": "0.26.6",
+  "version": "0.26.7",
   "license": "Apache-2.0",
   "description": "Reusable headless server infrastructure for Storyflow",
   "type": "module",
@@ -30,9 +30,9 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "jose": "^6.0.0",
     "proper-lockfile": "4.1.2",
-    "ws": "^8.19.0",
+    "ws": "^8.23.1",
     "sharp": "0.35.5",
-    "@earendil-works/pi-ai": "0.87.1"
+    "@earendil-works/pi-ai": "1.7.0"
   },
   "devDependencies": {
     "@types/proper-lockfile": "4.1.4",

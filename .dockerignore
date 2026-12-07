@@ -53,5 +53,8 @@ Dockerfile*
 docker-compose*.yml
 .dockerignore
 
+# Mount TLS certificates at runtime.
+certs/
+
 # Smoke test script (not needed inside image)
 scripts/docker-smoke-test.sh

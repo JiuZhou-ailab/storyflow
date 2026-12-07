@@ -53,8 +53,11 @@ import {
   extractSessionMeta,
   sessionMetaMapAtom,
   sessionMetadataReadyAtom,
+  workspaceSessionLoadErrorsAtom,
+  workspaceSessionRetryTriggerAtom,
   type SessionMeta,
 } from '@/atoms/sessions'
+import { formatSessionLoadFailure } from '@/lib/session-load'
 import { shouldRefreshGlobalSessionMetasForEvent } from '@/atoms/session-status-transition'
 import * as storage from '@/lib/local-storage'
 import { getSessionTitle, hasSessionHistoryContent } from '@/utils/session'
@@ -220,7 +223,12 @@ export function ActivityRail({
   const [expandedProjectIds, setExpandedProjectIds] = useAtom(activityExpandedProjectIdsAtom)
   const [projectSessionMetas, setProjectSessionMetas] = useAtom(activityProjectSessionMetasAtom)
   const [activeWorkspaceIds, setActiveWorkspaceIds] = useAtom(activityActiveWorkspaceIdsAtom)
+  const [workspaceSessionLoadErrors, setWorkspaceSessionLoadErrors] = useAtom(workspaceSessionLoadErrorsAtom)
+  const retryTrigger = useAtomValue(workspaceSessionRetryTriggerAtom)
+  const [loadingFreeSessions, setLoadingFreeSessions] = React.useState(false)
   const [loadingProjectIds, setLoadingProjectIds] = React.useState<Set<string>>(() => new Set())
+  const loadingFreeSessionsRef = React.useRef(false)
+  const loadingProjectIdsRef = React.useRef<Set<string>>(new Set())
   const [feedbackOpen, setFeedbackOpen] = React.useState(false)
   const [renameTarget, setRenameTarget] = React.useState<
     { kind: 'project' | 'session'; id: string; name: string; workspaceId?: string } | null
@@ -236,6 +244,8 @@ export function ActivityRail({
   const latestWidthRef = React.useRef(resolvedWidth)
   const projectRefreshGenerations = React.useRef(new Map<string, number>())
   const [failedProjectIds, setFailedProjectIds] = React.useState<Set<string>>(() => new Set())
+  const failedProjectIdsRef = React.useRef(failedProjectIds)
+  failedProjectIdsRef.current = failedProjectIds
   const refreshGenerationRef = React.useRef(0)
   const activeRefreshGenerationRef = React.useRef(0)
   const canCreateProjects = typeof onAddLocalProject === 'function'
@@ -314,21 +324,39 @@ export function ActivityRail({
 
   const refreshFreeSessionMetas = React.useCallback(async () => {
     const generation = ++refreshGenerationRef.current
+    loadingFreeSessionsRef.current = true
+    setLoadingFreeSessions(true)
     try {
       const sessions = await window.electronAPI.listSessionsByWorkspace(FREE_CONVERSATION_WORKSPACE_ID)
       if (generation !== refreshGenerationRef.current) return
+      setWorkspaceSessionLoadErrors((previous) => {
+        if (!(FREE_CONVERSATION_WORKSPACE_ID in previous)) return previous
+        const next = { ...previous }
+        delete next[FREE_CONVERSATION_WORKSPACE_ID]
+        return next
+      })
       setFreeSessionMetas(sessions.map(extractSessionMeta))
     } catch (error) {
+      if (generation !== refreshGenerationRef.current) return
       // Older remote servers may not expose the scoped metadata endpoint yet.
-      // Rendering nothing is the honest fallback: the previous cross-workspace
-      // fallback leaked project conversations into this list.
+      // Surface the failure honestly instead of presenting the section as empty.
       console.warn('[activity-sidebar] Failed to load free conversation metadata:', error)
+      setWorkspaceSessionLoadErrors((previous) => ({
+        ...previous,
+        [FREE_CONVERSATION_WORKSPACE_ID]: formatSessionLoadFailure(error),
+      }))
+    } finally {
+      if (generation === refreshGenerationRef.current) {
+        loadingFreeSessionsRef.current = false
+        setLoadingFreeSessions(false)
+      }
     }
-  }, [setFreeSessionMetas])
+  }, [setFreeSessionMetas, setWorkspaceSessionLoadErrors])
 
   const refreshProjectSessionMetas = React.useCallback(async (workspaceId: string) => {
     const generation = (projectRefreshGenerations.current.get(workspaceId) ?? 0) + 1
     projectRefreshGenerations.current.set(workspaceId, generation)
+    loadingProjectIdsRef.current.add(workspaceId)
     setLoadingProjectIds((prev) => {
       const next = new Set(prev)
       next.add(workspaceId)
@@ -342,6 +370,12 @@ export function ActivityRail({
         next.delete(workspaceId)
         return next
       })
+      setWorkspaceSessionLoadErrors((previous) => {
+        if (!(workspaceId in previous)) return previous
+        const next = { ...previous }
+        delete next[workspaceId]
+        return next
+      })
       const metas = sessions
         .map(extractSessionMeta)
         .filter((meta) => !meta.hidden && meta.isArchived !== true && hasSessionHistoryContent(meta))
@@ -351,8 +385,13 @@ export function ActivityRail({
       if (projectRefreshGenerations.current.get(workspaceId) !== generation) return
       console.warn('[activity-sidebar] Failed to load project conversations:', workspaceId, error)
       setFailedProjectIds(previous => new Set(previous).add(workspaceId))
+      setWorkspaceSessionLoadErrors((previous) => ({
+        ...previous,
+        [workspaceId]: formatSessionLoadFailure(error),
+      }))
     } finally {
       if (projectRefreshGenerations.current.get(workspaceId) === generation) {
+        loadingProjectIdsRef.current.delete(workspaceId)
         setLoadingProjectIds((prev) => {
           const next = new Set(prev)
           next.delete(workspaceId)
@@ -360,7 +399,7 @@ export function ActivityRail({
         })
       }
     }
-  }, [setProjectSessionMetas])
+  }, [setProjectSessionMetas, setWorkspaceSessionLoadErrors])
 
   const updateCachedPinnedState = React.useCallback((sessionId: string, isPinned: boolean, workspaceId: string) => {
     setFreeSessionMetas(previous => previous && workspaceId === FREE_CONVERSATION_WORKSPACE_ID
@@ -517,6 +556,8 @@ export function ActivityRail({
       }),
     [workspaces],
   )
+  const projectWorkspacesRef = React.useRef(projectWorkspaces)
+  projectWorkspacesRef.current = projectWorkspaces
   const projectSessionTargets = React.useRef(new Map<string, string>())
   React.useEffect(() => {
     const nextTargets = new Map<string, string>()
@@ -535,7 +576,80 @@ export function ActivityRail({
       }
     }
     projectSessionTargets.current = nextTargets
-  }, [projectWorkspaces, refreshProjectSessionMetas])
+    setWorkspaceSessionLoadErrors((previous) => {
+      let changed = false
+      const next: Record<string, string> = {}
+      for (const [workspaceId, message] of Object.entries(previous)) {
+        if (workspaceId === FREE_CONVERSATION_WORKSPACE_ID || nextTargets.has(workspaceId)) {
+          next[workspaceId] = message
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : previous
+    })
+  }, [projectWorkspaces, refreshProjectSessionMetas, setWorkspaceSessionLoadErrors])
+
+  // Auto-refresh lists when deferred background session indexing completes (slow startup).
+  const handleSessionsIndexReady = React.useCallback((data?: { workspaceId?: string }) => {
+    const readyWorkspaceId = data?.workspaceId
+    const errors = activityStore.get(workspaceSessionLoadErrorsAtom)
+    const currentFree = activityStore.get(activityFreeSessionMetasAtom)
+    if (
+      (!readyWorkspaceId || readyWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID)
+      && !loadingFreeSessionsRef.current
+      && (currentFree === null || Boolean(errors[FREE_CONVERSATION_WORKSPACE_ID]))
+    ) {
+      void refreshFreeSessionMetas()
+    }
+
+    const currentProjects = activityStore.get(activityProjectSessionMetasAtom)
+    const targetWorkspaces = readyWorkspaceId
+      ? projectWorkspacesRef.current.filter(workspace => (
+          workspace.id === readyWorkspaceId
+          || workspace.remoteServer?.remoteWorkspaceId === readyWorkspaceId
+        ))
+      : projectWorkspacesRef.current
+    for (const workspace of targetWorkspaces) {
+      if (workspace.rootAvailable === false) continue
+      if (loadingProjectIdsRef.current.has(workspace.id)) continue
+      if (
+        currentProjects[workspace.id] === undefined
+        || Boolean(errors[workspace.id])
+        || failedProjectIdsRef.current.has(workspace.id)
+      ) {
+        void refreshProjectSessionMetas(workspace.id)
+      }
+    }
+
+    if (!readyWorkspaceId) {
+      if (activityStore.get(activityUnreadByWorkspaceAtom) === null) {
+        void refreshUnreadSummary()
+      }
+      void refreshActiveWorkspaceIds()
+    }
+  }, [activityStore, refreshActiveWorkspaceIds, refreshFreeSessionMetas, refreshProjectSessionMetas, refreshUnreadSummary])
+
+  React.useEffect(() => {
+    if (typeof window.electronAPI.onSessionsIndexReady !== 'function') return
+    return window.electronAPI.onSessionsIndexReady(handleSessionsIndexReady)
+  }, [handleSessionsIndexReady])
+
+  const lastRetryTriggerRef = React.useRef(retryTrigger)
+  React.useEffect(() => {
+    if (retryTrigger === lastRetryTriggerRef.current) return
+    lastRetryTriggerRef.current = retryTrigger
+    const errors = activityStore.get(workspaceSessionLoadErrorsAtom)
+    if (errors[FREE_CONVERSATION_WORKSPACE_ID] || activityStore.get(activityFreeSessionMetasAtom) === null) {
+      void refreshFreeSessionMetas()
+    }
+    for (const workspace of projectWorkspacesRef.current) {
+      if (workspace.rootAvailable === false) continue
+      if (errors[workspace.id] || failedProjectIdsRef.current.has(workspace.id)) {
+        void refreshProjectSessionMetas(workspace.id)
+      }
+    }
+  }, [activityStore, refreshFreeSessionMetas, refreshProjectSessionMetas, retryTrigger])
 
   // One complete ordered collection drives both projections and drag ownership.
   const orderedProjectSessions = Object.fromEntries(projectWorkspaces.map(workspace => [
@@ -549,6 +663,11 @@ export function ActivityRail({
     ...projectWorkspaces.flatMap(workspace => orderedProjectSessions[workspace.id]!.filter(meta => meta.isPinned)),
   ]
   const regularFreeSessions = sessionMetas.filter(meta => !meta.isPinned)
+  const freeSessionsFailed = Boolean(workspaceSessionLoadErrors[FREE_CONVERSATION_WORKSPACE_ID])
+  const hasLoadedFreeSessions = (
+    (runtimeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID && runtimeMetadataReady)
+    || freeSessionMetas !== null
+  )
   const archivedWorkspaces = React.useMemo(
     () => workspaces
       .filter(workspace => (
@@ -696,9 +815,11 @@ export function ActivityRail({
           <section aria-label="自由">
             <SidebarSectionHeader
               label="自由"
-              count={regularFreeSessions.length}
+              count={freeSessionsFailed && !hasLoadedFreeSessions ? undefined : regularFreeSessions.length}
               expanded={recentExpanded}
               needsAttention={recentNeedsAttention}
+              hasError={freeSessionsFailed}
+              errorLabel={t('sessions.load.failed')}
               onToggle={() => updateRecentExpanded(!recentExpanded)}
               action={onOpenFreeConversations ? (
                 <button
@@ -717,22 +838,40 @@ export function ActivityRail({
                 className="space-y-0.5 pb-3"
                 data-testid="activity-recent-sessions"
               >
-                <ActivityRailSessionList
-                  sessions={regularFreeSessions}
-                  activeSessionId={runtimeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID ? selectedSessionId : null}
-                  disabled={!onSelectSession}
-                  onSelectSession={meta => onSelectSession?.(meta.id, meta.workspaceId)}
-                  sessionActions={railSessionActions}
-                  onRenameSession={(meta) => {
-                    setRenameTarget({ kind: 'session', id: meta.id, workspaceId: meta.workspaceId, name: getSessionTitle(meta) })
-                    setRenameValue(getSessionTitle(meta))
-                  }}
-                  dragHandlers={freeSessionDragHandlers}
-                  regularLimit={RECENT_SESSION_LIMIT}
-                  showAll={showAllRecent}
-                  onShowAllChange={setShowAllRecent}
-                  emptyLabel="暂无自由对话"
-                />
+                {freeSessionsFailed ? (
+                  <div role="alert" className="px-3 py-2 text-xs text-muted-foreground">
+                    <p>{t('sessions.load.failed')}</p>
+                    <button
+                      type="button"
+                      disabled={loadingFreeSessions}
+                      onClick={() => { void refreshFreeSessionMetas() }}
+                      className="mt-1 rounded underline focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      {t('common.retry')}
+                    </button>
+                  </div>
+                ) : loadingFreeSessions && !hasLoadedFreeSessions ? (
+                  <div className="px-3 py-2 text-xs text-muted-foreground/70" role="status">
+                    正在加载对话…
+                  </div>
+                ) : (
+                  <ActivityRailSessionList
+                    sessions={regularFreeSessions}
+                    activeSessionId={runtimeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID ? selectedSessionId : null}
+                    disabled={!onSelectSession}
+                    onSelectSession={meta => onSelectSession?.(meta.id, meta.workspaceId)}
+                    sessionActions={railSessionActions}
+                    onRenameSession={(meta) => {
+                      setRenameTarget({ kind: 'session', id: meta.id, workspaceId: meta.workspaceId, name: getSessionTitle(meta) })
+                      setRenameValue(getSessionTitle(meta))
+                    }}
+                    dragHandlers={freeSessionDragHandlers}
+                    regularLimit={RECENT_SESSION_LIMIT}
+                    showAll={showAllRecent}
+                    onShowAllChange={setShowAllRecent}
+                    emptyLabel="暂无自由对话"
+                  />
+                )}
               </div>
             ) : null}
           </section>
@@ -753,6 +892,14 @@ export function ActivityRail({
                       const expanded = expandedProjectIds.has(workspace.id)
                       const rootAvailable = workspace.rootAvailable !== false
                       const workspaceSessions = orderedProjectSessions[workspace.id]!
+                      const hasLoadedProjectSessions = (
+                        (runtimeWorkspaceId === workspace.id && runtimeMetadataReady)
+                        || projectSessionMetas[workspace.id] !== undefined
+                      )
+                      const projectSessionsFailed = (
+                        failedProjectIds.has(workspace.id)
+                        || Boolean(workspaceSessionLoadErrors[workspace.id])
+                      )
                       return (
                         <ProjectFolderRow
                           key={workspace.id}
@@ -764,9 +911,9 @@ export function ActivityRail({
                           expandable={Boolean(onSelectSession && rootAvailable)}
                           expanded={expanded}
                           onToggleExpanded={() => toggleProjectExpanded(workspace.id)}
-                          sessions={workspaceSessions.filter(meta => !meta.isPinned)}
+                          sessions={hasLoadedProjectSessions ? workspaceSessions.filter(meta => !meta.isPinned) : undefined}
                           loadingSessions={loadingProjectIds.has(workspace.id)}
-                          sessionsFailed={failedProjectIds.has(workspace.id)}
+                          sessionsFailed={projectSessionsFailed}
                           onRetrySessions={() => { void refreshProjectSessionMetas(workspace.id) }}
                           activeSessionId={runtimeWorkspaceId === workspace.id && selectedWorkspaceId === workspace.id ? selectedProjectSessionId : null}
                           onSelectSession={onSelectSession && rootAvailable
@@ -1120,6 +1267,8 @@ function SidebarSectionHeader({
   onToggle,
   action,
   needsAttention,
+  hasError,
+  errorLabel,
 }: {
   label: string
   count?: number
@@ -1128,6 +1277,8 @@ function SidebarSectionHeader({
   action?: React.ReactNode
   /** Shows an indicator when a collapsed group hides sessions awaiting a human. */
   needsAttention?: boolean
+  hasError?: boolean
+  errorLabel?: string
 }) {
   return (
     <div className="group flex items-center justify-between rounded-[7px] transition-colors hover:bg-foreground/[0.045] focus-within:bg-foreground/[0.045]">
@@ -1146,7 +1297,9 @@ function SidebarSectionHeader({
         ) : (
           <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-55 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" />
         )}
-        {needsAttention && !expanded ? (
+        {hasError && !expanded ? (
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={errorLabel ?? '加载对话失败'} />
+        ) : needsAttention && !expanded ? (
           <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-info" aria-label="有对话等待处理" />
         ) : null}
       </button>

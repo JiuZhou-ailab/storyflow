@@ -2,7 +2,8 @@
 // output: Core RPC registration split between shell-safe and runtime-gated domains
 // pos: Defines the server-core capability boundary exposed by every host
 
-import type { RpcServer } from '@craft-agent/server-core/transport'
+import type { RequestContext, RpcServer } from '@craft-agent/server-core/transport'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { HandlerDeps } from '../handler-deps'
 
 import { registerAuthHandlers } from './auth'
@@ -34,6 +35,28 @@ import { resolveContextWorkspaceId } from './file-workspace-scope'
 
 export { createInitGatedRpcServer } from './init-gated-server'
 
+const EXPLICIT_WORKSPACE_ARG_CHANNELS = new Set<string>([
+  RPC_CHANNELS.sessions.LIST_BY_WORKSPACE,
+  RPC_CHANNELS.sessions.CREATE,
+  RPC_CHANNELS.sessions.MARK_ALL_READ,
+])
+
+export function resolveRuntimeGateScope(
+  ctx: RequestContext,
+  channel: string,
+  args: unknown[],
+  deps: HandlerDeps,
+): string | null | undefined {
+  if (channel === RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY) return null
+  if (EXPLICIT_WORKSPACE_ARG_CHANNELS.has(channel)) {
+    const requestedWorkspaceId = args[0]
+    if (typeof requestedWorkspaceId === 'string' && requestedWorkspaceId.length > 0) {
+      return requestedWorkspaceId
+    }
+  }
+  return resolveContextWorkspaceId(ctx, deps)
+}
+
 export function registerCoreRpcHandlers(
   server: RpcServer,
   deps: HandlerDeps,
@@ -42,9 +65,10 @@ export function registerCoreRpcHandlers(
   const runtimeServer = createInitGatedRpcServer(
     server,
     (scopeId) => deps.sessionManager.waitForInit(scopeId),
-    // ADR 0013: same workspace resolution the handlers themselves use, so a request
-    // waits for exactly the runtime domain it will read from.
-    (ctx) => resolveContextWorkspaceId(ctx, deps),
+    // ADR 0013: match the workspace the handler itself will read from (including explicit
+    // workspace-arg channels like sessions:listByWorkspace), so one failing Project never
+    // blocks Free Conversations or unrelated Projects.
+    (ctx, channel, args) => resolveRuntimeGateScope(ctx, channel, args, deps),
   )
 
   registerAuthHandlers(server, deps)

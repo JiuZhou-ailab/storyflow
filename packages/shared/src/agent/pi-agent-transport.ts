@@ -22,6 +22,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { getProxyEnvVars } from '../config/proxy-env.ts';
 import { readJsonLines } from '../utils/jsonl.ts';
 import { perf } from '../utils/perf.ts';
+import { setupI18n } from '../i18n/index.ts';
 
 import type {
   BackendConfig,
@@ -32,6 +33,7 @@ import { getBackendRuntime } from './backend/internal/driver-types.ts';
 
 // Import models from centralized registry
 import { getModelById } from '../config/models.ts';
+import { CHATGPT_PLAN_CONNECTION_SLUG } from '../config/llm-connections.ts';
 
 // Storyflow Product Host behavior projected into Pi
 import { PiAgentHost } from './pi-agent-host.ts';
@@ -91,6 +93,14 @@ const ABORT_SETTLE_TIMEOUT_MS = 10_000;
 /** Time a stuck child gets to shut down (dispose the session, stop its tools) before SIGKILL. */
 const ABORT_STOP_GRACE_MS = 2_000;
 
+export class PiSubprocessStartError extends Error {
+  constructor(executablePath: string, cause: unknown) {
+    const originalMessage = cause instanceof Error ? cause.message : String(cause);
+    const hint = process.platform === 'win32' ? ` ${setupI18n().t('errors.piSubprocessWindowsHint')}` : '';
+    super(`Pi subprocess failed to start: "${executablePath}" (${originalMessage}).${hint}`, { cause });
+  }
+}
+
 /**
  * Backend implementation using the Pi coding agent SDK via subprocess.
  *
@@ -118,6 +128,8 @@ export abstract class PiAgentTransport extends PiAgentHost {
    * from a replaced subprocess cannot tear down the current generation.
    */
   private subprocessGeneration = 0;
+  private chatGptPlanAccessToken: string | undefined;
+  protected abstract requestCredentialUpdate(piAuth: NonNullable<Extract<PiInboundMessage, { type: 'init' }>['piAuth']>): Promise<void>;
 
   // Pi session ID (managed by subprocess, reported back)
   protected piSessionId: string | null = null;
@@ -283,6 +295,14 @@ export abstract class PiAgentTransport extends PiAgentHost {
     if (this.subprocessSpawning) return this.subprocessSpawning;
     if (this.subprocess && this.subprocessReady) {
       await this.subprocessReady;
+      if (this.config.connectionSlug === CHATGPT_PLAN_CONNECTION_SLUG) {
+        const auth = await this.getPiAuth();
+        if (auth?.credential.type !== 'api_key') throw new Error('ChatGPT plan credentials unavailable.');
+        if (this.chatGptPlanAccessToken !== auth.credential.key) {
+          await this.requestCredentialUpdate(auth);
+          this.chatGptPlanAccessToken = auth.credential.key;
+        }
+      }
       return;
     }
 
@@ -334,6 +354,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
     // Custom endpoint mode must NOT fall back to global API keys — keyless local endpoints
     // are valid, and non-local endpoints should fail explicitly instead of using unrelated creds.
     const piAuth = await this.getPiAuth();
+    const chatGptPlan = this.config.connectionSlug === CHATGPT_PLAN_CONNECTION_SLUG;
     const isCustomEndpointMode = !!runtime.customEndpoint;
     const legacyApiKey = (!piAuth && !isCustomEndpointMode) ? await this.getApiKey() : undefined;
     if (isCustomEndpointMode && !piAuth) {
@@ -355,9 +376,29 @@ export abstract class PiAgentTransport extends PiAgentHost {
 
     const endSubprocessReady = perf.start('pi.subprocess.ready', { sessionId });
 
-    // Set up ready promise before spawning. The child's exit/error settles it
-    // too, so a subprocess that dies before `ready` fails the caller instead of
-    // leaving it waiting for the turn watchdog.
+    const env = {
+      ...process.env,
+      ...getProxyEnvVars(),
+      ...this.config.envOverrides,
+      ...awsEnv,
+      // Pi natively maps this setting to provider-specific cache controls.
+      PI_CACHE_RETENTION: getExtendedPromptCache() ? 'long' : 'short',
+      // Provider hooks persist status-only diagnostics per session.
+      ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
+      // Propagate debug mode
+      CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
+    };
+
+    let child: ChildProcess;
+    try {
+      child = spawn(executablePath, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
+    } catch (error) {
+      endSubprocessReady();
+      throw new PiSubprocessStartError(executablePath, error);
+    }
+
+    // Publish the ready waiter only once spawn returns a child. Its exit/error
+    // events also settle the waiter if it dies before reporting ready.
     let rejectReady!: (error: Error) => void;
     const ready = new Promise<void>((resolve, reject) => {
       this.subprocessReadyResolve = () => {
@@ -370,24 +411,6 @@ export abstract class PiAgentTransport extends PiAgentHost {
     this.subprocessReady = ready;
     // Rejections surface through the awaits below; this only marks the promise handled.
     ready.catch(() => {});
-
-    // Spawn the subprocess
-    const child = spawn(executablePath, args, {
-      cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...getProxyEnvVars(),
-        ...this.config.envOverrides,
-        ...awsEnv,
-        // Pi natively maps this setting to provider-specific cache controls.
-        PI_CACHE_RETENTION: getExtendedPromptCache() ? 'long' : 'short',
-        // Provider hooks persist status-only diagnostics per session.
-        ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
-        // Propagate debug mode
-        CRAFT_DEBUG: (process.argv.includes('--debug') || process.env.CRAFT_DEBUG === '1') ? '1' : '0',
-      },
-    });
 
     this.subprocess = child;
 
@@ -418,7 +441,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
 
     child.on('error', (error) => {
       this.debug(`Subprocess error: ${error.message}`);
-      rejectReady(new Error(`Pi subprocess failed to start: ${error.message}`));
+      rejectReady(new PiSubprocessStartError(executablePath, error));
       if (generation !== this.subprocessGeneration) return;
       // A spawn failure never emits a reliable `exit`; clear this generation so
       // the next call respawns. The rejected ready promise carries the real cause.
@@ -455,9 +478,12 @@ export abstract class PiAgentTransport extends PiAgentHost {
       authType: this.config.authType,
       workspaceId: this.config.workspace.id,
       ...(piAuth ? { piAuth } : {}),
+      ...(chatGptPlan ? { chatGptPlan: {
+        modelIds: runtime.customModels?.map(model => (typeof model === 'string' ? model : model.id).replace(/^pi\//, '')) ?? [],
+      } } : {}),
       baseUrl: runtime.baseUrl,
       customEndpoint: runtime.customEndpoint,
-      customModels: runtime.customModels,
+      customModels: chatGptPlan ? undefined : runtime.customModels,
       managedConnection: runtime.managedConnection,
       enable1MContext: this.config.enable1MContext,
       // Branch params for Pi SDK session fork
@@ -465,6 +491,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
       branchFromSessionPath: this.config.session?.branchFromSessionPath,
       branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
     });
+    if (chatGptPlan && piAuth?.credential.type === 'api_key') this.chatGptPlanAccessToken = piAuth.credential.key;
 
     // 90s accommodates Windows cold starts and antivirus scans.
     const readyTimeoutMs = this.transportOptions.readyTimeoutMs ?? 90_000;
@@ -546,6 +573,14 @@ export abstract class PiAgentTransport extends PiAgentHost {
       | { type: 'oauth'; access: string; refresh: string; expires: number }
       | { type: 'iam'; accessKeyId: string; secretAccessKey: string; region?: string; sessionToken?: string }
   } | null> {
+    if (this.config.connectionSlug === CHATGPT_PLAN_CONNECTION_SLUG) {
+      const getAccess = this.config.getChatGptPlanAccessToken;
+      const runtime = getBackendRuntime(this.config);
+      if (!getAccess || this.config.workspace.remoteServer || runtime.piAuthProvider !== 'openai' || runtime.baseUrl || runtime.customEndpoint) {
+        throw new Error('ChatGPT plan requires the local OpenAI Responses connection.');
+      }
+      return { provider: 'openai', credential: { type: 'api_key', key: await getAccess() } };
+    }
     const piAuthProvider = getBackendRuntime(this.config).piAuthProvider;
     if (!piAuthProvider) return null;
 

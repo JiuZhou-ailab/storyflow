@@ -1,5 +1,5 @@
 // input: Session registry access, disk session stores, Host execute grants, boot-service hooks, and a queue-recovery callback
-// output: Startup gating, lazy hydration, debounced writes, and durable queued-message acceptance, removal, and replay
+// output: Startup gating, lazy hydration, debounced writes, and durable queued-message transitions
 // pos: Persistence subdomain under the SessionManager facade; owns initGate and message-loading dedup state
 
 import { mkdirSync } from 'node:fs'
@@ -59,6 +59,8 @@ export interface PersistenceDeps {
   /** Boot services that stay in the Facade: auth env vars + per-workspace watchers/automations. */
   prepareBootServices: () => Promise<void>
   setInitialAutomationMetadata: (workspaceRootPath: string, sessionId: string, metadata: InitialAutomationMetadata) => void
+  onWorkspaceSessionsReady?: (workspaceId: string) => void
+  onInitReady?: () => void
 }
 
 export class SessionPersistence {
@@ -67,6 +69,9 @@ export class SessionPersistence {
   private queuedRecoveryScheduled = new Set<string>()
   // A live session still owes its deferred write when invalidation ownership changes epochs.
   private deferredInvalidationWrites = new WeakSet<ManagedSession>()
+  // Writes during a Stop, including after a failed attempt, must not save
+  // stopped messages as eligible for dispatch.
+  private readonly queueStopSnapshots = new WeakMap<ManagedSession, (messages: StoredSession['messages']) => void>()
   private queuedMessageWrites = new WeakMap<ManagedSession, {
     committed: Promise<boolean>
     project: (messages: StoredSession['messages']) => void
@@ -93,9 +98,13 @@ export class SessionPersistence {
       // Managed credentials are projected separately from client auth sessions.
       await seedBuiltinLlmConnectionFromDefaults()
 
-      // Migrate legacy credentials to LLM connection format (one-time migration)
-      // This ensures credentials saved before LLM connections are available via the new system
-      await migrateLegacyCredentials()
+      // Migrate legacy credentials to LLM connection format (one-time migration).
+      // Credential store / OS machine-id errors must not block local session history discovery.
+      try {
+        await migrateLegacyCredentials()
+      } catch (error) {
+        getSessionLog().error('Failed to migrate legacy credentials during startup (continuing):', error)
+      }
 
       // Set up authentication environment variables (critical for SDK to work)
       await this.deps.prepareBootServices()
@@ -109,6 +118,7 @@ export class SessionPersistence {
 
       // Signal that initialization is complete — IPC handlers waiting on initGate will proceed
       this.initGate.markReady()
+      this.deps.onInitReady?.()
     } catch (error) {
       this.initGate.markFailed(error)
       throw error
@@ -142,72 +152,83 @@ export class SessionPersistence {
           const workingDirectoryCache = new Map<string, string>()
 
           for (const meta of sessionMetadata) {
-            const existing = this.deps.getSession(meta.id)
-            if (existing) {
-              if (existing.workspace.id !== workspace.id) {
-                throw new Error(
-                  `Session ${meta.id} is already registered to Project ${existing.workspace.id}`,
-                )
+            let registered = false
+            try {
+              const existing = this.deps.getSession(meta.id)
+              if (existing) {
+                if (existing.workspace.id !== workspace.id) {
+                  throw new Error(
+                    `Session ${meta.id} is already registered to Project ${existing.workspace.id}`,
+                  )
+                }
+                continue
               }
-              continue
-            }
 
-            const requestedWorkingDirectory = meta.workingDirectory ?? wsDefaultWorkingDir
-            const workingDirectoryKey = requestedWorkingDirectory ?? workspace.rootPath
-            let workingDirectory = requestedWorkingDirectory
-            if (!isFreeConversationWorkspaceId(workspace.id)) {
-              workingDirectory = workingDirectoryCache.get(workingDirectoryKey)
-              if (!workingDirectory) {
-                workingDirectory = resolveVerifiedWorkspaceWorkingDirectory(
-                  workspace,
-                  workingDirectoryKey,
-                  true,
-                )
-                workingDirectoryCache.set(workingDirectoryKey, workingDirectory)
+              const requestedWorkingDirectory = meta.workingDirectory ?? wsDefaultWorkingDir
+              const workingDirectoryKey = requestedWorkingDirectory ?? workspace.rootPath
+              let workingDirectory = requestedWorkingDirectory
+              if (!isFreeConversationWorkspaceId(workspace.id)) {
+                workingDirectory = workingDirectoryCache.get(workingDirectoryKey)
+                if (!workingDirectory) {
+                  workingDirectory = resolveVerifiedWorkspaceWorkingDirectory(
+                    workspace,
+                    workingDirectoryKey,
+                    true,
+                  )
+                  workingDirectoryCache.set(workingDirectoryKey, workingDirectory)
+                }
               }
-            }
 
-            // Create managed session from metadata only (messages lazy-loaded on demand)
-            const managed = createManagedSession(meta, workspace, {
-              enabledSourceSlugs: undefined,
-              workingDirectory,
-              ...(meta.permissionMode === 'allow-all' && this.deps.hasExecuteGrant(workspace, meta)
-                ? { permissionMode: 'allow-all' }
-                : {}),
-            })
+              // Create managed session from metadata only (messages lazy-loaded on demand)
+              const managed = createManagedSession(meta, workspace, {
+                enabledSourceSlugs: undefined,
+                workingDirectory,
+                ...(meta.permissionMode === 'allow-all' && this.deps.hasExecuteGrant(workspace, meta)
+                  ? { permissionMode: 'allow-all' }
+                  : {}),
+              })
 
-            // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
-            if (managed.llmConnection) {
-              const conn = resolveSessionConnection(managed.llmConnection, undefined)
-              if (!conn) {
-                getSessionLog().warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
-                managed.llmConnection = undefined
-                managed.connectionLocked = false
+              // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
+              if (managed.llmConnection) {
+                const conn = resolveSessionConnection(managed.llmConnection, undefined)
+                if (!conn) {
+                  getSessionLog().warn(`Session ${meta.id} has orphaned llmConnection "${managed.llmConnection}", clearing`)
+                  managed.llmConnection = undefined
+                  managed.connectionLocked = false
+                }
               }
+
+              // Initialize mode-manager state for restored sessions even before agent creation.
+              // This keeps diagnostics/effective mode aligned with persisted session metadata.
+              const restoredPermissionMode = managed.permissionMode ?? 'ask'
+              setPermissionMode(meta.id, restoredPermissionMode, { changedBy: 'restore' })
+              if (managed.previousPermissionMode) {
+                hydratePreviousPermissionMode(meta.id, managed.previousPermissionMode)
+              }
+
+              this.deps.setSession(meta.id, managed)
+              registered = true
+
+              // Initialize session metadata in AutomationSystem for diffing
+              this.deps.setInitialAutomationMetadata(workspaceRootPath, meta.id, {
+                permissionMode: meta.permissionMode,
+                labels: meta.labels,
+                isFlagged: meta.isFlagged,
+                sessionStatus: meta.sessionStatus,
+                sessionName: managed.name,
+              })
+
+              loadedSessionIds.push(meta.id)
+              permissionModeCounts[restoredPermissionMode]++
+              totalSessions++
+            } catch (sessionError) {
+              if (registered) this.deps.deleteSession(meta.id)
+              getSessionLog().warn(
+                `Skipping Session ${meta.id} in Project ${workspace.id} due to load error:`,
+                sessionError,
+              )
             }
 
-            // Initialize mode-manager state for restored sessions even before agent creation.
-            // This keeps diagnostics/effective mode aligned with persisted session metadata.
-            const restoredPermissionMode = managed.permissionMode ?? 'ask'
-            setPermissionMode(meta.id, restoredPermissionMode, { changedBy: 'restore' })
-            permissionModeCounts[restoredPermissionMode]++
-            if (managed.previousPermissionMode) {
-              hydratePreviousPermissionMode(meta.id, managed.previousPermissionMode)
-            }
-
-            this.deps.setSession(meta.id, managed)
-            loadedSessionIds.push(meta.id)
-
-            // Initialize session metadata in AutomationSystem for diffing
-            this.deps.setInitialAutomationMetadata(workspaceRootPath, meta.id, {
-              permissionMode: meta.permissionMode,
-              labels: meta.labels,
-              isFlagged: meta.isFlagged,
-              sessionStatus: meta.sessionStatus,
-              sessionName: managed.name,
-            })
-
-            totalSessions++
             sessionsSinceYield++
             if (sessionsSinceYield >= 100) {
               sessionsSinceYield = 0
@@ -216,6 +237,7 @@ export class SessionPersistence {
           }
 
           this.initGate.markScopeReady(workspace.id)
+          this.deps.onWorkspaceSessionsReady?.(workspace.id)
         } catch (error) {
           for (const sessionId of loadedSessionIds) this.deps.deleteSession(sessionId)
           totalSessions -= loadedSessionIds.length
@@ -424,6 +446,37 @@ export class SessionPersistence {
     }, { allowInvalidating: true })
   }
 
+  /** Atomically replace the active queue with the messages retained for draft recovery. */
+  async commitQueueStop(managed: ManagedSession, stoppedQueue: Message[], interruptedMessage?: Message): Promise<void> {
+    const queuedIds = new Set(managed.messageQueue.map(entry => entry.messageId))
+    const stoppedIds = new Set(stoppedQueue.map(message => message.id))
+    const replacements = interruptedMessage ? [...stoppedQueue, interruptedMessage] : stoppedQueue
+    function removeQueued<T extends Pick<Message, 'id'>>(messages: T[]): void {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (queuedIds.has(messages[index]?.id)) messages.splice(index, 1)
+      }
+    }
+
+    this.queueStopSnapshots.set(managed, messages => {
+      if (!interruptedMessage) {
+        removeQueued(messages)
+      } else {
+        for (const message of messages) {
+          if (stoppedIds.has(message.id)) message.isStoppedQueue = true
+        }
+      }
+    })
+    await this.commitQueuedMessageWrite(managed, messages => {
+      removeQueued(messages)
+      messages.push(...replacements.map(messageToStored))
+    }, () => {
+      removeQueued(managed.messages)
+      managed.messages.push(...replacements)
+      managed.messageQueue = []
+    }, { allowInvalidating: true })
+    this.queueStopSnapshots.delete(managed)
+  }
+
   private async commitQueuedMessageWrite(
     managed: ManagedSession,
     project: (messages: StoredSession['messages']) => void,
@@ -450,13 +503,14 @@ export class SessionPersistence {
   }
 
   private snapshot(managed: ManagedSession, messages: readonly Message[]): StoredSession {
-    const persistableMessages = messages.filter(m => m.role !== 'status')
+    const persistableMessages = messages.filter(m => m.role !== 'status').map(messageToStored)
+    this.queueStopSnapshots.get(managed)?.(persistableMessages)
     return {
       ...pickSessionFields(managed),
       workspaceRootPath: managed.workspace.rootPath,
       createdAt: managed.createdAt ?? Date.now(),
       lastUsedAt: Date.now(),
-      messages: persistableMessages.map(messageToStored),
+      messages: persistableMessages,
       tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
     } as StoredSession
   }

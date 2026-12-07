@@ -90,6 +90,7 @@ export function buildBackendHostRuntimeContext(): BackendHostRuntimeContext {
     appRootPath: _platform.appRootPath,
     resourcesPath: _platform.resourcesPath,
     isPackaged: _platform.isPackaged,
+    getChatGptPlanAccessToken: _platform.getChatGptPlanAccessToken,
   }
 }
 

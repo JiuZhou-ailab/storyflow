@@ -55,7 +55,7 @@ storyflow/
 ## 环境要求
 
 - [Bun](https://bun.sh/) 1.2 或更高版本。
-- Node.js 22 或更高版本，用于 Miniflare 原生 Worker/D1 验收。
+- Node.js 22.12 或更高版本，用于安装 Electron runtime 和 Miniflare 原生 Worker/D1 验收。
 - Git。
 - Electron 相关包所需的 Node 兼容原生工具链。
 - Python 3，仅用于文档工具 smoke test。
@@ -80,6 +80,8 @@ bun run electron:start
 
 `electron:start` 会构建 Electron main process、preload scripts、renderer、内置资源，然后启动应用。
 
+Electron 首次启动时下载运行时。需要预先下载时，安装依赖后在仓库根目录运行 `node node_modules/electron/install.js`。
+
 ## 常用开发命令
 
 | 命令 | 用途 |
@@ -91,14 +93,14 @@ bun run electron:start
 | `bun run electron:dist:dev:mac` | 通过 runtime-staged 打包路径构建未签名的 macOS 开发包 |
 | `bun run e2e:core` | 驱动真实 Pi 编辑（不改变用户 Git 状态）与重启恢复的 Electron 核心闭环 |
 | `bun run release -- --platform=darwin --arch=arm64` | 运行版本检查、CI 验证和 runtime-staged 本地打包 |
-| `bun run server:start` | 启动独立无头服务端 |
+| `bun run server:start` | 启动独立无头服务端，需先运行 `bun run server:build:subprocess` 构建 Pi 子进程 |
 | `bun run server:dev` | 以 debug 设置启动无头服务端 |
 | `bun run webui:dev` | 启动浏览器客户端 |
 | `bun run viewer:dev` | 启动会话查看器 |
 | `bun run marketing:dev` | 启动 Storyflow 官网 landing 页面 |
 | `bun run skills-market:verify` | 验证独立 Skills Registry 的在线包可被客户端校验、导入并发现 |
 | `bun run typecheck:all` | 对主要 packages 和 apps 做类型检查 |
-| `bun test` | 运行 Bun 测试 |
+| `bun run test` | 运行项目的全量 Bun 测试 |
 | `bun run validate:ci` | 运行更完整的验证套件 |
 | `bun run lint:i18n:coverage` | 检查字面量 i18n key 是否存在 |
 
@@ -158,7 +160,11 @@ apps/electron/src/renderer/components/writing/
 
 独立服务端可以在没有 Electron UI 的情况下运行 Agent 会话和工具。
 
+从源码运行时，先安装依赖并构建 Pi 子进程，再启动服务端。
+
 ```bash
+bun install
+bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=$(openssl rand -hex 32) bun run server:start
 ```
 
@@ -216,9 +222,11 @@ bun run apps/cli/src/index.ts run --workspace-dir . "Inspect this repository"
 
 ## LLM Provider
 
-项目通过一条 Pi runtime 路径支持多种连接类型，包括 Anthropic API key、Claude Max/Pro OAuth、Google AI Studio、ChatGPT/Codex OAuth、GitHub Copilot OAuth、OpenAI API key 和兼容的自定义 endpoint。Provider adapter 只负责模型与认证，不拥有另一套 Agent 生命周期。
+项目通过一条 Pi runtime 路径支持多种连接类型，包括 Anthropic API key、Claude Max/Pro OAuth、Google AI Studio、GitHub Copilot OAuth、OpenAI API key 和兼容的自定义 endpoint。Provider adapter 只负责模型与认证，不拥有另一套 Agent 生命周期。
 
 连接配置保存在用户配置和凭据存储中，不写入仓库源码。
+
+在本地桌面版的「设置 → AI → 连接」中，可以选择 **使用 ChatGPT 继续**，授权后用自己的 ChatGPT 套餐运行会话。推理请求从本机直接发送到 OpenAI；额度耗尽不会自动切换到付费 API。远程工作区、共享服务、自动化和外部消息入口不使用该连接。旧版 ChatGPT/Codex 授权不再可用，使用 ChatGPT 套餐需重新登录。
 
 ## 来源、技能和自动化
 
@@ -255,7 +263,7 @@ bun run electron:dist:dev:mac -- --arch=x64
 bun run electron:dist:dev:win
 ```
 
-当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 产物按架构区分：Apple Silicon Mac 使用 `Storyflow-arm64.dmg`，Intel Mac 使用 `Storyflow-x64.dmg`，并且 Electron runtime 需要 macOS 12.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
+当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 产物按架构区分：Apple Silicon Mac 使用 `Storyflow-arm64.dmg`，Intel Mac 使用 `Storyflow-x64.dmg`。使用 Electron 45 构建的桌面端需要 macOS 13 或更高版本。打开错误架构的 macOS 产物，或在低于安装包要求的系统上运行，可能会看到系统提示此 Mac 不支持该应用。
 
 ### macOS 安全提示
 

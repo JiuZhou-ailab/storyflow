@@ -2,6 +2,7 @@
  * Headless server smoke test.
  *
  * Spawns the standalone server as a subprocess and validates:
+ * - Startup stdout includes the RPC URL and omits the token
  * - WebSocket handshake succeeds with valid token
  * - WebSocket handshake fails with invalid token
  * - /health endpoint returns 200
@@ -24,6 +25,7 @@ interface SpawnedServer {
   token: string
   healthPort: number
   proc: Subprocess
+  stdout: Promise<string>
   stop: () => Promise<void>
 }
 
@@ -43,6 +45,8 @@ async function spawnTestServer(extraEnv?: Record<string, string>): Promise<Spawn
     stdout: 'pipe',
     stderr: 'pipe',
   })
+  const [readinessOutput, capturedOutput] = proc.stdout.tee()
+  const stdout = new Response(capturedOutput).text()
 
   return new Promise<SpawnedServer>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -68,6 +72,7 @@ async function spawnTestServer(extraEnv?: Record<string, string>): Promise<Spawn
             token,
             healthPort: 0, // health port not printed; we skip health test if 0
             proc,
+            stdout,
             stop: async () => {
               proc.kill('SIGTERM')
               await proc.exited
@@ -80,7 +85,7 @@ async function spawnTestServer(extraEnv?: Record<string, string>): Promise<Spawn
     }
 
     ;(async () => {
-      const reader = proc.stdout!.getReader()
+      const reader = readinessOutput.getReader()
       const decoder = new TextDecoder()
       try {
         while (true) {
@@ -144,6 +149,15 @@ describe('headless server smoke test', () => {
     const ws = await connectWs(server.url, server.token)
     expect(ws.readyState).toBe(WebSocket.OPEN)
     ws.close()
+  }, TEST_TIMEOUT)
+
+  it('prints the RPC URL without the token', async () => {
+    const started = await spawnTestServer()
+    await started.stop()
+    const stdout = await started.stdout
+    expect(stdout).toContain(`CRAFT_SERVER_URL=${started.url}`)
+    expect(stdout).not.toContain('CRAFT_SERVER_TOKEN=')
+    expect(stdout.includes(started.token)).toBe(false)
   }, TEST_TIMEOUT)
 
   it('rejects invalid token', async () => {

@@ -515,7 +515,7 @@ export class MessagingGateway {
 
     try {
       await this.sessionManager.setPendingPlanExecution(entry.sessionId, entry.planPath)
-      await this.sessionManager.sendMessage(entry.sessionId, '/compact')
+      await this.sessionManager.sendMessage(entry.sessionId, '/compact', undefined, undefined, { externalTrigger: 'messaging' })
       await adapter.sendText(
         press.channelId,
         '♻️ Compacting conversation, then executing the plan…',

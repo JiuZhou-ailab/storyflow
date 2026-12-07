@@ -50,6 +50,7 @@ export const CHANNEL_MAP = {
   // Event listeners
   onSessionEvent: listener(RPC_CHANNELS.sessions.EVENT),
   onUnreadSummaryChanged: listener(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED),
+  onSessionsIndexReady: listener(RPC_CHANNELS.sessions.INDEX_READY),
 
   // Transport reliability
   onReconnected: listener('__transport:reconnected'),
@@ -86,6 +87,7 @@ export const CHANNEL_MAP = {
   // File operations
   readFile: invoke(RPC_CHANNELS.file.READ),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),
+  createFile: invoke(RPC_CHANNELS.file.CREATE),
   deleteFile: invoke(RPC_CHANNELS.file.DELETE),
   moveWorkspaceEntry: invoke(RPC_CHANNELS.file.MOVE_ENTRY),
   deleteWorkspaceEntry: invoke(RPC_CHANNELS.file.DELETE_ENTRY),
@@ -152,12 +154,6 @@ export const CHANNEL_MAP = {
   hasClaudeOAuthState: invoke(RPC_CHANNELS.onboarding.HAS_CLAUDE_OAUTH_STATE),
   clearClaudeOAuthState: invoke(RPC_CHANNELS.onboarding.CLEAR_CLAUDE_OAUTH_STATE),
   deferSetup: invoke(RPC_CHANNELS.onboarding.DEFER_SETUP),
-
-  // ChatGPT OAuth
-  startChatGptOAuth: invoke(RPC_CHANNELS.chatgpt.START_OAUTH),
-  cancelChatGptOAuth: invoke(RPC_CHANNELS.chatgpt.CANCEL_OAUTH),
-  getChatGptAuthStatus: invoke(RPC_CHANNELS.chatgpt.GET_AUTH_STATUS),
-  chatGptLogout: invoke(RPC_CHANNELS.chatgpt.LOGOUT),
 
   // GitHub Copilot OAuth
   startCopilotOAuth: invoke(RPC_CHANNELS.copilot.START_OAUTH),

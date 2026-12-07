@@ -11,6 +11,7 @@
 
 import type { ModelDefinition } from '@craft-agent/shared/config/models'
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   type LlmConnection,
   type CustomEndpointApi,
   getDefaultModelsForConnection,
@@ -18,6 +19,14 @@ import {
   defaultMidStreamBehavior,
   isManagedLlmConnectionSlug,
 } from '@craft-agent/shared/config'
+
+export const CHATGPT_PLAN_INTERACTIVE_ONLY = 'ChatGPT plan is only available for interactive use in the Storyflow desktop app.'
+
+export function assertChatGptPlanDesktopAccess(slug: unknown, desktopClient?: boolean): void {
+  if (slug === CHATGPT_PLAN_CONNECTION_SLUG && desktopClient !== true) {
+    throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+  }
+}
 
 // ============================================================
 // Error Parsing
@@ -156,12 +165,6 @@ export const BUILT_IN_CONNECTION_TEMPLATES: Record<string, {
     providerType: 'anthropic',
     authType: 'oauth',
   },
-  'chatgpt-plus': {
-    name: 'ChatGPT Plus',
-    providerType: 'pi',
-    authType: 'oauth',
-    piAuthProvider: 'openai-codex',
-  },
   'github-copilot': {
     name: 'GitHub Copilot',
     providerType: 'pi',
@@ -186,6 +189,7 @@ const PI_AUTH_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   'openai-codex': 'OpenAI',
   google: 'Google AI Studio',
   openrouter: 'OpenRouter',
+  azure: 'Azure OpenAI',
   'azure-openai-responses': 'Azure OpenAI',
   'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
   'amazon-bedrock': 'Amazon Bedrock',

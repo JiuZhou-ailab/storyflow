@@ -45,6 +45,7 @@ function activation(api: Record<string, unknown> = {}) {
     workspaceActivationRequestRef: { current: 0 },
     workspaceSelectionGenerationRef: { current: 0 }, workspaceOpenTargetRef: { current: null as { id: string; route?: string } | null },
     workspaceSwitchInFlightRef: { current: null as string | null }, lastLoadedSessionsWorkspaceRef: { current: null },
+    loadSessionsInFlightRef: { current: null as symbol | null },
     hydrationSourceRef: { current: undefined as SessionCreationSource | undefined },
     pendingCreatedWorkspaceRef: { current: null }, sessionDraftsRef: { current: new Map() },
     setOpeningWorkspace: opening.set, setWorkspaceOpenError: error.set, setStartupError() {},
@@ -201,6 +202,122 @@ describe('project activation recovery', () => {
     expect(h.context.hydrationSourceRef.current).toBeUndefined()
     expect(replaceState).toHaveBeenCalledWith(historyState, '', new URL('https://renderer.test/'))
   })
+  it('keeps sessionMetadataReadyAtom false when getSessions fails so slow init can auto-refresh without blanking the sidebar', async () => {
+    const h = activation()
+    const error = cell<string | null>(null)
+    const metadataReady = cell(false)
+    const hydrated = cell<any[]>([])
+    const getSessions = mock()
+      .mockRejectedValueOnce(new Error('getSessions timed out after 15000ms'))
+      .mockResolvedValueOnce([{ id: 'history-1', permissionModeVersion: 1 }])
+    const load = callback(app, 'loadSessionsFromServer', {
+      ...h.context,
+      setSessionLoadError: error.set,
+      window: {
+        location: { href: 'https://renderer.test/' },
+        electronAPI: { getSessions, getTransportConnectionState: async () => null },
+      },
+      history: { state: null, replaceState() {} },
+      WINDOW_STARTUP_SOURCE_PARAM,
+      store: {
+        get: () => new Map(),
+        set: (atom: unknown, value: unknown) => {
+          if (atom === 'sessionMetadataReadyAtom') metadataReady.set(Boolean(value))
+        },
+      },
+      sessionMetadataReadyAtom: 'sessionMetadataReadyAtom',
+      sessionOptionsAtom: '',
+      SESSION_RPC_TIMEOUT_MS: 5000,
+      shouldAutoCreateBaseSession: () => false,
+      initializeSessions: hydrated.set,
+      initializeSessionOptionsMap: () => new Map(),
+      initialSessionId: null,
+      shouldTreatSessionLoadFailureAsTransportFallback: () => false,
+    })
+
+    await load('a')
+    expect(error.get()).toContain('timed out')
+    expect(metadataReady.get()).toBe(false)
+    expect(h.context.loadSessionsInFlightRef.current).toBeNull()
+
+    await load('a')
+    expect(error.get()).toBeNull()
+    expect(metadataReady.get()).toBe(true)
+    expect(hydrated.get()).toEqual([{ id: 'history-1', permissionModeVersion: 1 }])
+  })
+  it('clears loadSessionsInFlightRef when superseded without a replacement load, without clobbering a newer in-flight load', async () => {
+    const first = deferred<any[]>()
+    const second = deferred<any[]>()
+    let call = 0
+    const h = activation()
+    const load = callback(app, 'loadSessionsFromServer', {
+      ...h.context,
+      window: {
+        location: { href: 'https://renderer.test/' },
+        electronAPI: {
+          getSessions: () => (++call === 1 ? first.promise : second.promise),
+          getTransportConnectionState: async () => null,
+        },
+      },
+      history: { state: null, replaceState() {} },
+      WINDOW_STARTUP_SOURCE_PARAM,
+      store: { get: () => new Map(), set() {} },
+      sessionMetadataReadyAtom: 'ready',
+      sessionOptionsAtom: '',
+      SESSION_RPC_TIMEOUT_MS: 5000,
+      shouldAutoCreateBaseSession: () => false,
+      initializeSessions() {},
+      initializeSessionOptionsMap: () => new Map(),
+      initialSessionId: null,
+      shouldTreatSessionLoadFailureAsTransportFallback: () => false,
+    })
+
+    // Case 1: load #1 is superseded by a workspace-selection generation bump whose activation fails before starting load #2.
+    h.context.workspaceSelectionGenerationRef.current = 1
+    const load1 = load('a', 1)
+    expect(h.context.loadSessionsInFlightRef.current).not.toBeNull()
+    h.context.workspaceSelectionGenerationRef.current = 2
+    first.resolve([])
+    await load1
+    expect(h.context.loadSessionsInFlightRef.current).toBeNull()
+
+    // Case 2: load #1 settles after load #2 has already started — load #2's token must stay intact.
+    const lateFirst = deferred<any[]>()
+    call = 0
+    const loadOverlap = callback(app, 'loadSessionsFromServer', {
+      ...h.context,
+      window: {
+        location: { href: 'https://renderer.test/' },
+        electronAPI: {
+          getSessions: () => (++call === 1 ? lateFirst.promise : second.promise),
+          getTransportConnectionState: async () => null,
+        },
+      },
+      history: { state: null, replaceState() {} },
+      WINDOW_STARTUP_SOURCE_PARAM,
+      store: { get: () => new Map(), set() {} },
+      sessionMetadataReadyAtom: 'ready',
+      sessionOptionsAtom: '',
+      SESSION_RPC_TIMEOUT_MS: 5000,
+      shouldAutoCreateBaseSession: () => false,
+      initializeSessions() {},
+      initializeSessionOptionsMap: () => new Map(),
+      initialSessionId: null,
+      shouldTreatSessionLoadFailureAsTransportFallback: () => false,
+    })
+    h.context.workspaceSelectionGenerationRef.current = 3
+    const p1 = loadOverlap('a', 3)
+    h.context.workspaceSelectionGenerationRef.current = 4
+    const p2 = loadOverlap('b', 4)
+    const token2 = h.context.loadSessionsInFlightRef.current
+    expect(token2).not.toBeNull()
+    lateFirst.resolve([])
+    await p1
+    expect(h.context.loadSessionsInFlightRef.current).toBe(token2)
+    second.resolve([])
+    await p2
+    expect(h.context.loadSessionsInFlightRef.current).toBeNull()
+  })
   it('old failures cannot overwrite a newer success', async () => {
     const first = deferred(), h = activation({ resolveRuntimeWorkspace: (id: string) => id === 'a' ? first.promise : Promise.resolve({ id }) })
     const a = h.activate('a'); await tick(); await h.activate('b')
@@ -213,13 +330,33 @@ describe('project activation recovery', () => {
 function projectRefresh() {
   const requests: ReturnType<typeof deferred>[] = []
   const metas = cell<Record<string, any[]>>({ a: [{ id: 'cached' }] }), failed = cell(new Set<string>()), loading = cell(new Set<string>())
+  const errors = cell<Record<string, string>>({})
   const refresh = callback(rail, 'refreshProjectSessionMetas', {
     projectRefreshGenerations: { current: new Map() },
+    loadingProjectIdsRef: { current: new Set<string>() },
     window: { electronAPI: { listSessionsByWorkspace: () => { const d = deferred(); requests.push(d); return d.promise } } },
     setProjectSessionMetas: metas.set, setFailedProjectIds: failed.set, setLoadingProjectIds: loading.set,
+    setWorkspaceSessionLoadErrors: errors.set, formatSessionLoadFailure: (e: unknown) => e instanceof Error ? e.message : String(e),
     extractSessionMeta: (s: any) => s, hasSessionHistoryContent: () => true, console: { warn() {} },
   })
-  return { refresh, requests, metas, failed, loading }
+  return { refresh, requests, metas, failed, loading, errors }
+}
+function freeRefresh() {
+  const requests: ReturnType<typeof deferred>[] = []
+  const metas = cell<any[] | null>(null), loading = cell(false), errors = cell<Record<string, string>>({})
+  const refresh = callback(rail, 'refreshFreeSessionMetas', {
+    FREE_CONVERSATION_WORKSPACE_ID: '__storyflow_free__',
+    refreshGenerationRef: { current: 0 },
+    loadingFreeSessionsRef: { current: false },
+    window: { electronAPI: { listSessionsByWorkspace: () => { const d = deferred(); requests.push(d); return d.promise } } },
+    setLoadingFreeSessions: loading.set,
+    setFreeSessionMetas: metas.set,
+    setWorkspaceSessionLoadErrors: errors.set,
+    formatSessionLoadFailure: (e: unknown) => e instanceof Error ? e.message : String(e),
+    extractSessionMeta: (s: any) => s,
+    console: { warn() {} },
+  })
+  return { refresh, requests, metas, loading, errors }
 }
 describe('project metadata refresh', () => {
   it('keeps latest results when older success arrives last', async () => {
@@ -233,6 +370,7 @@ describe('project metadata refresh', () => {
     h.requests[0]!.reject(new Error('old')); await a
     expect(h.loading.get().has('a')).toBe(true)
     expect(h.failed.get().size).toBe(0)
+    expect(h.errors.get()).toEqual({})
     h.requests[1]!.resolve([]); await b
     expect(h.loading.get().size).toBe(0)
   })
@@ -241,15 +379,124 @@ describe('project metadata refresh', () => {
     h.requests[0]!.reject(new Error('offline')); await a
     expect(h.metas.get().a).toEqual([{ id: 'cached' }])
     expect(h.failed.get().has('a')).toBe(true)
+    expect(h.errors.get().a).toBe('offline')
     const b = h.refresh('a'); h.requests[1]!.resolve([]); await b
     expect(h.metas.get().a).toEqual([])
     expect(h.failed.get().size).toBe(0)
+    expect(h.errors.get().a).toBeUndefined()
   })
   it('tracks unrelated workspace requests independently', async () => {
     const h = projectRefresh(), a = h.refresh('a'), b = h.refresh('b')
     h.requests[1]!.resolve([{ id: 'b' }]); await b
     h.requests[0]!.resolve([{ id: 'a' }]); await a
     expect(h.metas.get()).toEqual({ a: [{ id: 'a' }], b: [{ id: 'b' }] })
+  })
+})
+
+describe('free conversation metadata refresh', () => {
+  it('records load errors instead of silently showing empty state and clears them on retry', async () => {
+    const h = freeRefresh()
+    const first = h.refresh()
+    expect(h.loading.get()).toBe(true)
+    h.requests[0]!.reject(new Error('Machine identity unavailable'))
+    await first
+    expect(h.loading.get()).toBe(false)
+    expect(h.metas.get()).toBeNull()
+    expect(h.errors.get().__storyflow_free__).toBe('Machine identity unavailable')
+
+    const retry = h.refresh()
+    h.requests[1]!.resolve([{ id: 'free-1' }])
+    await retry
+    expect(h.loading.get()).toBe(false)
+    expect(h.metas.get()).toEqual([{ id: 'free-1' }])
+    expect(h.errors.get().__storyflow_free__).toBeUndefined()
+  })
+
+  it('wires deferred shell-interactive fallback and auto-refreshes both App and ActivityRail on sessions:indexReady', () => {
+    expect(app).toContain('SHELL_INTERACTIVE_FALLBACK_MS')
+
+    // App auto-refresh: reloads active workspace after timeout/failure (including remote workspace IDs),
+    // ignores unrelated shards or already-ready state.
+    const loadSessionsFromServer = mock(async (_workspaceId: string) => [])
+    const appReady = callback(app, 'handleSessionsIndexReady', {
+      appState: 'ready',
+      windowWorkspaceId: 'proj-a',
+      windowRemoteWorkspaceId: 'remote-proj-a',
+      workspaceSwitchInFlightRef: { current: null },
+      loadSessionsInFlightRef: { current: null },
+      sessionLoadError: 'getSessions timed out after 15000ms',
+      store: { get: () => false },
+      sessionMetadataReadyAtom: 'ready',
+      loadSessionsFromServer,
+    })
+    appReady({ workspaceId: 'proj-b' })
+    expect(loadSessionsFromServer).toHaveBeenCalledTimes(0)
+    appReady({ workspaceId: 'proj-a' })
+    expect(loadSessionsFromServer).toHaveBeenCalledWith('proj-a')
+    appReady({ workspaceId: 'remote-proj-a' })
+    expect(loadSessionsFromServer).toHaveBeenCalledTimes(2)
+    expect(loadSessionsFromServer).toHaveBeenLastCalledWith('proj-a')
+
+    const loadWhenAlreadyHydrated = mock(async () => [])
+    const appAlreadyReady = callback(app, 'handleSessionsIndexReady', {
+      appState: 'ready',
+      windowWorkspaceId: 'proj-a',
+      windowRemoteWorkspaceId: null,
+      workspaceSwitchInFlightRef: { current: null },
+      loadSessionsInFlightRef: { current: null },
+      sessionLoadError: null,
+      store: { get: () => true },
+      sessionMetadataReadyAtom: 'ready',
+      loadSessionsFromServer: loadWhenAlreadyHydrated,
+    })
+    appAlreadyReady({})
+    expect(loadWhenAlreadyHydrated).toHaveBeenCalledTimes(0)
+
+    // ActivityRail auto-refresh: retries failed/unloaded free & project shards (including remote IDs) without duplicate requests.
+    const refreshFreeSessionMetas = mock(async () => {})
+    const refreshProjectSessionMetas = mock(async (_id: string) => {})
+    const refreshUnreadSummary = mock(async () => {})
+    const refreshActiveWorkspaceIds = mock(async () => {})
+    const atomValues: Record<string, unknown> = {
+      errors: { __storyflow_free__: 'timeout', 'proj-a': 'timeout' },
+      free: null,
+      projects: { 'proj-b': [{ id: 'b1' }] },
+      unread: null,
+    }
+    const railReady = callback(rail, 'handleSessionsIndexReady', {
+      FREE_CONVERSATION_WORKSPACE_ID: '__storyflow_free__',
+      activityStore: { get: (key: string) => atomValues[key] },
+      workspaceSessionLoadErrorsAtom: 'errors',
+      activityFreeSessionMetasAtom: 'free',
+      activityProjectSessionMetasAtom: 'projects',
+      activityUnreadByWorkspaceAtom: 'unread',
+      loadingFreeSessionsRef: { current: false },
+      loadingProjectIdsRef: { current: new Set<string>() },
+      failedProjectIdsRef: { current: new Set<string>(['proj-a']) },
+      projectWorkspacesRef: {
+        current: [
+          { id: 'proj-a', rootAvailable: true, remoteServer: { remoteWorkspaceId: 'remote-proj-a' } },
+          { id: 'proj-b', rootAvailable: true },
+        ],
+      },
+      refreshFreeSessionMetas,
+      refreshProjectSessionMetas,
+      refreshUnreadSummary,
+      refreshActiveWorkspaceIds,
+    })
+
+    railReady({ workspaceId: '__storyflow_free__' })
+    expect(refreshFreeSessionMetas).toHaveBeenCalledTimes(1)
+    expect(refreshProjectSessionMetas).toHaveBeenCalledTimes(0)
+
+    railReady({ workspaceId: 'remote-proj-a' })
+    expect(refreshProjectSessionMetas.mock.calls).toEqual([['proj-a']])
+
+    railReady({})
+    expect(refreshFreeSessionMetas).toHaveBeenCalledTimes(2)
+    expect(refreshProjectSessionMetas.mock.calls).toEqual([['proj-a'], ['proj-a']])
+    expect(refreshUnreadSummary).toHaveBeenCalledTimes(1)
+    expect(refreshActiveWorkspaceIds).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -321,6 +568,8 @@ it('surfaces startup failure on the hub instead of silently dropping it', async 
   expect(state.get()).toBe('project-hub')
   const hub = app.slice(app.indexOf("if (appState === 'project-hub')"))
   expect(hub).toContain('role="alert"')
+  expect(hub).toContain('<SessionLoadErrorBanner')
+  expect(hub).toContain('resolveProjectHubSessionLoadError')
   expect(hub).toContain('setStartupAttempt(attempt => attempt + 1)')
   expect(hub).toContain('activateRuntimeWorkspace(target.id, target.route, target.options)')
 })

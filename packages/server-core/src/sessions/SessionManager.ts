@@ -21,8 +21,10 @@ import type {
   ManagedModelAccess,
 } from '@craft-agent/shared/agent/backend/types'
 import { getDefaultThinkingLevel } from '@craft-agent/shared/config'
+import type { SessionCreationOrigin } from '../handlers/session-manager-interface'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
+  CHATGPT_PLAN_CONNECTION_SLUG,
   getWorkspaces,
   getWorkspaceByNameOrId,
   loadConfigDefaults,
@@ -78,7 +80,11 @@ import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/
 import { getLastApiError } from '@craft-agent/shared/provider-diagnostics'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { classifyFsError, retryTransientFs, isLowSignal } from '@craft-agent/shared/utils'
-import { type Session, type SessionEvent, type FileAttachment, type SendMessageOptions, type OneShotLlmRequest, type OneShotLlmResult, type NovelSelectionRewriteRequest, type NovelSelectionRewriteResult, type UnreadSummary, type RemoteSessionTransferPayload, generateMessageId } from '@craft-agent/shared/protocol'
+import { generateMessageId } from '@craft-agent/shared/protocol'
+import type {
+  CreateSessionOptions, FileAttachment, NovelSelectionRewriteRequest, NovelSelectionRewriteResult,
+  OneShotLlmRequest, OneShotLlmResult, RemoteSessionTransferPayload, SendMessageOptions, Session, SessionEvent, UnreadSummary,
+} from '@craft-agent/shared/protocol'
 import { type Message, type StoredAttachment, type ToolDisplayMeta, type TurnMetrics, type TurnUsage, type TypedError } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, selectSpreadMessages, normalizePath } from '@craft-agent/shared/utils'
 import { getCurrentLanguageName } from '@craft-agent/shared/i18n'
@@ -121,7 +127,7 @@ import {
 } from './managed-gateway-auth-error'
 
 // Import from server-core domain utilities
-import { sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
+import { CHATGPT_PLAN_INTERACTIVE_ONLY, sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
 export { sanitizeForTitle }
 
 // Host-injected singletons (logger/platform/runtime hooks) live in
@@ -254,6 +260,8 @@ export class SessionManager implements ISessionManager {
   private stoppingGenerations = new WeakMap<ManagedSession, number>()
   private queuedReplays = new WeakMap<ManagedSession, object>()
   private queuedMessagePublications = new WeakMap<ManagedSession, Promise<void>>()
+  // A later transcript write can succeed while a failed Stop still needs to be retried.
+  private failedQueueStops = new WeakMap<ManagedSession, { silent: boolean }>()
   private unsavedSessionSnapshots = new WeakSet<ManagedSession>()
   private turnDrains = new WeakMap<ManagedSession, Promise<void>>()
 
@@ -329,7 +337,13 @@ export class SessionManager implements ISessionManager {
     hasExecuteGrant: (workspace, session) => this.permissionModePreferences.hasExecuteGrant(workspace, session),
     onQueuedRecovery: sessionId => this.processNextQueuedMessage(sessionId),
     prepareBootServices: async () => {
-      await this.reinitializeAuth()
+      try {
+        await this.reinitializeAuth()
+      } catch (error) {
+        // Credential decryption failures (e.g. Windows MachineGuid unavailable) must not
+        // prevent reading local conversation history; auth health is surfaced separately.
+        getSessionLog().error('Failed to initialize auth during startup (continuing session discovery):', error)
+      }
       // Eagerly activate ConfigWatcher + AutomationSystem for every workspace so
       // the scheduler and event handlers start at boot — not lazily on first
       // client connect. This is critical for headless servers where no UI may
@@ -343,13 +357,18 @@ export class SessionManager implements ISessionManager {
           })
         } catch (error) {
           if (error instanceof ProjectLifecycleTransitionError) continue
-          throw error
+          getSessionLog().error(`Failed to initialize runtime services for Project ${workspace.id} (continuing):`, error)
         }
       }
       getSessionLog().info('Initialized workspace runtime services', { workspaceCount: workspaces.length })
     },
     setInitialAutomationMetadata: (workspaceRootPath, sessionId, metadata) =>
       this.automationSystems.get(workspaceRootPath)?.setInitialSessionMetadata(sessionId, metadata),
+    onWorkspaceSessionsReady: workspaceId => this.broadcaster.broadcastSessionsIndexReady(workspaceId),
+    onInitReady: () => {
+      this.broadcaster.broadcastSessionsIndexReady()
+      this.emitUnreadSummaryChanged()
+    },
   })
   // Config watchers for live updates (sources, etc.) - one per workspace
   private configWatchers: Map<string, ConfigWatcher> = new Map()
@@ -452,8 +471,9 @@ export class SessionManager implements ISessionManager {
     advanceUserQuestionRevision: () => this.advanceUserQuestionRevision(),
     getAuthRequestDescription: request => this.getAuthRequestDescription(request),
     handlePlanSubmitted: (managed, planPath) => this.handlePlanSubmitted(managed, planPath),
-    createSession: (workspaceId, options) => this.createSession(workspaceId, options),
-    sendMessage: (sessionId, message, attachments) => this.sendMessage(sessionId, message, attachments),
+    createSession: (workspaceId, options) => this.createSession(workspaceId, options, 'background'),
+    sendMessage: (sessionId, message, attachments) =>
+      this.sendMessage(sessionId, message, attachments, undefined, { externalTrigger: 'delegated' }),
     getSession: id => this.sessions.get(id),
     getSessions: workspaceId => this.getSessions(workspaceId),
     setSessionLabels: (sessionId, labels) => this.setSessionLabels(sessionId, labels),
@@ -1936,11 +1956,15 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async createSession(workspaceId: string, options?: import('@craft-agent/shared/protocol').CreateSessionOptions): Promise<Session> {
+  async createSession(
+    workspaceId: string,
+    options?: CreateSessionOptions,
+    origin: SessionCreationOrigin = 'interactive',
+  ): Promise<Session> {
     try {
       return await this.projectLifecycle.withProjectLifecycleLock(
         workspaceId,
-        () => this.createSessionLocked(workspaceId, options),
+        () => this.createSessionLocked(workspaceId, options, origin),
       )
     } catch (cause) {
       const source = cause instanceof AggregateError ? cause.errors[0] : cause
@@ -1958,7 +1982,8 @@ export class SessionManager implements ISessionManager {
 
   private async createSessionLocked(
     workspaceId: string,
-    options?: import('@craft-agent/shared/protocol').CreateSessionOptions,
+    options?: CreateSessionOptions,
+    origin: SessionCreationOrigin = 'interactive',
   ): Promise<Session> {
     const workspace = resolveRuntimeWorkspaceById(workspaceId)
       ?? getWorkspaces().find(candidate => candidate.id === workspaceId)
@@ -2027,6 +2052,12 @@ export class SessionManager implements ISessionManager {
       workspaceDefaultConnectionSlug: wsConfig?.defaults?.defaultLlmConnection,
       managedModel: resolvedModelOption,
     })
+    if (origin !== 'interactive' && (
+      options?.llmConnection === CHATGPT_PLAN_CONNECTION_SLUG
+      || targetBackendContext.connection?.slug === CHATGPT_PLAN_CONNECTION_SLUG
+    )) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
     const targetProviderType = targetBackendContext.connection?.providerType
       ?? 'pi'
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
@@ -2767,6 +2798,9 @@ export class SessionManager implements ISessionManager {
       getSessionLog().warn(`acceptPlan: session ${sessionId} not found`)
       return
     }
+    if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
+    }
 
     if (managed.permissionMode === 'safe') {
       await this.setSessionPermissionMode(sessionId, 'allow-all', false)
@@ -2931,12 +2965,15 @@ export class SessionManager implements ISessionManager {
    * Uses the last few user messages to capture what the session has evolved into.
    * Automatically uses the same provider as the session (Claude or OpenAI).
    */
-  async refreshTitle(sessionId: string): Promise<{ success: boolean; title?: string; error?: string }> {
+  async refreshTitle(sessionId: string, desktopClient?: boolean): Promise<{ success: boolean; title?: string; error?: string }> {
     getSessionLog().info(`refreshTitle called for session ${sessionId}`)
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       getSessionLog().warn(`refreshTitle: Session ${sessionId} not found`)
       return { success: false, error: 'Session not found' }
+    }
+    if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      return { success: false, error: CHATGPT_PLAN_INTERACTIVE_ONLY }
     }
 
     // Ensure messages are loaded from disk (lazy loading support)
@@ -3018,9 +3055,9 @@ export class SessionManager implements ISessionManager {
    * keep the effective connection that owns their history.
    * (Delegates to SessionCrudMetadata.)
    */
-  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void> {
+  async updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan = true): Promise<void> {
     await this.withSessionOperation(sessionId, undefined, () =>
-      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection))
+      this.crudMetadata.updateSessionModel(sessionId, workspaceId, model, connection, allowChatGptPlan))
   }
 
   /** Update a message's content in place (delegates to MessageEdits). */
@@ -3206,14 +3243,20 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async queryOnce(sessionId: string, request: OneShotLlmRequest): Promise<OneShotLlmResult> {
+  async queryOnce(sessionId: string, request: OneShotLlmRequest, desktopClient?: boolean): Promise<OneShotLlmResult> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
+    const isChatGptPlan = resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG
+    if (isChatGptPlan && !desktopClient) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
 
     try {
-      const result = await this.withAgentRuntimeLease(managed, agent => agent.queryLlm(request))
+      // ChatGPT subscriptions do not accept an explicit output cap.
+      const { maxTokens: _maxTokens, ...uncappedRequest } = request
+      const result = await this.withAgentRuntimeLease(managed, agent => agent.queryLlm(isChatGptPlan ? uncappedRequest : request))
       // This published RPC is success-or-error; partial runtime results must not
       // become replacement text in clients that predate structured outcomes.
       if (result.status && result.status !== 'completed') {
@@ -3239,13 +3282,13 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  async rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest): Promise<NovelSelectionRewriteResult> {
+  async rewriteNovelSelection(sessionId: string, request: NovelSelectionRewriteRequest, desktopClient?: boolean): Promise<NovelSelectionRewriteResult> {
     const prompt = buildNovelSelectionRewritePrompt(request)
     const result = await this.queryOnce(sessionId, {
       prompt,
       temperature: 0.2,
       maxTokens: 4096,
-    })
+    }, desktopClient)
 
     return {
       replacement: sanitizeNovelSelectionReplacement(result.text),
@@ -3298,7 +3341,14 @@ export class SessionManager implements ISessionManager {
     try {
     releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
 
-    if (this.unsavedSessionSnapshots.has(managed)) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (options?.externalTrigger && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+      throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+    }
+    if (this.failedQueueStops.has(managed)) {
+      await this.cancelProcessing(sessionId)
+    } else if (this.unsavedSessionSnapshots.has(managed)) {
       // Replace the failed persistence tail from live state, which still owns
       // completed replies and excludes any rejected queued send.
       this.persistSession(managed)
@@ -3321,6 +3371,9 @@ export class SessionManager implements ISessionManager {
       acceptSpanEnded = true
       throw new Error('Conversation rewind is committing; retry this message')
     }
+
+    while ((publication = this.queuedMessagePublications.get(managed))) await publication
+    if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
 
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
@@ -3960,7 +4013,7 @@ export class SessionManager implements ISessionManager {
 
     // Title inference shares the same runtime lease, so start it only after
     // the interactive turn releases ownership of the Pi runtime.
-    if (titleMessageToGenerate && !managed.runtimeState) {
+    if (titleMessageToGenerate && !managed.runtimeState && resolveManagedConnectionSlug(managed) !== CHATGPT_PLAN_CONNECTION_SLUG) {
       void this.generateTitle(managed, titleMessageToGenerate)
     }
     } finally {
@@ -3976,25 +4029,41 @@ export class SessionManager implements ISessionManager {
 
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
-    if (!managed?.isProcessing) {
-      return // Not processing, nothing to cancel
-    }
+    if (!managed || (!managed.isProcessing && !this.failedQueueStops.has(managed))) return
     const generation = managed.processingGeneration
-    const publication = this.queuedMessagePublications.get(managed)
-    if (publication) {
+    let publication: Promise<void> | undefined
+    while ((publication = this.queuedMessagePublications.get(managed))) {
       await publication
-      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
+      if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
     }
+    const failedStop = this.failedQueueStops.get(managed)
+    if (!managed.isProcessing && !failedStop) return
 
+    // Reserve publication before completion can dispatch the queue. Completion
+    // may already be waiting for send admission behind the last queued write.
+    const release = this.beginSessionOperationLease(managed)
+    const stopPublication = Promise.withResolvers<void>()
+    this.queuedMessagePublications.set(managed, stopPublication.promise)
+    try {
+      if (!failedStop) this.requestTurnStop(managed, generation)
+      await this.commitStop(managed, failedStop?.silent ?? silent)
+    } finally {
+      this.queuedMessagePublications.delete(managed)
+      stopPublication.resolve()
+      release()
+    }
+  }
+
+  private async commitStop(managed: ManagedSession, silent: boolean): Promise<void> {
+    const sessionId = managed.id
     getSessionLog().info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
     const queue = managed.messageQueue
-    const queuedMessageIds = new Set(queue.map(entry => entry.messageId))
     const queuedTexts = queue.map(entry => entry.message)
     const stoppedQueue: Message[] = []
     // Hold stopped messages in the transcript store until the desktop saves its draft.
     // They are no longer eligible for dispatch, including after Host restart.
-    if (!silent && queue.some(entry => entry.storedAttachments?.length)) {
+    if (!silent && queue.length > 0) {
       const messagesById = new Map(managed.messages.map(message => [message.id, message]))
       for (const entry of queue) {
         const queued = entry.messageId ? messagesById.get(entry.messageId) : undefined
@@ -4011,42 +4080,43 @@ export class SessionManager implements ISessionManager {
         })
       }
     }
-    managed.messageQueue = []
-    if (queue.length > 0) {
-      managed.messages = managed.messages.filter(message => !queuedMessageIds.has(message.id))
-      managed.messages.push(...stoppedQueue)
+    const interruptedMessage: Message | undefined = silent ? undefined : {
+      id: generateMessageId(),
+      role: 'info',
+      content: 'Response interrupted',
+      timestamp: this.monotonic(),
+    }
+    const retrying = this.failedQueueStops.has(managed)
+    if (queue.length > 0 || retrying) {
+      try {
+        await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
+        this.unsavedSessionSnapshots.delete(managed)
+      } catch (error) {
+        this.unsavedSessionSnapshots.add(managed)
+        this.failedQueueStops.set(managed, { silent })
+        if (!retrying) {
+          this.sendEvent({
+            type: 'error',
+            sessionId,
+            error: 'Could not save the stopped queue. Your queued messages are still in memory. Check available disk space and try sending again to recover them.',
+          }, managed.workspace.id)
+        }
+        throw error
+      }
+    } else if (interruptedMessage) {
+      managed.messages.push(interruptedMessage)
     }
 
-    // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
-    // This prevents losing in-flight messages after soft interrupt
-    managed.stopRequested = true
-
-    // Track interruption so the next user message gets a context note
-    // telling the LLM the previous response was cut short
-    managed.wasInterrupted = true
-
-    // Force-abort via Query.close() - sends soft interrupt to the backend
-    if (managed.agent) {
-      managed.agent.forceAbort(AbortReason.UserStop)
-    }
-    this.cancelPendingUserQuestionsForSession(sessionId)
+    this.failedQueueStops.delete(managed)
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
     // Silent mode is used when redirecting (sending new message while processing)
-    if (!silent) {
-      const interruptedMessage: Message = {
-        id: generateMessageId(),
-        role: 'info',
-        content: 'Response interrupted',
-        timestamp: this.monotonic(),
-      }
-      managed.messages.push(interruptedMessage)
+    if (interruptedMessage) {
       this.sendEvent({
         type: 'interrupted',
         sessionId,
         message: interruptedMessage,
-        ...(stoppedQueue.length > 0 ? { stoppedQueue }
-          : queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
+        ...(stoppedQueue.length > 0 ? { stoppedQueue } : {}),
       }, managed.workspace.id)
     } else {
       // Still send interrupted event but without the message (for UI state update)
@@ -4057,6 +4127,15 @@ export class SessionManager implements ISessionManager {
         ...(queuedTexts.length > 0 ? { queuedMessages: queuedTexts } : {}),
       }, managed.workspace.id)
     }
+  }
+
+  private requestTurnStop(managed: ManagedSession, generation: number): void {
+    const sessionId = managed.id
+    // Abort immediately, then let the generator drain its remaining events.
+    managed.stopRequested = true
+    managed.wasInterrupted = true
+    managed.agent?.forceAbort(AbortReason.UserStop)
+    this.cancelPendingUserQuestionsForSession(sessionId)
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
     // This handles cases where the generator gets stuck
@@ -4076,8 +4155,12 @@ export class SessionManager implements ISessionManager {
     // The event loop will drain remaining events and call onProcessingStopped when done.
   }
 
-  async sendQueuedMessageNow(sessionId: string, messageId: string): Promise<void> {
+  async sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, managed => {
+      if (!desktopClient && resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+        throw new Error(CHATGPT_PLAN_INTERACTIVE_ONLY)
+      }
+      if (this.failedQueueStops.has(managed)) throw new Error('The stopped queue must be saved before sending queued messages')
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
       if (queuedIndex < 0) {
         throw new Error(`Queued message ${messageId} not found`)
@@ -4129,10 +4212,12 @@ export class SessionManager implements ISessionManager {
     })
   }
 
-  async removeQueuedMessage(sessionId: string, messageId: string): Promise<void> {
+  async removeQueuedMessage(sessionId: string, messageId: string, activeOnly = false): Promise<void> {
     await this.withQueuedMessageAdmission(sessionId, async managed => {
       const queuedIndex = managed.messageQueue.findIndex(entry => entry.messageId === messageId)
-      if (queuedIndex < 0 && !managed.messages.some(message => message.id === messageId && message.isStoppedQueue)) {
+      // Editing only owns an active entry. If Stop retained it in the meantime,
+      // leave it available to the stopped-message recovery path.
+      if (queuedIndex < 0 && (activeOnly || !managed.messages.some(message => message.id === messageId && message.isStoppedQueue))) {
         throw new Error(`Queued message ${messageId} not found`)
       }
 
@@ -4166,6 +4251,8 @@ export class SessionManager implements ISessionManager {
       // A replay must retain ownership of its staged head until the write settles.
       const release = await this.agentLease.acquireSendAdmission(sessionId)
       try {
+        let publication: Promise<void> | undefined
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
         await work(managed)
       } finally {
         release()
@@ -4240,6 +4327,8 @@ export class SessionManager implements ISessionManager {
       // Keep accepting queued sends during async cleanup above, then serialize
       // the final snapshot and replay decision with send admission.
       releaseAdmission = await this.agentLease.acquireSendAdmission(sessionId)
+      let publication: Promise<void> | undefined
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation || !managed.isProcessing) return
       let saved = false
       try {
@@ -4254,8 +4343,15 @@ export class SessionManager implements ISessionManager {
           getSessionLog().info(`Applying deferred external metadata for session ${sessionId} after processing stop`)
           this.applyExternalSessionMetadata(managed, pendingHeader)
         }
-        this.persistSession(managed)
-        await this.flushSession(sessionId)
+        while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        if (!this.failedQueueStops.has(managed)) {
+          this.persistSession(managed)
+          await this.flushSession(sessionId)
+          while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        }
+        // Retry the queue transition with the final transcript. An ordinary
+        // completion snapshot would leave the stopped messages replayable on restart.
+        if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
         this.unsavedSessionSnapshots.delete(managed)
         saved = true
       } catch (error) {
@@ -4263,12 +4359,16 @@ export class SessionManager implements ISessionManager {
         getSessionLog().error(`Failed to save completed turn for session ${sessionId}:`, error)
       }
 
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
-      // Stop may have cleared a queued send while completion awaited admission.
+      // Stop can also begin during the completion write. Let it publish before
+      // deciding whether the remaining queue is eligible for replay.
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
       this.setProcessing(managed, false)
-      if (saved && managed.messageQueue.length > 0) {
+      saved &&= !this.unsavedSessionSnapshots.has(managed)
+      const failedStop = this.failedQueueStops.has(managed)
+      if (saved && !failedStop && managed.messageQueue.length > 0) {
         // Has queued messages - process next
         this.processNextQueuedMessage(sessionId)
       } else {
@@ -4279,7 +4379,7 @@ export class SessionManager implements ISessionManager {
           this.browserPaneManager.unbindAllForSession(sessionId)
         }
 
-        if (!saved) {
+        if (!saved && !failedStop) {
           this.sendEvent({
             type: 'error',
             sessionId,
@@ -4295,7 +4395,7 @@ export class SessionManager implements ISessionManager {
             ? Array.from(managed.pendingTurnMetrics, ([messageId, metrics]) => ({ messageId, metrics }))
             : undefined,
           hasUnread: managed.hasUnread,  // Propagate unread state to renderer
-          ...(!saved && {
+          ...((!saved || failedStop) && {
             pendingQueuedMessageIds: managed.messageQueue.flatMap(entry => entry.messageId ? [entry.messageId] : []),
           }),
         }, managed.workspace.id)
@@ -4329,7 +4429,7 @@ export class SessionManager implements ISessionManager {
       && managed.messages.findLast(message => message.role === 'user' || message.role === 'error'
         || message.role === 'plan' || (message.role === 'assistant' && !message.isIntermediate))?.id === replyId
 
-    if (!isCurrent()) return
+    if (!isCurrent() || resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) return
     try {
       const text = await this.withAgentRuntimeLease(managed, async agent =>
         isCurrent() ? suggestNextMessage(managed.messages, request => agent.queryLlm(request)) : undefined
@@ -4354,7 +4454,7 @@ export class SessionManager implements ISessionManager {
   private processNextQueuedMessage(sessionId: string): void {
     const managed = this.sessions.get(sessionId)
     if (!managed || this.shuttingDown || managed.runtimeState || managed.isProcessing
-      || this.queuedReplays.has(managed) || managed.messageQueue.length === 0) return
+      || this.queuedReplays.has(managed) || this.failedQueueStops.has(managed) || managed.messageQueue.length === 0) return
     const replay = {}
     this.queuedReplays.set(managed, replay)
 
@@ -5402,6 +5502,7 @@ export class SessionManager implements ISessionManager {
         const effectivePrompt = canonicalizeSkillReferences(prompt, resolved?.skillSlugs ?? [])
         delivery = this.sendMessage(managed.id, effectivePrompt, undefined, undefined, {
           skillSlugs: resolved?.skillSlugs,
+          externalTrigger: 'automation',
         })
       } finally {
         // sendMessage synchronously takes its own operation lease. Never retain
@@ -5448,7 +5549,7 @@ export class SessionManager implements ISessionManager {
         model,
         thinkingLevel,
         isPinned: true,
-      })
+      }, 'background')
     })
 
     // Populate triggeredBy metadata so title generation is explicitly skipped
@@ -5488,6 +5589,7 @@ export class SessionManager implements ISessionManager {
     const effectivePrompt = canonicalizeSkillReferences(prompt, resolved?.skillSlugs ?? [])
     await this.sendMessage(session.id, effectivePrompt, undefined, undefined, {
       skillSlugs: resolved?.skillSlugs,
+      externalTrigger: 'automation',
     })
 
     return { sessionId: session.id }

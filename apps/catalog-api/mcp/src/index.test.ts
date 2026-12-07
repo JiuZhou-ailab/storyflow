@@ -168,4 +168,71 @@ describe('Catalog MCP', () => {
       await client.close()
     }
   })
+
+  it('preserves the database page over HTTP and MCP when ReelShort live search fails', async () => {
+    const catalogRoot = `${import.meta.dir}/../..`
+    const origin = Bun.spawn(['uv', 'run', '--frozen', 'python', 'mcp/src/reelshort_timeout_fixture.py'], {
+      cwd: catalogRoot,
+      env: { ...process.env, PYTHONPATH: `${catalogRoot}/src`, ORIGIN_TOKEN },
+      stdout: 'pipe',
+      stderr: 'inherit',
+    })
+    try {
+      // The fixture writes only the bound port to stdout.
+      const reader = origin.stdout.getReader()
+      const { value } = await reader.read()
+      reader.releaseLock()
+      const port = Number(new TextDecoder().decode(value).trim())
+      expect(port).toBeGreaterThan(0)
+      const originUrl = new URL(`http://127.0.0.1:${port}`)
+      const relay = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch: createFetchHandler({
+          catalogApiUrl: originUrl,
+          catalogOriginToken: ORIGIN_TOKEN,
+          mcpAuth: { mode: 'private-network' },
+          host: '127.0.0.1',
+          port: 8789,
+        }),
+      })
+      const client = new Client({ name: 'catalog-mcp-test', version: '1.0.0' })
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', relay.url)))
+        for (const query of ['Drama', 'Dra']) {
+          const url = new URL('/v2/video-assets', originUrl)
+          url.search = new URLSearchParams({ source: 'reelshort', q: query, limit: '1', offset: '1' }).toString()
+          const response = await fetch(url, { headers: { 'X-Storyflow-Origin-Token': ORIGIN_TOKEN } })
+          expect(response.status).toBe(200)
+          const page = await response.json()
+          expect(page).toMatchObject({
+            version: 2,
+            status: 'ok',
+            source: 'reelshort',
+            total: 3,
+            offset: 1,
+            limit: 1,
+            nextOffset: 2,
+            assets: [{ sourceAssetId: 'episode-2', series: { sourceSeriesId: 'series-1' } }],
+            seriesSearch: { status: 'unavailable', returned: 0, matches: [] },
+          })
+
+          const result = await client.callTool({
+            name: 'video_assets',
+            arguments: { source: 'reelshort', query, limit: 1, offset: 1 },
+          })
+          expect(result.isError).not.toBe(true)
+          const content = result.content as Array<{ type: string; text?: string }>
+          const text = content[0]?.type === 'text' ? content[0].text ?? '' : ''
+          expect(JSON.parse(text)).toEqual(page)
+        }
+      } finally {
+        await client.close()
+        relay.stop(true)
+      }
+    } finally {
+      origin.kill()
+      await origin.exited
+    }
+  }, 15_000)
 })

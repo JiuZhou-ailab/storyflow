@@ -91,13 +91,19 @@ function isBareBedrockClaudeModel(modelId: string): boolean {
   return modelId.startsWith('anthropic.claude-');
 }
 
+/** Persisted connections may still contain the pre-1.2 Azure provider ID. */
+export function normalizePiAuthProvider(provider: string): string {
+  return provider === 'azure-openai-responses' ? 'azure' : provider;
+}
+
 /**
  * Get Pi models for a specific auth provider directly from the Pi SDK.
  */
 export function getPiModelsForAuthProvider(piAuthProvider: string): ModelDefinition[] {
+  const provider = normalizePiAuthProvider(piAuthProvider) as BuiltinProvider;
   try {
-    if (!getBuiltinProviders().includes(piAuthProvider as BuiltinProvider)) return [];
-    const models = getBuiltinModels(piAuthProvider as BuiltinProvider);
+    if (!getBuiltinProviders().includes(provider)) return [];
+    const models = getBuiltinModels(provider);
     if (models.length > 0) {
       return models
         .filter(m => !isExcludedPiModel(m.id))
@@ -150,7 +156,7 @@ const PI_PROVIDER_DISPLAY: Partial<Record<KnownProvider, { label: string; placeh
   'xai':                    { label: 'xAI (Grok)',         placeholder: 'xai-...' },
   'cerebras':               { label: 'Cerebras',           placeholder: 'csk-...' },
   'amazon-bedrock':         { label: 'Amazon Bedrock',     placeholder: 'AKIA...' },
-  'azure-openai-responses': { label: 'Azure OpenAI',       placeholder: 'Paste your key here...' },
+  'azure':                  { label: 'Azure OpenAI',       placeholder: 'Paste your key here...' },
   'vercel-ai-gateway':      { label: 'Vercel AI Gateway',  placeholder: 'Paste your key here...' },
   'huggingface':            { label: 'Hugging Face',       placeholder: 'hf_...' },
   'minimax':                { label: 'Minimax',            placeholder: 'Paste your key here...' },
@@ -208,9 +214,10 @@ export function getPiApiKeyProviders(): PiProviderInfo[] {
  * Get the base URL for a Pi SDK provider (e.g. 'anthropic' → 'https://api.anthropic.com').
  */
 export function getPiProviderBaseUrl(provider: string): string | undefined {
+  const builtin = normalizePiAuthProvider(provider) as BuiltinProvider;
   try {
-    if (!getBuiltinProviders().includes(provider as BuiltinProvider)) return undefined;
-    const models = getBuiltinModels(provider as BuiltinProvider);
+    if (!getBuiltinProviders().includes(builtin)) return undefined;
+    const models = getBuiltinModels(builtin);
     return models[0]?.baseUrl || undefined;
   } catch {
     return undefined;

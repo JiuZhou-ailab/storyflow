@@ -3,6 +3,7 @@
 // pos: Composition boundary between ChatDisplay and the primary input container
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Clock, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -11,14 +12,22 @@ import { useSessionChatResources } from '@/context/AppShellContext'
 import { flattenLabels, type LabelConfig } from '@craft-agent/shared/labels'
 import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { Message } from '../../../../shared/types'
 import type { SessionStatus } from '@/config/session-status-config'
 import { ActiveOptionBadges } from '../ActiveOptionBadges'
 import { InputContainer } from './InputContainer'
+import type { ComposerAttachmentDraft } from './FreeFormInput'
 import { InputErrorBoundary } from './InputErrorBoundary'
 import { WorkingDirectoryBadge } from './WorkingDirectoryBadge'
 
 export type QueuedInputMessage = Pick<Message, 'id' | 'content' | 'attachments' | 'isStoppedQueue'>
+
+interface QueuedEdit {
+  sessionId: string
+  cancelConfirmation?: () => void
+}
 
 interface ChatInputZoneProps {
   compactMode?: boolean
@@ -34,7 +43,7 @@ interface ChatInputZoneProps {
   currentSessionStatus?: string
   onSessionStatusChange?: (stateId: string) => void
   queuedMessages?: QueuedInputMessage[]
-  onEditQueuedMessage?: (message: QueuedInputMessage) => void
+  onEditQueuedMessage?: (message: QueuedInputMessage, confirmDraft: () => Promise<boolean>) => Promise<boolean>
   onRemoveQueuedMessage?: (messageId: string) => void
   className?: string
   inputProps: React.ComponentProps<typeof InputContainer>
@@ -62,6 +71,27 @@ export function ChatInputZone({
   const { t } = useTranslation()
   const { runtimeWorkspace, onOpenFreeConversations } = useSessionChatResources()
   const [autoOpenLabelId, setAutoOpenLabelId] = React.useState<string | null>(null)
+  const [pendingEdit, setPendingEdit] = React.useState<{
+    sessionId: string
+    messageId: string
+    respond: (replace: boolean) => void
+  } | null>(null)
+  const [committingEdit, setCommittingEdit] = React.useState<QueuedEdit | null>(null)
+  const activeEditRef = React.useRef<QueuedEdit | null>(null)
+  const editTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const attachmentDraftRef = React.useRef<ComposerAttachmentDraft>(null)
+  const latestComposer = React.useRef({ inputProps, queuedMessages })
+  React.useLayoutEffect(() => { latestComposer.current = { inputProps, queuedMessages } }, [inputProps, queuedMessages])
+  React.useLayoutEffect(() => () => {
+    activeEditRef.current?.cancelConfirmation?.()
+    activeEditRef.current = null
+  }, [sessionId])
+  const messageToEdit = pendingEdit?.sessionId === sessionId
+    ? queuedMessages.find(message => message.id === pendingEdit.messageId && !message.isStoppedQueue)
+    : undefined
+  React.useEffect(() => {
+    if (!messageToEdit) pendingEdit?.respond(false)
+  }, [messageToEdit, pendingEdit])
   const queuedCount = queuedMessages.length
   const hasActiveQueue = queuedMessages.some(message => !message.isStoppedQueue)
   const shouldShowOptionBadges = showOptionBadges ?? !compactMode
@@ -80,6 +110,56 @@ export function ChatInputZone({
     inputProps.onInputChange?.('')
     inputProps.onAttachmentsChange?.([])
   }, [inputProps])
+
+  const handleQueuedEditClick = async (message: QueuedInputMessage, trigger: HTMLButtonElement) => {
+    if (!onEditQueuedMessage || activeEditRef.current) return
+    if (message.isStoppedQueue) {
+      await onEditQueuedMessage(message, async () => false)
+      return
+    }
+
+    const edit: QueuedEdit = { sessionId }
+    activeEditRef.current = edit
+    editTriggerRef.current = trigger
+    const isCurrent = () => activeEditRef.current === edit && latestComposer.current.queuedMessages.some(
+      queued => queued.id === message.id && !queued.isStoppedQueue,
+    )
+    const confirmDraft = async () => {
+      if (!isCurrent()) return false
+      const lockComposer = () => {
+        // Close the input to mutations before the Host starts the durable removal.
+        flushSync(() => {
+          window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+          setCommittingEdit(edit)
+        })
+      }
+      const currentInput = latestComposer.current.inputProps
+      // Text and attachments can still be local to the composer at this point.
+      const draftText = currentInput.textareaRef?.current?.value ?? currentInput.inputValue
+      const hasAttachments = attachmentDraftRef.current?.hasAttachments() ?? Boolean(currentInput.attachmentsValue?.length)
+      if (!draftText && !hasAttachments) {
+        lockComposer()
+        return true
+      }
+      return new Promise<boolean>(resolve => {
+        edit.cancelConfirmation = () => resolve(false)
+        setPendingEdit({ sessionId, messageId: message.id, respond: replace => {
+          const accepted = replace && isCurrent()
+          if (accepted) lockComposer()
+          setPendingEdit(null)
+          resolve(accepted)
+        } })
+      })
+    }
+
+    try {
+      const restored = await onEditQueuedMessage(message, confirmDraft)
+      if (restored && activeEditRef.current === edit) attachmentDraftRef.current?.discardPending()
+    } finally {
+      if (activeEditRef.current === edit) activeEditRef.current = null
+      setCommittingEdit(current => current === edit ? null : current)
+    }
+  }
 
   const handleLabelAdd = React.useCallback((labelId: string) => {
     const current = sessionLabels || []
@@ -172,7 +252,7 @@ export function ChatInputZone({
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
                         aria-label={editLabel}
                         title={editLabel}
-                        onClick={() => onEditQueuedMessage?.(message)}
+                        onClick={event => handleQueuedEditClick(message, event.currentTarget)}
                       >
                         {message.isStoppedQueue
                           ? <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -198,6 +278,32 @@ export function ChatInputZone({
         </div>
       )}
 
+      <Dialog open={!!messageToEdit} onOpenChange={open => { if (!open) pendingEdit?.respond(false) }}>
+        <DialogContent
+          size="sm"
+          showCloseButton={false}
+          onCloseAutoFocus={event => {
+            if (editTriggerRef.current?.isConnected) {
+              event.preventDefault()
+              editTriggerRef.current.focus()
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t('chat.replaceDraftTitle')}</DialogTitle>
+            <DialogDescription>{t('chat.replaceDraftDescription')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => pendingEdit?.respond(false)}>
+              {t('chat.keepDraft')}
+            </Button>
+            <Button type="button" variant="destructive" onClick={() => pendingEdit?.respond(true)}>
+              {t('chat.replaceDraft')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <InputErrorBoundary
         sessionId={sessionId}
         resetKey={inputResetKey}
@@ -205,6 +311,8 @@ export function ChatInputZone({
       >
         <InputContainer
           {...inputProps}
+          disabled={inputProps.disabled || committingEdit?.sessionId === sessionId}
+          attachmentDraftRef={attachmentDraftRef}
           compactMode={compactMode}
           permissionMode={permissionMode}
           onPermissionModeChange={onPermissionModeChange}
