@@ -40,8 +40,9 @@ describe('domain IPC registration', () => {
   it('registers the same channels index.ts used to register', async () => {
     const log = { info: mock(() => {}), warn: mock(() => {}), error: mock(() => {}) }
     const signIn = mock(async (input: unknown) => input)
+    const requestWallet = mock(async (input: unknown, _accountKey: string) => input)
     registerShellIpc({ windowManager: null, log })
-    registerClientAuthIpc({ signIn } as unknown as ClientAuthService)
+    registerClientAuthIpc({ signIn, requestWallet } as unknown as ClientAuthService)
     registerMarketIpc({
       catalog: { load: async () => [], invalidate() {} },
       authService: { getState: () => ({ user: null }) } as unknown as ClientAuthService,
@@ -70,6 +71,7 @@ describe('domain IPC registration', () => {
       CLIENT_AUTH_IPC_CHANNELS.SIGN_IN_WITH_FEISHU,
       CLIENT_AUTH_IPC_CHANNELS.CANCEL_FEISHU_SIGN_IN,
       CLIENT_AUTH_IPC_CHANNELS.SIGN_OUT,
+      CLIENT_AUTH_IPC_CHANNELS.WALLET,
       SKILLS_MARKET_IPC_CHANNELS.LIST,
       SKILLS_MARKET_IPC_CHANNELS.DETAIL,
       SKILLS_MARKET_IPC_CHANNELS.DOWNLOAD,
@@ -93,5 +95,13 @@ describe('domain IPC registration', () => {
 
     await handlers.get(CLIENT_AUTH_IPC_CHANNELS.SIGN_IN)!({}, { identifier: 'ada' })
     expect(signIn).toHaveBeenCalledWith({ identifier: 'ada', password: '' })
+
+    const wallet = handlers.get(CLIENT_AUTH_IPC_CHANNELS.WALLET)!
+    expect(await wallet({}, { kind: 'autoTopup', enabled: true }, 'account-key')).toMatchObject({ ok: false, status: 400 })
+    expect(await wallet({}, { kind: 'entries', cursor: '' }, 'account-key')).toMatchObject({ ok: false, status: 400 })
+    expect(await wallet({}, { kind: 'wallet' })).toMatchObject({ ok: false, status: 400 })
+    await wallet({}, { kind: 'entries', cursor: 'opaque-cursor', appSessionToken: 'renderer-token' }, 'account-key')
+    expect(requestWallet).toHaveBeenCalledTimes(1)
+    expect(requestWallet).toHaveBeenCalledWith({ kind: 'entries', cursor: 'opaque-cursor' }, 'account-key')
   })
 })

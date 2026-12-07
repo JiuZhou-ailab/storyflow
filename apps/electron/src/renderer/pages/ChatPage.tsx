@@ -638,7 +638,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             session={session}
             onSendMessage={(message, attachments, skillSlugs, runtimeOptions) => {
               if (session) {
-                onSendMessage(
+                return onSendMessage(
                   session.id,
                   message,
                   attachments,

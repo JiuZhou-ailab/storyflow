@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
+import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 
 import * as storage from '@/lib/local-storage'
 import { Button } from '@/components/ui/button'
@@ -56,6 +57,7 @@ import {
 import { cn } from '@/lib/utils'
 import { coerceInputText } from '@/lib/input-text'
 import { loadSendMessageKeySetting } from '@/lib/input-settings'
+import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { isMac } from '@/lib/platform'
 import { applySmartTypography } from '@/lib/smart-typography'
 import { AttachmentPreview } from '../AttachmentPreview'
@@ -185,7 +187,7 @@ export interface FreeFormInputProps {
   /** Whether the session is currently processing */
   isProcessing?: boolean
   /** Callback when message is submitted (skillSlugs from slash-selected skill tokens) */
-  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => void
+  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => SessionSendResult | void | Promise<SessionSendResult | void>
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
   onStop?: (silent?: boolean) => void
   /** External ref for the input */
@@ -422,12 +424,20 @@ export function FreeFormInput({
       ))
   }, [llmConnections])
 
+  // Effective connection: canonical fallback chain (session → workspace default → global default → first)
+  const effectiveConnection = resolveEffectiveConnectionSlug(currentConnection, workspaceDefaultConnection, llmConnections)
+  const isManagedEffectiveConnection = !!effectiveConnection
+    && isManagedLlmConnectionSlug(effectiveConnection)
+
   // Get display name for current model (full name, not short name)
   const currentModelDisplayName = React.useMemo(() => {
     const modelToDisplay = connectionDefaultModel ?? currentModel
     const model = availableModels.find(m =>
       typeof m === 'string' ? m === modelToDisplay : m.id === modelToDisplay
     )
+    if (isManagedEffectiveConnection) {
+      return getManagedModelDisplayName(modelToDisplay, typeof model === 'object' ? model.name : undefined)
+    }
     if (!model) {
       // Fallback: use helper function to format unknown model IDs nicely
       return stripPiPrefixForDisplay(getModelDisplayName(modelToDisplay))
@@ -437,7 +447,7 @@ export function FreeFormInput({
     // promotions) may lack `name`. Fall back to the id so the trigger button
     // never goes blank.
     return model.name ?? stripPiPrefixForDisplay(model.id)
-  }, [availableModels, currentModel, connectionDefaultModel])
+  }, [availableModels, currentModel, connectionDefaultModel, isManagedEffectiveConnection])
 
   const contextUsage = React.useMemo(() => resolveContextUsage({
     contextTokens: contextStatus?.contextTokens,
@@ -473,11 +483,6 @@ export function FreeFormInput({
     if (!currentConnection) return null
     return llmConnections.find(c => c.slug === currentConnection) ?? null
   }, [llmConnections, currentConnection])
-
-  // Effective connection: canonical fallback chain (session → workspace default → global default → first)
-  const effectiveConnection = resolveEffectiveConnectionSlug(currentConnection, workspaceDefaultConnection, llmConnections)
-  const isManagedEffectiveConnection = !!effectiveConnection
-    && isManagedLlmConnectionSlug(effectiveConnection)
 
   // Effective connection details (with fallbacks) for model list
   // Unlike currentConnectionDetails which is null when no explicit connection is set,
@@ -540,13 +545,12 @@ export function FreeFormInput({
   // Sync TO parent on blur/submit (debounced persistence)
   const [input, setInput] = React.useState(() => coerceInputText(inputValue))
   const [attachments, setAttachments] = React.useState<FileAttachment[]>(attachmentsValue ?? [])
+  const submitInFlight = React.useRef(false)
   const [dismissedSuggestionReplyId, setDismissedSuggestionReplyId] = React.useState<string>()
 
   // Ref to track current attachments for use in event handlers (avoids stale closure issues)
-  const attachmentsRef = React.useRef<FileAttachment[]>([])
-  React.useEffect(() => {
-    attachmentsRef.current = attachments
-  }, [attachments])
+  const attachmentsRef = React.useRef(attachments)
+  attachmentsRef.current = attachments
 
   // Seed from parent when `attachmentsValue` changes (e.g., switching sessions).
   // `skipPersistRef` tells the save effect below that the next `attachments` change
@@ -1385,12 +1389,12 @@ export function FreeFormInput({
   }
 
   // Submit message - backend handles queueing and interruption
-  const submitMessage = React.useCallback(() => {
+  const submitMessage = React.useCallback(async () => {
     const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
-    if (!hasContent || disabled || loadingCount > 0) return false
+    if (!hasContent || disabled || loadingCount > 0 || submitInFlight.current) return
 
     // Tutorial may disable sending to guide user through specific steps
-    if (disableSend) return false
+    if (disableSend) return
 
     // Parse all bracket mentions (skills from /, sources and files from @)
     const mentions = parseMentions(input, skillSlugs, sourceSlugs)
@@ -1406,11 +1410,23 @@ export function FreeFormInput({
 
     const attachmentSnapshot = attachments
 
-    onSubmit(
-      input.trim(),
-      attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
-      mentions.skills.length > 0 ? mentions.skills : undefined
-    )
+    submitInFlight.current = true
+    try {
+      const outcome = await onSubmit(
+        input.trim(),
+        attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
+        mentions.skills.length > 0 ? mentions.skills : undefined,
+      )
+      if (outcome === 'rejected') return
+    } catch (error) {
+      console.error('[FreeFormInput] Could not submit message:', error)
+      return
+    } finally {
+      submitInFlight.current = false
+    }
+
+    // A submission result must not clear text or attachments edited while it was pending.
+    if (inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
     setInput('')
     setAttachments([])
     // Clear draft immediately (cancel any pending debounced sync)
@@ -1423,9 +1439,7 @@ export function FreeFormInput({
     requestAnimationFrame(() => {
       richInputRef.current?.focus()
     })
-
-    return true
-  }, [input, attachments, followUpItems, disabled, disableSend, loadingCount, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir])
+  }, [input, attachments, followUpItems, disabled, disableSend, loadingCount, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {

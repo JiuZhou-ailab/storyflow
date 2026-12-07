@@ -9,6 +9,7 @@ import type { ChatGptPlanStatus } from './chatgpt-plan-ipc'
 // =============================================================================
 export * from '@craft-agent/shared/protocol'
 import type { ConversationFiles, SessionRewindResult, UserQuestionResponse } from '@craft-agent/shared/protocol'
+import type { RequestClientWallet } from './wallet'
 
 // =============================================================================
 // Package re-exports (convenience for renderer imports)
@@ -202,6 +203,7 @@ export const CLIENT_AUTH_IPC_CHANNELS = {
   SIGN_IN_WITH_FEISHU: 'client-auth:sign-in-feishu',
   CANCEL_FEISHU_SIGN_IN: 'client-auth:cancel-feishu-sign-in',
   SIGN_OUT: 'client-auth:sign-out',
+  WALLET: 'client-auth:wallet',
   STATE_CHANGED: 'client-auth:state-changed',
 } as const
 
@@ -381,6 +383,7 @@ export interface ElectronAPI {
   submitFeedbackIssue(input: FeedbackIssueInput): Promise<FeedbackIssueResult>
   cancelFeishuSignInClient(): Promise<void>
   signOutClient(): Promise<void>
+  requestClientWallet: RequestClientWallet
   onClientAuthStateChanged(callback: (state: ClientAuthState) => void): () => void
 
   // Cross-domain session transfer (main-process orchestrated, summary snapshot only)

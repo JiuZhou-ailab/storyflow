@@ -3,11 +3,13 @@
 // pos: Tests the main-process auth broker trust boundary independently of login UI flows
 
 import { afterEach, describe, expect, it } from 'bun:test'
+import type { WalletEntriesPage } from '@craft-agent/shared/billing'
 import {
   createClientAuthConfigFromEnv,
   createClientAuthService,
   DefaultClientAuthBrokerClient,
 } from '../client-auth'
+import { readWalletRequest, walletAccountKey } from '../../shared/wallet'
 
 const originalFetch = globalThis.fetch
 
@@ -188,6 +190,65 @@ describe('DefaultClientAuthBrokerClient', () => {
     })
 
     expect(result).toEqual({ marketPublishToken: 'market-publish-token', expiresInSeconds: 300 })
+  })
+
+  it('reads the wallet with the identity session and projects only public status and binding fields', async () => {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe('https://auth.storyflow.example.com/api/client-auth/wallet')
+      expect(init?.method).toBe('GET')
+      expect(init?.redirect).toBe('error')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer identity-session')
+      expect(init?.body).toBeUndefined()
+      return Response.json({
+        currency: 'JM_POINT', paymentStatus: 'payment_due',
+        jumeng: { name: 'Example', userId: '415533', feishuUnionId: 'never-project' },
+        appSessionToken: 'never-project',
+      })
+    }) as unknown as typeof fetch
+    const user = { provider: 'feishu', userId: 'user-1' } as const
+    const service = createClientAuthService({ required: true, authBrokerUrl: 'https://auth.storyflow.example.com' }, {
+      initialSession: { user, appSessionToken: 'identity-session' },
+    })
+    await expect(service.requestWallet({ kind: 'wallet' }, 'other-account')).resolves.toEqual({
+      ok: false, code: 'wallet_unavailable',
+    })
+    await expect(service.requestWallet({ kind: 'wallet' }, walletAccountKey(user))).resolves.toEqual({
+      ok: true, data: {
+        currency: 'JM_POINT', paymentStatus: 'payment_due',
+        jumeng: { name: 'Example', userId: '415533' },
+      },
+    })
+  })
+
+  it('preserves stale balance, unknown amounts, and opaque ledger cursors on read-only requests', async () => {
+    const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
+    const balance = { balance: '0.001', asOf: 1760000000000, stale: true }
+    const page: WalletEntriesPage = {
+      items: [{ id: 'debt', kind: 'debt_collection', amount: null, model: 'example', createdAt: balance.asOf }],
+      nextCursor: null,
+    }
+    const calls: string[] = []
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const endpoint = new URL(String(input))
+      calls.push(`${init?.method} ${endpoint.pathname}${endpoint.search}`)
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer identity-session')
+      expect(init?.body).toBeUndefined()
+      if (endpoint.pathname.endsWith('/jumeng')) return Response.json({ ...balance, accessToken: 'not-public' })
+      if (endpoint.pathname.endsWith('/entries')) return Response.json(page)
+      return Response.json({ code: 'wallet_unavailable', error: 'private diagnostic' }, { status: 404 })
+    }) as unknown as typeof fetch
+    const client = new DefaultClientAuthBrokerClient()
+    const entries = { kind: 'entries', cursor: 'opaque&cursor' } as const
+    expect(readWalletRequest({ ...entries, appSessionToken: 'not-trusted' })).toEqual(entries)
+    expect(readWalletRequest({ kind: 'createTopup', amount: '9', requestId: 'legacy-action' })).toBeUndefined()
+    await expect(client.requestWallet(session, { kind: 'jumeng' })).resolves.toEqual({ ok: true, data: balance })
+    await expect(client.requestWallet(session, entries)).resolves.toEqual({ ok: true, data: page })
+    await expect(client.requestWallet(session, { kind: 'wallet' })).resolves.toEqual({ ok: false, code: 'wallet_unavailable', status: 404 })
+    expect(calls).toEqual([
+      'GET /api/client-auth/wallet/jumeng',
+      'GET /api/client-auth/wallet/entries?cursor=opaque%26cursor',
+      'GET /api/client-auth/wallet',
+    ])
   })
 
   it('keeps managed tool capabilities process-local and refreshable', async () => {

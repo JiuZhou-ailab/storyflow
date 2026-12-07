@@ -15,6 +15,25 @@ import {
   protocolCompletion,
 } from "./managed-fallback.fixture.ts";
 
+const proThenFlash = ["deepseek-v4-pro", "deepseek-v4-flash"];
+
+test("free Flash never switches to paid Pro after retries or on the next turn", async () => {
+  await fixture(
+    async ({ session, requests, notices }) => {
+      await session.prompt("first");
+      await session.waitForIdle();
+      await session.reload();
+      await session.prompt("second");
+      await session.waitForIdle();
+      expect(requests.map(r => r.model)).toEqual(Array(4).fill("deepseek-v4-flash"));
+      expect(notices).toEqual([]);
+    },
+    () => Response.json({ error: { message: "503 unavailable" } }, { status: 503 }),
+    undefined,
+    { maxRetries: 1 },
+  );
+});
+
 test("upstream auth denial terminates the real Pi session without retrying a mapped 502", async () => {
   await fixture(
     async ({ session, requests, events }) => {
@@ -56,9 +75,9 @@ test("two transient failures switch once within native retry budget and preserve
       await session.prompt("test");
       await session.waitForIdle();
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
         "deepseek-v4-pro",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
       ]);
       expect(
         new Set(requests.map((r) => r.headers.get("x-storyflow-model-call-id")))
@@ -70,7 +89,7 @@ test("two transient failures switch once within native retry budget and preserve
       expect(session.getLastAssistantText()).toBe("OK");
       expect(session.messages.filter((m) => m.role === "user")).toHaveLength(1);
       expect(events.filter((e) => e === "agent_settled")).toHaveLength(1);
-      expect(session.model?.id).toBe("deepseek-v4-flash");
+      expect(session.model?.id).toBe("deepseek-v4-pro");
       expect(session.settingsManager.getDefaultModel()).toBeUndefined();
     },
     (model, index) =>
@@ -80,6 +99,8 @@ test("two transient failures switch once within native retry budget and preserve
             { status: 503 },
           )
         : completion(model),
+    undefined,
+    { models: proThenFlash },
   );
 });
 
@@ -89,10 +110,10 @@ test("fallback failure consumes the remaining budget without a third model", asy
       await session.prompt("test");
       await session.waitForIdle();
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
         "deepseek-v4-pro",
         "deepseek-v4-pro",
+        "deepseek-v4-flash",
+        "deepseek-v4-flash",
       ]);
       expect(events.filter((e) => e === "agent_settled")).toHaveLength(1);
     },
@@ -101,6 +122,8 @@ test("fallback failure consumes the remaining budget without a third model", asy
         { error: { message: "service unavailable" } },
         { status: 503 },
       ),
+    undefined,
+    { models: proThenFlash },
   );
 });
 
@@ -119,6 +142,8 @@ test("native retry respects Retry-After across a model switch", async () => {
             { status: 503, headers: { "retry-after": "0.2" } },
           )
         : completion(model),
+    undefined,
+    { models: proThenFlash },
   );
 });
 
@@ -170,12 +195,13 @@ for (const at of ["model_select", "auto_retry_start", "dispose"] as const)
         name: "cancel-during-model-selection",
         factory(pi) {
           pi.on("model_select", (event) => {
-            if (event.model.id !== "deepseek-v4-pro") return;
+            if (event.model.id !== "deepseek-v4-flash") return;
             if (at === "model_select") void active?.abort();
             if (at === "dispose") active?.dispose();
           });
         },
       },
+      { models: proThenFlash },
     );
   });
 
@@ -215,7 +241,7 @@ for (const mode of [
         await session.waitForIdle();
         expect(requests).toHaveLength(4);
         expect(new Set(requests.map((r) => r.model))).toEqual(
-          new Set(["deepseek-v4-flash"]),
+          new Set(["deepseek-v4-pro"]),
         );
         expect(notices).toEqual([]);
       },
@@ -225,9 +251,7 @@ for (const mode of [
           { status: 503 },
         ),
       undefined,
-      mode === "candidateContext"
-        ? { candidateContext: 1000 }
-        : { [mode]: true },
+      { models: proThenFlash, ...(mode === "candidateContext" ? { candidateContext: 1000 } : { [mode]: true }) },
     );
   });
 
@@ -237,23 +261,23 @@ test("exhausted budget does not switch until the next explicit operation; cooldo
       await session.prompt("first");
       await session.waitForIdle();
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro",
       ]);
       await session.reload(); // The production Host reloads resources before each explicit prompt.
       await session.prompt("second");
       await session.waitForIdle();
-      expect(requests.at(-1)?.model).toBe("deepseek-v4-pro");
+      expect(requests.at(-1)?.model).toBe("deepseek-v4-flash");
       expect(requests.at(-1)?.headers.get("x-storyflow-requested-model")).toBe(
-        "deepseek-v4-flash",
+        "deepseek-v4-pro",
       );
-      expect(notices).toEqual([{ from: "deepseek-v4-flash", to: "deepseek-v4-pro", reason: "cooldown" }]);
+      expect(notices).toEqual([{ from: "deepseek-v4-pro", to: "deepseek-v4-flash", reason: "cooldown" }]);
       const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
       try {
         expect(requests).toHaveLength(3);
         await session.prompt("probe");
         await session.waitForIdle();
-        expect(requests.at(-1)?.model).toBe("deepseek-v4-flash");
+        expect(requests.at(-1)?.model).toBe("deepseek-v4-pro");
       } finally {
         clock.mockRestore();
       }
@@ -266,7 +290,7 @@ test("exhausted budget does not switch until the next explicit operation; cooldo
           )
         : completion(model),
     undefined,
-    { maxRetries: 1 },
+    { models: proThenFlash, maxRetries: 1 },
   );
 });
 
@@ -291,11 +315,11 @@ test("cancel during cooldown selection sends nothing and settles once", async ()
       name: "cancel-cooldown-selection",
       factory(pi) {
         pi.on("model_select", (event) => {
-          if (event.model.id === "deepseek-v4-pro") void active.abort();
+          if (event.model.id === "deepseek-v4-flash") void active.abort();
         });
       },
     },
-    { maxRetries: 1 },
+    { models: proThenFlash, maxRetries: 1 },
   );
 });
 
@@ -345,7 +369,7 @@ for (const partial of ["text", "reasoning", "tool", "empty"] as const)
         ).toBe("error");
         if (partial !== "empty")
           expect(new Set(requests.map((r) => r.model))).toEqual(
-            new Set(["deepseek-v4-flash"]),
+            new Set(["deepseek-v4-pro"]),
           );
       },
       (model) => {
@@ -371,6 +395,8 @@ for (const partial of ["text", "reasoning", "tool", "empty"] as const)
           { headers: { "content-type": "text/event-stream" } },
         );
       },
+      undefined,
+      { models: proThenFlash },
     );
   });
 
@@ -442,10 +468,10 @@ test("a committed tool survives fallback, resource reload and durable history re
       await session.waitForIdle();
       expect(effects).toBe(1);
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
         "deepseek-v4-pro",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
       ]);
       expect(JSON.stringify(requests.at(-1)?.body)).toContain(
         "COMMITTED_EFFECT",
@@ -470,14 +496,14 @@ test("a committed tool survives fallback, resource reload and durable history re
       expect(history.filter(message => message.role === "toolResult")).toEqual([
         expect.objectContaining({ toolCallId: "effect-1", content: [{ type: "text", text: "COMMITTED_EFFECT" }] }),
       ]);
-      expect(history.at(-1)).toMatchObject({ role: "assistant", model: "deepseek-v4-pro", stopReason: "stop" });
+      expect(history.at(-1)).toMatchObject({ role: "assistant", model: "deepseek-v4-flash", stopReason: "stop" });
       expect(JSON.stringify(history)).toContain("COMMITTED_EFFECT");
       await session.reload();
       await session.prompt("continue from the committed result");
       await session.waitForIdle();
       expect(effects).toBe(1);
       expect(requests).toHaveLength(5);
-      expect(requests.at(-1)?.model).toBe("deepseek-v4-pro");
+      expect(requests.at(-1)?.model).toBe("deepseek-v4-flash");
       expect(JSON.stringify(requests.at(-1)?.body)).toContain("COMMITTED_EFFECT");
     },
     (model, index) => {
@@ -495,6 +521,7 @@ test("a committed tool survives fallback, resource reload and durable history re
     },
     undefined,
     {
+      models: proThenFlash,
       persistent: true,
       tools: [
         {
@@ -525,8 +552,8 @@ test("parallel sessions never share correlation IDs, counters, or selection", as
           await session.waitForIdle();
           expect(requests.map((r) => r.model)).toEqual(
             index === 0
-              ? ["deepseek-v4-flash"]
-              : ["deepseek-v4-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
+              ? ["deepseek-v4-pro"]
+              : ["deepseek-v4-pro", "deepseek-v4-pro", "deepseek-v4-flash"],
           );
           ids.push(requests[0]!.headers.get("x-storyflow-model-call-id")!);
           expect(requests[0]!.headers.get("x-storyflow-attempt")).toBe("0");
@@ -538,6 +565,8 @@ test("parallel sessions never share correlation IDs, counters, or selection", as
                 { status: 503 },
               )
             : completion(model),
+        undefined,
+        { models: proThenFlash },
       ),
     ),
   );
@@ -553,12 +582,12 @@ test("turning retry off never grants a fallback request in the current operation
       await session.prompt("two");
       await session.waitForIdle();
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro",
       ]);
       await session.prompt("three");
       await session.waitForIdle();
-      expect(requests.at(-1)?.model).toBe("deepseek-v4-pro");
+      expect(requests.at(-1)?.model).toBe("deepseek-v4-flash");
     },
     (model, index) =>
       index < 3
@@ -567,6 +596,8 @@ test("turning retry off never grants a fallback request in the current operation
             { status: 503 },
           )
         : completion(model),
+    undefined,
+    { models: proThenFlash },
   );
 });
 
@@ -577,10 +608,10 @@ test("a manual choice made during automatic selection wins and is not restored a
     name: "user-selection",
     factory(pi) {
       pi.on("model_select", async (event) => {
-        if (event.model.id !== "deepseek-v4-pro" || once) return;
+        if (event.model.id !== "deepseek-v4-flash" || once) return;
         once = true;
         await active.setModel(
-          active.modelRuntime.getModel("fixture", "deepseek-v4-flash")!,
+          active.modelRuntime.getModel("fixture", "deepseek-v4-pro")!,
         );
       });
     },
@@ -590,10 +621,11 @@ test("a manual choice made during automatic selection wins and is not restored a
       active = session;
       await session.prompt("test");
       await session.waitForIdle();
+      expect(once).toBe(true);
       expect(new Set(requests.map((r) => r.model))).toEqual(
-        new Set(["deepseek-v4-flash"]),
+        new Set(["deepseek-v4-pro"]),
       );
-      expect(session.model?.id).toBe("deepseek-v4-flash");
+      expect(session.model?.id).toBe("deepseek-v4-pro");
       expect(notices).toEqual([]);
     },
     (model, index) =>
@@ -604,6 +636,7 @@ test("a manual choice made during automatic selection wins and is not restored a
           )
         : completion(model),
     manual,
+    { models: proThenFlash },
   );
 });
 
@@ -719,7 +752,7 @@ test("managed ephemeral queries bind the same extension and report the actual mo
         {
           config: {
             ...config,
-            miniModel: "deepseek-v4-flash",
+            miniModel: "deepseek-v4-pro",
             agentDir: root,
             piAuth: {
               provider: "fixture",
@@ -733,11 +766,11 @@ test("managed ephemeral queries bind the same extension and report the actual mo
         },
       );
       expect(requests.map((r) => r.model)).toEqual([
-        "deepseek-v4-flash",
-        "deepseek-v4-flash",
         "deepseek-v4-pro",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
       ]);
-      expect(result).toMatchObject({ text: "OK", model: "deepseek-v4-pro", status: "completed" });
+      expect(result).toMatchObject({ text: "OK", model: "deepseek-v4-flash", status: "completed" });
       expect(session.messages).toHaveLength(0);
     },
     (model, index) =>
@@ -747,6 +780,8 @@ test("managed ephemeral queries bind the same extension and report the actual mo
             { status: 503 },
           )
         : completion(model),
+    undefined,
+    { models: proThenFlash },
   );
 }, 15_000);
 
@@ -809,10 +844,10 @@ test("two real subagent runs select independently while their parent stays on it
       expect(counts.get("child_a")).toBe(3);
       expect(counts.get("child_b")).toBe(3);
       expect(
-        requests.filter((r) => r.model === "deepseek-v4-pro"),
+        requests.filter((r) => r.model === "deepseek-v4-flash"),
       ).toHaveLength(2);
       expect(session.getLastAssistantText()).toBe("OK");
-      expect(session.model?.id).toBe("deepseek-v4-flash");
+      expect(session.model?.id).toBe("deepseek-v4-pro");
     },
     (model, _index, body) => {
       const lastUser = (
@@ -852,6 +887,7 @@ test("two real subagent runs select independently while their parent stays on it
     },
     undefined,
     {
+      models: proThenFlash,
       extraTools: ["subagent"],
       extensionFactory: (modelRuntime, config, root) =>
         createSubagentExtension({

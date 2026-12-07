@@ -48,6 +48,33 @@ bun scripts/access-admin.ts --database "$ACCESS_DATABASE_ID" --operation models 
 
 Mixed modes are a maintenance transition, never an accepted steady state. Do not deploy a gateway to a different account and expose an HTTP authorization endpoint as a workaround. Subsequent releases must retain `required`; remove the migration escape hatch once all managed deployments have completed their cutover and the old-client recovery window has closed.
 
+### Hosted wallet activation
+
+Billing can run in either access mode; leave `STORYFLOW_ACCESS_ENFORCEMENT` unchanged for a billing-only release. With `legacy`, already-issued credentials can still be used until expiry; immediate session and account revocation requires the separate `required` cutover above.
+
+Keep `STORYFLOW_BILLING_ENABLED` off on both Workers during deployment and migration. Use the existing `storyflow-access` database. Check its migration history and apply pending migrations through `0007_record_hosted_usage_costs.sql`, without rewriting earlier migrations. These migrations do not move or change Storyflow's own wallet balances or entries.
+
+The gateway records NewAPI model calls even with charging off. The Model Gateway cron fetches the final receipt; D1 `billing_usage` stores the raw receipt and exact cost (`cost_units`, in billionths of a JM_POINT). A missing or unconfirmed cost stays null; it is not a zero-cost call. Catalog reads, custom providers, and BYOK do not enter this journal.
+
+With charging on, `deepseek-v4-flash` still requires hosted authentication but not a Jumeng binding or balance. Storyflow covers its recorded NewAPI cost; it does not create a wallet charge or debit. Other hosted models go through wallet admission and settlement. The rule does not depend on desktop version or User-Agent; there is no old-client free period. Make the wallet-enabled candidate available before activating billing.
+
+Before enabling billing:
+
+- Verify a genuine Storyflow Feishu login returns `union_id` and links the correct Jumeng account without phone authorization. Test one formerly linked user signing in again.
+- Configure `JUMENG_WALLET_BASE_URL` (HTTPS), the private `JUMENG_WALLET_INTERNAL_KEY`, and `JUMENG_WALLET_DEDUCTION_TYPE=storyflow_topup`, the agreed Jumeng debit type. This is the provider's transaction code, not a Storyflow wallet top-up: confirmed model payments settle the usage charge directly. Confirm permitted `pointGrant` refund access before a live smoke test.
+- With the actual operating New API key, verify final exact `JM_POINT` cost lookup for each enabled model protocol, including canceled and interrupted streams. Missing or invalid receipts must not produce a charge.
+- In an isolated, billing-enabled environment, verify the read-only desktop wallet, zero-balance refusal, admission without pre-debit, and partial collection and known debt. Lose a debit response and verify the original charge is not replayed, later usage is admitted with a positive live balance, and its independent charge can settle. Confirm BYOK is unchanged.
+- Verify an unbound account can use Flash and its exact NewAPI cost is recorded without a wallet charge or debit. With charging off, verify the same for a normally paid model. With charging on, an explicitly selected Pro still needs a wallet, and neither the candidate nor an older client's automatic fallback may turn a free Flash turn into a paid request.
+- Run the candidate Broker and Gateway on restricted test endpoints against a separate D1 with the same migrations, not on the public route. After the fixture cases pass, repeat one approved small live charge with production provider endpoints/credentials and a dedicated Feishu/Jumeng account. Match the exact receipt, D1 charge and payment, and the Jumeng amount and trace; then refund only the confirmed amount once and retain both traces. Investigate missing debit or refund responses without replaying the write. A failing candidate leaves the public route unchanged.
+
+After approval, enable billing on both Workers for the authorized rollout. Watch pending receipts and charges, expired claims, payment debt, and unknown debits. To pause without admitting unbilled traffic, pause hosted model traffic before turning off both billing flags. Keep the database and review unsettled charges before re-enabling. Do not deploy the old top-up implementation with billing enabled against the new schema.
+
+#### Resolve an unknown Jumeng debit
+
+The original payment is not safe to replay. Query the affected record by its Storyflow `request_id` or wallet subject, and use the Jumeng account, amount, timestamps and provider trace or transaction reference to obtain independent evidence. The current balance is not evidence that a particular request was deducted. Only the affected charge is held for reconciliation. New hosted requests and independent charges continue under the regular balance and known-debt checks.
+
+Using the existing authorized D1 operator access, apply **one** conditional update to the identified unknown attempt. With verified deduction, enter the actual positive `confirmed_points` (at most `requested_points`), the `trace_id` if known, `finished_at` in Unix milliseconds, and a `reconciliation_note` naming the operator and evidence, then set `status = 'confirmed'`. Leave `provider_balance` null unless known from that debit. With verified **no** deduction, set `finished_at`, the evidence note and `status = 'not_applied'` without a confirmed amount. In either case use `WHERE id = <verified attempt id> AND status = 'unknown' RETURNING id` and check that it returns one row. The database applies the result to the charge in the same transaction; an unpaid remainder becomes known debt and is only collected on the next managed send. If evidence is inconclusive, leave the attempt `unknown` and escalate via the normal project support contact.
+
 ## Electron QA (isolated profiles and controlled upstream)
 
 Use a dedicated staging Broker/Gateway pointing at an observable fixture provider, and two separate OS/test profiles. Build the desktop with `CRAFT_CLIENT_AUTH_BROKER_URL` pointing at that Broker. Do not alter a user's active profile or print tokens. The normal automated contract suite does not claim this GUI run was performed.

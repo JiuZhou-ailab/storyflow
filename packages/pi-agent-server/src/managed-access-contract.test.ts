@@ -10,7 +10,7 @@ import { cloneManagedModelCatalog } from '../../shared/src/config/managed-model-
 import { normalizeUpstreamError } from '../../../apps/model-gateway-worker/src/upstream-error.ts';
 
 const protocols = [
-  ['openai-completions', ['deepseek-v4-flash', 'deepseek-v4-pro']],
+  ['openai-completions', ['deepseek-v4-pro', 'deepseek-v4-flash']],
   ['openai-responses', ['gpt-5.6-sol', 'gpt-6.1-sol']],
   ['anthropic-messages', ['claude-sonnet-5', 'claude-opus-5-5']],
   ['google-generative-ai', ['gemini-3.8-flash', 'gemini-4-argon']],
@@ -185,14 +185,14 @@ test('Gemini Argon cannot fall back to Flash with a smaller declared context win
   { api: 'google-generative-ai', models, catalog: cloneManagedModelCatalog('google-generative-ai') });
 });
 
-test('an account catalog authorizing only Flash cannot borrow a registered Pro candidate', async () => {
+test('an account catalog authorizing only Pro cannot borrow a registered Flash candidate', async () => {
   await fixture(async ({ session, requests, notices }) => {
     await session.prompt('stay within account authorization');
     await session.waitForIdle();
-    expect(requests.map(request => request.model)).toEqual(Array(4).fill('deepseek-v4-flash'));
+    expect(requests.map(request => request.model)).toEqual(Array(4).fill('deepseek-v4-pro'));
     expect(notices).toEqual([]);
   }, () => Response.json({ error: { message: '503 unavailable' } }, { status: 503 }), undefined,
-  { catalog: cloneManagedModelCatalog('openai-completions').filter(model => model.id === 'deepseek-v4-flash') });
+  { models: ['deepseek-v4-pro', 'deepseek-v4-flash'], catalog: cloneManagedModelCatalog('openai-completions').filter(model => model.id === 'deepseek-v4-pro') });
 });
 
 test('Google preserves permanent semantics after the gateway adds metadata to a near-limit body', async () => {

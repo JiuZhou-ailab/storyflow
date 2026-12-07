@@ -105,6 +105,7 @@ jobs:
           bun test \
             apps/auth-broker-worker/src/index.test.ts \
             apps/auth-broker-worker/src/managed-access.test.ts \
+            apps/auth-broker-worker/src/billing.test.ts \
             apps/model-gateway-worker/src/index.test.ts \
             apps/model-gateway-worker/src/managed-auth-flow.test.ts \
             apps/tool-gateway-worker/src/index.test.ts

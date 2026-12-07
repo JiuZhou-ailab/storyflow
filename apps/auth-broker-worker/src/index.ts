@@ -2,10 +2,11 @@
 // output: Public auth config, verified desktop identity with company scope, revocable client sessions, and operation-safe capability JWTs
 // pos: HTTPS auth broker for packaged desktop login without shipping server secrets
 import { accessStateReady, openAccessSession, readAccess, revokeAccessSession, type AccessStateEnv } from './access-state'
+import { billingReady, bindJumengFromFeishu, walletRequest, type BillingEnv } from './billing'
 import { accessFailure, accessRequired, ManagedAccessError, tokenFailure, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, importPKCS8, jwtVerify, SignJWT, type JWTPayload } from 'jose'
 
-export interface Env extends AccessEnvironment, AccessStateEnv {
+export interface Env extends AccessEnvironment, AccessStateEnv, BillingEnv {
   CRAFT_WEBUI_FEISHU_APP_ID?: string
   CRAFT_WEBUI_FEISHU_APP_SECRET?: string
   CRAFT_WEBUI_FEISHU_SCOPE?: string
@@ -45,6 +46,7 @@ interface FeishuUserInfo {
   enterpriseEmail?: string
   name?: string
   avatarUrl?: string
+  unionId?: string
 }
 
 interface NeonIdentity {
@@ -125,7 +127,8 @@ async function routeRequest(
       return Response.json({ enabled: false })
     }
 
-    const scope = readString(env.CRAFT_WEBUI_FEISHU_SCOPE)
+    const scope = readString(env.CRAFT_WEBUI_FEISHU_SCOPE)?.split(/[\s,]+/)
+      .filter(value => value !== 'contact:user.phone:readonly').join(' ')
     const authBaseUrl = readString(env.CRAFT_WEBUI_FEISHU_AUTH_BASE_URL)
     return Response.json({
       enabled: true,
@@ -165,6 +168,12 @@ async function routeRequest(
 
   if (url.pathname === '/api/client-auth/tools/token' && request.method === 'POST') {
     return issueToolAccessToken(request, env)
+  }
+
+  if (url.pathname === '/api/client-auth/wallet' || url.pathname.startsWith('/api/client-auth/wallet/')) {
+    const auth = await authorizeClientSession(request, env, 0)
+    if (auth instanceof Response) return auth
+    return walletRequest(request, env, auth.session.subject, fetchImpl)
   }
 
   return Response.json({ error: 'Not found' }, { status: 404 })
@@ -243,7 +252,9 @@ async function exchangeFeishuCode(
       ...(user.name ? { name: user.name } : {}),
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
     }
-    const tokens = await createAuthTokens(env, `feishu:${user.openId}`, 'pro', user.name, organizationId)
+    const subject = `feishu:${user.openId}`
+    const tokens = await createAuthTokens(env, subject, 'pro', user.name, organizationId)
+    if (user.unionId) await bindJumengFromFeishu(env, subject, user.unionId, fetchImpl)
 
     return Response.json({
       ok: true,
@@ -639,6 +650,7 @@ function getTokenIssuanceConfigError(env: Env): string | null {
 
 async function getBrokerReadinessError(env: Env): Promise<string | null> {
   if (accessRequired(env) && !await accessStateReady(env)) return 'Authorization state is unavailable'
+  if (env.STORYFLOW_BILLING_ENABLED === 'true' && !await billingReady(env)) return 'Wallet is unavailable'
   const tokenError = getTokenIssuanceConfigError(env)
   if (tokenError) return tokenError
   const toolTokenError = await getToolAccessTokenConfigError(env)
@@ -744,6 +756,7 @@ function normalizeFeishuUser(raw: Record<string, unknown>): FeishuUserInfo {
     ...(readString(raw.enterprise_email) ?? readString(raw.enterpriseEmail) ? { enterpriseEmail: readString(raw.enterprise_email) ?? readString(raw.enterpriseEmail) } : {}),
     ...(name ? { name } : {}),
     ...(readString(raw.avatar_url) ?? readString(raw.avatarUrl) ? { avatarUrl: readString(raw.avatar_url) ?? readString(raw.avatarUrl) } : {}),
+    unionId: readString(raw.union_id),
   }
 }
 

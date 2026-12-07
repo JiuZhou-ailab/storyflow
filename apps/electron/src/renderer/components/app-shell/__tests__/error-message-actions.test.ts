@@ -86,4 +86,12 @@ describe('handleErrorMessageAction', () => {
 
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
   })
+
+  it('opens Wallet settings without retrying the turn', () => {
+    const onOpenSettings = mock(() => {})
+    const onRetry = mock(() => {})
+    handleErrorMessageAction({ key: 'w', label: 'Open Wallet', action: 'wallet' }, { onOpenSettings, onRetry })
+    expect(onOpenSettings).toHaveBeenCalledWith('wallet')
+    expect(onRetry).not.toHaveBeenCalled()
+  })
 })

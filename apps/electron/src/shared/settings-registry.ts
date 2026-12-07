@@ -41,6 +41,7 @@ export const SETTINGS_PAGES = [
   { id: 'profile' as const, labelKey: 'settings.profile.title' },
   { id: 'usage' as const, labelKey: 'settings.app.localUsage.title' },
   { id: 'ai' as const, labelKey: 'settings.ai.title' },
+  { id: 'wallet' as const, labelKey: 'settings.wallet.title' },
   { id: 'appearance' as const, labelKey: 'settings.appearance.title' },
   { id: 'input' as const, labelKey: 'settings.input.title' },
   { id: 'workspace' as const, labelKey: 'settings.workspace.title' },

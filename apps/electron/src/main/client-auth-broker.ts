@@ -7,6 +7,8 @@ import {
   isManagedAccessRefreshError,
   ManagedAccessRefreshError,
 } from '@craft-agent/shared/auth/managed-access'
+import type { WalletEntriesPage, WalletRequest } from '@craft-agent/shared/billing'
+import { isWalletDecimal, type WalletReply } from '../shared/wallet'
 
 import type {
   ClientAuthBrokerClient,
@@ -162,6 +164,74 @@ export class DefaultClientAuthBrokerClient implements ClientAuthBrokerClient {
 
     return {
       toolAccessToken: requireStringValue(body.toolAccessToken, 'tool access token'),
+    }
+  }
+
+  async requestWallet(input: ClientAuthBrokerTokenRefreshInput, request: WalletRequest): Promise<WalletReply> {
+    const path = '/api/client-auth/wallet'
+    const endpoint = buildBrokerEndpointUrl(input.brokerUrl, path + walletRequestPath(request))
+    const response = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${input.appSessionToken}`,
+        Accept: 'application/json',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    })
+    const body = await parseJsonObject(response)
+    if (!response.ok) {
+      const code = typeof body.code === 'string' && /^wallet_[a-z0-9_]{1,73}$/.test(body.code)
+        ? body.code : 'wallet_unavailable'
+      return { ok: false, code, status: response.status }
+    }
+    return readWalletReply(request.kind, body)
+  }
+}
+
+function walletRequestPath(request: WalletRequest): string {
+  switch (request.kind) {
+    case 'wallet': return ''
+    case 'jumeng': return '/jumeng'
+    case 'entries': return '/entries' + (request.cursor ? `?${new URLSearchParams({ cursor: request.cursor })}` : '')
+  }
+}
+
+function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unknown>): WalletReply {
+  const unavailable = { ok: false, code: 'wallet_unavailable' } as const
+  switch (kind) {
+    case 'wallet': {
+      const { currency, paymentStatus } = body
+      const boundAccount = readObjectValue(body.jumeng)
+      const name = readStringValue(boundAccount?.name)
+      const userId = typeof boundAccount?.userId === 'string' && /^[1-9]\d*$/.test(boundAccount.userId)
+        ? boundAccount.userId : undefined
+      if (currency !== 'JM_POINT' || (body.jumeng !== null && (!name || !userId))
+        || (paymentStatus !== 'ready' && paymentStatus !== 'payment_due' && paymentStatus !== 'payment_unconfirmed')) return unavailable
+      const jumeng = name && userId ? { name, userId } : null
+      return { ok: true, data: { currency, jumeng, paymentStatus } }
+    }
+    case 'jumeng': {
+      const { balance, asOf, stale } = body
+      if (!isWalletDecimal(balance) || typeof asOf !== 'number' || !Number.isFinite(asOf)
+        || typeof stale !== 'boolean') return unavailable
+      return { ok: true, data: { balance, asOf, stale } }
+    }
+    case 'entries': {
+      const { nextCursor } = body
+      if (!Array.isArray(body.items) || (nextCursor !== null && typeof nextCursor !== 'string')) return unavailable
+      const items: WalletEntriesPage['items'] = []
+      for (const value of body.items) {
+        const entry = readObjectValue(value)
+        if (!entry) return unavailable
+        const { id, kind, amount, model, createdAt } = entry
+        if (typeof id !== 'string' || (amount !== null && !isWalletDecimal(amount))
+          || (kind !== 'debt_collection' && kind !== 'model_usage')
+          || typeof createdAt !== 'number' || !Number.isFinite(createdAt)
+          || typeof model !== 'string') return unavailable
+        items.push({ id, kind, amount, createdAt, model })
+      }
+      return { ok: true, data: { items, nextCursor } }
     }
   }
 }

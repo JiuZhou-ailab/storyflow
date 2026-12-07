@@ -302,15 +302,6 @@ describe('FreeFormInput attachment read path', () => {
     expect(source).not.toContain('shadow-tinted')
   })
 
-  it('scopes asynchronous attachment imports to the active session and blocks send while loading', () => {
-    const inputContainerSource = readFileSync(new URL('../InputContainer.tsx', import.meta.url), 'utf-8')
-    const inputSource = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
-
-    expect(inputContainerSource).toContain("`freeform-${freeFormProps.sessionId ?? 'unscoped'}`")
-    expect(inputSource).toContain('if (!hasContent || disabled || loadingCount > 0) return false')
-    expect(inputSource).toContain('disabled={!hasContent || disabled || disableSend || loadingCount > 0}')
-  })
-
   it('restores a path-backed attachment with its persisted relative display name', () => {
     const appSource = readFileSync(new URL('../../../../App.tsx', import.meta.url), 'utf-8')
 

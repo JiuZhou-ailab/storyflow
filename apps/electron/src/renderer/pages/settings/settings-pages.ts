@@ -18,6 +18,7 @@ import AppSettingsPage from './AppSettingsPage'
 import ProfileSettingsPage from './ProfileSettingsPage'
 import UsageSettingsPage from './UsageSettingsPage'
 import AiSettingsPage from './AiSettingsPage'
+import WalletSettingsPage from './WalletSettingsPage'
 import AppearanceSettingsPage from './AppearanceSettingsPage'
 import InputSettingsPage from './InputSettingsPage'
 import WorkspaceSettingsPage from './WorkspaceSettingsPage'
@@ -37,6 +38,7 @@ export const SETTINGS_PAGE_COMPONENTS: Record<SettingsSubpage, ComponentType> = 
   profile: ProfileSettingsPage,
   usage: UsageSettingsPage,
   ai: AiSettingsPage,
+  wallet: WalletSettingsPage,
   appearance: AppearanceSettingsPage,
   input: InputSettingsPage,
   workspace: WorkspaceSettingsPage,

@@ -1,6 +1,6 @@
 import { navigate, routes } from '@/lib/navigate'
 import { dispatchFocusInputEvent } from '@/components/app-shell/input/focus-input-events'
-import type { Message } from '../../../shared/types'
+import type { Message, SettingsSubpage } from '../../../shared/types'
 
 export type ErrorMessageAction = NonNullable<Message['errorActions']>[number]
 
@@ -16,7 +16,7 @@ export function getErrorMessageBody(
 export interface HandleErrorMessageActionOptions {
   sessionId?: string
   onOpenUrl?: (url: string) => void
-  onOpenSettings?: () => void
+  onOpenSettings?: (subpage?: SettingsSubpage) => void
   onRetryFocus?: (detail?: { sessionId?: string }) => void
   onRetry?: () => void
 }
@@ -33,7 +33,7 @@ export function handleErrorMessageAction(
   {
     sessionId,
     onOpenUrl,
-    onOpenSettings = () => navigate(routes.view.settings()),
+    onOpenSettings = (subpage) => navigate(routes.view.settings(subpage)),
     onRetryFocus = dispatchFocusInputEvent,
     onRetry,
   }: HandleErrorMessageActionOptions = {},
@@ -42,6 +42,11 @@ export function handleErrorMessageAction(
     if (action.url && onOpenUrl) {
       onOpenUrl(action.url)
     }
+    return
+  }
+
+  if (action.action === 'wallet') {
+    onOpenSettings('wallet')
     return
   }
 
