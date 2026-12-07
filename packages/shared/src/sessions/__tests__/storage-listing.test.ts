@@ -89,6 +89,42 @@ describe('session storage listing', () => {
     expect(listSessions(workspaceRoot).map(session => session.id)).toEqual([healthy.id]);
   });
 
+  it('retries transient EBUSY recovery failures during listing instead of dropping the session', async () => {
+    workspaceRoot = mkdtempSync(join(tmpdir(), 'session-listing-busy-retry-'));
+    const created = await createSession(workspaceRoot, { name: 'recovered-after-busy' });
+    const file = getSessionFilePath(workspaceRoot, created.id);
+    // Simulate an interrupted atomic write where only the committed backup exists
+    // and promotion temporarily hits EBUSY before succeeding.
+    renameSync(file, file + '.bak');
+
+    const originalRename = fs.renameSync;
+    let busyFailures = 0;
+    const renameSpy = spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(from) === file + '.bak' && busyFailures < 2) {
+        busyFailures += 1;
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      }
+      return originalRename(from, to);
+    }) as typeof fs.renameSync);
+
+    try {
+      const listedAsync = await listSessionsAsync(workspaceRoot);
+      expect(busyFailures).toBe(2);
+      expect(listedAsync.map(session => session.id)).toEqual([created.id]);
+      expect(existsSync(file)).toBe(true);
+
+      // Verify synchronous listing retries transient EBUSY recovery too.
+      originalRename(file, file + '.bak');
+      busyFailures = 0;
+      const listedSync = listSessions(workspaceRoot);
+      expect(busyFailures).toBe(2);
+      expect(listedSync.map(session => session.id)).toEqual([created.id]);
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
   it('lists the committed backup during an active replacement without promoting a partial temp file', async () => {
     workspaceRoot = mkdtempSync(join(tmpdir(), 'session-listing-replacement-'));
     const created = await createSession(workspaceRoot, { name: 'committed' });

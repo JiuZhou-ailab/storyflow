@@ -144,15 +144,10 @@ function isWorkingDirectoryAuthorized(
   canonicalRoot: string,
   grantedRoots: readonly string[],
 ): boolean {
-  if (pathStartsWith(canonicalWorkingDirectory, canonicalRoot)) return true
-  return grantedRoots.some((root) => {
-    if (pathStartsWith(canonicalWorkingDirectory, root)) return true
-    try {
-      return pathStartsWith(canonicalWorkingDirectory, canonicalizeProjectRoot(root, true))
-    } catch {
-      return false
-    }
-  })
+  return (
+    pathStartsWith(canonicalWorkingDirectory, canonicalRoot)
+    || grantedRoots.some(root => pathStartsWith(canonicalWorkingDirectory, root))
+  )
 }
 
 function resolveVerifiedWorkspaceWorkingDirectoryFromRoot(

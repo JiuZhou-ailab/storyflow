@@ -316,7 +316,7 @@ function AppContent() {
   const activeViewingSessionIdRef = useRef<string | null>(null)
   const sessionRefreshInFlightRef = useRef<Map<string, Promise<SessionRefreshResult>>>(new Map())
   const sessionListMetadataRefreshInFlightRef = useRef<Map<string, Promise<SessionListMetadataRefreshResult>>>(new Map())
-  const loadSessionsInFlightRef = useRef<string | null>(null)
+  const loadSessionsInFlightRef = useRef<symbol | null>(null)
   const baseSessionCreationRef = useRef<Map<string, Promise<string>>>(new Map())
 
   // Helper to update a session by ID with partial fields
@@ -601,7 +601,8 @@ function AppContent() {
     const loadingWorkspaceId = workspaceIdForLoad
     const creationSource = hydrationSourceRef.current
     const optionsBeforeLoad = store.get(sessionOptionsAtom)
-    loadSessionsInFlightRef.current = loadingWorkspaceId ?? '__none__'
+    const loadToken = Symbol(loadingWorkspaceId ?? 'none')
+    loadSessionsInFlightRef.current = loadToken
     setSessionLoadError(null)
     store.set(sessionMetadataReadyAtom, false)
 
@@ -670,7 +671,7 @@ function AppContent() {
       lastLoadedSessionsWorkspaceRef.current = loadingWorkspaceId
       return []
     } finally {
-      if (selectionGeneration === workspaceSelectionGenerationRef.current) {
+      if (loadSessionsInFlightRef.current === loadToken) {
         loadSessionsInFlightRef.current = null
       }
     }
@@ -955,13 +956,17 @@ function AppContent() {
   // before deferred background initialization completed.
   const handleSessionsIndexReady = useCallback((data?: { workspaceId?: string }) => {
     if (appState !== 'ready' || !windowWorkspaceId) return
-    if (data?.workspaceId && data.workspaceId !== windowWorkspaceId) return
+    if (
+      data?.workspaceId
+      && data.workspaceId !== windowWorkspaceId
+      && data.workspaceId !== windowRemoteWorkspaceId
+    ) return
     if (workspaceSwitchInFlightRef.current === windowWorkspaceId) return
     if (loadSessionsInFlightRef.current !== null) return
     if (!sessionLoadError && store.get(sessionMetadataReadyAtom)) return
 
     void loadSessionsFromServer(windowWorkspaceId)
-  }, [appState, loadSessionsFromServer, sessionLoadError, store, windowWorkspaceId])
+  }, [appState, loadSessionsFromServer, sessionLoadError, store, windowRemoteWorkspaceId, windowWorkspaceId])
 
   useEffect(() => {
     if (typeof window.electronAPI.onSessionsIndexReady !== 'function') return

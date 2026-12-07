@@ -160,13 +160,32 @@ export class RoutedClient implements RpcClient {
     }
   }
 
+  private translateWorkspaceEventCallback(
+    channel: string,
+    callback: (...args: any[]) => void,
+  ): (...args: any[]) => void {
+    if (channel !== RPC_CHANNELS.sessions.INDEX_READY) return callback
+    return (data?: { workspaceId?: string }, ...rest: any[]) => {
+      if (
+        data?.workspaceId
+        && this.workspaceIdMapping
+        && data.workspaceId === this.workspaceIdMapping.remoteId
+      ) {
+        callback({ ...data, workspaceId: this.workspaceIdMapping.localId }, ...rest)
+        return
+      }
+      callback(data, ...rest)
+    }
+  }
+
   on(channel: string, callback: (...args: any[]) => void): () => void {
     if (isLocalOnly(channel)) {
       return this.localClient.on(channel, callback)
     }
 
     // REMOTE_ELIGIBLE — subscribe on workspaceClient and track for re-subscription
-    const unsub = this.workspaceClient.on(channel, callback)
+    const wrappedCallback = this.translateWorkspaceEventCallback(channel, callback)
+    const unsub = this.workspaceClient.on(channel, wrappedCallback)
     // Standalone task changes and local session-index readiness remain relevant
     // even while a remote Project is active in the main window.
     const unsubLocal = (
@@ -183,7 +202,7 @@ export class RoutedClient implements RpcClient {
       set = new Set()
       this.remoteListeners.set(channel, set)
     }
-    const entry: ListenerEntry = { callback, unsub }
+    const entry: ListenerEntry = { callback: wrappedCallback, unsub }
     set.add(entry)
 
     return () => {

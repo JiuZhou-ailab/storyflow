@@ -605,7 +605,10 @@ export function ActivityRail({
 
     const currentProjects = activityStore.get(activityProjectSessionMetasAtom)
     const targetWorkspaces = readyWorkspaceId
-      ? projectWorkspacesRef.current.filter(workspace => workspace.id === readyWorkspaceId)
+      ? projectWorkspacesRef.current.filter(workspace => (
+          workspace.id === readyWorkspaceId
+          || workspace.remoteServer?.remoteWorkspaceId === readyWorkspaceId
+        ))
       : projectWorkspacesRef.current
     for (const workspace of targetWorkspaces) {
       if (workspace.rootAvailable === false) continue

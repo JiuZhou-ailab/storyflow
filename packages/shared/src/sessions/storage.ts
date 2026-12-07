@@ -28,7 +28,7 @@ import {
   renameSync,
 } from 'fs';
 import { readdir, rmdir } from 'fs/promises';
-import { classifyFsError, retryTransientFs } from '../utils/files.ts';
+import { classifyFsError, retryTransientFs, retryTransientFsErrorSync } from '../utils/files.ts';
 import { join } from 'path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -446,7 +446,7 @@ export function listSessions(workspaceRootPath: string): SessionMetadata[] {
         const jsonlFile = join(sessionDir, 'session.jsonl');
 
         try {
-          const readablePath = recoverSessionFile(jsonlFile, workspaceRootPath);
+          const readablePath = retryTransientFsErrorSync(() => recoverSessionFile(jsonlFile, workspaceRootPath));
           if (readablePath) {
             const header = readSessionHeader(readablePath);
             if (header) {
@@ -500,7 +500,7 @@ export async function listSessionsAsync(
       const metadataBatch = await Promise.all(batch.map(async (entry) => {
         const jsonlFile = join(sessionsDir, entry.name, 'session.jsonl');
         try {
-          const readablePath = recoverSessionFile(jsonlFile, workspaceRootPath);
+          const readablePath = await retryTransientFs(() => recoverSessionFile(jsonlFile, workspaceRootPath));
           if (!readablePath) return null;
 
           const header = await readSessionHeaderAsync(readablePath);

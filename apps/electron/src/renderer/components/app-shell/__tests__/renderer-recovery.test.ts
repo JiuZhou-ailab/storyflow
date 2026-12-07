@@ -45,7 +45,7 @@ function activation(api: Record<string, unknown> = {}) {
     workspaceActivationRequestRef: { current: 0 },
     workspaceSelectionGenerationRef: { current: 0 }, workspaceOpenTargetRef: { current: null as { id: string; route?: string } | null },
     workspaceSwitchInFlightRef: { current: null as string | null }, lastLoadedSessionsWorkspaceRef: { current: null },
-    loadSessionsInFlightRef: { current: null as string | null },
+    loadSessionsInFlightRef: { current: null as symbol | null },
     hydrationSourceRef: { current: undefined as SessionCreationSource | undefined },
     pendingCreatedWorkspaceRef: { current: null }, sessionDraftsRef: { current: new Map() },
     setOpeningWorkspace: opening.set, setWorkspaceOpenError: error.set, setStartupError() {},
@@ -245,6 +245,79 @@ describe('project activation recovery', () => {
     expect(metadataReady.get()).toBe(true)
     expect(hydrated.get()).toEqual([{ id: 'history-1', permissionModeVersion: 1 }])
   })
+  it('clears loadSessionsInFlightRef when superseded without a replacement load, without clobbering a newer in-flight load', async () => {
+    const first = deferred<any[]>()
+    const second = deferred<any[]>()
+    let call = 0
+    const h = activation()
+    const load = callback(app, 'loadSessionsFromServer', {
+      ...h.context,
+      window: {
+        location: { href: 'https://renderer.test/' },
+        electronAPI: {
+          getSessions: () => (++call === 1 ? first.promise : second.promise),
+          getTransportConnectionState: async () => null,
+        },
+      },
+      history: { state: null, replaceState() {} },
+      WINDOW_STARTUP_SOURCE_PARAM,
+      store: { get: () => new Map(), set() {} },
+      sessionMetadataReadyAtom: 'ready',
+      sessionOptionsAtom: '',
+      SESSION_RPC_TIMEOUT_MS: 5000,
+      shouldAutoCreateBaseSession: () => false,
+      initializeSessions() {},
+      initializeSessionOptionsMap: () => new Map(),
+      initialSessionId: null,
+      shouldTreatSessionLoadFailureAsTransportFallback: () => false,
+    })
+
+    // Case 1: load #1 is superseded by a workspace-selection generation bump whose activation fails before starting load #2.
+    h.context.workspaceSelectionGenerationRef.current = 1
+    const load1 = load('a', 1)
+    expect(h.context.loadSessionsInFlightRef.current).not.toBeNull()
+    h.context.workspaceSelectionGenerationRef.current = 2
+    first.resolve([])
+    await load1
+    expect(h.context.loadSessionsInFlightRef.current).toBeNull()
+
+    // Case 2: load #1 settles after load #2 has already started — load #2's token must stay intact.
+    const lateFirst = deferred<any[]>()
+    call = 0
+    const loadOverlap = callback(app, 'loadSessionsFromServer', {
+      ...h.context,
+      window: {
+        location: { href: 'https://renderer.test/' },
+        electronAPI: {
+          getSessions: () => (++call === 1 ? lateFirst.promise : second.promise),
+          getTransportConnectionState: async () => null,
+        },
+      },
+      history: { state: null, replaceState() {} },
+      WINDOW_STARTUP_SOURCE_PARAM,
+      store: { get: () => new Map(), set() {} },
+      sessionMetadataReadyAtom: 'ready',
+      sessionOptionsAtom: '',
+      SESSION_RPC_TIMEOUT_MS: 5000,
+      shouldAutoCreateBaseSession: () => false,
+      initializeSessions() {},
+      initializeSessionOptionsMap: () => new Map(),
+      initialSessionId: null,
+      shouldTreatSessionLoadFailureAsTransportFallback: () => false,
+    })
+    h.context.workspaceSelectionGenerationRef.current = 3
+    const p1 = loadOverlap('a', 3)
+    h.context.workspaceSelectionGenerationRef.current = 4
+    const p2 = loadOverlap('b', 4)
+    const token2 = h.context.loadSessionsInFlightRef.current
+    expect(token2).not.toBeNull()
+    lateFirst.resolve([])
+    await p1
+    expect(h.context.loadSessionsInFlightRef.current).toBe(token2)
+    second.resolve([])
+    await p2
+    expect(h.context.loadSessionsInFlightRef.current).toBeNull()
+  })
   it('old failures cannot overwrite a newer success', async () => {
     const first = deferred(), h = activation({ resolveRuntimeWorkspace: (id: string) => id === 'a' ? first.promise : Promise.resolve({ id }) })
     const a = h.activate('a'); await tick(); await h.activate('b')
@@ -342,11 +415,13 @@ describe('free conversation metadata refresh', () => {
   it('wires deferred shell-interactive fallback and auto-refreshes both App and ActivityRail on sessions:indexReady', () => {
     expect(app).toContain('SHELL_INTERACTIVE_FALLBACK_MS')
 
-    // App auto-refresh: reloads active workspace after timeout/failure, ignores unrelated shards or already-ready state.
+    // App auto-refresh: reloads active workspace after timeout/failure (including remote workspace IDs),
+    // ignores unrelated shards or already-ready state.
     const loadSessionsFromServer = mock(async (_workspaceId: string) => [])
     const appReady = callback(app, 'handleSessionsIndexReady', {
       appState: 'ready',
       windowWorkspaceId: 'proj-a',
+      windowRemoteWorkspaceId: 'remote-proj-a',
       workspaceSwitchInFlightRef: { current: null },
       loadSessionsInFlightRef: { current: null },
       sessionLoadError: 'getSessions timed out after 15000ms',
@@ -358,11 +433,15 @@ describe('free conversation metadata refresh', () => {
     expect(loadSessionsFromServer).toHaveBeenCalledTimes(0)
     appReady({ workspaceId: 'proj-a' })
     expect(loadSessionsFromServer).toHaveBeenCalledWith('proj-a')
+    appReady({ workspaceId: 'remote-proj-a' })
+    expect(loadSessionsFromServer).toHaveBeenCalledTimes(2)
+    expect(loadSessionsFromServer).toHaveBeenLastCalledWith('proj-a')
 
     const loadWhenAlreadyHydrated = mock(async () => [])
     const appAlreadyReady = callback(app, 'handleSessionsIndexReady', {
       appState: 'ready',
       windowWorkspaceId: 'proj-a',
+      windowRemoteWorkspaceId: null,
       workspaceSwitchInFlightRef: { current: null },
       loadSessionsInFlightRef: { current: null },
       sessionLoadError: null,
@@ -373,7 +452,7 @@ describe('free conversation metadata refresh', () => {
     appAlreadyReady({})
     expect(loadWhenAlreadyHydrated).toHaveBeenCalledTimes(0)
 
-    // ActivityRail auto-refresh: retries failed/unloaded free & project shards without duplicate requests.
+    // ActivityRail auto-refresh: retries failed/unloaded free & project shards (including remote IDs) without duplicate requests.
     const refreshFreeSessionMetas = mock(async () => {})
     const refreshProjectSessionMetas = mock(async (_id: string) => {})
     const refreshUnreadSummary = mock(async () => {})
@@ -394,7 +473,12 @@ describe('free conversation metadata refresh', () => {
       loadingFreeSessionsRef: { current: false },
       loadingProjectIdsRef: { current: new Set<string>() },
       failedProjectIdsRef: { current: new Set<string>(['proj-a']) },
-      projectWorkspacesRef: { current: [{ id: 'proj-a', rootAvailable: true }, { id: 'proj-b', rootAvailable: true }] },
+      projectWorkspacesRef: {
+        current: [
+          { id: 'proj-a', rootAvailable: true, remoteServer: { remoteWorkspaceId: 'remote-proj-a' } },
+          { id: 'proj-b', rootAvailable: true },
+        ],
+      },
       refreshFreeSessionMetas,
       refreshProjectSessionMetas,
       refreshUnreadSummary,
@@ -405,7 +489,7 @@ describe('free conversation metadata refresh', () => {
     expect(refreshFreeSessionMetas).toHaveBeenCalledTimes(1)
     expect(refreshProjectSessionMetas).toHaveBeenCalledTimes(0)
 
-    railReady({ workspaceId: 'proj-a' })
+    railReady({ workspaceId: 'remote-proj-a' })
     expect(refreshProjectSessionMetas.mock.calls).toEqual([['proj-a']])
 
     railReady({})
