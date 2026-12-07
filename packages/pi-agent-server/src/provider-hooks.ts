@@ -6,7 +6,6 @@ import type { InlineExtension } from '@earendil-works/pi-coding-agent';
 import type { ProviderHeaders } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import { clearLastApiError, setStoredError } from '../../shared/src/provider-diagnostics.ts';
-import { APP_VERSION } from '../../shared/src/version/index.ts';
 
 import { createManagedFallback, type ManagedFallbackOptions } from './managed-fallback.ts';
 import { installEncryptedReasoningRecovery } from './encrypted-reasoning-recovery.ts';
@@ -48,11 +47,7 @@ export function createProviderHooks(options: { enable1MContext: boolean; fallbac
         event.headers['x-storyflow-model-call-id'] = activeModelCall.id;
         event.headers['x-storyflow-attempt'] = String(activeModelCall.attempt);
         event.headers['x-storyflow-correlation-version'] = '2';
-        if (options.fallback?.getConfig()?.managedConnection) {
-          event.headers['x-storyflow-error-format'] = 'sdk-v1';
-          const userAgentKey = Object.keys(event.headers).find(name => name.toLowerCase() === 'user-agent') ?? 'user-agent';
-          event.headers[userAgentKey] = `Storyflow/${process.env.CRAFT_AGENT_VERSION || APP_VERSION}`;
-        }
+        if (options.fallback?.getConfig()?.managedConnection) event.headers['x-storyflow-error-format'] = 'sdk-v1';
         const retryIndex = options.fallback?.getSession()?.retryAttempt;
         if (retryIndex !== undefined) event.headers['x-storyflow-retry-index'] = String(retryIndex);
         if (activeModelCall.requestedModel) event.headers['x-storyflow-requested-model'] = activeModelCall.requestedModel;
