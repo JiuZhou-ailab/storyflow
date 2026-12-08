@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "期間限定無料",
   "chat.modelPicker.supportsImagesOff": "画像入力は無効 — クリックして有効化",
   "chat.modelPicker.supportsImagesOn": "画像入力は有効",
+  "chat.modelPicker.switchLocked": "会話中のモデル切り替えは推奨されません",
   "chat.modelPicker.toggleVisionFailed": "画像サポートの更新に失敗しました",
   "chat.moreSubmitActions": "送信アクションをさらに表示",
   "chat.noFoldersFound": "フォルダが見つかりません",

@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "Gratis por ahora",
   "chat.modelPicker.supportsImagesOff": "Imágenes deshabilitadas — haz clic para habilitar",
   "chat.modelPicker.supportsImagesOn": "Imágenes habilitadas",
+  "chat.modelPicker.switchLocked": "No se recomienda cambiar de modelo durante una conversación",
   "chat.modelPicker.toggleVisionFailed": "No se pudo actualizar el soporte de imágenes",
   "chat.moreSubmitActions": "Más acciones de envío",
   "chat.noFoldersFound": "No se encontraron carpetas",

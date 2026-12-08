@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "Zeitweise gratis",
   "chat.modelPicker.supportsImagesOff": "Bildeingabe deaktiviert — klicken zum Aktivieren",
   "chat.modelPicker.supportsImagesOn": "Bildeingabe aktiviert",
+  "chat.modelPicker.switchLocked": "Ein Modellwechsel während eines Gesprächs wird nicht empfohlen",
   "chat.modelPicker.toggleVisionFailed": "Bildunterstützung konnte nicht aktualisiert werden",
   "chat.moreSubmitActions": "Weitere Sendeaktionen",
   "chat.noFoldersFound": "Keine Ordner gefunden",

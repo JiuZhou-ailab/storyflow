@@ -486,6 +486,12 @@ export function FreeFormInput({
     return llmConnections.find(c => c.slug === currentConnection) ?? null
   }, [llmConnections, currentConnection])
 
+  const lockedModelConnections = isEmptySession ? [] : llmConnections.filter(connection =>
+    connection.slug !== effectiveConnection && (
+      isManagedLlmConnectionSlug(connection.slug) ? !!connection.models?.length : connection.isAuthenticated
+    ),
+  )
+
   // Effective connection details (with fallbacks) for model list
   // Unlike currentConnectionDetails which is null when no explicit connection is set,
   // this resolves to the actual connection being used (including workspace default)
@@ -1735,6 +1741,7 @@ export function FreeFormInput({
     connection,
     selected,
     locked = false,
+    switchLocked = false,
     selectModel,
   }: {
     modelId: string
@@ -1743,22 +1750,27 @@ export function FreeFormInput({
     connection?: LlmConnection
     selected: boolean
     locked?: boolean
+    switchLocked?: boolean
     selectModel?: () => void
   }) => {
-    const showVisionToggle = !!connection && isCompatProvider(connection.providerType)
+    const disabled = locked || switchLocked
+    const showVisionToggle = !switchLocked && !!connection && isCompatProvider(connection.providerType)
     const visionOn = !!connection && showVisionToggle && modelSupportsImages(connection, modelId)
     const priceLabel = connection && isManagedLlmConnectionSlug(connection.slug)
       ? (isFreeHostedModel(modelId) ? t('chat.modelPicker.limitedTimeFree') : '0.50x')
       : undefined
 
-    return (
+    const item = (
       <StyledDropdownMenuItem
         key={modelId}
-        disabled={locked}
-        onSelect={locked ? undefined : selectModel}
+        disabled={disabled}
+        onSelect={disabled ? undefined : selectModel}
         className={cn(
-          "flex items-center justify-between rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]",
-          !locked && "cursor-pointer",
+          "flex items-center justify-between rounded-[6px] px-2 py-1.5",
+          switchLocked
+            ? "data-[disabled]:pointer-events-auto data-[disabled]:hover:bg-transparent"
+            : "hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]",
+          !disabled && "cursor-pointer",
         )}
       >
         <div className="min-w-0 flex-1 text-left">
@@ -1811,6 +1823,13 @@ export function FreeFormInput({
         </div>
       </StyledDropdownMenuItem>
     )
+
+    return switchLocked ? (
+      <Tooltip key={modelId}>
+        <TooltipTrigger asChild>{item}</TooltipTrigger>
+        <TooltipContent side="left">{t('chat.modelPicker.switchLocked')}</TooltipContent>
+      </Tooltip>
+    ) : item
   }
 
   const renderModelSeries = ({
@@ -2418,6 +2437,19 @@ export function FreeFormInput({
               )}
 
               {renderThinkingMenuItem()}
+              {lockedModelConnections.length > 0 && <StyledDropdownMenuSeparator className="my-1" />}
+              {lockedModelConnections.map(connection => (
+                <React.Fragment key={connection.slug}>
+                  {(connection.models || ANTHROPIC_MODELS).map(toModelMenuOption).map(model => renderModelMenuItem({
+                    modelId: model.id,
+                    modelName: model.name,
+                    description: connection.name,
+                    connection,
+                    selected: false,
+                    switchLocked: true,
+                  }))}
+                </React.Fragment>
+              ))}
             </StyledDropdownMenuContent>
           </DropdownMenu>
           )}

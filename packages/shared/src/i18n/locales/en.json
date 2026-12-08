@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "Free for now",
   "chat.modelPicker.supportsImagesOff": "Image input disabled — click to enable",
   "chat.modelPicker.supportsImagesOn": "Image input enabled",
+  "chat.modelPicker.switchLocked": "Switching models during a conversation is not recommended",
   "chat.modelPicker.toggleVisionFailed": "Failed to update image support",
   "chat.moreSubmitActions": "More submit actions",
   "chat.noFoldersFound": "No folders found",
