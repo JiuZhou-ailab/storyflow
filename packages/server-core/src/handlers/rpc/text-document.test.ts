@@ -9,7 +9,7 @@ import type { RpcServer, HandlerFn, RequestContext } from '../../transport'
 import type { HandlerDeps } from '../handler-deps'
 import { registerFilesHandlers } from './files'
 
-test('editing saves raw UTF-8 without changing BOM or CRLF and rejects an obsolete version', async () => {
+test('editing rejects unsupported characters and reopens saved UTF-8 with BOM and CRLF', async () => {
   const root = await mkdtemp(join(tmpdir(), 'text-document-'))
   try {
     const handlers = new Map<string, HandlerFn>()
@@ -28,13 +28,19 @@ test('editing saves raw UTF-8 without changing BOM or CRLF and rejects an obsole
     expect(read).toBeDefined()
     const initial = await read(ctx, { path })
     expect(initial.content).toBe('{ invalid\n')
-    const saved = await save(ctx, { path, version: initial.version, content: '{ edited\n' })
+    await expect(save(ctx, { path, version: initial.version, content: '{ invalid\f\n' }))
+      .rejects.toThrow('Remove the unsupported control character U+000C before saving.')
+    expect(await readFile(path, 'utf8')).toBe('\uFEFF{ invalid\r\n')
+
+    const content = '{\t已编辑\n'
+    const saved = await save(ctx, { path, version: initial.version, content })
     expect(saved.status).toBe('saved')
-    expect(await readFile(path, 'utf8')).toBe('\uFEFF{ edited\r\n')
+    expect(await readFile(path, 'utf8')).toBe('\uFEFF{\t已编辑\r\n')
+    expect(await read(ctx, { path })).toMatchObject({ content, version: saved.version, readOnly: false })
     const conflict = await save(ctx, { path, version: initial.version, content: 'stale' })
     expect(conflict.status).toBe('conflict')
-    expect(await readFile(path, 'utf8')).toBe('\uFEFF{ edited\r\n')
-    expect((await save(ctx, { path, version: saved.version, content: '{ edited\n' })).status).toBe('saved')
+    expect(await readFile(path, 'utf8')).toBe('\uFEFF{\t已编辑\r\n')
+    expect((await save(ctx, { path, version: saved.version, content })).status).toBe('saved')
     await writeFile(path, 'mixed\r\nlines\n')
     expect((await read(ctx, { path })).readOnly).toBe(true)
     await writeFile(path, Buffer.from([0xff, 0xfe]))
