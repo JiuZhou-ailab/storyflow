@@ -9,6 +9,7 @@ export interface WalletView {
   currency: 'JM_POINT'
   paymentStatus: 'ready' | 'payment_due' | 'payment_unconfirmed'
   jumeng: { name: string; userId: string } | null
+  jumengBindingStatus?: 'lookup_failed'
 }
 
 export interface WalletBalance {

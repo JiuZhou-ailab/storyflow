@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "Integrierter Browser",
   "settings.tools.builtInBrowserDesc": "Deaktivieren, wenn Sie externe Browser-Werkzeuge wie Playwright, Puppeteer oder Browser-MCP-Server verwenden.",
   "settings.tools.title": "Werkzeuge",
+  "settings.wallet.bindingLookupFailed": "Der Status der Verknüpfung mit Jumeng konnte nicht geprüft werden. Melde dich erneut mit Feishu an.",
   "settings.wallet.change": "Änderung",
   "settings.wallet.debtEntry": "Zahlung auf offenen Betrag",
   "settings.wallet.emptyLedger": "Noch keine Wallet-Aktivitäten.",

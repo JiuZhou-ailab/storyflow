@@ -8,7 +8,7 @@ import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { SettingsCard, SettingsCardContent, SettingsSection } from '@/components/settings'
-import { formatWalletPoints, requestWallet } from './wallet'
+import { formatWalletPoints, getJumengBindingMessage, requestWallet } from './wallet'
 
 type WalletLoad = { status: 'loading' | 'unavailable' } | { status: 'ready'; view: WalletView; revision: number }
 
@@ -64,12 +64,12 @@ export function WalletSettingsSections({ accountKey, authorizationVersion, feish
               <p role="status" className="text-sm text-muted-foreground">{t('settings.wallet.unavailable')}</p>
             ) : (
               <div className="space-y-2 text-sm text-muted-foreground">
-                <p>{t('settings.wallet.unbound')}</p>
+                <p role="status">{t(getJumengBindingMessage(wallet))}</p>
                 {onReauthorize ? (
                   <Button variant="outline" size="sm" onClick={onReauthorize} disabled={reauthorizing} aria-busy={reauthorizing}>
                     {t('settings.wallet.reauthorize')}
                   </Button>
-                ) : feishuAccount && <p>{t('settings.wallet.signInAgain')}</p>}
+                ) : feishuAccount && wallet?.jumengBindingStatus !== 'lookup_failed' && <p>{t('settings.wallet.signInAgain')}</p>}
               </div>
             )}
             {(load.status === 'loading' || (load.status === 'ready' && binding)) && (

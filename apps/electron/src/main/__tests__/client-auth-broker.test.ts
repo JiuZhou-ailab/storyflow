@@ -3,7 +3,7 @@
 // pos: Tests the main-process auth broker trust boundary independently of login UI flows
 
 import { afterEach, describe, expect, it } from 'bun:test'
-import type { WalletEntriesPage } from '@craft-agent/shared/billing'
+import type { WalletEntriesPage, WalletView } from '@craft-agent/shared/billing'
 import {
   createClientAuthConfigFromEnv,
   createClientAuthService,
@@ -218,6 +218,20 @@ describe('DefaultClientAuthBrokerClient', () => {
         jumeng: { name: 'Example', userId: '415533' },
       },
     })
+  })
+
+  it('preserves a recognized Jumeng lookup failure on the unbound wallet only', async () => {
+    const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
+    const client = new DefaultClientAuthBrokerClient()
+    const wallet = { currency: 'JM_POINT', paymentStatus: 'ready', jumeng: null } satisfies WalletView
+    const read = (jumengBindingStatus: unknown, jumeng: WalletView['jumeng'] = null) => {
+      globalThis.fetch = (async () => Response.json({ ...wallet, jumeng, jumengBindingStatus })) as unknown as typeof fetch
+      return client.requestWallet(session, { kind: 'wallet' })
+    }
+    await expect(read('lookup_failed')).resolves.toEqual({ ok: true, data: { ...wallet, jumengBindingStatus: 'lookup_failed' } })
+    await expect(read('private diagnostic')).resolves.toEqual({ ok: true, data: wallet })
+    const jumeng = { name: 'Example', userId: '415533' }
+    await expect(read('lookup_failed', jumeng)).resolves.toEqual({ ok: true, data: { ...wallet, jumeng } })
   })
 
   it('preserves stale balance, discounts, zero and unknown amounts, and opaque ledger cursors on read-only requests', async () => {

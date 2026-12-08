@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "Built-in browser",
   "settings.tools.builtInBrowserDesc": "Disable if you use external browser tools like Playwright, Puppeteer, or browser MCP servers.",
   "settings.tools.title": "Tools",
+  "settings.wallet.bindingLookupFailed": "The Jumeng account lookup failed. Sign in with Feishu again to retry.",
   "settings.wallet.change": "Change",
   "settings.wallet.debtEntry": "Payment toward outstanding balance",
   "settings.wallet.emptyLedger": "No wallet activity yet.",

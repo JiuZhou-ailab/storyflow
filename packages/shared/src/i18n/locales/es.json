@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "Navegador integrado",
   "settings.tools.builtInBrowserDesc": "Desactiva si usas herramientas de navegador externas como Playwright, Puppeteer o servidores MCP de navegador.",
   "settings.tools.title": "Herram.",
+  "settings.wallet.bindingLookupFailed": "No se pudo consultar la vinculación con Jumeng. Vuelve a iniciar sesión con Feishu para reintentar.",
   "settings.wallet.change": "Variación",
   "settings.wallet.debtEntry": "Pago de saldo pendiente",
   "settings.wallet.emptyLedger": "Todavía no hay actividad en el monedero.",

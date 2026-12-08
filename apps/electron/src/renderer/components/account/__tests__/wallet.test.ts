@@ -17,6 +17,8 @@ describe('wallet presentation', () => {
     const model = 'deepseek-v4-pro'
     expect(await getWalletPreflightMessage(model, async () => wallet)).toBeUndefined()
     expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, jumeng: null }))).toBe('settings.wallet.unbound')
+    expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, jumeng: null, jumengBindingStatus: 'lookup_failed' })))
+      .toBe('settings.wallet.bindingLookupFailed')
     expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_due' }))).toBeUndefined()
     expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_unconfirmed' }))).toBeUndefined()
   })
