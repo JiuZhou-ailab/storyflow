@@ -5,6 +5,7 @@ import { accessStateReady, grantReleaseGeminiCanary, openAccessSession, readAcce
 import { billingReady, bindJumengFromFeishu, walletRequest, type BillingEnv } from './billing'
 import { accessFailure, accessRequired, ManagedAccessError, tokenFailure, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
 import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
+import type { WalletView } from '../../../packages/shared/src/billing'
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, importPKCS8, jwtVerify, SignJWT, type JWTPayload } from 'jose'
 
 export interface Env extends AccessEnvironment, AccessStateEnv, BillingEnv {
@@ -66,6 +67,7 @@ interface ClientSessionPayload extends JWTPayload {
   auth_time?: unknown
   user_name?: unknown
   organization_id?: unknown
+  jumeng_binding_status?: unknown
 }
 
 const DEFAULT_FEISHU_API_BASE_URL = 'https://open.feishu.cn'
@@ -176,7 +178,7 @@ async function routeRequest(
   if (url.pathname === '/api/client-auth/wallet' || url.pathname.startsWith('/api/client-auth/wallet/')) {
     const auth = await authorizeClientSession(request, env, 0)
     if (auth instanceof Response) return auth
-    return walletRequest(request, env, auth.session.subject, fetchImpl)
+    return walletRequest(request, env, auth.session.subject, fetchImpl, auth.session.jumengBindingStatus)
   }
 
   return Response.json({ error: 'Not found' }, { status: 404 })
@@ -256,8 +258,10 @@ async function exchangeFeishuCode(
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
     }
     const subject = `feishu:${user.openId}`
-    const tokens = await createAuthTokens(env, subject, 'pro', user.name, organizationId)
-    if (user.unionId) await bindJumengFromFeishu(env, subject, user.unionId, fetchImpl)
+    const unionId = user.unionId
+    const tokens = await createAuthTokens(env, subject, 'pro', user.name, organizationId, {
+      bindJumeng: unionId ? () => bindJumengFromFeishu(env, subject, unionId, fetchImpl) : undefined,
+    })
 
     return Response.json({
       ok: true,
@@ -347,8 +351,7 @@ async function refreshClientAuthToken(
       session.modelTier,
       session.userName,
       session.organizationId,
-      session.authenticatedAtSeconds,
-      session.sid,
+      session,
     ),
     ...(modelCanaryAccessToken ? { modelCanaryAccessToken } : {}),
   })
@@ -450,6 +453,7 @@ async function verifyClientSessionToken(
   authenticatedAtSeconds: number
   userName?: string
   organizationId?: string
+  jumengBindingStatus?: WalletView['jumengBindingStatus']
 }> {
   const kid = decodeProtectedHeader(token).kid
   if (typeof kid !== 'string' || !kid.trim()) throw new Error('Client session token key id is required')
@@ -506,6 +510,7 @@ async function verifyClientSessionToken(
     authenticatedAtSeconds,
     ...(userName ? { userName } : {}),
     ...(organizationId ? { organizationId } : {}),
+    ...(payload.jumeng_binding_status === 'lookup_failed' && { jumengBindingStatus: 'lookup_failed' }),
   }
 }
 
@@ -525,14 +530,19 @@ async function createAuthTokens(
   modelTier: 'standard' | 'pro',
   userName?: string,
   organizationId?: string,
-  authenticatedAtSeconds?: number,
-  sessionId?: string,
+  options: {
+    authenticatedAtSeconds?: number
+    sid?: string
+    jumengBindingStatus?: WalletView['jumengBindingStatus']
+    bindJumeng?: () => Promise<WalletView['jumengBindingStatus']>
+  } = {},
 ): Promise<{ appSessionToken: string, modelAccessToken: string }> {
-  const authenticationTime = authenticatedAtSeconds ?? Math.floor(Date.now() / 1000)
+  const authenticationTime = options.authenticatedAtSeconds ?? Math.floor(Date.now() / 1000)
   const clientSessionExpiresAt = authenticationTime + CLIENT_SESSION_TOKEN_TTL_SECONDS
-  const sid = accessRequired(env) ? sessionId ?? await openAccessSession(env, subject, authenticationTime, clientSessionExpiresAt) : undefined
+  const sid = accessRequired(env) ? options.sid ?? await openAccessSession(env, subject, authenticationTime, clientSessionExpiresAt) : undefined
   const policy = accessRequired(env) ? await readAccess(env, { sub: subject, sid }) : undefined
   const modelScopes = MODEL_ACCESS_SCOPES.filter(scope => !policy || policy.scopes.includes(scope))
+  const jumengBindingStatus = options.jumengBindingStatus ?? await options.bindJumeng?.()
   return {
     appSessionToken: await createClientSessionToken(
       env,
@@ -542,6 +552,7 @@ async function createAuthTokens(
       organizationId,
       authenticationTime,
       sid,
+      jumengBindingStatus,
     ),
     modelAccessToken: await createModelAccessToken(env, subject, modelTier, userName, clientSessionExpiresAt, sid, modelScopes),
   }
@@ -555,6 +566,7 @@ async function createClientSessionToken(
   organizationId?: string,
   authenticatedAtSeconds = Math.floor(Date.now() / 1000),
   sid?: string,
+  jumengBindingStatus?: WalletView['jumengBindingStatus'],
 ): Promise<string> {
   const key = getCurrentClientSessionKey(env)
   if (!key) throw new Error('Client session token signing is not configured')
@@ -569,6 +581,7 @@ async function createClientSessionToken(
     auth_time: authenticatedAtSeconds,
     ...(userName ? { user_name: userName } : {}),
     ...(organizationId ? { organization_id: organizationId } : {}),
+    ...(jumengBindingStatus ? { jumeng_binding_status: jumengBindingStatus } : {}),
   })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT', kid: key.id })
     .setIssuer(DEFAULT_GATEWAY_ISSUER)

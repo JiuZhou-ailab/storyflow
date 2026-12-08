@@ -1391,6 +1391,7 @@
   "settings.tools.builtInBrowser": "Wbudowana przeglądarka",
   "settings.tools.builtInBrowserDesc": "Wyłącz, jeśli używasz zewnętrznych narzędzi przeglądarki, takich jak Playwright, Puppeteer lub serwery MCP przeglądarki.",
   "settings.tools.title": "Narzędzia",
+  "settings.wallet.bindingLookupFailed": "Nie udało się sprawdzić powiązania konta Jumeng. Zaloguj się ponownie przez Feishu, aby spróbować jeszcze raz.",
   "settings.wallet.change": "Zmiana",
   "settings.wallet.debtEntry": "Spłata zaległości",
   "settings.wallet.emptyLedger": "Brak aktywności w portfelu.",

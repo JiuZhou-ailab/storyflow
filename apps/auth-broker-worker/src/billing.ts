@@ -32,10 +32,10 @@ export async function billingReady(env: BillingEnv): Promise<boolean> {
   } catch { return false }
 }
 
-export async function bindJumengFromFeishu(env: BillingEnv, subject: string, feishuUnionId: string, fetchImpl: FetchLike): Promise<void> {
+export async function bindJumengFromFeishu(env: BillingEnv, subject: string, feishuUnionId: string, fetchImpl: FetchLike): Promise<WalletView['jumengBindingStatus']> {
   if (!active(env)) return
   const provider = walletProvider(env, fetchImpl)
-  if (!provider) return
+  if (!provider) return 'lookup_failed'
   try {
     const db = database(env)
     if (await binding(db, subject)) return
@@ -49,6 +49,7 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, fei
   } catch {
     // Authorization is independent of the wallet; retry account matching on next Feishu login.
     console.warn('wallet_jumeng_binding_unavailable')
+    return 'lookup_failed'
   }
 }
 
@@ -191,7 +192,10 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
   }
 }
 
-export async function walletRequest(request: Request, env: BillingEnv, subject: string, fetchImpl: FetchLike): Promise<Response> {
+export async function walletRequest(
+  request: Request, env: BillingEnv, subject: string, fetchImpl: FetchLike,
+  jumengBindingStatus?: WalletView['jumengBindingStatus'],
+): Promise<Response> {
   if (!active(env)) return walletError('wallet_unavailable', 404)
   const url = new URL(request.url)
   const path = url.pathname.slice('/api/client-auth/wallet'.length)
@@ -208,6 +212,7 @@ export async function walletRequest(request: Request, env: BillingEnv, subject: 
       return Response.json({
         currency: 'JM_POINT',
         jumeng: account && { userId: String(account.user_id), name: account.name },
+        ...(!account && jumengBindingStatus && { jumengBindingStatus }),
         paymentStatus: state.debt > 0 ? 'payment_due' : state.unconfirmed ? 'payment_unconfirmed' : 'ready',
       } satisfies WalletView, { headers })
     }

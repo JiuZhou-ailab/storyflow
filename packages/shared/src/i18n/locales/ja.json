@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "組み込みブラウザ",
   "settings.tools.builtInBrowserDesc": "Playwright、Puppeteer、またはブラウザMCPサーバーなどの外部ブラウザツールを使用する場合は無効にしてください。",
   "settings.tools.title": "ツール",
+  "settings.wallet.bindingLookupFailed": "Jumeng アカウントの連携状況を確認できませんでした。Feishu で再度サインインしてお試しください。",
   "settings.wallet.change": "増減",
   "settings.wallet.debtEntry": "未払い分のお支払い",
   "settings.wallet.emptyLedger": "ウォレットの利用履歴はまだありません。",

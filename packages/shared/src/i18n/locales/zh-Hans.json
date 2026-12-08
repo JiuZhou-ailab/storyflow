@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "内置浏览器",
   "settings.tools.builtInBrowserDesc": "如果使用外部浏览器工具 (如 Playwright、Puppeteer 或浏览器 MCP 服务器) 则禁用。",
   "settings.tools.title": "工具",
+  "settings.wallet.bindingLookupFailed": "暂时无法查询剧梦账号的绑定状态。请稍后用飞书重新登录重试。",
   "settings.wallet.change": "变动",
   "settings.wallet.debtEntry": "补扣欠款",
   "settings.wallet.emptyLedger": "暂无明细。",

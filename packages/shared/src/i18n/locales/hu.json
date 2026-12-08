@@ -1389,6 +1389,7 @@
   "settings.tools.builtInBrowser": "Beépített böngésző",
   "settings.tools.builtInBrowserDesc": "Tiltsd le, ha külső böngészőeszközöket használsz, például Playwright, Puppeteer vagy böngésző MCP szervereket.",
   "settings.tools.title": "Eszközök",
+  "settings.wallet.bindingLookupFailed": "Nem sikerült ellenőrizni a Jumeng-fiók összekapcsolását. Az újrapróbálkozáshoz jelentkezz be újra a Feishuval.",
   "settings.wallet.change": "Változás",
   "settings.wallet.debtEntry": "Fizetés a fennálló tartozásra",
   "settings.wallet.emptyLedger": "Még nincsenek tárcaműveletek.",

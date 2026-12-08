@@ -201,7 +201,7 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
   const unavailable = { ok: false, code: 'wallet_unavailable' } as const
   switch (kind) {
     case 'wallet': {
-      const { currency, paymentStatus } = body
+      const { currency, paymentStatus, jumengBindingStatus } = body
       const boundAccount = readObjectValue(body.jumeng)
       const name = readStringValue(boundAccount?.name)
       const userId = typeof boundAccount?.userId === 'string' && /^[1-9]\d*$/.test(boundAccount.userId)
@@ -209,7 +209,10 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       if (currency !== 'JM_POINT' || (body.jumeng !== null && (!name || !userId))
         || (paymentStatus !== 'ready' && paymentStatus !== 'payment_due' && paymentStatus !== 'payment_unconfirmed')) return unavailable
       const jumeng = name && userId ? { name, userId } : null
-      return { ok: true, data: { currency, jumeng, paymentStatus } }
+      return { ok: true, data: {
+        currency, jumeng, paymentStatus,
+        ...(!jumeng && jumengBindingStatus === 'lookup_failed' && { jumengBindingStatus }),
+      } }
     }
     case 'jumeng': {
       const { balance, asOf, stale } = body

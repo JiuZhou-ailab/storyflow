@@ -13,7 +13,12 @@ export const requestWallet: RequestClientWallet = async (request, accountKey) =>
 
 export async function getWalletPreflightMessage(modelId: string | undefined, readWallet: () => Promise<WalletView | null>) {
   if (isFreeHostedModel(modelId)) return
-  if ((await readWallet())?.jumeng === null) return 'settings.wallet.unbound'
+  const wallet = await readWallet()
+  if (wallet?.jumeng === null) return getJumengBindingMessage(wallet)
+}
+
+export function getJumengBindingMessage(wallet: WalletView | null) {
+  return wallet?.jumengBindingStatus === 'lookup_failed' ? 'settings.wallet.bindingLookupFailed' : 'settings.wallet.unbound'
 }
 
 export function formatWalletPoints(value: string, locale: string): string {

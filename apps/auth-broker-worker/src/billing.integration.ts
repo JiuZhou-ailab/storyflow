@@ -53,6 +53,7 @@ try {
   let feishuOpenId = 'test-author'
   let unionId: string | undefined = 'on_author'
   let bindings = 0
+  let lookupResponse: (() => Response) | undefined
   let balance = 40
   let omitBalance = false
   let failBalance = false
@@ -68,7 +69,7 @@ try {
     if (path.endsWith('/getUserBalanceByMobile')) {
       assert.deepEqual(body, { feishuUuid: 'on_author' })
       bindings++
-      return Response.json({ code: '0', result: { userId: 7, nickName: 'Author', balance } })
+      return lookupResponse?.() ?? Response.json({ code: '0', result: { userId: 7, nickName: 'Author', balance } })
     }
     assert.equal(body.userId, 7)
     if (path.endsWith('/pointBalance')) {
@@ -273,6 +274,26 @@ try {
   assert.equal((await view(await signIn())).jumeng, null)
   assert.equal(bindings, 2)
   assert.equal(await db.prepare('SELECT balance_units FROM billing_wallets WHERE subject = ?').bind(owner.subject).first('balance_units'), 8_000_000_000)
+
+  feishuOpenId = 'lookup-test-author'
+  unionId = 'on_author'
+  const unbound = { currency: 'JM_POINT', paymentStatus: 'ready', jumeng: null }
+  lookupResponse = () => Response.json({ code: 1, msg: '用户不存在' })
+  assert.deepEqual(await view(await signIn()), unbound)
+
+  lookupResponse = () => Response.json({ code: 500 }, { status: 503 })
+  const failedLookup = await signIn()
+  const lookupFailed = { ...unbound, jumengBindingStatus: 'lookup_failed' }
+  assert.deepEqual(await view(failedLookup), lookupFailed)
+  const refreshed = await http('token', 'POST', failedLookup)
+  assert.equal(refreshed.status, 200)
+  assert.deepEqual(await view((await refreshed.json() as { appSessionToken: string }).appSessionToken), lookupFailed)
+
+  lookupResponse = () => Response.json({ code: 0, result: { userId: 8, nickName: 'Retry Author', balance } })
+  const rebound = { ...unbound, jumeng: { name: 'Retry Author', userId: '8' } }
+  assert.deepEqual(await view(await signIn()), rebound)
+  assert.deepEqual(await view(failedLookup), rebound)
+  lookupResponse = undefined
 
   // Give the newest payments and zero-point usages the same timestamp at the page boundary.
   const boundaryUsages = (await Promise.all([settle('boundary-one', '0.9'), settle('boundary-two', '0.9')])).sort().reverse()
