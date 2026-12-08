@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "Átmenetileg ingyenes",
   "chat.modelPicker.supportsImagesOff": "Képbevitel kikapcsolva — kattints a bekapcsoláshoz",
   "chat.modelPicker.supportsImagesOn": "Képbevitel bekapcsolva",
+  "chat.modelPicker.switchLocked": "Beszélgetés közben nem ajánlott modellt váltani",
   "chat.modelPicker.toggleVisionFailed": "Nem sikerült frissíteni a képtámogatást",
   "chat.moreSubmitActions": "További küldési lehetőségek",
   "chat.noFoldersFound": "Nem található mappa",

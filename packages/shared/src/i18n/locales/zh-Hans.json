@@ -200,6 +200,7 @@
   "chat.modelPicker.limitedTimeFree": "限时免费",
   "chat.modelPicker.supportsImagesOff": "图像输入已禁用 — 点击启用",
   "chat.modelPicker.supportsImagesOn": "图像输入已启用",
+  "chat.modelPicker.switchLocked": "对话中不建议切换模型",
   "chat.modelPicker.toggleVisionFailed": "更新图像支持失败",
   "chat.moreSubmitActions": "更多提交操作",
   "chat.noFoldersFound": "未找到文件夹",
