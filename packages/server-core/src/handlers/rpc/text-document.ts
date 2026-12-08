@@ -14,6 +14,7 @@ import { notifyConfigWatcherForWrite } from './workspace-file-effects'
 import { getConversationFiles } from './session-conversation-files'
 
 const MAX_BYTES = 5 * 1024 * 1024
+const unsupportedControlCharacter = /[\x00-\x08\x0b\x0c\x0e-\x1f]/
 const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 const pending = new Map<string, Promise<unknown>>()
 
@@ -41,7 +42,7 @@ function decode(bytes: Buffer) {
   catch { return { content: '', bom, crlf: false, reason: 'Unsupported text encoding' } }
   const crlf = text.includes('\r\n')
   const rest = text.replaceAll('\r\n', '')
-  const reason = /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text) ? 'Binary content'
+  const reason = unsupportedControlCharacter.test(text) ? 'Binary content'
     : rest.includes('\r') || (crlf && rest.includes('\n')) ? 'Mixed or unsupported line endings' : undefined
   return { content: text.replaceAll('\r\n', '\n'), bom, crlf, reason }
 }
@@ -113,6 +114,11 @@ export function registerTextDocumentHandlers(server: RpcServer, deps: HandlerDep
     if (readOnly) throw new Error('Attachment originals are immutable')
     if (typeof request.content !== 'string' || typeof request.version !== 'string' || Buffer.byteLength(request.content) > MAX_BYTES) throw new Error('Invalid text save')
     if (Buffer.from(request.content).toString('utf8') !== request.content || request.content.includes('\r')) throw new Error('Text must be valid Unicode with LF line endings')
+    const controlCharacter = unsupportedControlCharacter.exec(request.content)?.[0]
+    if (controlCharacter) {
+      const code = controlCharacter.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')
+      throw new Error(`Remove the unsupported control character U+${code} before saving.`)
+    }
     const lockPath = join(await realpath(dirname(path)), basename(path))
     return serial(lockPath, async () => {
       let before: Buffer | null
