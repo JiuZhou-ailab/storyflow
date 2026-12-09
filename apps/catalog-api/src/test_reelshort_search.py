@@ -44,7 +44,7 @@ class ReelShortSearchTest(unittest.TestCase):
             )
 
         result = ReelShortSearchClient(
-            "http://47.91.2.252:8001", open_url=open_url
+            "http://reelshort-search.test:8001", open_url=open_url
         ).search("Drama", limit=1)
 
         query = parse_qs(urlsplit(calls[0][0]).query)
@@ -74,7 +74,7 @@ class ReelShortSearchTest(unittest.TestCase):
 
     def test_rejects_an_invalid_upstream_envelope(self) -> None:
         client = ReelShortSearchClient(
-            "http://47.91.2.252:8001",
+            "http://reelshort-search.test:8001",
             open_url=lambda _url, timeout: io.BytesIO(b'{"items": {}}'),
         )
 
@@ -89,7 +89,7 @@ class ReelShortSearchTest(unittest.TestCase):
             db_user="unused",
             db_password="unused",
             origin_token="test-origin-token-that-is-at-least-32-chars",
-            reelshort_search_url="http://47.91.2.252:8001",
+            reelshort_search_url="http://reelshort-search.test:8001",
         )
         search_client = _SearchClient()
         repository = CatalogRepository(settings, search_client)
