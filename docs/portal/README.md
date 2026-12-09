@@ -1,5 +1,7 @@
 # Storyflow
 
+> 本页是能力门户的展示用介绍，不会随代码自动更新。开发与排查请以代码和仓库根目录的 README.md 为准。
+
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](../../LICENSE)
 
 ## 简介
