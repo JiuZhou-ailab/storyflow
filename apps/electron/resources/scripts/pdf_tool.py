@@ -4,7 +4,7 @@
 #   "pypdfium2>=5.5,<6",
 #   "pypdf>=6.7,<7",
 #   "img2pdf>=0.5,<1",
-#   "Pillow>=10,<12",
+#   "Pillow>=13.0.0,<14",
 #   "click>=8.3,<9",
 #   "python-pptx>=1.0,<2",
 #   "python-docx>=1.1,<2",

@@ -8,6 +8,7 @@ Run manually:
 from __future__ import annotations
 
 import base64
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +67,22 @@ class PdfToolSmokeTests(unittest.TestCase):
 
     def run_tool(self, *args: str):
         return run_tool("pdf-tool", *args, env=self.env)
+
+    def test_gif_info_and_conversion(self) -> None:
+        gif = self.tmpdir / "input.gif"
+        # A 16x16 GIF meets img2pdf's minimum PDF page size.
+        gif.write_bytes(base64.b64decode(
+            "R0lGODdhEAAQAIEAAP///wAAAAAAAAAAACwAAAAAEAAQAEAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBADs="
+        ))
+
+        info = run_tool("img-tool", "info", str(gif), env=self.env)
+        self.assertEqual(info.returncode, 0, msg=info.stderr)
+        self.assertEqual(json.loads(info.stdout)["format"], "GIF")
+
+        output = self.tmpdir / "from-gif.pdf"
+        result = self.run_tool("from-image", str(gif), "-o", str(output))
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
 
     def test_invalid_pages_out_of_range_fails(self) -> None:
         result = self.run_tool("extract", str(self.input_pdf), "--pages", "999")
