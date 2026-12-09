@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "title": "Storyflow",
+  "summary": "面向写作与短剧创作的 AI Agent 工作台，提供桌面端、可自托管的无头 Agent 服务端与命令行客户端。",
+  "type": "service",
+  "document": "docs/portal/README.md",
+  "docs": {
+    "root": "docs/portal",
+    "exclude": [
+      "README.md"
+    ]
+  },
+  "category": "backend",
+  "team": "IC 组",
+  "owners": [
+    "派大星"
+  ],
+  "service": {
+    "consumers": [
+      "Storyflow 桌面端（Electron）",
+      "Storyflow Web 客户端与会话查看器",
+      "Storyflow 内的短剧发现 Skill",
+      "自托管无头服务端的脚本与 CI"
+    ],
+    "dependencies": [
+      "大模型 Provider（Anthropic、OpenAI、Google 等，经 Pi runtime 接入）",
+      "飞书身份（桌面登录）",
+      "Cloudflare Workers / D1 / R2",
+      "短剧爬虫数据库（只读，经 Catalog API 隔离）",
+      "外部搜索与网页抓取服务（经工具网关隔离）",
+      "GitHub Issues（用户反馈）"
+    ],
+    "retained": [
+      "Electron 桌面应用：会话、写作工作区、文件编辑与改动展示",
+      "桌面登录与托管访问授权（Auth Broker），只为 Storyflow 桌面签发能力令牌",
+      "Skills Market 发布与安装",
+      "用户反馈收集（截图上传并创建 GitHub issue）",
+      "官网与下载页",
+      "统一入口网关的路径路由"
+    ],
+    "relations": [
+      {
+        "from": "Storyflow 桌面端",
+        "to": "Storyflow 托管模型网关",
+        "via": "HTTPS + 桌面登录签发的能力令牌"
+      },
+      {
+        "from": "Storyflow 桌面端",
+        "to": "Storyflow 托管工具网关",
+        "via": "HTTPS + 桌面登录签发的能力令牌"
+      },
+      {
+        "from": "短剧发现 Skill",
+        "to": "短剧榜单与媒资目录",
+        "via": "HTTP v2 / MCP（只读）"
+      },
+      {
+        "from": "脚本与 CI",
+        "to": "Storyflow 无头服务端",
+        "via": "WebSocket RPC，经 craft-cli 命令行"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "id": "headless-agent-runtime",
+      "code": "SF-1",
+      "name": "无头 Agent 服务端与命令行",
+      "direction": "generation",
+      "summary": "自托管运行 Agent 会话与工具，通过 craft-cli 脚本化创建会话、发送消息并流式拿回结果。",
+      "io": "工作区目录 + 提示词（+ 可选来源） → 流式文本、工具调用事件与退出码",
+      "delivery": [
+        "cli"
+      ],
+      "boundary": "需调用方自行部署服务端并提供模型 API Key 与访问令牌；不提供托管实例、配额或 SLA；底层为 WebSocket RPC，channel 未承诺为稳定公开契约。",
+      "status": "available",
+      "statusNote": "开源可自托管，仓库内已有命令行使用文档；不依赖 Storyflow 托管服务。",
+      "doc": "docs/portal/api/headless-agent-runtime.md"
+    },
+    {
+      "id": "short-drama-catalog",
+      "code": "SF-2",
+      "name": "短剧榜单与媒资目录",
+      "direction": "content",
+      "summary": "只读查询多来源短剧榜单快照、媒资覆盖度、完整分集清单与视频资产。",
+      "io": "来源、榜单口径、快照、剧名或剧目 ID → 按来源分组的榜单条目、媒资覆盖度、分集清单或视频资产分页",
+      "delivery": [
+        "http",
+        "mcp"
+      ],
+      "boundary": "只读；不提供 SQL 或表结构；不做跨来源统一热度；分集不完整时不返回清单 URL；单次最多 100 条。",
+      "status": "internal",
+      "statusNote": "v2 契约已稳定，但服务标注为内网只读，鉴权只有部署级共享令牌或 Storyflow 身份，缺按调用方的身份、配额与对外文档。"
+    },
+    {
+      "id": "managed-model-gateway",
+      "code": "SF-3",
+      "name": "托管模型网关",
+      "direction": "generation",
+      "summary": "代理 OpenAI Responses、Chat Completions、Anthropic Messages 等协议的模型调用，上游凭证不下发到客户端。",
+      "io": "模型请求 + 能力令牌 → 上游模型响应（含流式）或模型列表",
+      "delivery": [
+        "http"
+      ],
+      "boundary": "只接受 Storyflow 桌面登录签发的能力令牌；不负责模型选择与重试；可用模型按账号过滤，可能为空。",
+      "status": "internal",
+      "statusNote": "调用方身份只来自 Storyflow 桌面登录，其他团队没有申请入口和接入文档。"
+    },
+    {
+      "id": "managed-web-tools",
+      "code": "SF-4",
+      "name": "托管搜索与网页抓取",
+      "direction": "content",
+      "summary": "按调用主体限流的网页搜索与渲染后网页正文抓取，供应商协议与密钥留在网关内。",
+      "io": "搜索词或网页 URL + 能力令牌 → 搜索结果或网页正文",
+      "delivery": [
+        "http"
+      ],
+      "boundary": "只接受 Storyflow 能力令牌；每个调用主体搜索 60 次/分钟、抓取 10 次/分钟；请求体有大小上限。",
+      "status": "internal",
+      "statusNote": "调用方身份只来自 Storyflow 桌面登录，请求与响应字段未形成对外文档。"
+    }
+  ]
+}
