@@ -1149,26 +1149,87 @@ const quitCoordinator = createQuitCoordinator({
 
 // The updater must finish the same cleanup before it takes ownership of the
 // native quit flow. The coordinator makes this idempotent across all exit paths.
-// A hung renderer never answers executeJavaScript. 3s covers a busy leave
-// prompt; past that, treat the window as free to leave so quit cannot stick.
+// A hung renderer never answers executeJavaScript. Keep waiting while an open
+// leave prompt stays responsive to liveness probes, and allow exit if a probe
+// times out or the renderer dies so quit cannot stick.
 const DOCUMENT_LEAVE_TIMEOUT_MS = 3_000
+const DOCUMENT_LEAVE_PROBE_INTERVAL_MS = 1_000
+const DOCUMENT_LEAVE_CHECK_SCRIPT = 'window.requestDocumentLeave ? window.requestDocumentLeave() : true'
+const DOCUMENT_LEAVE_PROBE_SCRIPT = 'typeof window.requestDocumentLeave === "function"'
 
-function withDocumentLeaveTimeout<T>(check: Promise<T>): Promise<T | 'timeout'> {
+type DocumentLeaveWebContents = {
+  isDestroyed(): boolean
+  executeJavaScript(code: string): Promise<unknown>
+}
+
+function checkWindowDocumentLeave(
+  webContents: DocumentLeaveWebContents,
+  timeoutMs = DOCUMENT_LEAVE_TIMEOUT_MS,
+  probeIntervalMs = DOCUMENT_LEAVE_PROBE_INTERVAL_MS,
+): Promise<boolean | 'timeout'> {
   return new Promise(resolve => {
-    const timer = setTimeout(() => resolve('timeout'), DOCUMENT_LEAVE_TIMEOUT_MS)
-    check.then(
-      value => { clearTimeout(timer); resolve(value) },
-      () => { clearTimeout(timer); resolve('timeout') },
-    )
+    let finished = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = (outcome: boolean | 'timeout') => {
+      if (finished) return
+      finished = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolve(outcome)
+    }
+
+    const scheduleTimer = (ms: number, onElapsed: () => void) => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        if (!finished) onElapsed()
+      }, ms)
+    }
+
+    const runProbe = (deadlineMs: number) => {
+      if (finished) return
+      if (webContents.isDestroyed()) {
+        finish('timeout')
+        return
+      }
+      scheduleTimer(deadlineMs, () => finish('timeout'))
+      Promise.resolve()
+        .then(() => webContents.executeJavaScript(DOCUMENT_LEAVE_PROBE_SCRIPT))
+        .then(
+          alive => {
+            if (finished) return
+            if (alive === true) {
+              scheduleTimer(Math.min(probeIntervalMs, timeoutMs), () => runProbe(timeoutMs))
+            } else {
+              // The dialog host unmounted while the leave check was still pending;
+              // give any in-flight cancellation a brief chance to settle, then unblock.
+              scheduleTimer(Math.min(50, timeoutMs), () => finish('timeout'))
+            }
+          },
+          () => finish('timeout'),
+        )
+    }
+
+    const initialDelay = Math.min(Math.floor(timeoutMs / 2), probeIntervalMs)
+    const firstProbeDeadline = Math.max(1, timeoutMs - initialDelay)
+    scheduleTimer(initialDelay, () => runProbe(firstProbeDeadline))
+
+    Promise.resolve()
+      .then(() => webContents.executeJavaScript(DOCUMENT_LEAVE_CHECK_SCRIPT))
+      .then(
+        value => finish(Boolean(value)),
+        () => finish('timeout'),
+      )
   })
 }
 
 async function allowDocumentExit(): Promise<boolean> {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.webContents.isDestroyed() || win.webContents.isLoading()) continue
-    const allowed = await withDocumentLeaveTimeout(
-      win.webContents.executeJavaScript('window.requestDocumentLeave ? window.requestDocumentLeave() : true'),
-    )
+    const allowed = await checkWindowDocumentLeave(win.webContents)
     if (allowed === 'timeout') {
       mainLog.warn('Document leave check timed out; allowing exit')
       continue
