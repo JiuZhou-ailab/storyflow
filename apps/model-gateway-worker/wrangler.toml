@@ -44,6 +44,17 @@ entrypoint = "BillingAuthority"
 [triggers]
 crons = ["* * * * *"]
 
+# Account-local namespace reserved for Storyflow model gateway per-subject observation
+# (tool gateway uses 19001/19002; feedback worker uses 19003). Observe-only: logs
+# bursts without blocking until enforcement thresholds are confirmed.
+[[ratelimits]]
+name = "MODEL_RATE_LIMITER"
+namespace_id = "19004"
+
+[ratelimits.simple]
+limit = 60
+period = 60
+
 [vars]
 # Migration only; remove legacy acceptance at the managed-access cutover.
 STORYFLOW_ACCESS_ENFORCEMENT = "legacy"

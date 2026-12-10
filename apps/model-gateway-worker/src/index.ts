@@ -5,6 +5,7 @@ import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tok
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { normalizeUpstreamError } from './upstream-error'
+import { extractRequestedModelFromStream } from './model-json-scanner'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
   getManagedModelCatalogVersion,
@@ -28,6 +29,25 @@ export interface Env extends AccessEnvironment {
   CATALOG_ORIGIN_TOKEN?: string
   STORYFLOW_BILLING_ENABLED?: string
   BILLING_AUTHORITY?: BillingAuthority
+  MODEL_RATE_LIMITER?: RateLimitBinding
+}
+
+interface RateLimitBinding {
+  limit(input: { key: string }): Promise<{ success: boolean }>
+}
+
+export interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void
+}
+
+interface CacheLike {
+  match(request: RequestInfo | URL): Promise<Response | undefined>
+  put(request: RequestInfo | URL, response: Response): Promise<void>
+}
+
+interface CachedModelCatalog {
+  modelIds: string[]
+  fetchedAt: number
 }
 
 type FetchLike = (request: Request) => Promise<Response>
@@ -83,14 +103,25 @@ const USAGE_RECEIPT_TIMEOUT_MS = 5_000
 // Each row uses one connection at a time, leaving room under Workers' six-connection limit.
 const USAGE_SCAN_CONCURRENCY = 4
 const BILLING_RPC_RETRY_BASE_MS = 150
+const MODEL_CATALOG_CACHE_TTL_MS = 45_000
+const MODEL_CATALOG_CACHE_STALE_MS = 120_000
+const MAX_CACHE_ENTRIES = 16
 const RETRYABLE_BILLING_RPC_RE = /d1 db is overloaded|\bdb overloaded\b|too many resources consumed|too many requests queued|requests queued for too long|\b7429\b|network connection lost|workers runtime canceled this request|storage caused object to be reset|d1 db reset|d1 reset|cannot resolve d1 db due to transient issue|sqlite_busy|database is locked/i
 const NON_RETRYABLE_SQLITE_RE = /sqlite_constraint|unique constraint failed|check constraint failed|foreign key constraint failed|not null constraint failed|sqlite_error|syntax error|no such table|no such column/i
+
+const textEncoder = new TextEncoder()
+const gatewayHmacKeyCache = new Map<string, CryptoKey>()
+const modelCatalogCacheByFetch = new WeakMap<FetchLike, Map<string, CachedModelCatalog>>()
+
+export function clearModelCatalogCache(): void {
+  modelCatalogCacheByFetch.delete(fetch)
+}
 
 class ForbiddenGatewayTokenError extends Error {}
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
-    return handleRequest(request, env, fetch)
+  fetch(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
+    return handleRequest(request, env, fetch, ctx)
   },
   scheduled(_controller: unknown, env: Env): Promise<void> {
     return handleScheduled(env, fetch)
@@ -101,6 +132,8 @@ export async function handleRequest(
   request: Request,
   env: Env,
   fetchImpl: FetchLike = fetch,
+  ctx?: ExecutionContextLike,
+  edgeCache?: CacheLike,
 ): Promise<Response> {
   const requestUrl = new URL(request.url)
 
@@ -164,17 +197,20 @@ export async function handleRequest(
     }
     return invalidModelAccessTokenResponse()
   }
-  const requestedModel = request.method === 'POST' ? geminiModel ?? await readRequestedModel(request) : undefined
+  const logIdentity = {
+    user: access.sub,
+    ...(access.user_name ? { user_name: access.user_name } : {}),
+  }
+  const requestedModel = request.method === 'POST' ? geminiModel ?? await readRequestedModel(request, logIdentity) : undefined
   let policy
   try {
     policy = await currentAccess(env, { sub: access.sub, sid: access.sid }, requiredScope, requestedModel ?? undefined)
   } catch (error) {
-    if (error instanceof ManagedAccessError) return modelAccessFailure(request, error.reason)
+    if (error instanceof ManagedAccessError) {
+      void request.body?.cancel().catch(() => {})
+      return modelAccessFailure(request, error.reason)
+    }
     throw error
-  }
-  const logIdentity = {
-    user: access.sub,
-    ...(access.user_name ? { user_name: access.user_name } : {}),
   }
 
   // ponytail: remove when v0.14 is the minimum supported desktop version.
@@ -194,7 +230,8 @@ export async function handleRequest(
   }
 
   if (requestUrl.pathname === '/v1/models') {
-    const catalog = await resolveManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl)
+    const resolvedEdgeCache = edgeCache ?? defaultEdgeCache(fetchImpl)
+    const catalog = await resolveManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, ctx, resolvedEdgeCache)
     const catalogVersion = getManagedModelCatalogVersion(request.headers.get('x-storyflow-model-catalog-version'))
     return Response.json({
       object: 'list',
@@ -227,6 +264,7 @@ export async function handleRequest(
         : !requestApi || !isManagedModelAllowed(requestedModel, requestApi)
     )
   ) {
+    void request.body?.cancel().catch(() => {})
     return Response.json(
       {
         error: 'Model is not enabled for this protocol',
@@ -235,6 +273,7 @@ export async function handleRequest(
       { status: 403 },
     )
   }
+  await observeUserRateLimit(env, logIdentity, requestedModel, requestApi)
   const modelLogContext = {
     ...logIdentity,
     ...readModelCallContext(request.headers),
@@ -490,7 +529,7 @@ export async function verifyGatewayJwt(
 
   const { payload } = await jwtVerify<GatewayJwtPayload>(
     token,
-    new TextEncoder().encode(key.secret),
+    await getGatewayHmacKey(key.secret),
     {
       algorithms: ['HS256'],
       issuer: env.STORYFLOW_GATEWAY_JWT_ISSUER ?? DEFAULT_ISSUER,
@@ -626,11 +665,141 @@ async function proxyLegacyCatalogRequest(
   }
 }
 
-async function resolveManagedModelCatalog(
+async function getGatewayHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = gatewayHmacKeyCache.get(secret)
+  if (cached) return cached
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  )
+  if (gatewayHmacKeyCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = gatewayHmacKeyCache.keys().next().value
+    if (oldest !== undefined) gatewayHmacKeyCache.delete(oldest)
+  }
+  gatewayHmacKeyCache.set(secret, key)
+  return key
+}
+
+async function observeUserRateLimit(
+  env: Env,
+  logIdentity: Pick<GatewayRequestLogDetails, 'user' | 'user_name'>,
+  model: string,
+  api: CustomEndpointApi | null,
+): Promise<void> {
+  const limiter = env.MODEL_RATE_LIMITER
+  if (!limiter) return
+  try {
+    const { success } = await limiter.limit({ key: `${logIdentity.user}:model` })
+    if (!success) {
+      console.warn({
+        event: 'model_rate_limit_observed',
+        mode: 'observe',
+        action: 'would_limit',
+        ...logIdentity,
+        model,
+        ...(api ? { api } : {}),
+      })
+    }
+  } catch {
+    console.warn({
+      event: 'model_rate_limit_error',
+      mode: 'observe',
+      ...logIdentity,
+      model,
+      ...(api ? { api } : {}),
+    })
+  }
+}
+
+function defaultEdgeCache(fetchImpl: FetchLike): CacheLike | undefined {
+  if (fetchImpl !== fetch) return undefined
+  const storage = (globalThis as { caches?: { default?: CacheLike } }).caches
+  return storage?.default
+}
+
+function getIsolateCatalogMap(fetchImpl: FetchLike): Map<string, CachedModelCatalog> {
+  let map = modelCatalogCacheByFetch.get(fetchImpl)
+  if (!map) {
+    map = new Map()
+    modelCatalogCacheByFetch.set(fetchImpl, map)
+  }
+  return map
+}
+
+function setIsolateCatalogEntry(
+  fetchImpl: FetchLike,
+  key: string,
+  entry: CachedModelCatalog,
+): void {
+  const map = getIsolateCatalogMap(fetchImpl)
+  if (!map.has(key) && map.size >= MAX_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, entry)
+}
+
+function buildCatalogEdgeCacheRequest(upstreamBaseUrl: string): Request {
+  const origin = new URL(upstreamBaseUrl).origin
+  return new Request(`https://model-catalog-cache.internal/v1/models?upstream=${encodeURIComponent(origin)}`)
+}
+
+async function readEdgeCatalogCache(
+  edgeCache: CacheLike | undefined,
+  upstreamBaseUrl: string,
+): Promise<CachedModelCatalog | null> {
+  if (!edgeCache) return null
+  try {
+    const cached = await edgeCache.match(buildCatalogEdgeCacheRequest(upstreamBaseUrl))
+    if (!cached) return null
+    const parsed: unknown = await cached.json()
+    if (
+      !parsed
+      || typeof parsed !== 'object'
+      || !Array.isArray((parsed as { modelIds?: unknown }).modelIds)
+      || typeof (parsed as { fetchedAt?: unknown }).fetchedAt !== 'number'
+    ) {
+      return null
+    }
+    const modelIds = (parsed as { modelIds: unknown[] }).modelIds.filter(
+      (id): id is string => typeof id === 'string',
+    )
+    return { modelIds, fetchedAt: (parsed as { fetchedAt: number }).fetchedAt }
+  } catch {
+    return null
+  }
+}
+
+async function writeEdgeCatalogCache(
+  edgeCache: CacheLike | undefined,
+  upstreamBaseUrl: string,
+  entry: CachedModelCatalog,
+): Promise<void> {
+  if (!edgeCache) return
+  try {
+    const maxAgeSeconds = Math.ceil((MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS) / 1000)
+    await edgeCache.put(
+      buildCatalogEdgeCacheRequest(upstreamBaseUrl),
+      new Response(JSON.stringify(entry), {
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': `public, max-age=${maxAgeSeconds}`,
+        },
+      }),
+    )
+  } catch {
+    // Edge Cache API is an optimization layer; never fail catalog responses on cache writes.
+  }
+}
+
+async function fetchUpstreamModelIds(
   upstreamBaseUrl: string,
   newApiKey: string,
   fetchImpl: FetchLike,
-) {
+): Promise<string[] | null> {
   try {
     const response = await fetchImpl(new Request(
       new URL('/v1/models', upstreamBaseUrl),
@@ -639,21 +808,79 @@ async function resolveManagedModelCatalog(
         signal: AbortSignal.timeout(5_000),
       },
     ))
-    if (!response.ok) return [...MANAGED_MODEL_CATALOG]
+    if (!response.ok) return null
 
     const body: unknown = await response.json()
     if (!body || typeof body !== 'object' || !Array.isArray((body as { data?: unknown }).data)) {
-      return [...MANAGED_MODEL_CATALOG]
+      return null
     }
-    const ids = (body as { data: unknown[] }).data.flatMap(item => {
+    return (body as { data: unknown[] }).data.flatMap(item => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return []
       const id = (item as { id?: unknown }).id
       return typeof id === 'string' ? [id] : []
     })
-    return mergeManagedModelCatalog(ids)
   } catch {
-    return [...MANAGED_MODEL_CATALOG]
+    return null
   }
+}
+
+async function refreshManagedModelCatalog(
+  upstreamBaseUrl: string,
+  newApiKey: string,
+  fetchImpl: FetchLike,
+  cacheKey: string,
+  ctx?: ExecutionContextLike,
+  edgeCache?: CacheLike,
+): Promise<CachedModelCatalog | null> {
+  const modelIds = await fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl)
+  if (!modelIds) return null
+  const entry: CachedModelCatalog = { modelIds, fetchedAt: Date.now() }
+  setIsolateCatalogEntry(fetchImpl, cacheKey, entry)
+  const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry)
+  if (ctx) ctx.waitUntil(edgeWrite)
+  else await edgeWrite
+  return entry
+}
+
+async function resolveManagedModelCatalog(
+  upstreamBaseUrl: string,
+  newApiKey: string,
+  fetchImpl: FetchLike,
+  ctx?: ExecutionContextLike,
+  edgeCache?: CacheLike,
+) {
+  const now = Date.now()
+  const cacheKey = `${upstreamBaseUrl}\0${newApiKey}`
+  let cached = getIsolateCatalogMap(fetchImpl).get(cacheKey) ?? null
+  if (!cached) {
+    cached = await readEdgeCatalogCache(edgeCache, upstreamBaseUrl)
+    if (cached) setIsolateCatalogEntry(fetchImpl, cacheKey, cached)
+  }
+
+  if (cached) {
+    const ageMs = now - cached.fetchedAt
+    if (ageMs < MODEL_CATALOG_CACHE_TTL_MS) {
+      return mergeManagedModelCatalog(cached.modelIds)
+    }
+    if (ageMs < MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS && ctx) {
+      ctx.waitUntil(
+        refreshManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, cacheKey, ctx, edgeCache),
+      )
+      return mergeManagedModelCatalog(cached.modelIds)
+    }
+  }
+
+  const refreshed = await refreshManagedModelCatalog(
+    upstreamBaseUrl,
+    newApiKey,
+    fetchImpl,
+    cacheKey,
+    ctx,
+    edgeCache,
+  )
+  if (refreshed) return mergeManagedModelCatalog(refreshed.modelIds)
+  if (cached) return mergeManagedModelCatalog(cached.modelIds)
+  return [...MANAGED_MODEL_CATALOG]
 }
 
 function resolveRequestApi(
@@ -667,12 +894,24 @@ function resolveRequestApi(
   return null
 }
 
-async function readRequestedModel(request: Request): Promise<string | null> {
+async function readRequestedModel(
+  request: Request,
+  logIdentity?: Pick<GatewayRequestLogDetails, 'user' | 'user_name'>,
+): Promise<string | null> {
   try {
-    const body: unknown = await request.clone().json()
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return null
-    const model = (body as { model?: unknown }).model
-    return typeof model === 'string' && model.trim() ? model : null
+    const cloned = request.clone()
+    const scan = await extractRequestedModelFromStream(cloned.body)
+    if (!scan.ok) {
+      if (scan.reason === 'duplicate_model_key') {
+        console.warn({
+          event: 'model_request_rejected',
+          reason: 'duplicate_model_key',
+          ...logIdentity,
+        })
+      }
+      return null
+    }
+    return typeof scan.model === 'string' && scan.model.trim() ? scan.model : null
   } catch {
     return null
   }
