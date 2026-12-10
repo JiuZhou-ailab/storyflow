@@ -1,7 +1,7 @@
 // input: Desktop auth broker HTTP requests and mocked Feishu/Neon identity providers
 // output: Regression coverage for login exchanges, company identity, and renewable scoped capabilities
 // pos: Tests the deployed HTTPS auth broker used by packaged desktop client auth
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { decodeProtectedHeader, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify, SignJWT } from 'jose'
 import { handleRequest } from './index'
 
@@ -638,5 +638,116 @@ describe('auth broker worker', () => {
       status: 'not_ready',
       code: 'configuration_invalid',
     })
+  })
+
+  it('caches remote JWKS across repeated Neon provider exchanges on the same fetch', async () => {
+    const { publicJwk, token } = await createNeonProviderToken({
+      email: 'cached-jwks@example.com',
+      emailVerified: true,
+    })
+    let jwksFetches = 0
+    const sharedFetch = async (input: string | URL | Request) => {
+      if (input.toString().endsWith('/.well-known/jwks.json')) {
+        jwksFetches += 1
+        return Response.json({ keys: [publicJwk] })
+      }
+      return Response.json({ error: 'unexpected' }, { status: 500 })
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const res = await handleRequest(
+        new Request('https://auth.example.com/api/client-auth/neon/exchange', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        makeEnv(),
+        sharedFetch,
+      )
+      expect(res.status).toBe(200)
+    }
+    expect(jwksFetches).toBe(1)
+  })
+
+  it('caches imported ES256 and HS256 CryptoKeys across tool token issuance and readiness checks', async () => {
+    const freshToolKeys = await generateKeyPair('ES256', { extractable: true })
+    const freshToolPrivate = await exportPKCS8(freshToolKeys.privateKey)
+    const freshToolPublic = await exportSPKI(freshToolKeys.publicKey)
+    const rotatedToolKeys = await generateKeyPair('ES256', { extractable: true })
+    const rotatedToolPrivate = await exportPKCS8(rotatedToolKeys.privateKey)
+    const rotatedToolPublic = await exportSPKI(rotatedToolKeys.publicKey)
+    const uniqueSessionSecret = `session-cache-${crypto.randomUUID()}`
+    const now = Math.floor(Date.now() / 1000)
+
+    const appSessionToken = await new SignJWT({
+      scope: 'capability:issue',
+      model_tier: 'standard',
+      auth_time: now,
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT', kid: CLIENT_SESSION_KEY_ID })
+      .setIssuer('storyflow-auth-broker')
+      .setAudience('storyflow-client-auth')
+      .setSubject('neon:cached-key-user')
+      .setIssuedAt(now)
+      .setExpirationTime(now + 90 * 24 * 60 * 60)
+      .sign(new TextEncoder().encode(uniqueSessionSecret))
+
+    const env = makeEnv({
+      STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: uniqueSessionSecret,
+      STORYFLOW_TOOL_GATEWAY_JWT_PRIVATE_KEY: freshToolPrivate,
+    })
+
+    const importSpy = spyOn(crypto.subtle, 'importKey')
+    try {
+      const ready1 = await handleRequest(new Request('https://auth.example.com/ready'), env)
+      const ready2 = await handleRequest(new Request('https://auth.example.com/ready'), env)
+      expect(ready1.status).toBe(200)
+      expect(ready2.status).toBe(200)
+
+      for (let i = 0; i < 3; i++) {
+        const res = await handleRequest(
+          new Request('https://auth.example.com/api/client-auth/tools/token', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${appSessionToken}` },
+          }),
+          env,
+        )
+        expect(res.status).toBe(200)
+        const { toolAccessToken } = await res.json() as { toolAccessToken: string }
+        const verified = await jwtVerify(toolAccessToken, await importSPKI(freshToolPublic, 'ES256'), {
+          algorithms: ['ES256'],
+          issuer: 'storyflow-auth-broker',
+          audience: 'storyflow-tool-gateway',
+        })
+        expect(verified.payload.sub).toBe('neon:cached-key-user')
+      }
+
+      const pkcs8Imports = importSpy.mock.calls.filter(call => call[0] === 'pkcs8').length
+      const hmacImports = importSpy.mock.calls.filter(call => call[0] === 'raw').length
+      expect(pkcs8Imports).toBe(1)
+      expect(hmacImports).toBe(1)
+
+      // Key rotation imports the new ES256 private key immediately without stale cache collisions.
+      const rotatedRes = await handleRequest(
+        new Request('https://auth.example.com/api/client-auth/tools/token', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${appSessionToken}` },
+        }),
+        makeEnv({
+          STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: uniqueSessionSecret,
+          STORYFLOW_TOOL_GATEWAY_JWT_PRIVATE_KEY: rotatedToolPrivate,
+        }),
+      )
+      expect(rotatedRes.status).toBe(200)
+      const { toolAccessToken: rotatedToken } = await rotatedRes.json() as { toolAccessToken: string }
+      const verifiedRotated = await jwtVerify(rotatedToken, await importSPKI(rotatedToolPublic, 'ES256'), {
+        algorithms: ['ES256'],
+        issuer: 'storyflow-auth-broker',
+        audience: 'storyflow-tool-gateway',
+      })
+      expect(verifiedRotated.payload.sub).toBe('neon:cached-key-user')
+      expect(importSpy.mock.calls.filter(call => call[0] === 'pkcs8').length).toBe(2)
+    } finally {
+      importSpy.mockRestore()
+    }
   })
 })

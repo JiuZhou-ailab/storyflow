@@ -85,6 +85,62 @@ const MODEL_ACCESS_TOKEN_MIN_REMAINING_SECONDS = 12 * 60 * 60 + 5 * 60
 const MODEL_CANARY_ACCESS_TOKEN_TTL_SECONDS = 20 * 60
 const SKILLS_MARKET_TOKEN_TTL_SECONDS = 300
 const TOOL_ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60
+const MAX_CRYPTO_CACHE_ENTRIES = 16
+
+const textEncoder = new TextEncoder()
+const hmacKeyCache = new Map<string, CryptoKey>()
+const toolPrivateKeyCache = new Map<string, CryptoKey>()
+const remoteJwksCache = new WeakMap<FetchLike, Map<string, ReturnType<typeof createRemoteJWKSet>>>()
+
+async function getHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = hmacKeyCache.get(secret)
+  if (cached) return cached
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  )
+  if (hmacKeyCache.size >= MAX_CRYPTO_CACHE_ENTRIES) {
+    const oldest = hmacKeyCache.keys().next().value
+    if (oldest !== undefined) hmacKeyCache.delete(oldest)
+  }
+  hmacKeyCache.set(secret, key)
+  return key
+}
+
+async function getToolSigningKey(privateKeyPem: string): Promise<CryptoKey> {
+  const cached = toolPrivateKeyCache.get(privateKeyPem)
+  if (cached) return cached
+  const key = await importPKCS8(privateKeyPem, 'ES256')
+  if (toolPrivateKeyCache.size >= MAX_CRYPTO_CACHE_ENTRIES) {
+    const oldest = toolPrivateKeyCache.keys().next().value
+    if (oldest !== undefined) toolPrivateKeyCache.delete(oldest)
+  }
+  toolPrivateKeyCache.set(privateKeyPem, key)
+  return key
+}
+
+function getRemoteJWKSet(
+  jwksUrl: string,
+  fetchImpl: FetchLike,
+): ReturnType<typeof createRemoteJWKSet> {
+  let byUrl = remoteJwksCache.get(fetchImpl)
+  if (!byUrl) {
+    byUrl = new Map()
+    remoteJwksCache.set(fetchImpl, byUrl)
+  }
+  const cached = byUrl.get(jwksUrl)
+  if (cached) return cached
+  const jwks = createRemoteJWKSet(new URL(jwksUrl), { [customFetch]: fetchImpl })
+  if (byUrl.size >= MAX_CRYPTO_CACHE_ENTRIES) {
+    const oldest = byUrl.keys().next().value
+    if (oldest !== undefined) byUrl.delete(oldest)
+  }
+  byUrl.set(jwksUrl, jwks)
+  return jwks
+}
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handleRequest(request, env, fetch)
@@ -362,7 +418,7 @@ async function verifyReleaseModelCanaryProof(env: Env, request: Request, proof: 
   const token = readBearerToken(request.headers.get('authorization'))
   if (!key || !token) return
   try {
-    const { payload } = await jwtVerify(proof, new TextEncoder().encode(key.secret), {
+    const { payload } = await jwtVerify(proof, await getHmacKey(key.secret), {
       algorithms: ['HS256'],
       audience: RELEASE_MODEL_CANARY_AUDIENCE,
       maxTokenAge: '2m',
@@ -464,7 +520,7 @@ async function verifyClientSessionToken(
 
   const { payload } = await jwtVerify<ClientSessionPayload>(
     token,
-    new TextEncoder().encode(key.secret),
+    await getHmacKey(key.secret),
     {
       algorithms: ['HS256'],
       issuer: DEFAULT_GATEWAY_ISSUER,
@@ -589,7 +645,7 @@ async function createClientSessionToken(
     .setSubject(subject)
     .setIssuedAt(nowSeconds)
     .setExpirationTime(expiresAtSeconds)
-    .sign(new TextEncoder().encode(key.secret))
+    .sign(await getHmacKey(key.secret))
 }
 
 async function createModelAccessToken(
@@ -620,7 +676,7 @@ async function createModelAccessToken(
     .setSubject(subject)
     .setIssuedAt(nowSeconds)
     .setExpirationTime(expiresAtSeconds)
-    .sign(new TextEncoder().encode(key.secret))
+    .sign(await getHmacKey(key.secret))
 }
 
 async function createToolAccessToken(
@@ -646,7 +702,7 @@ async function createToolAccessToken(
     .setSubject(subject)
     .setIssuedAt(nowSeconds)
     .setExpirationTime(expiresAtSeconds)
-    .sign(await importPKCS8(key.privateKey, 'ES256'))
+    .sign(await getToolSigningKey(key.privateKey))
 }
 
 async function createSkillsMarketPublishToken(
@@ -679,7 +735,7 @@ async function createSkillsMarketPublishToken(
     .setSubject(subject)
     .setIssuedAt(nowSeconds)
     .setExpirationTime(expiresAtSeconds)
-    .sign(new TextEncoder().encode(key.secret))
+    .sign(await getHmacKey(key.secret))
 }
 
 function getTokenIssuanceConfigError(env: Env): string | null {
@@ -769,7 +825,7 @@ async function getToolAccessTokenConfigError(env: Env): Promise<string | null> {
   const toolKey = getCurrentToolAccessKey(env)
   if (!toolKey) return 'Tool access token signing is not configured'
   try {
-    await importPKCS8(toolKey.privateKey, 'ES256')
+    await getToolSigningKey(toolKey.privateKey)
     return null
   } catch {
     return 'Tool access token signing key is invalid'
@@ -820,7 +876,7 @@ async function verifyNeonProviderToken(
   const origin = new URL(baseUrl).origin
   const issuer = readString(env.CRAFT_WEBUI_NEON_AUTH_ISSUER) ?? origin
   const audience = readString(env.CRAFT_WEBUI_NEON_AUTH_AUDIENCE) ?? origin
-  const jwks = createRemoteJWKSet(new URL(jwksUrl), { [customFetch]: fetchImpl })
+  const jwks = getRemoteJWKSet(jwksUrl, fetchImpl)
   const { payload } = await jwtVerify(token, jwks, { issuer, audience })
   return normalizeNeonIdentity(payload)
 }

@@ -50,6 +50,21 @@ const SEARCH_SCOPE = 'web:search'
 const SCRAPE_SCOPE = 'web:scrape'
 const REQUEST_BODY_LIMIT_BYTES = 16 * 1024
 const UPSTREAM_BODY_LIMIT_BYTES = 1024 * 1024
+const MAX_CRYPTO_CACHE_ENTRIES = 16
+
+const toolVerifyKeyCache = new Map<string, CryptoKey>()
+
+async function getToolVerifyKey(publicKeyPem: string): Promise<CryptoKey> {
+  const cached = toolVerifyKeyCache.get(publicKeyPem)
+  if (cached) return cached
+  const key = await importSPKI(publicKeyPem, 'ES256')
+  if (toolVerifyKeyCache.size >= MAX_CRYPTO_CACHE_ENTRIES) {
+    const oldest = toolVerifyKeyCache.keys().next().value
+    if (oldest !== undefined) toolVerifyKeyCache.delete(oldest)
+  }
+  toolVerifyKeyCache.set(publicKeyPem, key)
+  return key
+}
 
 class ForbiddenToolTokenError extends Error {}
 class PayloadTooLargeError extends Error {}
@@ -381,7 +396,7 @@ async function verifyToolGatewayJwt(
   if (!key) throw new Error('Tool token key is unknown')
   const { payload } = await jwtVerify<ToolGatewayJwtPayload>(
     token,
-    await importSPKI(key.publicKey, 'ES256'),
+    await getToolVerifyKey(key.publicKey),
     {
       algorithms: ['ES256'],
       issuer: readRequiredEnv(env.STORYFLOW_TOOL_GATEWAY_JWT_ISSUER) ?? DEFAULT_ISSUER,
@@ -415,7 +430,7 @@ async function getReadinessError(env: ToolGatewayEnv): Promise<string | null> {
   const key = getCurrentKey(env)
   if (!key) return 'Tool capability verification is not configured'
   try {
-    await importSPKI(key.publicKey, 'ES256')
+    await getToolVerifyKey(key.publicKey)
   } catch {
     return 'Tool capability verification key is invalid'
   }

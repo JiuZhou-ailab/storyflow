@@ -21,6 +21,7 @@ const toolPrivate = await exportPKCS8(toolKeys.privateKey)
 const toolPublic = await exportSPKI(toolKeys.publicKey)
 let upstreamCalls = 0
 let toolCalls = 0
+let jwksFetches = 0
 let identityBarrier: (() => Promise<void>) | undefined
 const options: MiniflareOptions = { d1Persist: join(bundles, 'd1'), workers: [
   { name: 'broker', modules: true, script: await bundle('broker'), compatibilityDate: '2026-05-28',
@@ -28,7 +29,7 @@ const options: MiniflareOptions = { d1Persist: join(bundles, 'd1'), workers: [
     bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'required', CRAFT_WEBUI_NEON_AUTH_BASE_URL: 'https://identity.test',
       STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'identity-test-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'model-test-secret',
       STORYFLOW_TOOL_GATEWAY_JWT_PRIVATE_KEY: toolPrivate, STORYFLOW_SKILLS_MARKET_JWT_CURRENT_SECRET: 'market-test-key' },
-    outboundService: async () => { await identityBarrier?.(); return Response.json({ keys: [jwk] }) },
+    outboundService: async () => { jwksFetches++; await identityBarrier?.(); return Response.json({ keys: [jwk] }) },
   },
   { name: 'model', modules: true, script: await bundle('model'), compatibilityDate: '2026-05-28',
     bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'required', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'model-test-secret',
@@ -80,15 +81,22 @@ try {
   assert.equal(upstreamCalls, callsBeforeRevoke)
   assert.equal((await (await search()).json() as { reason: string }).reason, 'session_revoked')
   assert.equal(toolCalls, 1)
-  // A fresh login preserves restrictions; disabling also irreversibly revokes all existing sessions.
+  // A fresh login preserves restrictions and reuses the isolate-cached JWKS; disabling also irreversibly revokes all existing sessions.
   const nextLogin = await broker.fetch('https://auth.test/api/client-auth/neon/exchange', { method: 'POST', body: '{}', headers: { Authorization: `Bearer ${token}` } })
   const next = await nextLogin.json() as { appSessionToken: string; modelAccessToken: string }
+  assert.equal(jwksFetches, 1)
   currentModelToken = next.modelAccessToken
   assert.equal((await (await request()).json() as { reason: string }).reason, 'model_denied')
   const market = await (await broker.fetch('https://auth.test/api/client-auth/skills-market/token', { method: 'POST', headers: { Authorization: `Bearer ${next.appSessionToken}` } })).json() as { marketPublishToken: string }
   const marketClaims = decodeJwt(market.marketPublishToken)
   assert.equal(marketClaims.exp! - marketClaims.iat!, 300)
-  // Hold a genuine provider exchange until disabling has committed.
+  // Restart into a cold isolate so the next provider exchange fetches JWKS and pauses until disabling commits.
+  await mf.dispose()
+  mf = new Miniflare(options)
+  db = await mf.getD1Database('ACCESS_DB', 'broker')
+  broker = { fetch: mf.dispatchFetch.bind(mf) }
+  model = await mf.getWorker('model')
+  tools = await mf.getWorker('tools')
   let releaseIdentity!: () => void
   let observedIdentity!: () => void
   const observed = new Promise<void>(resolve => { observedIdentity = resolve })

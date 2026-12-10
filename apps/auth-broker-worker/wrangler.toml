@@ -6,6 +6,10 @@ routes = [
   { pattern = "storyflow-auth.zjding.com", custom_domain = true },
 ]
 
+# Align Worker execution with the D1 primary backing ACCESS_DB.
+[placement]
+mode = "smart"
+
 [[d1_databases]]
 binding = "ACCESS_DB"
 database_name = "storyflow-access"
