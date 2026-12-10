@@ -3,9 +3,10 @@
 // pos: Cloud authorization and provider-adapter boundary for managed Storyflow tools
 
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessEnvironment, type AccessIdentity } from '../../../packages/shared/src/auth/managed-access'
+import { writeBackendMetric, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 import { decodeProtectedHeader, importSPKI, jwtVerify, type JWTPayload } from 'jose'
 
-interface ToolGatewaySecrets {
+interface ToolGatewaySecrets extends MetricsEnv {
   STORYFLOW_TOOL_GATEWAY_JWT_CURRENT_PUBLIC_KEY?: string
   STORYFLOW_TOOL_GATEWAY_JWT_PREVIOUS_KEY_ID?: string
   STORYFLOW_TOOL_GATEWAY_JWT_PREVIOUS_PUBLIC_KEY?: string
@@ -15,7 +16,7 @@ interface ToolGatewaySecrets {
   SCRAPE_RATE_LIMITER?: RateLimitBinding
 }
 
-export type ToolGatewayEnv = Env & ToolGatewaySecrets & AccessEnvironment
+export type ToolGatewayEnv = Omit<Env, 'METRICS'> & ToolGatewaySecrets & AccessEnvironment
 type FetchLike = (request: Request) => Promise<Response>
 
 interface RateLimitBinding {
@@ -113,32 +114,113 @@ export async function handleRequest(
   }
 
   let subject: string
+  const jwtStartedAt = Date.now()
+  let jwtMs = 0
+  let authMs = 0
   try {
     const identity = await verifyToolGatewayJwt(token, env, capability)
+    jwtMs = Math.max(0, Date.now() - jwtStartedAt)
+    const authStartedAt = Date.now()
     await currentAccess(env, identity, capability)
+    authMs = Math.max(0, Date.now() - authStartedAt)
     subject = identity.sub
   } catch (error) {
-    if (accessRequired(env)) return accessFailure(error instanceof ManagedAccessError ? error.reason
-      : error instanceof ForbiddenToolTokenError ? 'scope_denied' : tokenFailure(error), 'tool')
-    const status = error instanceof ForbiddenToolTokenError ? 403 : 401
-    logRequest(startedAt, { capability, status })
+    const reason = error instanceof ManagedAccessError ? error.reason
+      : error instanceof ForbiddenToolTokenError ? 'scope_denied' : tokenFailure(error)
+    const status = accessRequired(env)
+      ? (reason === 'dependency_unavailable' ? 503 : ['account_disabled', 'scope_denied', 'model_denied'].includes(reason) ? 403 : 401)
+      : (error instanceof ForbiddenToolTokenError ? 403 : 401)
+    writeBackendMetric(env.METRICS, {
+      event: 'tool_call',
+      service: 'tool-gateway',
+      outcome: status === 503 ? 'unavailable' : 'denied',
+      modelOrOp: capability,
+      routeOrKind: url.pathname,
+      errorCode: reason,
+      totalMs: Math.max(0, Date.now() - startedAt),
+      httpStatus: status,
+      authMs,
+      overheadOrReadMs: Math.max(0, Date.now() - startedAt),
+      jwtOrInsertMs: jwtMs,
+    })
+    if (accessRequired(env)) return accessFailure(reason, 'tool')
+    logRequest(startedAt, { capability, status, jwt_ms: jwtMs, auth_ms: authMs })
     return status === 403
       ? Response.json({ error: error instanceof Error ? error.message : 'Access denied' }, { status })
       : invalidToolAccessTokenResponse()
   }
 
+  const rateLimitStartedAt = Date.now()
   const rateLimitResponse = await enforceRateLimit(env, subject, capability, startedAt)
-  if (rateLimitResponse) return rateLimitResponse
+  const rateLimitMs = Math.max(0, Date.now() - rateLimitStartedAt)
+  if (rateLimitResponse) {
+    writeBackendMetric(env.METRICS, {
+      event: 'tool_call',
+      service: 'tool-gateway',
+      outcome: rateLimitResponse.status === 429 ? 'rate_limited' : 'unavailable',
+      subject,
+      modelOrOp: capability,
+      routeOrKind: url.pathname,
+      errorCode: rateLimitResponse.status === 429 ? 'tool_rate_limited' : 'rate_limiter_unavailable',
+      totalMs: Math.max(0, Date.now() - startedAt),
+      httpStatus: rateLimitResponse.status,
+      authMs,
+      overheadOrReadMs: Math.max(0, Date.now() - startedAt),
+      jwtOrInsertMs: rateLimitMs,
+    })
+    return rateLimitResponse
+  }
 
+  const upstreamStartedAt = Date.now()
   try {
     const response = capability === SEARCH_SCOPE
       ? await proxySearch(await readSearchInput(request), env, fetchImpl)
       : await proxyScrape(await readScrapeInput(request), env, fetchImpl)
-    logRequest(startedAt, { capability, subject, status: response.status })
+    const upstreamMs = Math.max(0, Date.now() - upstreamStartedAt)
+    const totalMs = Math.max(0, Date.now() - startedAt)
+    const gatewayOverheadMs = Math.max(0, totalMs - upstreamMs)
+    logRequest(startedAt, {
+      capability,
+      subject,
+      status: response.status,
+      jwt_ms: jwtMs,
+      auth_ms: authMs,
+      rate_limit_ms: rateLimitMs,
+      upstream_ms: upstreamMs,
+      gateway_overhead_ms: gatewayOverheadMs,
+    })
+    writeBackendMetric(env.METRICS, {
+      event: 'tool_call',
+      service: 'tool-gateway',
+      outcome: response.ok ? 'ok' : 'error',
+      subject,
+      modelOrOp: capability,
+      routeOrKind: url.pathname,
+      totalMs,
+      httpStatus: response.status,
+      authMs,
+      providerMs: upstreamMs,
+      overheadOrReadMs: gatewayOverheadMs,
+      jwtOrInsertMs: rateLimitMs,
+    })
     return response
   } catch (error) {
     const status = error instanceof PayloadTooLargeError ? 413 : 400
-    logRequest(startedAt, { capability, subject, status })
+    logRequest(startedAt, { capability, subject, status, jwt_ms: jwtMs, auth_ms: authMs, rate_limit_ms: rateLimitMs })
+    writeBackendMetric(env.METRICS, {
+      event: 'tool_call',
+      service: 'tool-gateway',
+      outcome: 'denied',
+      subject,
+      modelOrOp: capability,
+      routeOrKind: url.pathname,
+      errorCode: status === 413 ? 'payload_too_large' : 'invalid_tool_request',
+      totalMs: Math.max(0, Date.now() - startedAt),
+      httpStatus: status,
+      authMs,
+      overheadOrReadMs: Math.max(0, Date.now() - startedAt),
+      jwtOrInsertMs: rateLimitMs,
+    })
     return Response.json({
       error: error instanceof Error ? error.message : 'Invalid tool request',
     }, { status })
@@ -463,7 +545,16 @@ function methodNotAllowed(method: string): Response {
 
 function logRequest(
   startedAt: number,
-  details: { capability: string, status: number, subject?: string },
+  details: {
+    capability: string
+    status: number
+    subject?: string
+    jwt_ms?: number
+    auth_ms?: number
+    rate_limit_ms?: number
+    upstream_ms?: number
+    gateway_overhead_ms?: number
+  },
 ): void {
   console.log(JSON.stringify({
     event: 'tool_gateway_request',
@@ -471,5 +562,10 @@ function logRequest(
     status: details.status,
     duration_ms: Date.now() - startedAt,
     ...(details.subject ? { subject: details.subject } : {}),
+    ...(details.jwt_ms !== undefined ? { jwt_ms: details.jwt_ms } : {}),
+    ...(details.auth_ms !== undefined ? { auth_ms: details.auth_ms } : {}),
+    ...(details.rate_limit_ms !== undefined ? { rate_limit_ms: details.rate_limit_ms } : {}),
+    ...(details.upstream_ms !== undefined ? { upstream_ms: details.upstream_ms } : {}),
+    ...(details.gateway_overhead_ms !== undefined ? { gateway_overhead_ms: details.gateway_overhead_ms } : {}),
   }))
 }

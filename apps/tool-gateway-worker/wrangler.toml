@@ -29,6 +29,10 @@ binding = "ACCESS_AUTHORITY"
 service = "storyflow-auth-broker"
 entrypoint = "AccessAuthority"
 
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "storyflow_metrics"
+
 [vars]
 # Migration only; remove legacy acceptance at the managed-access cutover.
 STORYFLOW_ACCESS_ENFORCEMENT = "legacy"

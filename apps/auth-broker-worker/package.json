@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test src/index.test.ts src/managed-access.test.ts src/billing.test.ts",
+    "test": "bun test src/index.test.ts src/managed-access.test.ts src/billing.test.ts src/billing-query-plan.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json",
     "types": "wrangler types --include-runtime false --env-interface AuthBrokerBindings"
   },

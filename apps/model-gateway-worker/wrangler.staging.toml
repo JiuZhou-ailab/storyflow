@@ -1,0 +1,47 @@
+# Isolated staging configuration for performance testing (#321).
+# Never binds to production auth-broker, production NewAPI, or production custom domains.
+name = "storyflow-model-gateway-staging"
+main = "src/index.ts"
+compatibility_date = "2026-05-28"
+workers_dev = true
+
+[placement]
+region = "aws:ap-northeast-1"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
+[[services]]
+binding = "ACCESS_AUTHORITY"
+service = "storyflow-auth-broker-staging"
+entrypoint = "AccessAuthority"
+
+[[services]]
+binding = "BILLING_AUTHORITY"
+service = "storyflow-auth-broker-staging"
+entrypoint = "BillingAuthority"
+
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "storyflow_metrics_staging"
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+STORYFLOW_ACCESS_ENFORCEMENT = "required"
+STORYFLOW_BILLING_ENABLED = "true"
+STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID = "staging-model-access-2026"
+STORYFLOW_GATEWAY_JWT_AUDIENCE = "storyflow-model-gateway-staging"
+STORYFLOW_GATEWAY_JWT_ISSUER = "storyflow-auth-broker-staging"

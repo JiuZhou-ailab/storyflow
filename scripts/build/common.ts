@@ -138,6 +138,54 @@ export async function verifySha256(filePath: string, expectedHash: string): Prom
 }
 
 /**
+ * Extract a `.zip` archive into `destDir`, overwriting existing files.
+ * Uses PowerShell `Expand-Archive` on Windows hosts instead of assuming Unix `unzip` is on PATH.
+ */
+export async function extractZip(
+  zipPath: string,
+  destDir: string,
+  options: {
+    hostPlatform?: NodeJS.Platform;
+    spawn?: typeof Bun.spawn;
+    which?: typeof Bun.which;
+  } = {},
+): Promise<void> {
+  const hostPlatform = options.hostPlatform ?? process.platform;
+  if (hostPlatform === 'win32') {
+    const which = options.which ?? Bun.which;
+    const spawn = options.spawn ?? Bun.spawn;
+    const shell = which('pwsh') ?? which('powershell') ?? 'powershell.exe';
+    const proc = spawn(
+      [
+        shell,
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Expand-Archive -LiteralPath $env:CRAFT_ZIP_PATH -DestinationPath $env:CRAFT_ZIP_DEST -Force',
+      ],
+      {
+        env: {
+          ...process.env,
+          CRAFT_ZIP_PATH: zipPath,
+          CRAFT_ZIP_DEST: destDir,
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    );
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) {
+      const stderr = proc.stderr && typeof proc.stderr !== 'number'
+        ? await new Response(proc.stderr).text()
+        : '';
+      throw new Error(`Expand-Archive failed (exit ${exitCode}): ${stderr.trim()}`);
+    }
+    return;
+  }
+  await $`unzip -o ${zipPath} -d ${destDir}`.quiet();
+}
+
+/**
  * Download and verify Bun binary
  * Uses curl for downloads (more reliable in CI than fetch + Bun.write)
  */
@@ -193,7 +241,7 @@ export async function downloadBun(
 
     // Extract
     console.log('  Extracting...');
-    await $`unzip -o ${zipPath} -d ${tempDir}`.quiet();
+    await extractZip(zipPath, tempDir);
 
     // Copy binary
     const bunBinary = platform === 'win32' ? 'bun.exe' : 'bun';
@@ -287,7 +335,7 @@ export async function downloadUv(config: BuildConfig): Promise<void> {
     mkdirSync(extractDir, { recursive: true });
 
     if (uvDownload.endsWith('.zip')) {
-      await $`unzip -o ${assetPath} -d ${extractDir}`.quiet();
+      await extractZip(assetPath, extractDir);
     } else {
       await $`tar -xzf ${assetPath} -C ${extractDir}`;
     }

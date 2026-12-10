@@ -15,6 +15,10 @@ binding = "ACCESS_DB"
 database_name = "storyflow-access"
 migrations_dir = "migrations"
 
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "storyflow_metrics"
+
 [triggers]
 crons = ["* * * * *"]
 

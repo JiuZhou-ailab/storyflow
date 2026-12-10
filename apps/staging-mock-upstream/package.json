@@ -1,0 +1,12 @@
+{
+  "name": "@craft-agent/staging-mock-upstream",
+  "version": "0.26.11",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test src/index.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260916.1"
+  }
+}
