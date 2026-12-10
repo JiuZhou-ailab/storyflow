@@ -3,9 +3,17 @@
 // pos: Auth Broker's sole owner of managed account/session authorization
 import type { D1Database } from '@cloudflare/workers-types'
 import { ManagedAccessError, type AccessDecision, type AccessIdentity, type AccessPolicy } from '../../../packages/shared/src/auth/managed-access'
+import { writeBackendMetric, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 
 export const DEFAULT_ACCESS_SCOPES = ['model:chat', 'model:video', 'catalog:read', 'web:search', 'web:scrape', 'skills:read', 'skills:publish']
-export interface AccessStateEnv { ACCESS_DB?: D1Database }
+export interface AccessStateEnv extends MetricsEnv { ACCESS_DB?: D1Database }
+
+export const ACCESS_CORE_SQL = {
+  readAccess: `SELECT a.enabled, a.scopes, a.models, s.revoked_at, s.expires_at
+      FROM access_sessions s JOIN access_accounts a ON a.subject = s.subject WHERE s.sid = ? AND s.subject = ?`,
+  revokeSession: 'UPDATE access_sessions SET revoked_at = ?, revoked_by = ? WHERE sid = ? AND subject = ? AND revoked_at IS NULL',
+  consumeReleaseGeminiCanary: 'DELETE FROM release_gemini_canary WHERE token_hash = ? AND expires_at > unixepoch()',
+} as const
 
 export async function accessStateReady(env: AccessStateEnv): Promise<boolean> {
   try {
@@ -39,7 +47,7 @@ export async function grantReleaseGeminiCanary(env: AccessStateEnv, tokenHash: s
 }
 
 export async function consumeReleaseGeminiCanary(env: AccessStateEnv, tokenHash: string): Promise<boolean> {
-  const result = await database(env).prepare('DELETE FROM release_gemini_canary WHERE token_hash = ? AND expires_at > unixepoch()')
+  const result = await database(env).prepare(ACCESS_CORE_SQL.consumeReleaseGeminiCanary)
     .bind(tokenHash).run()
   return result.meta.changes === 1
 }
@@ -56,19 +64,57 @@ export async function authorizeAccess(env: AccessStateEnv, identity: AccessIdent
 }
 
 export async function readAccess(env: AccessStateEnv, identity: AccessIdentity): Promise<AccessPolicy> {
-  if (!identity.sid) throw new ManagedAccessError('legacy_session')
-  return stateIO(async () => {
-    const startedAt = Date.now()
-    const result = await database(env).prepare(`SELECT a.enabled, a.scopes, a.models, s.revoked_at, s.expires_at
-      FROM access_sessions s JOIN access_accounts a ON a.subject = s.subject WHERE s.sid = ? AND s.subject = ?`)
-      .bind(identity.sid, identity.sub).all<{ enabled: number; scopes: string; models: string | null; revoked_at: number | null; expires_at: number }>()
-    console.log(JSON.stringify({ event: 'managed_access_state_read', duration_ms: Date.now() - startedAt, queries: 1, rows_read: result.meta.rows_read }))
-    const row = result.results[0]
-    if (!row) throw new ManagedAccessError('session_revoked')
-    if (!row.enabled) throw new ManagedAccessError('account_disabled')
-    if (row.revoked_at !== null || row.expires_at <= Math.floor(Date.now() / 1000)) throw new ManagedAccessError('session_revoked')
-    return { scopes: JSON.parse(row.scopes), models: row.models === null ? null : JSON.parse(row.models) }
-  })
+  if (!identity.sid) {
+    writeBackendMetric(env.METRICS, {
+      event: 'access_read',
+      service: 'auth-broker',
+      outcome: 'denied',
+      subject: identity.sub,
+      errorCode: 'legacy_session',
+    })
+    throw new ManagedAccessError('legacy_session')
+  }
+  const startedAt = Date.now()
+  let rowsRead = 0
+  try {
+    return await stateIO(async () => {
+      const result = await database(env).prepare(ACCESS_CORE_SQL.readAccess)
+        .bind(identity.sid, identity.sub).all<{ enabled: number; scopes: string; models: string | null; revoked_at: number | null; expires_at: number }>()
+      const durationMs = Math.max(0, Date.now() - startedAt)
+      rowsRead = result.meta.rows_read ?? 0
+      console.log(JSON.stringify({ event: 'managed_access_state_read', duration_ms: durationMs, queries: 1, rows_read: result.meta.rows_read }))
+      const row = result.results[0]
+      if (!row) throw new ManagedAccessError('session_revoked')
+      if (!row.enabled) throw new ManagedAccessError('account_disabled')
+      if (row.revoked_at !== null || row.expires_at <= Math.floor(Date.now() / 1000)) throw new ManagedAccessError('session_revoked')
+      writeBackendMetric(env.METRICS, {
+        event: 'access_read',
+        service: 'auth-broker',
+        outcome: 'ok',
+        subject: identity.sub,
+        totalMs: durationMs,
+        authMs: durationMs,
+        d1Ms: durationMs,
+        rowsOrAttempts: rowsRead,
+      })
+      return { scopes: JSON.parse(row.scopes), models: row.models === null ? null : JSON.parse(row.models) }
+    })
+  } catch (error) {
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    const reason = error instanceof ManagedAccessError ? error.reason : 'dependency_unavailable'
+    writeBackendMetric(env.METRICS, {
+      event: 'access_read',
+      service: 'auth-broker',
+      outcome: reason === 'dependency_unavailable' ? 'unavailable' : 'denied',
+      subject: identity.sub,
+      errorCode: reason,
+      totalMs: durationMs,
+      authMs: durationMs,
+      d1Ms: durationMs,
+      rowsOrAttempts: rowsRead,
+    })
+    throw error
+  }
 }
 
 export async function openAccessSession(env: AccessStateEnv, subject: string, authenticatedAt: number, expiresAt: number): Promise<string> {
@@ -95,7 +141,7 @@ export async function revokeAccessSession(env: AccessStateEnv, identity: AccessI
   await stateIO(async () => {
     const db = database(env)
     const now = Math.floor(Date.now() / 1000)
-    await db.prepare('UPDATE access_sessions SET revoked_at = ?, revoked_by = ? WHERE sid = ? AND subject = ? AND revoked_at IS NULL')
+    await db.prepare(ACCESS_CORE_SQL.revokeSession)
       .bind(now, identity.sub, identity.sid, identity.sub).run()
   })
 }

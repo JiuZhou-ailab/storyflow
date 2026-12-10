@@ -13,6 +13,7 @@ interface __BaseEnv_Env {
 	ANYSEARCH_API_KEY: string;
 	FIRECRAWL_API_KEY: string;
 	ACCESS_AUTHORITY: Service /* entrypoint AccessAuthority from storyflow-auth-broker */;
+	METRICS: AnalyticsEngineDataset;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

@@ -116,7 +116,16 @@ try {
     STORYFLOW_SKILLS_MARKET_JWT_CURRENT_SECRET: 'fake-market-secret',
     JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw', JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key', JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
   }
-  const env: Env = { ...brokerBindings, ACCESS_DB: db }
+  const recordedMetrics: Array<{ blobs?: unknown[]; doubles?: number[]; indexes?: unknown[] }> = []
+  const env: Env = {
+    ...brokerBindings,
+    ACCESS_DB: db,
+    METRICS: {
+      writeDataPoint(point) {
+        if (point) recordedMetrics.push(point)
+      },
+    },
+  }
   let clock = Date.now()
   Date.now = () => clock
   let feishuOpenId = 'test-author'
@@ -593,6 +602,23 @@ try {
   assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(frozenUsage).first('status'), 'pending')
   assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(cleanUsage).first('status'), 'settled')
   assert.equal(await db.prepare("SELECT status FROM billing_charges WHERE usage_id = 'u-unbound'").first('status'), 'pending')
+
+  // 8. Analytics Engine telemetry verification: exact segmented admit, jumeng, settle (deduped), payment, wallet, and retry points.
+  const metricEvents = recordedMetrics.map(point => String(point.blobs?.[0] ?? ''))
+  assert(metricEvents.includes('billing_admit'), `missing billing_admit: ${metricEvents.join(',')}`)
+  assert(metricEvents.includes('jumeng_api'), `missing jumeng_api: ${metricEvents.join(',')}`)
+  assert(metricEvents.includes('billing_settle'), `missing billing_settle: ${metricEvents.join(',')}`)
+  assert(metricEvents.includes('billing_payment'), `missing billing_payment: ${metricEvents.join(',')}`)
+  assert(metricEvents.includes('wallet_request'), `missing wallet_request: ${metricEvents.join(',')}`)
+  assert(metricEvents.includes('d1_retry'), `missing d1_retry: ${metricEvents.join(',')}`)
+  // Duplicate settleUsage('first') at lines 219-220 must emit billing_settle exactly ONCE with exact cost_units = 2_000_000_001.
+  const firstSettleMetrics = recordedMetrics.filter(p => p.blobs?.[0] === 'billing_settle' && p.doubles?.[9] === 2_000_000_001)
+  assert.equal(firstSettleMetrics.length, 1, `expected single settle metric for idempotent replay, got ${firstSettleMetrics.length}`)
+  assert.equal(firstSettleMetrics[0]?.doubles?.[10], 2) // due_points = ceil((2_000_000_001 + 1)/2 / 1e9) = 2
+  assert.equal(firstSettleMetrics[0]?.blobs?.[5], 'paid')
+  // Live & stale /wallet/jumeng requests both recorded with extra_tag.
+  assert(recordedMetrics.some(p => p.blobs?.[0] === 'wallet_request' && p.blobs?.[4] === '/jumeng' && p.blobs?.[9] === 'live'))
+  assert(recordedMetrics.some(p => p.blobs?.[0] === 'wallet_request' && p.blobs?.[4] === '/jumeng' && p.blobs?.[9] === 'stale'))
 
   // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
   Date.now = wallClock

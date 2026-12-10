@@ -1,5 +1,6 @@
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import type { BillingAdmission, BillingAdmissionResult, PendingModelUsage, WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
+import { writeBackendMetric, type BackendMetricOutcome } from '../../../packages/shared/src/backend-metrics'
 import { object, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
 export interface BillingEnv extends WalletProviderEnv {
@@ -33,6 +34,103 @@ const NON_RETRYABLE_SQLITE_RE = /sqlite_constraint|unique constraint failed|chec
 // once 0010 is present, SQLite chooses the UNIQUE covering index billing_unknown_payments_by_usage.
 const chargeHasNoUnknownPayment = `NOT EXISTS (SELECT 1 FROM billing_payments p
   WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown') AND p.status = 'unknown')`
+
+/**
+ * Canonical hot-path and cron SQL statements exported for CI EXPLAIN QUERY PLAN guards
+ * so production SQL and query-plan assertions never drift apart.
+ */
+export const BILLING_CORE_SQL = {
+  admitReadAccount: `SELECT b.user_id, b.name,
+        (SELECT COALESCE(SUM(c.due_points - c.paid_points), 0) FROM billing_charges c
+          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt
+        FROM billing_jumeng_bindings b WHERE b.subject = ?`,
+  admitNextDebt: `SELECT usage_id, due_points - paid_points AS remainder FROM billing_charges c
+            WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment} ORDER BY rowid LIMIT 1`,
+  admitInsertUsage: `INSERT INTO billing_usage(id, subject, model, created_at, next_attempt_at)
+        SELECT ?, b.subject, ?, ?, ? FROM billing_jumeng_bindings b WHERE b.subject = ? AND b.user_id = ?
+        AND NOT EXISTS (SELECT 1 FROM billing_charges c
+          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment})
+        ON CONFLICT(id) DO NOTHING`,
+  admitDebtTotal: `SELECT COALESCE(SUM(due_points - paid_points), 0) AS debt FROM billing_charges c
+      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}`,
+  recordUsage: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
+      WHERE id = ? AND status = 'started'`,
+  recordUsageUnconfirmed: `UPDATE billing_usage SET status = 'unconfirmed' WHERE id = ? AND status = 'started'`,
+  pendingUsageExpireStarted: `UPDATE billing_usage SET status = 'unconfirmed'
+      WHERE status IN ('started', 'pending') AND status = 'started' AND next_attempt_at <= ?`,
+  pendingUsageSelect: `SELECT id, upstream_id AS requestId FROM billing_usage
+      WHERE status IN ('started', 'pending') AND status = 'pending' AND next_attempt_at <= ?
+      ORDER BY next_attempt_at LIMIT 80`,
+  deferUsage: `UPDATE billing_usage SET next_attempt_at = ?,
+    status = CASE WHEN created_at <= ? THEN 'unconfirmed' ELSE 'pending' END WHERE id = ? AND status = 'pending'`,
+  settleUsageInsertCharge: `INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points)
+        SELECT id, subject, ?, ? FROM billing_usage WHERE id = ? AND upstream_id = ? AND status = 'pending'
+          AND charge_user = 1
+        ON CONFLICT(usage_id) DO NOTHING`,
+  settleUsageUpdate: `UPDATE billing_usage SET status = 'settled', receipt = ?, cost_units = ?
+      WHERE id = ? AND upstream_id = ? AND status = 'pending'
+      RETURNING subject, model, charge_user`,
+  maintainPaymentsSweepSending: `UPDATE billing_payments SET status = 'unknown', finished_at = ?
+      WHERE status = 'sending' AND started_at <= ?`,
+  maintainPaymentsCandidates: `WITH RECURSIVE pending_subjects(subject) AS (
+          SELECT MIN(subject) FROM billing_charges WHERE status = 'pending'
+          UNION ALL
+          SELECT (SELECT MIN(subject) FROM billing_charges WHERE status = 'pending' AND subject > ps.subject)
+          FROM pending_subjects ps
+          WHERE ps.subject IS NOT NULL
+        ),
+        candidates AS MATERIALIZED (
+          SELECT
+            (SELECT c.rowid FROM billing_charges c
+              WHERE c.subject = ps.subject AND c.status = 'pending' AND ${chargeHasNoUnknownPayment}
+              ORDER BY c.rowid LIMIT 1) AS charge_rowid,
+            b.user_id
+          FROM pending_subjects ps
+          JOIN billing_jumeng_bindings b ON b.subject = ps.subject
+          WHERE ps.subject IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.user_id = b.user_id AND p.status = 'sending')
+        ),
+        top_candidates AS (
+          SELECT charge_rowid, user_id FROM candidates
+          WHERE charge_rowid IS NOT NULL
+          ORDER BY charge_rowid LIMIT 4
+        )
+        SELECT c.usage_id, top.user_id
+        FROM top_candidates top
+        JOIN billing_charges c ON c.rowid = top.charge_rowid
+        ORDER BY top.charge_rowid`,
+  walletViewDebits: `SELECT
+    (SELECT COALESCE(SUM(due_points - paid_points), 0) FROM billing_charges c
+      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt,
+    EXISTS (SELECT 1 FROM billing_payments p JOIN billing_jumeng_bindings b ON b.user_id = p.user_id
+      WHERE b.subject = ? AND p.status IN ('sending', 'unknown') AND (p.status = 'unknown' OR p.started_at <= ?)) AS unconfirmed`,
+  walletJumengSnapshot: `SELECT provider_balance AS balance, finished_at AS asOf FROM billing_payments
+          WHERE subject = ? AND user_id = ? AND status = 'confirmed' AND provider_balance IS NOT NULL ORDER BY id DESC LIMIT 1`,
+  walletEntriesPage: `SELECT p.id AS payment_id, '' AS usage_id, p.started_at AS created_at,
+          p.kind, -p.confirmed_points AS amount, u.model,
+          CASE WHEN p.kind = 'model_usage' AND c.receipt_units < u.cost_units
+            AND c.receipt_units = (u.cost_units + 1) / 2 THEN 0.5 END AS discount_multiplier
+        FROM billing_payments p JOIN billing_usage u ON u.id = p.usage_id
+        JOIN billing_charges c ON c.usage_id = u.id
+        WHERE p.subject = ?1 AND p.status IN ('confirmed', 'unknown') AND (p.started_at, p.id) < (?2, ?3)
+        UNION ALL
+        SELECT 0, u.id, u.created_at, 'model_usage', 0, u.model,
+          CASE WHEN u.charge_user = 1 THEN 0.5 END
+        FROM billing_usage u
+        WHERE u.subject = ?1 AND u.status = 'settled' AND u.cost_units IS NOT NULL AND u.created_at <= ?2
+          AND (?3 > 0 OR (u.created_at, u.id) < (?2, ?4))
+          AND NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.usage_id = u.id)
+        ORDER BY created_at DESC, payment_id DESC, usage_id DESC LIMIT ?5`,
+  paymentClaim: `INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
+      SELECT ?, c.usage_id, c.subject, b.user_id, ?, c.due_points - c.paid_points, ?
+      FROM billing_charges c JOIN billing_jumeng_bindings b USING(subject)
+      WHERE c.usage_id = ? AND b.user_id = ? AND c.status = ?
+      ON CONFLICT DO NOTHING RETURNING requested_points, subject`,
+  paymentCommitConfirmed: `UPDATE billing_payments SET status = 'confirmed', confirmed_points = ?, provider_balance = ?,
+            trace_id = ?, finished_at = ? WHERE request_id = ? AND status = 'sending' RETURNING id`,
+  paymentCommitNotApplied: `UPDATE billing_payments SET status = 'not_applied', finished_at = ?
+            WHERE request_id = ? AND status = 'sending' RETURNING id`,
+} as const
 
 export function isRetryableD1Error(error: unknown): boolean {
   let current: unknown = error
@@ -73,6 +171,15 @@ export async function withD1Retry<T>(
       const base = baseDelays[attempt]!
       const delayMs = Math.max(1, Math.round(base * (0.5 + random() * 0.5)))
       console.warn({ error: 'wallet_d1_retry', op, attempt: attempt + 1, delay_ms: delayMs, reason: errorSummary(error) })
+      writeBackendMetric(env.METRICS, {
+        event: 'd1_retry',
+        service: 'auth-broker',
+        outcome: 'retry',
+        modelOrOp: op,
+        errorCode: 'wallet_d1_retry',
+        rowsOrAttempts: attempt + 1,
+        extraMs: delayMs,
+      })
       await sleep(delayMs)
     }
   }
@@ -104,7 +211,7 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, fei
   if (!provider) return 'lookup_failed'
   try {
     if (await withD1Retry(env, 'bind_read', db => binding(db, subject))) return
-    const account = await provider.findUser(feishuUnionId)
+    const account = await provider.findUser(feishuUnionId, subject)
     if (!account) return
     await withD1Retry(env, 'bind_write', db => db.batch([
       db.prepare('INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING').bind(subject),
@@ -120,56 +227,128 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, fei
 
 export async function admitBilling(env: BillingEnv, { subject, model }: BillingAdmission, fetchImpl: FetchLike = fetch): Promise<BillingAdmissionResult> {
   if (!active(env)) return { code: 'wallet_unavailable' }
+  const startedAt = Date.now()
+  let d1ReadMs = 0
+  let providerBalanceMs = 0
+  let debtCollectMs = 0
+  let d1InsertMs = 0
+  let initialDebtPoints = 0
+  let debtAttempts = 0
+
+  function emitAdmitTelemetry(outcome: BackendMetricOutcome, errorCode = '', extraTag = ''): void {
+    const totalMs = Math.max(0, Date.now() - startedAt)
+    const d1Ms = d1ReadMs + d1InsertMs
+    const providerMs = providerBalanceMs + debtCollectMs
+    console.log(JSON.stringify({
+      event: 'billing_admit_timing',
+      subject,
+      model,
+      outcome,
+      ...(errorCode ? { code: errorCode } : {}),
+      admit_ms: totalMs,
+      d1_read_ms: d1ReadMs,
+      jumeng_balance_ms: providerBalanceMs,
+      debt_collect_ms: debtCollectMs,
+      debt_attempts: debtAttempts,
+      d1_insert_ms: d1InsertMs,
+    }))
+    writeBackendMetric(env.METRICS, {
+      event: 'billing_admit',
+      service: 'auth-broker',
+      outcome,
+      subject,
+      modelOrOp: model,
+      billingTier: 'paid',
+      routeOrKind: 'admit',
+      errorCode,
+      extraTag,
+      totalMs,
+      admitMs: totalMs,
+      d1Ms,
+      providerMs,
+      overheadOrReadMs: d1ReadMs,
+      jwtOrInsertMs: d1InsertMs,
+      recordOrDebtMs: debtCollectMs,
+      points: initialDebtPoints,
+      secondaryCountOrFlag: providerBalanceMs,
+      rowsOrAttempts: debtAttempts,
+    })
+  }
+
   try {
     const provider = walletProvider(env, fetchImpl)
-    if (!provider) return { code: 'wallet_unavailable' }
+    if (!provider) {
+      emitAdmitTelemetry('unavailable', 'wallet_unavailable', 'provider_unconfigured')
+      return { code: 'wallet_unavailable' }
+    }
+    const readStartedAt = Date.now()
     const account = await withD1Retry(env, 'admit_read_account', db =>
-      db.prepare(`SELECT b.user_id, b.name,
-        (SELECT COALESCE(SUM(c.due_points - c.paid_points), 0) FROM billing_charges c
-          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt
-        FROM billing_jumeng_bindings b WHERE b.subject = ?`)
-        .bind(subject).first<AccountDebt>())
-    if (!account) return { code: 'wallet_jumeng_unbound' }
+      db.prepare(BILLING_CORE_SQL.admitReadAccount).bind(subject).first<AccountDebt>())
+    d1ReadMs = Math.max(0, Date.now() - readStartedAt)
+    if (!account) {
+      emitAdmitTelemetry('unbound', 'wallet_jumeng_unbound')
+      return { code: 'wallet_jumeng_unbound' }
+    }
+    initialDebtPoints = Number.isSafeInteger(account.debt) && account.debt > 0 ? account.debt : 0
 
-    let balance = await provider.balance(account.user_id)
+    const balanceStartedAt = Date.now()
+    let balance = await provider.balance(account.user_id, subject)
+    providerBalanceMs = Math.max(0, Date.now() - balanceStartedAt)
     if (account.debt > 0) {
-      if (!Number.isSafeInteger(account.debt) || balance < account.debt) return { code: 'wallet_payment_due' }
+      if (!Number.isSafeInteger(account.debt) || balance < account.debt) {
+        emitAdmitTelemetry('payment_due', 'wallet_payment_due')
+        return { code: 'wallet_payment_due' }
+      }
+      const debtStartedAt = Date.now()
       const deadline = Date.now() + 8_000
       for (;;) {
         const charge = await withD1Retry(env, 'admit_next_debt', db =>
-          db.prepare(`SELECT usage_id, due_points - paid_points AS remainder FROM billing_charges c
-            WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment} ORDER BY rowid LIMIT 1`).bind(subject)
+          db.prepare(BILLING_CORE_SQL.admitNextDebt).bind(subject)
             .first<{ usage_id: string; remainder: number }>())
         if (!charge) {
           // A concurrent collection can clear the debt after the initial balance read.
-          balance = await provider.balance(account.user_id)
+          balance = await provider.balance(account.user_id, subject)
           break
         }
-        if (balance < charge.remainder || Date.now() >= deadline) return { code: 'wallet_payment_due' }
+        if (balance < charge.remainder || Date.now() >= deadline) {
+          debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
+          emitAdmitTelemetry('payment_due', 'wallet_payment_due')
+          return { code: 'wallet_payment_due' }
+        }
+        debtAttempts++
         const result = await sendPayment(env, provider, charge.usage_id, account.user_id, 'debt_collection')
         if (!result) {
-          if (await debtTotal(env, subject) > 0) return { code: 'wallet_payment_due' }
-          balance = await provider.balance(account.user_id)
+          if (await debtTotal(env, subject) > 0) {
+            debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
+            emitAdmitTelemetry('payment_due', 'wallet_payment_due')
+            return { code: 'wallet_payment_due' }
+          }
+          balance = await provider.balance(account.user_id, subject)
           break
         }
         if (result.status === 'unknown') {
-          balance = await provider.balance(account.user_id)
+          balance = await provider.balance(account.user_id, subject)
           continue
         }
-        if (result.status === 'insufficient' || result.amount < result.requested) return { code: 'wallet_payment_due' }
-        balance = result.balance ?? await provider.balance(account.user_id)
+        if (result.status === 'insufficient' || result.amount < result.requested) {
+          debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
+          emitAdmitTelemetry('payment_due', 'wallet_payment_due')
+          return { code: 'wallet_payment_due' }
+        }
+        balance = result.balance ?? await provider.balance(account.user_id, subject)
       }
+      debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
     }
-    if (balance <= 0) return { code: 'wallet_jumeng_insufficient_balance' }
+    if (balance <= 0) {
+      emitAdmitTelemetry('insufficient', 'wallet_jumeng_insufficient_balance')
+      return { code: 'wallet_jumeng_insufficient_balance' }
+    }
 
     const id = crypto.randomUUID()
     const now = Date.now()
+    const insertStartedAt = Date.now()
     const admitted = await withD1Retry(env, 'admit_insert_usage', async (db, attempt) => {
-      const result = await db.prepare(`INSERT INTO billing_usage(id, subject, model, created_at, next_attempt_at)
-        SELECT ?, b.subject, ?, ?, ? FROM billing_jumeng_bindings b WHERE b.subject = ? AND b.user_id = ?
-        AND NOT EXISTS (SELECT 1 FROM billing_charges c
-          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment})
-        ON CONFLICT(id) DO NOTHING`)
+      const result = await db.prepare(BILLING_CORE_SQL.admitInsertUsage)
         .bind(id, model, now, now + LATE_HEADERS, subject, account.user_id).run()
       if (result.meta.changes === 1) return true
       if (attempt > 0) {
@@ -179,10 +358,22 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       }
       return false
     })
-    if (admitted) return { id }
-    return { code: (await debtTotal(env, subject)) > 0 ? 'wallet_payment_due' : 'wallet_unavailable' }
+    d1InsertMs = Math.max(0, Date.now() - insertStartedAt)
+    if (admitted) {
+      emitAdmitTelemetry('ok', '', debtAttempts > 0 ? 'debt_cleared' : '')
+      return { id }
+    }
+    const hasDebt = (await debtTotal(env, subject)) > 0
+    if (hasDebt) {
+      emitAdmitTelemetry('payment_due', 'wallet_payment_due')
+      return { code: 'wallet_payment_due' }
+    }
+    emitAdmitTelemetry('unavailable', 'wallet_unavailable')
+    return { code: 'wallet_unavailable' }
   } catch (error) {
-    console.error({ error: 'wallet_admit_unavailable', retryable_d1: isRetryableD1Error(error), reason: errorSummary(error) })
+    const retryableD1 = isRetryableD1Error(error)
+    console.error({ error: 'wallet_admit_unavailable', retryable_d1: retryableD1, reason: errorSummary(error) })
+    emitAdmitTelemetry('unavailable', 'wallet_unavailable', retryableD1 ? 'retryable_d1' : 'non_retryable')
     return { code: 'wallet_unavailable' }
   }
 }
@@ -190,12 +381,12 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
 export async function recordUsage(env: BillingEnv, id: string, requestId: string | null): Promise<void> {
   if (validNewApiRequestId(requestId)) {
     const now = Date.now()
-    const updated = await withD1Retry(env, 'record_usage', db => db.prepare(`UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
-      WHERE id = ? AND status = 'started'`).bind(requestId, now, id).run())
+    const updated = await withD1Retry(env, 'record_usage', db => db.prepare(BILLING_CORE_SQL.recordUsage)
+      .bind(requestId, now, id).run())
     if (updated.meta.changes === 1) return
   }
   await withD1Retry(env, 'record_usage_unconfirmed', db =>
-    db.prepare(`UPDATE billing_usage SET status = 'unconfirmed' WHERE id = ? AND status = 'started'`).bind(id).run())
+    db.prepare(BILLING_CORE_SQL.recordUsageUnconfirmed).bind(id).run())
 }
 
 export async function recordUnchargedUsage(env: BillingEnv, { subject, model }: BillingAdmission, requestId: string | null): Promise<void> {
@@ -220,12 +411,9 @@ export async function pendingUsage(env: BillingEnv): Promise<PendingModelUsage[]
   return withD1Retry(env, 'pending_usage', async db => {
     // Keep status IN ('started', 'pending') so pre-0010 deploys still use billing_due_usage;
     // once 0010 is present, SQLite uses billing_due_started_usage and covering billing_due_pending_usage.
-    await db.prepare(`UPDATE billing_usage SET status = 'unconfirmed'
-      WHERE status IN ('started', 'pending') AND status = 'started' AND next_attempt_at <= ?`)
+    await db.prepare(BILLING_CORE_SQL.pendingUsageExpireStarted)
       .bind(now).run()
-    const rows = await db.prepare(`SELECT id, upstream_id AS requestId FROM billing_usage
-      WHERE status IN ('started', 'pending') AND status = 'pending' AND next_attempt_at <= ?
-      ORDER BY next_attempt_at LIMIT 80`)
+    const rows = await db.prepare(BILLING_CORE_SQL.pendingUsageSelect)
       .bind(now).all<PendingModelUsage>()
     return rows.results
   }, { maxRetries: 1 })
@@ -233,30 +421,49 @@ export async function pendingUsage(env: BillingEnv): Promise<PendingModelUsage[]
 
 export async function deferUsage(env: BillingEnv, id: string): Promise<void> {
   const now = Date.now()
-  await withD1Retry(env, 'defer_usage', db => db.prepare(`UPDATE billing_usage SET next_attempt_at = ?,
-    status = CASE WHEN created_at <= ? THEN 'unconfirmed' ELSE 'pending' END WHERE id = ? AND status = 'pending'`)
+  await withD1Retry(env, 'defer_usage', db => db.prepare(BILLING_CORE_SQL.deferUsage)
     .bind(now + 60_000, now - USAGE_LIFETIME, id).run())
 }
 
 export async function settleUsage(env: BillingEnv, id: string, requestId: string, receipt: unknown): Promise<boolean> {
+  const startedAt = Date.now()
   const units = receiptUnits(receipt, requestId)
   if (units === null) return false
   const exactCostUnits = Number(units)
   const serializedReceipt = JSON.stringify(receipt)
   const chargeUnits = units >= SCALE ? (units + 1n) / 2n : null
-  await withD1Retry(env, 'settle_usage', db => {
+  const duePointsIfCharged = chargeUnits !== null ? Number((chargeUnits + SCALE - 1n) / SCALE) : 0
+  const batchResults = await withD1Retry(env, 'settle_usage', db => {
     const statements = []
     if (chargeUnits !== null) {
       // Round fractional half-units up to preserve the points ceiling. The raw cost stays in billing_usage.
-      statements.push(db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points)
-        SELECT id, subject, ?, ? FROM billing_usage WHERE id = ? AND upstream_id = ? AND status = 'pending'
-          AND charge_user = 1
-        ON CONFLICT(usage_id) DO NOTHING`).bind(Number(chargeUnits), Number((chargeUnits + SCALE - 1n) / SCALE), id, requestId))
+      statements.push(db.prepare(BILLING_CORE_SQL.settleUsageInsertCharge)
+        .bind(Number(chargeUnits), duePointsIfCharged, id, requestId))
     }
-    statements.push(db.prepare(`UPDATE billing_usage SET status = 'settled', receipt = ?, cost_units = ?
-      WHERE id = ? AND upstream_id = ? AND status = 'pending'`).bind(serializedReceipt, exactCostUnits, id, requestId))
+    statements.push(db.prepare(BILLING_CORE_SQL.settleUsageUpdate)
+      .bind(serializedReceipt, exactCostUnits, id, requestId))
     return db.batch(statements)
   })
+  const updateResult = batchResults[batchResults.length - 1]
+  const settledRow = updateResult?.results?.[0] as { subject?: string; model?: string; charge_user?: number } | undefined
+  if (settledRow && typeof settledRow.subject === 'string' && typeof settledRow.model === 'string') {
+    const chargeUser = settledRow.charge_user === 1 ? 1 : 0
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    writeBackendMetric(env.METRICS, {
+      event: 'billing_settle',
+      service: 'auth-broker',
+      outcome: 'ok',
+      subject: settledRow.subject,
+      modelOrOp: settledRow.model,
+      billingTier: chargeUser === 1 ? 'paid' : settledRow.subject === 'release-canary' ? 'canary' : 'free',
+      routeOrKind: 'settle',
+      totalMs: durationMs,
+      d1Ms: durationMs,
+      costUnits: exactCostUnits,
+      points: chargeUser === 1 ? duePointsIfCharged : 0,
+      secondaryCountOrFlag: chargeUser,
+    })
+  }
   return true
 }
 
@@ -266,38 +473,12 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
   if (!provider) throw new Error('Jumeng direct billing is not configured')
   const now = Date.now()
   try {
-    await database(env).prepare(`UPDATE billing_payments SET status = 'unknown', finished_at = ?
-      WHERE status = 'sending' AND started_at <= ?`).bind(now, now - PAYMENT_CONFIRMATION_WINDOW).run()
+    await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsSweepSending)
+      .bind(now, now - PAYMENT_CONFIRMATION_WINDOW).run()
 
     // One candidate per account per batch; skip-scan keeps scan cost O(active pending subjects), not O(total pending rows).
     for (let batch = 0; batch < 8 && Date.now() - now < 24_000; batch++) {
-      const { results } = await database(env).prepare(`WITH RECURSIVE pending_subjects(subject) AS (
-          SELECT MIN(subject) FROM billing_charges WHERE status = 'pending'
-          UNION ALL
-          SELECT (SELECT MIN(subject) FROM billing_charges WHERE status = 'pending' AND subject > ps.subject)
-          FROM pending_subjects ps
-          WHERE ps.subject IS NOT NULL
-        ),
-        candidates AS MATERIALIZED (
-          SELECT
-            (SELECT c.rowid FROM billing_charges c
-              WHERE c.subject = ps.subject AND c.status = 'pending' AND ${chargeHasNoUnknownPayment}
-              ORDER BY c.rowid LIMIT 1) AS charge_rowid,
-            b.user_id
-          FROM pending_subjects ps
-          JOIN billing_jumeng_bindings b ON b.subject = ps.subject
-          WHERE ps.subject IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.user_id = b.user_id AND p.status = 'sending')
-        ),
-        top_candidates AS (
-          SELECT charge_rowid, user_id FROM candidates
-          WHERE charge_rowid IS NOT NULL
-          ORDER BY charge_rowid LIMIT 4
-        )
-        SELECT c.usage_id, top.user_id
-        FROM top_candidates top
-        JOIN billing_charges c ON c.rowid = top.charge_rowid
-        ORDER BY top.charge_rowid`)
+      const { results } = await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsCandidates)
         .all<{ usage_id: string; user_id: number }>()
       if (!results.length) break
       const settled = await Promise.allSettled(
@@ -338,12 +519,36 @@ export async function walletRequest(
   if (request.method !== 'GET') {
     return Response.json({ code: 'wallet_method_not_allowed' }, { status: 405, headers: { ...headers, allow: 'GET' } })
   }
+  const startedAt = Date.now()
+  const routePath = path || '/'
+  let d1Ms = 0
+  let providerMs = 0
+  const emitWalletMetric = (outcome: BackendMetricOutcome, httpStatus: number, errorCode = '', extraTag = '') => {
+    const totalMs = Math.max(0, Date.now() - startedAt)
+    writeBackendMetric(env.METRICS, {
+      event: 'wallet_request',
+      service: 'auth-broker',
+      outcome,
+      subject,
+      modelOrOp: routePath,
+      routeOrKind: `/wallet${path}`,
+      errorCode,
+      extraTag,
+      totalMs,
+      httpStatus,
+      d1Ms,
+      providerMs,
+    })
+  }
   try {
     if (!path) {
+      const d1Start = Date.now()
       const { account, state } = await withD1Retry(env, 'wallet_view', async db => ({
         account: await binding(db, subject),
         state: await debits(db, subject),
       }))
+      d1Ms = Math.max(0, Date.now() - d1Start)
+      emitWalletMetric('ok', 200)
       return Response.json({
         currency: 'JM_POINT',
         jumeng: account && { userId: String(account.user_id), name: account.name },
@@ -352,22 +557,37 @@ export async function walletRequest(
       } satisfies WalletView, { headers })
     }
     if (path === '/jumeng') {
+      const bindStart = Date.now()
       const account = await withD1Retry(env, 'wallet_jumeng_binding', db => binding(db, subject))
-      if (!account) return walletError('wallet_jumeng_unbound', 409)
+      d1Ms += Math.max(0, Date.now() - bindStart)
+      if (!account) {
+        emitWalletMetric('unbound', 409, 'wallet_jumeng_unbound')
+        return walletError('wallet_jumeng_unbound', 409)
+      }
       const provider = walletProvider(env, fetchImpl)
       if (provider) {
+        const provStart = Date.now()
         try {
-          const balance = await provider.balance(account.user_id)
+          const balance = await provider.balance(account.user_id, subject)
+          providerMs = Math.max(0, Date.now() - provStart)
+          emitWalletMetric('ok', 200, '', 'live')
           return Response.json({ balance: String(balance), asOf: Date.now(), stale: false } satisfies WalletBalance, { headers })
-        } catch { /* Display only a confirmed snapshot; never treat it as a fresh balance. */ }
+        } catch {
+          providerMs = Math.max(0, Date.now() - provStart)
+          /* Display only a confirmed snapshot; never treat it as a fresh balance. */
+        }
       }
+      const snapStart = Date.now()
       const snapshot = await withD1Retry(env, 'wallet_jumeng_snapshot', db =>
-        db.prepare(`SELECT provider_balance AS balance, finished_at AS asOf FROM billing_payments
-          WHERE subject = ? AND user_id = ? AND status = 'confirmed' AND provider_balance IS NOT NULL ORDER BY id DESC LIMIT 1`)
+        db.prepare(BILLING_CORE_SQL.walletJumengSnapshot)
           .bind(subject, account.user_id).first<{ balance: number; asOf: number }>())
-      return snapshot
-        ? Response.json({ balance: String(snapshot.balance), asOf: snapshot.asOf, stale: true } satisfies WalletBalance, { headers })
-        : walletError('wallet_unavailable', 503)
+      d1Ms += Math.max(0, Date.now() - snapStart)
+      if (snapshot) {
+        emitWalletMetric('ok', 200, '', 'stale')
+        return Response.json({ balance: String(snapshot.balance), asOf: snapshot.asOf, stale: true } satisfies WalletBalance, { headers })
+      }
+      emitWalletMetric('unavailable', 503, 'wallet_unavailable')
+      return walletError('wallet_unavailable', 503)
     }
     const cursor = url.searchParams.get('cursor')
     let paymentId = 0
@@ -380,10 +600,12 @@ export async function walletRequest(
       } else {
         paymentId = Number(cursor)
         if (!/^\d{1,16}$/.test(cursor) || !Number.isSafeInteger(paymentId) || paymentId < 1) {
+          emitWalletMetric('denied', 400, 'wallet_invalid_cursor')
           return walletError('wallet_invalid_cursor', 400)
         }
       }
     }
+    const entriesStart = Date.now()
     const results = await withD1Retry(env, 'wallet_entries', async db => {
       let before = Number.MAX_SAFE_INTEGER
       if (cursor !== null) {
@@ -397,25 +619,13 @@ export async function walletRequest(
       }
       // Settlement writes the cost and any charge together. A receipted usage without a charge cost the user zero.
       // Match the rounded half-units from settlement before the charge is rounded to whole points.
-      const page = await db.prepare(`SELECT p.id AS payment_id, '' AS usage_id, p.started_at AS created_at,
-          p.kind, -p.confirmed_points AS amount, u.model,
-          CASE WHEN p.kind = 'model_usage' AND c.receipt_units < u.cost_units
-            AND c.receipt_units = (u.cost_units + 1) / 2 THEN 0.5 END AS discount_multiplier
-        FROM billing_payments p JOIN billing_usage u ON u.id = p.usage_id
-        JOIN billing_charges c ON c.usage_id = u.id
-        WHERE p.subject = ?1 AND p.status IN ('confirmed', 'unknown') AND (p.started_at, p.id) < (?2, ?3)
-        UNION ALL
-        SELECT 0, u.id, u.created_at, 'model_usage', 0, u.model,
-          CASE WHEN u.charge_user = 1 THEN 0.5 END
-        FROM billing_usage u
-        WHERE u.subject = ?1 AND u.status = 'settled' AND u.cost_units IS NOT NULL AND u.created_at <= ?2
-          AND (?3 > 0 OR (u.created_at, u.id) < (?2, ?4))
-          AND NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.usage_id = u.id)
-        ORDER BY created_at DESC, payment_id DESC, usage_id DESC LIMIT ?5`)
+      const page = await db.prepare(BILLING_CORE_SQL.walletEntriesPage)
         .bind(subject, before, paymentId, usageId, LEDGER_PAGE_SIZE + 1)
         .all<{ payment_id: number; usage_id: string; created_at: number; kind: PaymentKind; amount: number | null; model: string; discount_multiplier: 0.5 | null }>()
       return page.results
     })
+    d1Ms = Math.max(0, Date.now() - entriesStart)
+    emitWalletMetric('ok', 200, '', cursor ? 'paged' : 'first_page')
     if (results === null) return Response.json({ items: [], nextCursor: null } satisfies WalletEntriesPage, { headers })
     const items = results.slice(0, LEDGER_PAGE_SIZE).map(row => ({
       id: row.payment_id ? String(row.payment_id) : `usage:${row.usage_id}`, kind: row.kind, model: row.model,
@@ -427,7 +637,9 @@ export async function walletRequest(
       nextCursor: results.length > LEDGER_PAGE_SIZE ? items[LEDGER_PAGE_SIZE - 1]!.id : null,
     } satisfies WalletEntriesPage, { headers })
   } catch (error) {
-    console.error({ error: 'wallet_request_unavailable', path: path || '/', retryable_d1: isRetryableD1Error(error), reason: errorSummary(error) })
+    const retryableD1 = isRetryableD1Error(error)
+    console.error({ error: 'wallet_request_unavailable', path: routePath, retryable_d1: retryableD1, reason: errorSummary(error) })
+    emitWalletMetric('unavailable', 503, 'wallet_unavailable', retryableD1 ? 'retryable_d1' : 'non_retryable')
     return walletError('wallet_unavailable', 503)
   }
 }
@@ -447,16 +659,11 @@ function binding(db: Database, subject: string): Promise<Binding | null> {
 
 async function debtTotal(env: BillingEnv, subject: string): Promise<number> {
   return (await withD1Retry(env, 'admit_read_debt', db =>
-    db.prepare(`SELECT COALESCE(SUM(due_points - paid_points), 0) AS debt FROM billing_charges c
-      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}`).bind(subject).first<number>('debt')))!
+    db.prepare(BILLING_CORE_SQL.admitDebtTotal).bind(subject).first<number>('debt')))!
 }
 
 async function debits(db: Database, subject: string): Promise<Debits> {
-  return (await db.prepare(`SELECT
-    (SELECT COALESCE(SUM(due_points - paid_points), 0) FROM billing_charges c
-      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt,
-    EXISTS (SELECT 1 FROM billing_payments p JOIN billing_jumeng_bindings b ON b.user_id = p.user_id
-      WHERE b.subject = ? AND p.status IN ('sending', 'unknown') AND (p.status = 'unknown' OR p.started_at <= ?)) AS unconfirmed`)
+  return (await db.prepare(BILLING_CORE_SQL.walletViewDebits)
     .bind(subject, subject, Date.now() - PAYMENT_CONFIRMATION_WINDOW).first<Debits>())!
 }
 
@@ -466,21 +673,21 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
   // The remote API cannot deduplicate a request. Persist the claim before attempting any network write.
   // Background cron yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
   const attempt = await withD1Retry(env, 'payment_claim', db =>
-    db.prepare(`INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
-      SELECT ?, c.usage_id, c.subject, b.user_id, ?, c.due_points - c.paid_points, ?
-      FROM billing_charges c JOIN billing_jumeng_bindings b USING(subject)
-      WHERE c.usage_id = ? AND b.user_id = ? AND c.status = ?
-      ON CONFLICT DO NOTHING RETURNING requested_points`)
+    db.prepare(BILLING_CORE_SQL.paymentClaim)
       .bind(requestId, kind, startedAt, usageId, userId, kind === 'model_usage' ? 'pending' : 'debt')
-      .first<{ requested_points: number }>(),
+      .first<{ requested_points: number; subject: string }>(),
   kind === 'model_usage' ? { maxRetries: 0 } : undefined)
   if (!attempt) return null
+  const claimMs = Math.max(0, Date.now() - startedAt)
   const requested = attempt.requested_points
+  const subject = attempt.subject
 
+  const providerStartedAt = Date.now()
   let result: Awaited<ReturnType<Provider['deduct']>>
   try {
-    result = await provider.deduct(userId, requested, requestId)
+    result = await provider.deduct(userId, requested, requestId, subject)
   } catch {
+    const providerMs = Math.max(0, Date.now() - providerStartedAt)
     const failedAt = Date.now()
     try {
       await withD1Retry(env, 'payment_mark_unknown', db =>
@@ -490,19 +697,34 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
       // The claim stays in 'sending' and the sweeper marks it 'unknown' after the confirmation window.
     }
     console.warn({ error: 'wallet_payment_unconfirmed', request_id: requestId })
+    writeBackendMetric(env.METRICS, {
+      event: 'billing_payment',
+      service: 'auth-broker',
+      outcome: 'unknown',
+      subject,
+      modelOrOp: 'pointDeduct',
+      routeOrKind: kind,
+      errorCode: 'wallet_payment_unconfirmed',
+      totalMs: Math.max(0, Date.now() - startedAt),
+      d1Ms: claimMs,
+      providerMs,
+      jwtOrInsertMs: claimMs,
+      points: 0,
+      secondaryCountOrFlag: requested,
+    })
     return { status: 'unknown' as const }
   }
+  const providerMs = Math.max(0, Date.now() - providerStartedAt)
 
+  const commitStartedAt = Date.now()
   const now = Date.now()
   const targetStatus = result.status === 'confirmed' ? 'confirmed' : 'not_applied'
   try {
     const committed = await withD1Retry(env, 'payment_commit', async (db, retryAttempt) => {
       const saved = result.status === 'confirmed'
-        ? await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = ?, provider_balance = ?,
-            trace_id = ?, finished_at = ? WHERE request_id = ? AND status = 'sending' RETURNING id`)
+        ? await db.prepare(BILLING_CORE_SQL.paymentCommitConfirmed)
           .bind(result.amount, result.balance, result.traceId, now, requestId).first('id')
-        : await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?
-            WHERE request_id = ? AND status = 'sending' RETURNING id`).bind(now, requestId).first('id')
+        : await db.prepare(BILLING_CORE_SQL.paymentCommitNotApplied).bind(now, requestId).first('id')
       if (saved !== null) return true
       if (retryAttempt > 0) {
         const current = await db.prepare('SELECT status FROM billing_payments WHERE request_id = ?')
@@ -511,12 +733,47 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
       }
       return false
     })
-    if (committed) return { ...result, requested }
+    const commitMs = Math.max(0, Date.now() - commitStartedAt)
+    if (committed) {
+      writeBackendMetric(env.METRICS, {
+        event: 'billing_payment',
+        service: 'auth-broker',
+        outcome: result.status === 'confirmed' ? 'ok' : 'insufficient',
+        subject,
+        modelOrOp: 'pointDeduct',
+        routeOrKind: kind,
+        totalMs: Math.max(0, Date.now() - startedAt),
+        d1Ms: claimMs + commitMs,
+        providerMs,
+        jwtOrInsertMs: claimMs,
+        recordOrDebtMs: commitMs,
+        points: result.status === 'confirmed' ? result.amount : 0,
+        secondaryCountOrFlag: requested,
+      })
+      return { ...result, requested }
+    }
   } catch {
     // The claim remains held even when the receipt cannot be committed; the sweeper marks it unknown.
   }
+  const commitMs = Math.max(0, Date.now() - commitStartedAt)
   console.error({ error: 'wallet_payment_record_failed', request_id: requestId,
     ...(result.status === 'confirmed' ? { trace_id: result.traceId } : {}) })
+  writeBackendMetric(env.METRICS, {
+    event: 'billing_payment',
+    service: 'auth-broker',
+    outcome: 'unknown',
+    subject,
+    modelOrOp: 'pointDeduct',
+    routeOrKind: kind,
+    errorCode: 'wallet_payment_record_failed',
+    totalMs: Math.max(0, Date.now() - startedAt),
+    d1Ms: claimMs + commitMs,
+    providerMs,
+    jwtOrInsertMs: claimMs,
+    recordOrDebtMs: commitMs,
+    points: 0,
+    secondaryCountOrFlag: requested,
+  })
   return { status: 'unknown' as const }
 }
 

@@ -1289,16 +1289,24 @@ describe('model gateway worker', () => {
         duration_ms: expect.any(Number),
       })
       expect(Object.keys(errorSpy.mock.calls[0]?.[0] as object).sort()).toEqual([
+        'admit_ms',
         'api',
         'attempt',
+        'auth_ms',
+        'billing_tier',
+        'body_parse_ms',
         'duration_ms',
+        'gateway_overhead_ms',
+        'jwt_ms',
         'model',
         'model_call_id',
         'phase',
+        'record_usage_ms',
         'retryable',
         'stage',
         'status',
         'upstream_code',
+        'upstream_headers_ms',
         'upstream_ray',
         'upstream_status',
         'user',
@@ -1744,5 +1752,95 @@ describe('model gateway worker', () => {
     } finally {
       importSpy.mockRestore()
     }
+  })
+
+  it('emits segmented latency and Analytics Engine metrics for paid, free, catalog, and denied calls without altering responses', async () => {
+    const points: Array<{ blobs?: unknown[]; doubles?: number[]; indexes?: unknown[] }> = []
+    const metrics = {
+      writeDataPoint(point?: { blobs?: unknown[]; doubles?: number[]; indexes?: unknown[] }) {
+        if (point) points.push(point)
+      },
+    }
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, {
+      sub: 'feishu:ou_metrics_user',
+      user_name: '指标用户',
+    })
+    let admitCount = 0
+    const billing = {
+      ready: async () => true,
+      admit: async () => {
+        admitCount++
+        if (admitCount === 2) return { code: 'wallet_payment_due' as const }
+        return { id: `usage-${admitCount}` }
+      },
+      recordUsage: async () => {},
+      recordUnchargedUsage: async () => {},
+      pendingUsage: async () => [],
+      settleUsage: async () => true,
+      deferUsage: async () => {},
+    }
+    const env: Env = {
+      ...makeEnv(),
+      STORYFLOW_BILLING_ENABLED: 'true',
+      BILLING_AUTHORITY: billing,
+      METRICS: metrics,
+    }
+
+    // 1. Paid model call
+    const paidRes = await handleRequest(
+      new Request('https://model.storyflow.example.com/v1/responses', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'hello' }),
+      }),
+      env,
+      async () => Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': 'req-paid-1', 'cf-ray': 'abc123-NRT' } }),
+    )
+    expect(paidRes.status).toBe(200)
+
+    // 2. Free model call
+    const freeRes = await handleRequest(
+      new Request('https://model.storyflow.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+      }),
+      env,
+      async () => Response.json({ choices: [] }, { headers: { 'x-oneapi-request-id': 'req-free-1', 'cf-ray': 'def456-HKG' } }),
+    )
+    expect(freeRes.status).toBe(200)
+
+    // 3. Paid call denied with wallet_payment_due
+    const deniedRes = await handleRequest(
+      new Request('https://model.storyflow.example.com/v1/responses', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'hello again' }),
+      }),
+      env,
+      async () => Response.json({ output: [] }),
+    )
+    expect(deniedRes.status).toBe(402)
+
+    // 4. Model catalog read emits model_catalog (not model_call)
+    const catalogRes = await handleRequest(
+      new Request('https://model.storyflow.example.com/v1/models', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env,
+      async () => Response.json({ data: [{ id: 'gpt-5.6-sol' }] }),
+    )
+    expect(catalogRes.status).toBe(200)
+
+    expect(points).toHaveLength(4)
+    expect(points[0]?.blobs?.slice(0, 6)).toEqual(['model_call', 'model-gateway', 'ok', 'feishu:ou_metrics_user', 'gpt-5.6-sol', 'paid'])
+    expect(points[0]?.blobs?.[9]).toBe('NRT')
+    expect(points[0]?.doubles?.[11]).toBe(1) // paid flag
+    expect(points[1]?.blobs?.slice(0, 6)).toEqual(['model_call', 'model-gateway', 'ok', 'feishu:ou_metrics_user', 'deepseek-v4-flash', 'free'])
+    expect(points[1]?.doubles?.[11]).toBe(0) // free flag
+    expect(points[2]?.blobs?.slice(0, 8)).toEqual(['model_call', 'model-gateway', 'payment_due', 'feishu:ou_metrics_user', 'gpt-5.6-sol', 'paid', 'openai-responses', 'wallet_payment_due'])
+    expect(points[2]?.doubles?.[1]).toBe(402)
+    expect(points[3]?.blobs?.[0]).toBe('model_catalog')
   })
 })

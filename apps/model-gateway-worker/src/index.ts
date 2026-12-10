@@ -4,6 +4,7 @@
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessBinding, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
+import { extractRayColo, writeBackendMetric, type BackendMetricOutcome, type BillingMetricTier, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 import { normalizeUpstreamError } from './upstream-error'
 import { extractRequestedModelFromStream } from './model-json-scanner'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
@@ -15,7 +16,7 @@ import {
 } from '@craft-agent/shared/config/managed-model-catalog'
 import type { CustomEndpointApi } from '@craft-agent/shared/config'
 
-export interface Env extends AccessEnvironment {
+export interface Env extends AccessEnvironment, MetricsEnv {
   ACCESS_AUTHORITY?: AccessBinding & { consumeReleaseGeminiCanary?(tokenHash: string): Promise<boolean> }
   STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID?: string
   STORYFLOW_GATEWAY_JWT_CURRENT_SECRET?: string
@@ -72,9 +73,17 @@ interface GatewayRequestLogDetails {
   attempt?: number
   model?: string
   api?: CustomEndpointApi
-  stage?: 'config' | 'upstream'
+  stage?: 'config' | 'billing' | 'upstream'
   status?: number
   phase?: 'headers'
+  billing_tier?: BillingMetricTier
+  jwt_ms?: number
+  body_parse_ms?: number
+  auth_ms?: number
+  admit_ms?: number
+  upstream_headers_ms?: number
+  record_usage_ms?: number
+  gateway_overhead_ms?: number
   upstream_code?: string
   retryable?: boolean
   correlation_version?: number
@@ -171,7 +180,8 @@ export async function handleRequest(
   }
 
   const startedAt = Date.now()
-  const requiredScope = isCatalog || (accessRequired(env) && requestUrl.pathname === '/v1/models')
+  const isModelCatalogPath = requestUrl.pathname === '/v1/models'
+  const requiredScope = isCatalog || (accessRequired(env) && isModelCatalogPath)
     ? 'catalog:read'
     : geminiModel && MANAGED_GEMINI_VIDEO_MODELS.has(geminiModel)
       ? 'model:video'
@@ -188,6 +198,7 @@ export async function handleRequest(
   }
 
   let access: VerifiedGatewayJwtPayload
+  const jwtStartedAt = Date.now()
   try {
     access = await verifyGatewayJwt(token, env, requiredScope)
   } catch (error) {
@@ -197,21 +208,47 @@ export async function handleRequest(
     }
     return invalidModelAccessTokenResponse()
   }
+  const jwtMs = Math.max(0, Date.now() - jwtStartedAt)
   const logIdentity = {
     user: access.sub,
     ...(access.user_name ? { user_name: access.user_name } : {}),
   }
+  const bodyParseStartedAt = Date.now()
   const requestedModel = request.method === 'POST' ? geminiModel ?? await readRequestedModel(request, logIdentity) : undefined
+  const bodyParseMs = request.method === 'POST' ? Math.max(0, Date.now() - bodyParseStartedAt) : 0
+
+  const authStartedAt = Date.now()
   let policy
   try {
     policy = await currentAccess(env, { sub: access.sub, sid: access.sid }, requiredScope, requestedModel ?? undefined)
   } catch (error) {
+    const authMs = Math.max(0, Date.now() - authStartedAt)
     if (error instanceof ManagedAccessError) {
       void request.body?.cancel().catch(() => {})
+      if (!isCatalog) {
+        writeBackendMetric(env.METRICS, {
+          event: isModelCatalogPath ? 'model_catalog' : 'model_call',
+          service: 'model-gateway',
+          outcome: error.reason === 'dependency_unavailable' ? 'unavailable' : 'denied',
+          subject: access.sub,
+          modelOrOp: requestedModel ?? (isModelCatalogPath ? '/v1/models' : ''),
+          routeOrKind: resolveRequestApi(requestUrl.pathname, geminiModel) ?? requestUrl.pathname,
+          errorCode: error.reason,
+          stageOrUpstreamStatus: 'auth',
+          totalMs: Math.max(0, Date.now() - startedAt),
+          httpStatus: error.reason === 'dependency_unavailable' ? 503 : ['account_disabled', 'scope_denied', 'model_denied'].includes(error.reason) ? 403 : 401,
+          authMs,
+          overheadOrReadMs: Math.max(0, Date.now() - startedAt),
+          jwtOrInsertMs: jwtMs,
+          rowsOrAttempts: 1,
+          extraMs: bodyParseMs,
+        })
+      }
       return modelAccessFailure(request, error.reason)
     }
     throw error
   }
+  const authMs = Math.max(0, Date.now() - authStartedAt)
 
   // ponytail: remove when v0.14 is the minimum supported desktop version.
   if (isCatalog) {
@@ -229,9 +266,27 @@ export async function handleRequest(
     return Response.json({ error: 'NewAPI gateway is not configured' }, { status: 503 })
   }
 
-  if (requestUrl.pathname === '/v1/models') {
+  if (isModelCatalogPath) {
+    const catalogStartedAt = Date.now()
     const resolvedEdgeCache = edgeCache ?? defaultEdgeCache(fetchImpl)
     const catalog = await resolveManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, ctx, resolvedEdgeCache)
+    const providerMs = Math.max(0, Date.now() - catalogStartedAt)
+    const totalMs = Math.max(0, Date.now() - startedAt)
+    writeBackendMetric(env.METRICS, {
+      event: 'model_catalog',
+      service: 'model-gateway',
+      outcome: 'ok',
+      subject: access.sub,
+      modelOrOp: '/v1/models',
+      billingTier: 'unbilled',
+      routeOrKind: '/v1/models',
+      totalMs,
+      httpStatus: 200,
+      authMs,
+      providerMs,
+      overheadOrReadMs: Math.max(0, totalMs - providerMs),
+      jwtOrInsertMs: jwtMs,
+    })
     const catalogVersion = getManagedModelCatalogVersion(request.headers.get('x-storyflow-model-catalog-version'))
     return Response.json({
       object: 'list',
@@ -295,7 +350,8 @@ export async function handleRequest(
     upstreamHeaders.set('authorization', `Bearer ${newApiKey}`)
   }
 
-  const billThisModel = env.STORYFLOW_BILLING_ENABLED === 'true' && !isFreeHostedModel(requestedModel)
+  const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
+  const billThisModel = billingEnabled && !isFreeHostedModel(requestedModel)
   // Older desktops can still request a paid fallback. The header can only deny a charge, never waive one.
   if (billThisModel && isFreeHostedModel(modelLogContext.requested_model)) {
     const code = 'paid_model_fallback_not_allowed'
@@ -306,6 +362,14 @@ export async function handleRequest(
     (Array.isArray(access.scopes) && access.scopes.includes(RELEASE_MODEL_CANARY_SCOPE))
     || (billThisModel && await consumeReleaseGeminiCanary(request, requestUrl, token, env))
   )
+  const billingTier: BillingMetricTier = releaseCanary
+    ? 'canary'
+    : billThisModel
+      ? 'paid'
+      : billingEnabled
+        ? 'free'
+        : 'unbilled'
+
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
     {
@@ -320,47 +384,190 @@ export async function handleRequest(
   const billing = env.BILLING_AUTHORITY
   const usage: BillingAdmission = { subject: releaseCanary ? 'release-canary' : access.sub, model: requestedModel }
   let paidUsageId: string | undefined
+  let admitMs = 0
+
+  const emitModelCallMetric = (details: {
+    outcome: BackendMetricOutcome
+    httpStatus: number
+    upstreamHeadersMs: number
+    recordUsageMs: number
+    errorCode?: string
+    stageOrUpstreamStatus?: string
+    upstreamRay?: string
+  }) => {
+    const totalMs = Math.max(0, Date.now() - startedAt)
+    const gatewayOverheadMs = Math.max(0, totalMs - details.upstreamHeadersMs)
+    writeBackendMetric(env.METRICS, {
+      event: 'model_call',
+      service: 'model-gateway',
+      outcome: details.outcome,
+      subject: usage.subject,
+      modelOrOp: requestedModel,
+      billingTier,
+      routeOrKind: requestApi ?? requestUrl.pathname,
+      errorCode: details.errorCode,
+      stageOrUpstreamStatus: details.stageOrUpstreamStatus,
+      extraTag: extractRayColo(details.upstreamRay),
+      totalMs,
+      httpStatus: details.httpStatus,
+      authMs,
+      admitMs,
+      d1Ms: details.recordUsageMs,
+      providerMs: details.upstreamHeadersMs,
+      overheadOrReadMs: gatewayOverheadMs,
+      jwtOrInsertMs: jwtMs,
+      recordOrDebtMs: details.recordUsageMs,
+      secondaryCountOrFlag: billingTier === 'paid' ? 1 : 0,
+      rowsOrAttempts: details.outcome === 'ok' ? 0 : 1,
+      extraMs: bodyParseMs,
+    })
+    return { totalMs, gatewayOverheadMs }
+  }
+
   if (billThisModel && !releaseCanary) {
-    if (!billing) return walletFailure('wallet_unavailable')
+    const admitStartedAt = Date.now()
+    const failWallet = (code: WalletErrorCode) => {
+      admitMs = Math.max(0, Date.now() - admitStartedAt)
+      const outcome: BackendMetricOutcome = code === 'wallet_unavailable'
+        ? 'unavailable'
+        : code === 'wallet_jumeng_unbound'
+          ? 'unbound'
+          : code === 'wallet_payment_due'
+            ? 'payment_due'
+            : 'insufficient'
+      const status = WALLET_FAILURES[code].status
+      const { gatewayOverheadMs } = emitModelCallMetric({
+        outcome,
+        httpStatus: status,
+        upstreamHeadersMs: 0,
+        recordUsageMs: 0,
+        errorCode: code,
+        stageOrUpstreamStatus: 'admit',
+      })
+      logGatewayRequest(startedAt, {
+        stage: 'billing',
+        ...modelLogContext,
+        billing_tier: billingTier,
+        status,
+        jwt_ms: jwtMs,
+        body_parse_ms: bodyParseMs,
+        auth_ms: authMs,
+        admit_ms: admitMs,
+        gateway_overhead_ms: gatewayOverheadMs,
+        error: code,
+      })
+      return walletFailure(code)
+    }
+    if (!billing) return failWallet('wallet_unavailable')
     try {
-      const decision = await retryBillingRpc('admit', () => billing.admit(usage))
-      if ('code' in decision) return walletFailure(decision.code)
+      const decision = await retryBillingRpc('admit', () => billing.admit(usage), env.METRICS)
+      if ('code' in decision) return failWallet(decision.code)
       paidUsageId = decision.id
+      admitMs = Math.max(0, Date.now() - admitStartedAt)
     } catch {
-      return walletFailure('wallet_unavailable')
+      return failWallet('wallet_unavailable')
     }
   }
 
   let upstreamResponse: Response | undefined
+  const upstreamStartedAt = Date.now()
 
   try {
     upstreamResponse = await fetchImpl(upstreamRequest)
+    const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
     if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
-      await recordModelUsage(billing, usage, paidUsageId, null)
+      const recordStartedAt = Date.now()
+      await recordModelUsage(billing, usage, paidUsageId, null, env.METRICS)
+      const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
       void upstreamResponse.body?.cancel().catch(() => {})
-      logGatewayRequest(startedAt, { stage: 'upstream', ...modelLogContext, upstream_status: upstreamResponse.status, error: 'upstream_redirect' })
+      const { gatewayOverheadMs } = emitModelCallMetric({
+        outcome: 'error',
+        httpStatus: 502,
+        upstreamHeadersMs,
+        recordUsageMs,
+        errorCode: 'upstream_redirect',
+        stageOrUpstreamStatus: String(upstreamResponse.status),
+        upstreamRay: upstreamResponse.headers.get('cf-ray') ?? undefined,
+      })
+      logGatewayRequest(startedAt, {
+        stage: 'upstream',
+        ...modelLogContext,
+        billing_tier: billingTier,
+        jwt_ms: jwtMs,
+        body_parse_ms: bodyParseMs,
+        auth_ms: authMs,
+        admit_ms: admitMs,
+        upstream_headers_ms: upstreamHeadersMs,
+        record_usage_ms: recordUsageMs,
+        gateway_overhead_ms: gatewayOverheadMs,
+        upstream_status: upstreamResponse.status,
+        error: 'upstream_redirect',
+      })
       return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
     }
-    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'))
+    const recordStartedAt = Date.now()
+    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'), env.METRICS)
+    const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
+    const finalStatus = normalized?.response.status ?? upstreamResponse.status
+    const upstreamRay = upstreamResponse.headers.get('cf-ray') ?? undefined
+    const { gatewayOverheadMs } = emitModelCallMetric({
+      outcome: upstreamResponse.ok ? 'ok' : 'error',
+      httpStatus: finalStatus,
+      upstreamHeadersMs,
+      recordUsageMs,
+      errorCode: normalized?.code,
+      stageOrUpstreamStatus: String(upstreamResponse.status),
+      upstreamRay,
+    })
     logGatewayRequest(startedAt, {
       stage: 'upstream',
       ...modelLogContext,
-      status: normalized?.response.status ?? upstreamResponse.status,
+      billing_tier: billingTier,
+      status: finalStatus,
       upstream_status: upstreamResponse.status,
-      upstream_ray: upstreamResponse.headers.get('cf-ray') ?? undefined,
+      upstream_ray: upstreamRay,
       upstream_code: normalized?.code,
       retryable: normalized?.retryable,
+      jwt_ms: jwtMs,
+      body_parse_ms: bodyParseMs,
+      auth_ms: authMs,
+      admit_ms: admitMs,
+      upstream_headers_ms: upstreamHeadersMs,
+      record_usage_ms: recordUsageMs,
+      gateway_overhead_ms: gatewayOverheadMs,
       // Response headers received, not stream completion.
       phase: 'headers',
     })
     if (normalized) return normalized.response
     return upstreamResponse
   } catch (error) {
-    if (!upstreamResponse) await recordModelUsage(billing, usage, paidUsageId, null)
+    const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
+    let recordUsageMs = 0
+    if (!upstreamResponse) {
+      const recordStartedAt = Date.now()
+      await recordModelUsage(billing, usage, paidUsageId, null, env.METRICS)
+      recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
+    }
+    const { gatewayOverheadMs } = emitModelCallMetric({
+      outcome: 'error',
+      httpStatus: 502,
+      upstreamHeadersMs,
+      recordUsageMs,
+      errorCode: 'upstream_fetch_failed',
+      stageOrUpstreamStatus: 'upstream',
+    })
     logGatewayRequest(startedAt, {
       stage: 'upstream',
       ...modelLogContext,
+      billing_tier: billingTier,
+      jwt_ms: jwtMs,
+      body_parse_ms: bodyParseMs,
+      auth_ms: authMs,
+      admit_ms: admitMs,
+      upstream_headers_ms: upstreamHeadersMs,
+      record_usage_ms: recordUsageMs,
+      gateway_overhead_ms: gatewayOverheadMs,
       error: 'upstream_fetch_failed',
     })
     return Response.json({ error: 'NewAPI gateway is unavailable' }, { status: 502 })
@@ -447,14 +654,15 @@ async function recordModelUsage(
   usage: BillingAdmission,
   paidUsageId: string | undefined,
   requestId: string | null,
+  metrics?: MetricsEnv['METRICS'],
 ): Promise<void> {
   const receiptId = validNewApiRequestId(requestId) ? requestId : null
   try {
     if (!billing) throw new Error('Billing authority is not configured')
     if (paidUsageId) {
-      await retryBillingRpc('record_usage', () => billing.recordUsage(paidUsageId, receiptId))
+      await retryBillingRpc('record_usage', () => billing.recordUsage(paidUsageId, receiptId), metrics)
     } else if (receiptId !== null) {
-      await retryBillingRpc('record_uncharged_usage', () => billing.recordUnchargedUsage(usage, receiptId))
+      await retryBillingRpc('record_uncharged_usage', () => billing.recordUnchargedUsage(usage, receiptId), metrics)
     } else {
       await billing.recordUnchargedUsage(usage, null)
     }
@@ -485,13 +693,22 @@ function isRetryableBillingRpcError(error: unknown): boolean {
   return matchedRetryable
 }
 
-async function retryBillingRpc<T>(op: string, call: () => Promise<T>): Promise<T> {
+async function retryBillingRpc<T>(op: string, call: () => Promise<T>, metrics?: MetricsEnv['METRICS']): Promise<T> {
   try {
     return await call()
   } catch (error) {
     if (!isRetryableBillingRpcError(error)) throw error
     const delayMs = Math.max(1, Math.round(BILLING_RPC_RETRY_BASE_MS * (0.5 + Math.random() * 0.5)))
     console.warn({ error: 'wallet_billing_rpc_retry', op, delay_ms: delayMs })
+    writeBackendMetric(metrics, {
+      event: 'd1_retry',
+      service: 'model-gateway',
+      outcome: 'retry',
+      modelOrOp: op,
+      errorCode: 'wallet_billing_rpc_retry',
+      rowsOrAttempts: 1,
+      extraMs: delayMs,
+    })
     await new Promise<void>(resolve => setTimeout(resolve, delayMs))
     return call()
   }

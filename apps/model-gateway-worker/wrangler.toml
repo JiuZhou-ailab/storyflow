@@ -41,6 +41,10 @@ binding = "BILLING_AUTHORITY"
 service = "storyflow-auth-broker"
 entrypoint = "BillingAuthority"
 
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "storyflow_metrics"
+
 [triggers]
 crons = ["* * * * *"]
 

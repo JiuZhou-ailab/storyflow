@@ -1,0 +1,46 @@
+# Isolated staging configuration for performance testing (#321).
+# Never binds to production auth-broker, production tool providers, or production custom domains.
+name = "storyflow-tool-gateway-staging"
+main = "src/index.ts"
+compatibility_date = "2026-08-16"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[placement]
+region = "aws:ap-northeast-1"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[[services]]
+binding = "ACCESS_AUTHORITY"
+service = "storyflow-auth-broker-staging"
+entrypoint = "AccessAuthority"
+
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "storyflow_metrics_staging"
+
+[vars]
+STORYFLOW_ACCESS_ENFORCEMENT = "required"
+STORYFLOW_TOOL_GATEWAY_JWT_CURRENT_KEY_ID = "staging-tool-access-2026"
+STORYFLOW_TOOL_GATEWAY_JWT_AUDIENCE = "storyflow-tool-gateway-staging"
+STORYFLOW_TOOL_GATEWAY_JWT_ISSUER = "storyflow-auth-broker-staging"
+
+# Separate staging rate-limit namespaces (production uses 19001 / 19002).
+[[ratelimits]]
+name = "SEARCH_RATE_LIMITER"
+namespace_id = "29001"
+
+[ratelimits.simple]
+limit = 60
+period = 60
+
+[[ratelimits]]
+name = "SCRAPE_RATE_LIMITER"
+namespace_id = "29002"
+
+[ratelimits.simple]
+limit = 10
+period = 60
