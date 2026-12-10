@@ -7,13 +7,23 @@ from __future__ import annotations
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from http import HTTPStatus
 from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import catalog_sources
-from catalog_api import CatalogHandler, Settings
+import pymysql
+from catalog_api import (
+    BoundedThreadingHTTPServer,
+    CatalogHandler,
+    CatalogRepository,
+    MySQLConnectionPool,
+    Settings,
+)
 
 
 class _Repository:
@@ -188,6 +198,290 @@ class _Cursor:
 
     def fetchall(self) -> list[dict[str, object]]:
         return self.rows
+
+
+class _FakeConnection:
+    def __init__(self, conn_id: int, rows_provider=None) -> None:
+        self.conn_id = conn_id
+        self.open = True
+        self.ping_ok = True
+        self.closed_count = 0
+        self.ping_count = 0
+        self.rows_provider = rows_provider
+
+    def ping(self, reconnect: bool = False) -> None:
+        del reconnect
+        self.ping_count += 1
+        if not self.ping_ok or not self.open:
+            raise pymysql.OperationalError("connection lost")
+
+    def close(self) -> None:
+        self.open = False
+        self.closed_count += 1
+
+    def cursor(self):
+        return _FakeContextCursor(self.rows_provider)
+
+
+class _FakeContextCursor:
+    def __init__(self, rows_provider=None) -> None:
+        self.rows_provider = rows_provider
+        self._last_rows: list[dict[str, object]] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        del exc_type, exc, tb
+
+    def execute(self, query: str, params: object = None) -> None:
+        if self.rows_provider is not None:
+            self._last_rows = self.rows_provider(query, params)
+        else:
+            self._last_rows = [{"ok": 1}]
+
+    def fetchone(self):
+        return self._last_rows[0] if self._last_rows else None
+
+    def fetchall(self):
+        return list(self._last_rows)
+
+
+class CatalogHardeningTest(unittest.TestCase):
+    def _settings(self, **overrides: object) -> Settings:
+        base: dict[str, object] = {
+            "db_host": "unused",
+            "db_port": 3306,
+            "db_name": "unused",
+            "db_user": "unused",
+            "db_password": "unused",
+            "origin_token": "test-origin-token-that-is-at-least-32-chars",
+        }
+        base.update(overrides)
+        return Settings(**base)  # type: ignore[arg-type]
+
+    def test_mysql_pool_reuses_bounds_evicts_stale_and_fails_on_exhaustion(self) -> None:
+        now = [100.0]
+        created: list[_FakeConnection] = []
+        active = 0
+        peak_active = 0
+        lock = threading.Lock()
+
+        def factory() -> _FakeConnection:
+            with lock:
+                conn = _FakeConnection(len(created) + 1)
+                created.append(conn)
+                return conn
+
+        pool = MySQLConnectionPool(
+            factory,
+            max_size=2,
+            acquire_timeout=2.0,
+            max_idle_seconds=30.0,
+            max_lifetime_seconds=120.0,
+            clock=lambda: now[0],
+        )
+        try:
+            # Sequential checkouts reuse a single connection.
+            for _ in range(5):
+                with pool.connection() as conn:
+                    self.assertIs(conn, created[0])
+            self.assertEqual(len(created), 1)
+
+            # Dead idle connection is discarded and transparently replaced.
+            created[0].ping_ok = False
+            with pool.connection() as conn:
+                self.assertIs(conn, created[1])
+            self.assertEqual(created[0].closed_count, 1)
+
+            # Query error discards the connection without leaking the pool slot.
+            with self.assertRaises(pymysql.OperationalError):
+                with pool.connection():
+                    raise pymysql.OperationalError("boom")
+            self.assertEqual(created[1].closed_count, 1)
+
+            # Idle TTL evicts aged connections.
+            with pool.connection() as conn:
+                self.assertIs(conn, created[2])
+            now[0] += 35.0
+            with pool.connection() as conn:
+                self.assertIs(conn, created[3])
+            self.assertEqual(created[2].closed_count, 1)
+
+            # Concurrent usage never exceeds max_size=2.
+            before_concurrent = len(created)
+
+            def worker() -> None:
+                nonlocal active, peak_active
+                with pool.connection():
+                    with lock:
+                        active += 1
+                        peak_active = max(peak_active, active)
+                    threading.Event().wait(0.02)
+                    with lock:
+                        active -= 1
+
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                futures = [executor.submit(worker) for _ in range(6)]
+                for future in futures:
+                    future.result()
+
+            self.assertLessEqual(peak_active, 2)
+            self.assertLessEqual(len(created) - before_concurrent, 1)
+        finally:
+            pool.close()
+
+        # Exhaustion raises pymysql.OperationalError after timeout.
+        tight_pool = MySQLConnectionPool(factory, max_size=2, acquire_timeout=0.05)
+        try:
+            with tight_pool.connection(), tight_pool.connection():
+                with self.assertRaisesRegex(
+                    pymysql.OperationalError, "connection_pool_exhausted"
+                ):
+                    with tight_pool.connection():
+                        pass
+        finally:
+            tight_pool.close()
+
+    def test_ranking_and_snapshot_short_cache_deduplicates_and_expires(self) -> None:
+        now = [1000.0]
+        snapshot_queries = 0
+        ranking_queries = 0
+        fail_next = [False]
+        query_gate = threading.Event()
+        query_started = threading.Event()
+        hot_score = [100]
+        counter_lock = threading.Lock()
+
+        def rows_provider(query: str, params: object) -> list[dict[str, object]]:
+            nonlocal snapshot_queries, ranking_queries
+            del params
+            if fail_next[0]:
+                raise pymysql.OperationalError("transient db error")
+            if "MAX(update_time)" in query:
+                with counter_lock:
+                    snapshot_queries += 1
+                return [{"observed_at": datetime(2026, 8, 2, 12, 0)}]
+            if "FROM hongguo_video_detail_episode_list" in query:
+                query_started.set()
+                query_gate.wait(timeout=2)
+                with counter_lock:
+                    ranking_queries += 1
+                return [_hongguo_row("series-1", hot_score[0])]
+            return [{"ok": 1}]
+
+        repo = CatalogRepository(
+            self._settings(db_pool_size=4, ranking_cache_ttl_seconds=45.0),
+            connect_factory=lambda: _FakeConnection(1, rows_provider),
+            clock=lambda: now[0],
+        )
+        try:
+            # Transient errors must not be cached.
+            fail_next[0] = True
+            with self.assertRaises(pymysql.OperationalError):
+                repo.snapshots("hongguo", "current_hot")
+            fail_next[0] = False
+
+            # Populate snapshot cache; repeated calls hit cache.
+            snaps_1 = repo.snapshots("hongguo", "current_hot")
+            snaps_2 = repo.snapshots("hongguo", "current_hot")
+            self.assertEqual(snaps_1, snaps_2)
+            self.assertEqual(snapshot_queries, 1)
+
+            # Unknown snapshot returns None without querying rankings.
+            self.assertIsNone(repo.ranking_group("hongguo", "current_hot", "missing-key"))
+            self.assertEqual(ranking_queries, 0)
+
+            # Concurrent cache misses coalesce via single-flight to 1 MySQL query.
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                futures = [
+                    executor.submit(repo.ranking_group, "hongguo", "current_hot", "latest")
+                    for _ in range(6)
+                ]
+                self.assertTrue(query_started.wait(timeout=2))
+                query_gate.set()
+                groups = [future.result() for future in futures]
+
+            self.assertEqual(ranking_queries, 1)
+            self.assertEqual(len(groups), 6)
+            for group in groups:
+                self.assertIsNotNone(group)
+                self.assertEqual(group["entries"][0]["ranking"]["metrics"]["hotScore"], 100)  # type: ignore[index]
+
+            # Resolving by explicit snapshot key shares the exact same cache entry as "latest".
+            explicit_key = str(snaps_1[0]["key"])
+            explicit_group = repo.ranking_group("hongguo", "current_hot", explicit_key)
+            self.assertIsNotNone(explicit_group)
+            self.assertEqual(ranking_queries, 1)
+
+            # Advancing past 45s TTL reloads fresh rankings.
+            now[0] += 46.0
+            hot_score[0] = 250
+            refreshed = repo.ranking_group("hongguo", "current_hot", "latest")
+            self.assertEqual(snapshot_queries, 2)
+            self.assertEqual(ranking_queries, 2)
+            self.assertEqual(refreshed["entries"][0]["ranking"]["metrics"]["hotScore"], 250)  # type: ignore[index]
+        finally:
+            repo.close()
+
+    def test_bounded_http_server_sheds_load_when_saturated(self) -> None:
+        gate = threading.Event()
+        entered = threading.Event()
+
+        class _SlowHandler(CatalogHandler):
+            def do_GET(self) -> None:
+                if self.path == "/slow":
+                    entered.set()
+                    gate.wait(timeout=3)
+                    self._json(HTTPStatus.OK, {"status": "slow-ok"})
+                    return
+                super().do_GET()
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        _SlowHandler.settings = self._settings()
+        _SlowHandler.repository = _Repository()  # type: ignore[assignment]
+        server = BoundedThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            _SlowHandler,
+            max_workers=1,
+            max_pending_requests=0,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def fetch(path: str) -> tuple[int, dict[str, object]]:
+                try:
+                    with urlopen(
+                        Request(f"http://127.0.0.1:{server.server_port}{path}"),
+                        timeout=3,
+                    ) as resp:
+                        return resp.status, json.load(resp)
+                except HTTPError as err:
+                    with err:
+                        return err.code, json.loads(err.read().decode())
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                slow_future = executor.submit(fetch, "/slow")
+                self.assertTrue(entered.wait(timeout=2))
+                overflow_status, overflow_body = fetch("/health")
+                gate.set()
+                slow_status, slow_body = slow_future.result()
+
+            self.assertEqual(overflow_status, 503)
+            self.assertEqual(overflow_body, {"error": "catalog_overloaded"})
+            self.assertEqual(slow_status, 200)
+            self.assertEqual(slow_body, {"status": "slow-ok"})
+
+            # Server recovers immediately once worker is free.
+            ok_status, ok_body = fetch("/health")
+            self.assertEqual(ok_status, 200)
+            self.assertEqual(ok_body, {"status": "ok"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

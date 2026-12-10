@@ -14,4 +14,5 @@
 GitHub 的 `Validate Catalog Data Source` workflow 只运行确定性服务契约测试；VPN 内 `/ready` 与 MCP 工具验收属于数据源自身发布流程，不阻塞桌面产品发版。
 ReelShort 实时搜索服务地址只从部署的 `.env` 读取 `REELSHORT_SEARCH_URL`，仓库内不写默认地址；未配置时不扩展数据库内已有结果。
 实时搜索失败时，HTTP 和 MCP 仍返回数据库资产及分页，并用 `seriesSearch.status=unavailable` 标明实时查询不可用。
+数据库连接通过内置有界连接池复用（默认 `DB_POOL_SIZE=16`、`DB_POOL_TIMEOUT_SECONDS=5`），HTTP 服务使用有界线程池（默认 `HTTP_MAX_WORKERS=32`、`HTTP_MAX_PENDING_REQUESTS=64`，过载快速返回 `503 catalog_overloaded`），`/v2/ranking-snapshots` 与 `/v2/rankings` 默认启用 45 秒单飞短缓存（`RANKING_CACHE_TTL_SECONDS=45`，设为 `0` 可关闭）。
 Files: `src/`, `mcp/`, `pyproject.toml`, `uv.lock`, `Dockerfile`, `compose.yaml`, `compose.dokploy.yaml`.

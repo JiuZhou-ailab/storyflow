@@ -5,13 +5,20 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hmac
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Generic, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import catalog_domain
@@ -37,6 +44,13 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 8788
     reelshort_search_url: str = ""
+    db_pool_size: int = 16
+    db_pool_timeout_seconds: float = 5.0
+    db_pool_max_idle_seconds: float = 300.0
+    db_pool_max_lifetime_seconds: float = 1800.0
+    ranking_cache_ttl_seconds: float = 45.0
+    http_max_workers: int = 32
+    http_max_pending_requests: int = 64
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -59,7 +73,245 @@ class Settings:
             host=os.environ.get("HOST", "0.0.0.0").strip() or "0.0.0.0",
             port=_integer_env("PORT", 8788, 1, 65535),
             reelshort_search_url=os.environ.get("REELSHORT_SEARCH_URL", "").strip(),
+            db_pool_size=_integer_env("DB_POOL_SIZE", 16, 1, 128),
+            db_pool_timeout_seconds=float(_integer_env("DB_POOL_TIMEOUT_SECONDS", 5, 1, 60)),
+            db_pool_max_idle_seconds=float(_integer_env("DB_POOL_MAX_IDLE_SECONDS", 300, 10, 3600)),
+            db_pool_max_lifetime_seconds=float(_integer_env("DB_POOL_MAX_LIFETIME_SECONDS", 1800, 60, 86400)),
+            ranking_cache_ttl_seconds=float(_integer_env("RANKING_CACHE_TTL_SECONDS", 45, 0, 300)),
+            http_max_workers=_integer_env("HTTP_MAX_WORKERS", 32, 2, 256),
+            http_max_pending_requests=_integer_env("HTTP_MAX_PENDING_REQUESTS", 64, 0, 1024),
         )
+
+
+_T = TypeVar("_T")
+
+
+@dataclass
+class _PooledConnection:
+    conn: object
+    created_at: float
+    last_used_at: float
+
+
+class MySQLConnectionPool:
+    def __init__(
+        self,
+        connect_factory: Callable[[], object],
+        *,
+        max_size: int = 16,
+        acquire_timeout: float = 5.0,
+        max_idle_seconds: float = 300.0,
+        max_lifetime_seconds: float = 1800.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_size < 1:
+            raise ValueError("max_size must be at least 1")
+        self._connect_factory = connect_factory
+        self._max_size = max_size
+        self._acquire_timeout = acquire_timeout
+        self._max_idle_seconds = max_idle_seconds
+        self._max_lifetime_seconds = max_lifetime_seconds
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._idle: deque[_PooledConnection] = deque()
+        self._in_use = 0
+        self._closed = False
+
+    def _safe_close(self, conn: object) -> None:
+        try:
+            close = getattr(conn, "close", None)
+            if callable(close):
+                close()
+        except Exception:
+            pass
+
+    def _is_expired(self, pooled: _PooledConnection, now: float) -> bool:
+        return (
+            now - pooled.last_used_at > self._max_idle_seconds
+            or now - pooled.created_at > self._max_lifetime_seconds
+        )
+
+    def _is_alive(self, conn: object) -> bool:
+        if not getattr(conn, "open", True):
+            return False
+        ping = getattr(conn, "ping", None)
+        if not callable(ping):
+            return True
+        try:
+            ping(reconnect=False)
+            return True
+        except Exception:
+            return False
+
+    def _release_slot(self) -> None:
+        with self._cond:
+            self._in_use -= 1
+            self._cond.notify()
+
+    @contextmanager
+    def connection(self) -> Iterator[object]:
+        wait_deadline = time.monotonic() + self._acquire_timeout
+        pooled: _PooledConnection | None = None
+        stale: list[object] = []
+
+        with self._cond:
+            while True:
+                if self._closed:
+                    raise pymysql.OperationalError("connection_pool_closed")
+                now = self._clock()
+                while self._idle:
+                    candidate = self._idle.pop()
+                    if self._is_expired(candidate, now):
+                        stale.append(candidate.conn)
+                        continue
+                    pooled = candidate
+                    self._in_use += 1
+                    break
+                if pooled is not None:
+                    break
+                if self._in_use < self._max_size:
+                    self._in_use += 1
+                    break
+                remaining = wait_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise pymysql.OperationalError("connection_pool_exhausted")
+                self._cond.wait(timeout=remaining)
+
+        for conn in stale:
+            self._safe_close(conn)
+
+        if pooled is not None and not self._is_alive(pooled.conn):
+            self._safe_close(pooled.conn)
+            pooled = None
+
+        if pooled is None:
+            try:
+                now = self._clock()
+                pooled = _PooledConnection(
+                    conn=self._connect_factory(),
+                    created_at=now,
+                    last_used_at=now,
+                )
+            except BaseException:
+                self._release_slot()
+                raise
+
+        failed = False
+        try:
+            yield pooled.conn
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            now = self._clock()
+            should_discard = (
+                failed
+                or not getattr(pooled.conn, "open", True)
+                or now - pooled.created_at > self._max_lifetime_seconds
+            )
+            if should_discard:
+                self._safe_close(pooled.conn)
+                self._release_slot()
+            else:
+                close_outside = False
+                with self._cond:
+                    if self._closed:
+                        close_outside = True
+                    else:
+                        pooled.last_used_at = now
+                        self._idle.append(pooled)
+                    self._in_use -= 1
+                    self._cond.notify()
+                if close_outside:
+                    self._safe_close(pooled.conn)
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            idle = list(self._idle)
+            self._idle.clear()
+            self._cond.notify_all()
+        for pooled in idle:
+            self._safe_close(pooled.conn)
+
+
+@dataclass
+class _CacheEntry(Generic[_T]):
+    value: _T
+    expires_at: float
+
+
+class _InflightLoad(Generic[_T]):
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.value: _T | None = None
+        self.error: BaseException | None = None
+
+
+class _ShortTTLCache(Generic[_T]):
+    def __init__(
+        self,
+        ttl_seconds: float,
+        *,
+        max_entries: int = 256,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, ...], _CacheEntry[_T]] = OrderedDict()
+        self._inflight: dict[tuple[str, ...], _InflightLoad[_T]] = {}
+
+    def get_or_load(self, key: tuple[str, ...], loader: Callable[[], _T]) -> _T:
+        if self._ttl_seconds <= 0:
+            return loader()
+
+        with self._lock:
+            now = self._clock()
+            entry = self._entries.get(key)
+            if entry is not None:
+                if now < entry.expires_at:
+                    self._entries.move_to_end(key)
+                    return entry.value
+                del self._entries[key]
+
+            inflight = self._inflight.get(key)
+            if inflight is None:
+                inflight = _InflightLoad()
+                self._inflight[key] = inflight
+                is_leader = True
+            else:
+                is_leader = False
+
+        if not is_leader:
+            inflight.event.wait()
+            if inflight.error is not None:
+                raise inflight.error
+            return inflight.value  # type: ignore[return-value]
+
+        try:
+            value = loader()
+            inflight.value = value
+            with self._lock:
+                expires_at = self._clock() + self._ttl_seconds
+                self._entries[key] = _CacheEntry(value=value, expires_at=expires_at)
+                self._entries.move_to_end(key)
+                while len(self._entries) > self._max_entries:
+                    self._entries.popitem(last=False)
+            return value
+        except BaseException as error:
+            inflight.error = error
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is inflight:
+                    del self._inflight[key]
+            inflight.event.set()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
 
 
 class CatalogRepository:
@@ -67,6 +319,9 @@ class CatalogRepository:
         self,
         settings: Settings,
         reelshort_search: ReelShortSearchClient | None = None,
+        *,
+        connect_factory: Callable[[], object] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.reelshort_search = reelshort_search or (
@@ -74,11 +329,22 @@ class CatalogRepository:
             if settings.reelshort_search_url
             else None
         )
+        self._pool = MySQLConnectionPool(
+            connect_factory or self._open_connection,
+            max_size=settings.db_pool_size,
+            acquire_timeout=settings.db_pool_timeout_seconds,
+            max_idle_seconds=settings.db_pool_max_idle_seconds,
+            max_lifetime_seconds=settings.db_pool_max_lifetime_seconds,
+            clock=clock,
+        )
+        self._snapshot_cache: _ShortTTLCache[list[dict[str, object]]] = _ShortTTLCache(
+            settings.ranking_cache_ttl_seconds, clock=clock
+        )
+        self._ranking_cache: _ShortTTLCache[list[dict[str, object]]] = _ShortTTLCache(
+            settings.ranking_cache_ttl_seconds, clock=clock
+        )
 
-    def _connect(self):
-        # ponytail: one short-lived connection per operation; consider pooling only when
-        # representative request timings attribute a latency bottleneck to connection setup,
-        # and a comparison under the same DB connection limit demonstrates an improvement.
+    def _open_connection(self):
         return pymysql.connect(
             host=self.settings.db_host,
             port=self.settings.db_port,
@@ -92,6 +358,14 @@ class CatalogRepository:
             read_timeout=15,
             write_timeout=10,
         )
+
+    def _connect(self):
+        return self._pool.connection()
+
+    def close(self) -> None:
+        self._pool.close()
+        self._snapshot_cache.clear()
+        self._ranking_cache.clear()
 
     def sources(self) -> list[dict[str, object]]:
         return catalog_sources.list_sources()
@@ -107,7 +381,7 @@ class CatalogRepository:
         limit: int,
         offset: int,
     ) -> dict[str, object]:
-        with self._connect() as connection, connection.cursor() as cursor:
+        with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
             page = catalog_sources.query_video_assets(
                 cursor, source, search, source_series_id, limit, offset
             )
@@ -124,20 +398,32 @@ class CatalogRepository:
         return page
 
     def snapshots(self, source: str, ranking_kind: str) -> list[dict[str, object]]:
-        with self._connect() as connection, connection.cursor() as cursor:
-            return catalog_sources.list_snapshots(cursor, source, ranking_kind)
+        def _load() -> list[dict[str, object]]:
+            with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
+                return catalog_sources.list_snapshots(cursor, source, ranking_kind)
+
+        return list(self._snapshot_cache.get_or_load((source, ranking_kind), _load))
 
     def ranking_group(
         self, source: str, ranking_kind: str, snapshot_key: str
     ) -> dict[str, object] | None:
-        with self._connect() as connection, connection.cursor() as cursor:
-            snapshots = catalog_sources.list_snapshots(cursor, source, ranking_kind)
-            snapshot = _select_snapshot(snapshots, snapshot_key)
-            if snapshot is None:
-                return None
-            entries = catalog_sources.list_rankings(
-                cursor, source, ranking_kind, snapshot
+        snapshots = self.snapshots(source, ranking_kind)
+        snapshot = _select_snapshot(snapshots, snapshot_key)
+        if snapshot is None:
+            return None
+        resolved_key = str(snapshot["key"])
+
+        def _load_entries() -> list[dict[str, object]]:
+            with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
+                return catalog_sources.list_rankings(
+                    cursor, source, ranking_kind, snapshot
+                )
+
+        entries = list(
+            self._ranking_cache.get_or_load(
+                (source, ranking_kind, resolved_key), _load_entries
             )
+        )
         return {
             "source": source,
             "snapshot": snapshot,
@@ -146,15 +432,15 @@ class CatalogRepository:
         }
 
     def manifest(self, source: str, source_id: str) -> dict[str, object] | None:
-        with self._connect() as connection, connection.cursor() as cursor:
+        with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
             return catalog_sources.get_manifest(cursor, source, source_id)
 
     def legacy_series(self) -> list[dict[str, object]]:
-        with self._connect() as connection, connection.cursor() as cursor:
+        with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
             return catalog_sources.list_complete_hongguo_series(cursor)
 
     def ready(self) -> bool:
-        with self._connect() as connection, connection.cursor() as cursor:
+        with self._connect() as connection, connection.cursor() as cursor:  # type: ignore[attr-defined]
             cursor.execute("SELECT 1")
             return cursor.fetchone() is not None
 
@@ -524,6 +810,76 @@ def self_test() -> None:
     print("self-test: ok")
 
 
+class BoundedThreadingHTTPServer(HTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 128
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        *,
+        max_workers: int = 32,
+        max_pending_requests: int = 64,
+        socket_timeout: float = 30.0,
+    ) -> None:
+        if max_workers < 1:
+            raise ValueError("max_workers must be at least 1")
+        if max_pending_requests < 0:
+            raise ValueError("max_pending_requests must be non-negative")
+        self._max_workers = max_workers
+        self._socket_timeout = socket_timeout
+        self._admission = threading.BoundedSemaphore(max_workers + max_pending_requests)
+        self._executor = ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="catalog-http"
+        )
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address) -> None:  # type: ignore[override]
+        try:
+            request.settimeout(self._socket_timeout)
+        except OSError:
+            pass
+        if not self._admission.acquire(blocking=False):
+            self._reject_overloaded(request)
+            return
+        try:
+            self._executor.submit(self._handle_pooled_request, request, client_address)
+        except RuntimeError:
+            self._admission.release()
+            self.shutdown_request(request)
+
+    def _handle_pooled_request(self, request, client_address) -> None:
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+            self._admission.release()
+
+    def _reject_overloaded(self, request) -> None:
+        body = b'{"error":"catalog_overloaded"}'
+        response = (
+            b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Cache-Control: no-store\r\n"
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        try:
+            request.sendall(response)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
+
+    def server_close(self) -> None:
+        super().server_close()
+        self._executor.shutdown(wait=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
@@ -533,10 +889,20 @@ def main() -> None:
         return
     settings = Settings.from_env()
     CatalogHandler.settings = settings
-    CatalogHandler.repository = CatalogRepository(settings)
-    server = ThreadingHTTPServer((settings.host, settings.port), CatalogHandler)
+    repository = CatalogRepository(settings)
+    CatalogHandler.repository = repository
+    server = BoundedThreadingHTTPServer(
+        (settings.host, settings.port),
+        CatalogHandler,
+        max_workers=settings.http_max_workers,
+        max_pending_requests=settings.http_max_pending_requests,
+    )
     print(f"catalog-api: listening on {settings.host}:{settings.port}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        repository.close()
 
 
 if __name__ == "__main__":
