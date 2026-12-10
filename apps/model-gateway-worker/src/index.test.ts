@@ -357,6 +357,71 @@ describe('model gateway wallet', () => {
     expect(recorded).toEqual([['billing-1', null], ['billing-1', null]])
   })
 
+  it('retries billing RPC once on transient D1 overload or runtime cancellation without retrying terminal wallet errors', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    let admitAttempts = 0
+    let recordAttempts = 0
+    const env = billingEnv({
+      async admit() {
+        admitAttempts++
+        if (admitAttempts === 1) throw new Error("The Workers runtime canceled this request because it detected that your Worker's code had hung")
+        return { id: 'billing-retry-1' }
+      },
+      async recordUsage(id, requestId) {
+        recordAttempts++
+        expect([id, requestId]).toEqual(['billing-retry-1', 'receipt-retry-1'])
+        if (recordAttempts === 1) throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window')
+      },
+    })
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const ok = await handleRequest(modelPost(token), env, async () =>
+        Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'receipt-retry-1' } }))
+      expect(ok.status).toBe(200)
+      expect(admitAttempts).toBe(2)
+      expect(recordAttempts).toBe(2)
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+
+    // Returned wallet_unavailable must not be retried at the gateway layer.
+    let terminalAdmits = 0
+    const denied = await handleRequest(modelPost(token), billingEnv({
+      async admit() {
+        terminalAdmits++
+        return { code: 'wallet_unavailable' }
+      },
+    }), async () => { throw new Error('Should not forward') })
+    expect(denied.status).toBe(503)
+    expect(terminalAdmits).toBe(1)
+
+    // Uncharged usage retries only when a receiptId guarantees idempotency.
+    let unchargedWithReceipt = 0
+    let unchargedWithoutReceipt = 0
+    const unchargedEnv: Env = {
+      ...billingEnv({
+        async recordUnchargedUsage(_usage, requestId) {
+          if (requestId) {
+            unchargedWithReceipt++
+            if (unchargedWithReceipt === 1) throw new Error('D1 DB is overloaded')
+            return
+          }
+          unchargedWithoutReceipt++
+          throw new Error('D1 DB is overloaded')
+        },
+      }),
+      STORYFLOW_BILLING_ENABLED: 'false',
+    }
+    const r1 = await handleRequest(modelPost(token), unchargedEnv, async () =>
+      Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'uncharged-ok' } }))
+    const r2 = await handleRequest(modelPost(token), unchargedEnv, async () => Response.json({ ok: true }))
+    expect(r1.status).toBe(200)
+    expect(r2.status).toBe(200)
+    expect(unchargedWithReceipt).toBe(2)
+    expect(unchargedWithoutReceipt).toBe(1)
+  })
+
   it('collects costs even with charging off and defers missing, mismatched, or failed receipts', async () => {
     const requestIds = ['settled', 'missing', 'mismatched', 'network-error', 'invalid-json', 'last', '..']
     const settled: Array<[string, string, unknown]> = []

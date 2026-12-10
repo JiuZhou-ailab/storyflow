@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import { exportPKCS8, generateKeyPair } from 'jose'
 import { Miniflare, type Request as WorkerRequest } from 'miniflare'
 import { handleRequest, type Env } from './index'
-import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUsage, settleUsage } from './billing'
+import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUnchargedUsage, recordUsage, settleUsage } from './billing'
+import type { D1Database, D1DatabaseSession, D1PreparedStatement } from '@cloudflare/workers-types'
 import type { WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 
 const costMigration = '0007_record_hosted_usage_costs.sql'
-const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql', costMigration, '0008_wallet_history.sql']
+const indexMigration = '0010_billing_query_indexes.sql'
+const migrationFiles = ['0001_managed_access.sql', '0002_access_audit.sql', '0003_billing.sql', '0004_jumeng_union_id.sql', '0005_direct_jumeng_payments.sql', '0006_isolate_pending_payments.sql', costMigration, '0008_wallet_history.sql', indexMigration]
 async function migrate(db: Awaited<ReturnType<Miniflare['getD1Database']>>, file: string) {
   const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
   await db.batch(sql.split(file.startsWith('0001') ? ';' : '-- statement').filter(part => part.trim()).map(part => db.prepare(part)))
@@ -35,8 +37,75 @@ try {
           VALUES ('full-price', 'feishu:test-author', 6000000000, 6, 6, 'settled')`),
       ])
     }
+    if (file === indexMigration) {
+      // Deploy-window guard: before 0010 applies, dual IN(...) predicates must already avoid full table scans.
+      const preMaintainPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+        WITH RECURSIVE pending_subjects(subject) AS (
+          SELECT MIN(subject) FROM billing_charges WHERE status = 'pending'
+          UNION ALL
+          SELECT (SELECT MIN(subject) FROM billing_charges WHERE status = 'pending' AND subject > ps.subject)
+          FROM pending_subjects ps WHERE ps.subject IS NOT NULL
+        ),
+        candidates AS MATERIALIZED (
+          SELECT (SELECT c.rowid FROM billing_charges c
+            WHERE c.subject = ps.subject AND c.status = 'pending'
+              AND NOT EXISTS (SELECT 1 FROM billing_payments p
+                WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown') AND p.status = 'unknown')
+            ORDER BY c.rowid LIMIT 1) AS charge_rowid, b.user_id
+          FROM pending_subjects ps JOIN billing_jumeng_bindings b ON b.subject = ps.subject
+          WHERE ps.subject IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.user_id = b.user_id AND p.status = 'sending')
+        ),
+        top_candidates AS (SELECT charge_rowid, user_id FROM candidates WHERE charge_rowid IS NOT NULL ORDER BY charge_rowid LIMIT 4)
+        SELECT c.usage_id, top.user_id FROM top_candidates top JOIN billing_charges c ON c.rowid = top.charge_rowid ORDER BY top.charge_rowid`).all<{ detail: string }>()).results.map(r => r.detail)
+      assert(preMaintainPlan.some(d => d.includes('billing_one_unresolved_charge_payment')), preMaintainPlan.join('\n'))
+      assert(!preMaintainPlan.some(d => d === 'SCAN p'), preMaintainPlan.join('\n'))
+      const prePendingPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+        SELECT id, upstream_id FROM billing_usage
+        WHERE status IN ('started', 'pending') AND status = 'pending' AND next_attempt_at <= 1 ORDER BY next_attempt_at LIMIT 80`).all<{ detail: string }>()).results.map(r => r.detail)
+      assert(prePendingPlan.some(d => d.includes('billing_due_usage')), prePendingPlan.join('\n'))
+      assert(!prePendingPlan.some(d => d === 'SCAN billing_usage'), prePendingPlan.join('\n'))
+    }
     await migrate(db, file)
   }
+  // Post-0010 query-plan regression guards: no full table scans on billing_payments or billing_usage.
+  const postMaintainPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+    WITH RECURSIVE pending_subjects(subject) AS (
+      SELECT MIN(subject) FROM billing_charges WHERE status = 'pending'
+      UNION ALL
+      SELECT (SELECT MIN(subject) FROM billing_charges WHERE status = 'pending' AND subject > ps.subject)
+      FROM pending_subjects ps WHERE ps.subject IS NOT NULL
+    ),
+    candidates AS MATERIALIZED (
+      SELECT (SELECT c.rowid FROM billing_charges c
+        WHERE c.subject = ps.subject AND c.status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM billing_payments p
+            WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown') AND p.status = 'unknown')
+        ORDER BY c.rowid LIMIT 1) AS charge_rowid, b.user_id
+      FROM pending_subjects ps JOIN billing_jumeng_bindings b ON b.subject = ps.subject
+      WHERE ps.subject IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.user_id = b.user_id AND p.status = 'sending')
+    ),
+    top_candidates AS (SELECT charge_rowid, user_id FROM candidates WHERE charge_rowid IS NOT NULL ORDER BY charge_rowid LIMIT 4)
+    SELECT c.usage_id, top.user_id FROM top_candidates top JOIN billing_charges c ON c.rowid = top.charge_rowid ORDER BY top.charge_rowid`).all<{ detail: string }>()).results.map(r => r.detail)
+  assert(postMaintainPlan.some(d => d.includes('COVERING INDEX billing_unknown_payments_by_usage')), postMaintainPlan.join('\n'))
+  assert(!postMaintainPlan.some(d => d === 'SCAN p'), postMaintainPlan.join('\n'))
+  const postStartedPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+    SELECT id FROM billing_usage WHERE status IN ('started', 'pending') AND status = 'started' AND next_attempt_at <= 1`).all<{ detail: string }>()).results.map(r => r.detail)
+  assert(postStartedPlan.some(d => d.includes('billing_due_started_usage')), postStartedPlan.join('\n'))
+  const postPendingPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+    SELECT id, upstream_id FROM billing_usage WHERE status IN ('started', 'pending') AND status = 'pending' AND next_attempt_at <= 1 ORDER BY next_attempt_at LIMIT 80`).all<{ detail: string }>()).results.map(r => r.detail)
+  assert(postPendingPlan.some(d => d.includes('COVERING INDEX billing_due_pending_usage')), postPendingPlan.join('\n'))
+  const postDebitsPlan = (await db.prepare(`EXPLAIN QUERY PLAN
+    SELECT
+      (SELECT COALESCE(SUM(due_points - paid_points), 0) FROM billing_charges c
+        WHERE subject = 'feishu:test-author' AND status = 'debt'
+          AND NOT EXISTS (SELECT 1 FROM billing_payments p WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown') AND p.status = 'unknown')) AS debt,
+      EXISTS (SELECT 1 FROM billing_payments p JOIN billing_jumeng_bindings b ON b.user_id = p.user_id
+        WHERE b.subject = 'feishu:test-author' AND p.status IN ('sending', 'unknown') AND (p.status = 'unknown' OR p.started_at <= 1)) AS unconfirmed`).all<{ detail: string }>()).results.map(r => r.detail)
+  assert(postDebitsPlan.some(d => d.includes('COVERING INDEX billing_unknown_payments_by_usage')), postDebitsPlan.join('\n'))
+  assert(postDebitsPlan.some(d => d.includes('COVERING INDEX billing_unresolved_payments_by_user')), postDebitsPlan.join('\n'))
+  assert(!postDebitsPlan.some(d => d === 'SCAN p'), postDebitsPlan.join('\n'))
   const { privateKey } = await generateKeyPair('ES256', { extractable: true })
   const brokerBindings = {
     STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
@@ -334,6 +403,196 @@ try {
   assert.deepEqual((await entries(token, page1.nextCursor)).items.find(row => row.id === String(legacyPayment)), {
     id: String(legacyPayment), kind: 'model_usage', model: 'legacy-model', amount: '-6', createdAt: 1,
   })
+
+  // D1 overload retry, single-UPDATE recordUsage, mid-commit drop recovery, and cron overload yield.
+  const overloadError = () => new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window')
+  const wrapD1 = (onExecute: (sql: string, kind: 'run' | 'first' | 'all' | 'batch', proceed: () => Promise<unknown>) => Promise<unknown>): D1Database => {
+    const rawStmts = new WeakMap<D1PreparedStatement, D1PreparedStatement>()
+    const wrapStmt = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+      const wrapped = {
+        bind: (...values: unknown[]) => wrapStmt(stmt.bind(...values), sql),
+        run: () => onExecute(sql, 'run', () => stmt.run()) as ReturnType<D1PreparedStatement['run']>,
+        first: ((col?: string) => onExecute(sql, 'first', () => col === undefined ? stmt.first() : stmt.first(col))) as D1PreparedStatement['first'],
+        all: () => onExecute(sql, 'all', () => stmt.all()) as ReturnType<D1PreparedStatement['all']>,
+        raw: stmt.raw.bind(stmt),
+      } as unknown as D1PreparedStatement
+      rawStmts.set(wrapped, stmt)
+      return wrapped
+    }
+    const wrapSession = (session: D1DatabaseSession): D1DatabaseSession => ({
+      prepare: (sql: string) => wrapStmt(session.prepare(sql), sql),
+      batch: <T = unknown>(stmts: D1PreparedStatement[]) =>
+        onExecute('BATCH', 'batch', () => session.batch<T>(stmts.map(s => rawStmts.get(s) ?? s))) as Promise<Awaited<ReturnType<D1DatabaseSession['batch']>>>,
+      getBookmark: () => session.getBookmark(),
+    }) as unknown as D1DatabaseSession
+    return {
+      ...db,
+      withSession: (bookmark?: string) => wrapSession(db.withSession(bookmark)),
+    } as unknown as D1Database
+  }
+
+  // 1. recordUsage executes only 1 SQL UPDATE on the happy path and retries D1 overload cleanly.
+  const cleanAdmit = await admitBilling(env, owner, external)
+  assert('id' in cleanAdmit)
+  let recordUpdates = 0
+  let recordFaulted = false
+  const recordEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (sql, _kind, proceed) => {
+      if (sql.includes('UPDATE OR IGNORE billing_usage')) {
+        recordUpdates++
+        if (!recordFaulted) { recordFaulted = true; throw overloadError() }
+      } else if (sql.includes("SET status = 'unconfirmed'")) {
+        recordUpdates++
+      }
+      return proceed()
+    }),
+  }
+  await recordUsage(recordEnv, cleanAdmit.id, 'retry-record-1')
+  assert.equal(recordUpdates, 2) // 1 overload fail + 1 successful retry; redundant 2nd UPDATE skipped!
+  assert.equal(await db.prepare('SELECT status FROM billing_usage WHERE id = ?').bind(cleanAdmit.id).first('status'), 'pending')
+
+  // 2. admitBilling recovers from D1 overload on read AND mid-commit drop on INSERT without duplicating rows.
+  let admitReadFaulted = false
+  let admitInsertMidCommitDropped = false
+  const admitRetryEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (sql, _kind, proceed) => {
+      if (sql.includes('FROM billing_jumeng_bindings b WHERE b.subject = ?') && !admitReadFaulted) {
+        admitReadFaulted = true
+        throw overloadError()
+      }
+      if (sql.includes('INSERT INTO billing_usage(id, subject, model, created_at, next_attempt_at)') && !admitInsertMidCommitDropped) {
+        admitInsertMidCommitDropped = true
+        await proceed() // Commit succeeds, then transport drops before reply reaches Worker.
+        throw new Error('Network connection lost.')
+      }
+      return proceed()
+    }),
+  }
+  const retriedAdmit = await admitBilling(admitRetryEnv, owner, external)
+  assert('id' in retriedAdmit, JSON.stringify(retriedAdmit))
+  assert.equal(admitReadFaulted, true)
+  assert.equal(admitInsertMidCommitDropped, true)
+  assert.equal(await db.prepare('SELECT COUNT(*) FROM billing_usage WHERE id = ?').bind(retriedAdmit.id).first('COUNT(*)'), 1)
+  await recordUsage(env, retriedAdmit.id, 'retry-admit-receipt')
+
+  // 3. recordUnchargedUsage retries on D1 overload without duplicating rows even when requestId is null.
+  const beforeUncharged = (await db.prepare("SELECT COUNT(*) FROM billing_usage WHERE model = 'uncharged-retry-model'").first<number>('COUNT(*)'))!
+  let unchargedFaulted = false
+  const unchargedEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (_sql, kind, proceed) => {
+      if (kind === 'batch' && !unchargedFaulted) {
+        unchargedFaulted = true
+        await proceed() // Mid-commit drop!
+        throw new Error('Network connection lost.')
+      }
+      return proceed()
+    }),
+  }
+  await recordUnchargedUsage(unchargedEnv, { subject: owner.subject, model: 'uncharged-retry-model' }, null)
+  assert.equal(unchargedFaulted, true)
+  assert.equal(await db.prepare("SELECT COUNT(*) FROM billing_usage WHERE model = 'uncharged-retry-model'").first('COUNT(*)'), beforeUncharged + 1)
+
+  // 4. walletRequest retries transparently on D1 overload instead of returning 503.
+  let walletFaulted = false
+  const walletRetryEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (_sql, _kind, proceed) => {
+      if (!walletFaulted) { walletFaulted = true; throw overloadError() }
+      return proceed()
+    }),
+  }
+  const walletReply = await handleRequest(new Request('https://auth.test/api/client-auth/wallet', {
+    headers: { authorization: `Bearer ${token}` },
+  }), walletRetryEnv, external)
+  assert.equal(walletReply.status, 200)
+  assert.equal(walletFaulted, true)
+
+  // 5. pendingUsage / deferUsage / settleUsage recover on D1 overload.
+  let pendingFaulted = false
+  const pendingRetryEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (_sql, _kind, proceed) => {
+      if (!pendingFaulted) { pendingFaulted = true; throw overloadError() }
+      return proceed()
+    }),
+  }
+  const dueRows = await pendingUsage(pendingRetryEnv)
+  assert.equal(pendingFaulted, true)
+  assert(dueRows.some(row => row.requestId === 'retry-record-1'))
+  let deferFaulted = false
+  await deferUsage({
+    ...env,
+    ACCESS_DB: wrapD1(async (_sql, _kind, proceed) => {
+      if (!deferFaulted) { deferFaulted = true; throw overloadError() }
+      return proceed()
+    }),
+  }, cleanAdmit.id)
+  assert.equal(deferFaulted, true)
+  let settleFaulted = false
+  assert.equal(await settleUsage({
+    ...env,
+    ACCESS_DB: wrapD1(async (_sql, _kind, proceed) => {
+      if (!settleFaulted) { settleFaulted = true; throw overloadError() }
+      return proceed()
+    }),
+  }, retriedAdmit.id, 'retry-admit-receipt', usage('retry-admit-receipt', '2')), true)
+  assert.equal(settleFaulted, true)
+
+  // 6. maintainPayments yields on D1 overload during candidate scan, and post-deduct commit retries without replaying pointDeduct.
+  let cronScanAttempts = 0
+  const cronOverloadEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (sql, _kind, proceed) => {
+      if (sql.includes('WITH RECURSIVE pending_subjects')) {
+        cronScanAttempts++
+        throw overloadError()
+      }
+      return proceed()
+    }),
+  }
+  const debitsBeforeYield = debits.length
+  await maintainPayments(cronOverloadEnv, external)
+  assert.equal(cronScanAttempts, 1) // Yielded immediately without hammering overloaded D1!
+  assert.equal(debits.length, debitsBeforeYield)
+
+  balance = 10
+  let commitMidDropFaulted = false
+  const commitRetryEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (sql, _kind, proceed) => {
+      if (sql.includes("UPDATE billing_payments SET status = 'confirmed'") && !commitMidDropFaulted) {
+        commitMidDropFaulted = true
+        await proceed() // Commit succeeded, then transport dropped before RETURNING id!
+        throw new Error('Network connection lost.')
+      }
+      return proceed()
+    }),
+  }
+  const debitsBeforeCommit = debits.length
+  await maintainPayments(commitRetryEnv, external)
+  assert.equal(commitMidDropFaulted, true)
+  assert.equal(debits.length, debitsBeforeCommit + 1) // Deducted exactly once, never replayed!
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(retriedAdmit.id).first('status'), 'settled')
+
+  // 7. Multi-user skip-scan fairness: skips unbound pending user, skips unknown-frozen charge to next clean charge, respects FIFO rowid order.
+  await db.batch([
+    db.prepare("INSERT INTO billing_wallets(subject) VALUES ('feishu:unbound-backlog') ON CONFLICT DO NOTHING"),
+    db.prepare("INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user, cost_units) VALUES ('u-unbound', 'feishu:unbound-backlog', 'gpt-5.6-sol', 'settled', 'r-unbound', 1, 1, 1, 2000000000)"),
+    db.prepare("INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points, paid_points, status) VALUES ('u-unbound', 'feishu:unbound-backlog', 1000000000, 1, 0, 'pending')"),
+  ])
+  const frozenUsage = await settle('skip-frozen', '2')
+  const cleanUsage = await settle('skip-clean', '2')
+  await db.prepare(`INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, status, started_at, finished_at)
+    VALUES ('skip-frozen-unk', ?, ?, 7, 'model_usage', 1, 'unknown', ?, ?)`).bind(frozenUsage, owner.subject, clock, clock).run()
+  const debitsBeforeSkip = debits.length
+  await maintainPayments(env, external)
+  assert.equal(debits.length, debitsBeforeSkip + 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(frozenUsage).first('status'), 'pending')
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(cleanUsage).first('status'), 'settled')
+  assert.equal(await db.prepare("SELECT status FROM billing_charges WHERE usage_id = 'u-unbound'").first('status'), 'pending')
 
   // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
   Date.now = wallClock
