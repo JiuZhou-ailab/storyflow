@@ -8,7 +8,7 @@
  * Tests `runPreToolUseChecks()` (6-step pipeline) and `shouldPromptInAskMode()`
  * which are shared by all 4 agent backends (Claude, Codex, Copilot, Pi).
  */
-import { describe, it, expect, beforeEach, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test';
 
 // ============================================================
 // Module mocks (must be before imports of the module under test)
@@ -913,6 +913,82 @@ describe('runPreToolUseChecks', () => {
       if (result.type === 'prompt') {
         expect(result.modifiedInput).toBeUndefined();
       }
+    });
+
+    describe('macOS admin approval', () => {
+      let originalPlatform: PropertyDescriptor | undefined;
+
+      beforeEach(() => {
+        originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      });
+
+      afterEach(() => {
+        if (originalPlatform) {
+          Object.defineProperty(process, 'platform', originalPlatform);
+        }
+      });
+
+      it('wraps allowlisted single install commands safely on darwin', () => {
+        Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+        const result = runPreToolUseChecks(createInput({
+          toolName: 'Bash',
+          input: { command: "installer -pkg '/Users/alice/Downloads/My App.pkg' -target /" },
+          permissionMode: 'ask',
+        }));
+
+        expect(result.type).toBe('prompt');
+        if (result.type === 'prompt') {
+          expect(result.promptType).toBe('admin_approval');
+          expect(result.requiresSystemPrompt).toBe(true);
+          expect(result.command).toBe("installer -pkg '/Users/alice/Downloads/My App.pkg' -target /");
+          expect(result.modifiedInput?.command).toBe(
+            "osascript -e 'on run argv' -e 'do shell script (item 1 of argv) with administrator privileges' -e 'end run' -- 'installer -pkg '\\''/Users/alice/Downloads/My App.pkg'\\'' -target /'",
+          );
+        }
+      });
+
+      it('does not wrap admin_approval commands on non-darwin platforms', () => {
+        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+
+        const result = runPreToolUseChecks(createInput({
+          toolName: 'Bash',
+          input: { command: 'brew install --cask docker' },
+          permissionMode: 'ask',
+        }));
+
+        expect(result.type).toBe('prompt');
+        if (result.type === 'prompt') {
+          expect(result.promptType).toBe('admin_approval');
+          expect(result.requiresSystemPrompt).toBe(false);
+          expect(result.modifiedInput).toBeUndefined();
+        }
+      });
+
+      it('falls back to normal bash prompt without admin elevation for chained or non-allowlisted commands', () => {
+        Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+        for (const command of [
+          'brew install --cask docker && whoami',
+          'installer -pkg /tmp/app.pkg -target /; id',
+          'brew install --cask docker\nid',
+          'brew install --cask --debug docker',
+          'installer -pkg /tmp/app.pkg -target / -allowUntrusted',
+        ]) {
+          const result = runPreToolUseChecks(createInput({
+            toolName: 'Bash',
+            input: { command },
+            permissionMode: 'ask',
+          }));
+
+          expect(result.type).toBe('prompt');
+          if (result.type === 'prompt') {
+            expect(result.promptType).toBe('bash');
+            expect(result.requiresSystemPrompt).toBeUndefined();
+            expect(result.modifiedInput).toBeUndefined();
+          }
+        }
+      });
     });
   });
 

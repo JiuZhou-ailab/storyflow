@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { validateAdminApprovalCommand } from '@craft-agent/shared/agent'
 import type { Logger } from '../runtime/platform'
 
 export interface PrivilegedExecutionRequest {
@@ -24,6 +25,10 @@ interface PendingPrivilegedRequest extends PrivilegedExecutionRequest {
 const DEFAULT_APPROVAL_TTL_SECONDS = 120
 const AUDIT_LOG_PATH = join(homedir(), '.craft-agent', 'logs', 'privileged-actions.jsonl')
 
+export interface PrivilegedExecutionBrokerOptions {
+  auditLogPath?: string
+}
+
 /**
  * PrivilegedExecutionBroker
  *
@@ -32,8 +37,11 @@ const AUDIT_LOG_PATH = join(homedir(), '.craft-agent', 'logs', 'privileged-actio
  */
 export class PrivilegedExecutionBroker {
   private pending = new Map<string, PendingPrivilegedRequest>()
+  private auditLogPath: string
 
-  constructor(private logger: Logger) {}
+  constructor(private logger: Logger, options?: PrivilegedExecutionBrokerOptions) {
+    this.auditLogPath = options?.auditLogPath ?? AUDIT_LOG_PATH
+  }
 
   createRequest(input: {
     requestId: string
@@ -155,16 +163,11 @@ export class PrivilegedExecutionBroker {
   }
 
   private validatePolicy(command: string): { allowed: boolean; reason?: string } {
-    const normalized = command.trim().toLowerCase()
-    const allowlisted =
-      /^brew\s+install\s+--cask\s+/.test(normalized) ||
-      /^brew\s+upgrade\s+--cask\s+/.test(normalized) ||
-      /^installer\s+-pkg\s+.+\s+-target\s+\//.test(normalized)
-
-    if (!allowlisted) {
+    const result = validateAdminApprovalCommand(command)
+    if (!result.allowed) {
       return {
         allowed: false,
-        reason: 'Privileged execution policy only allows brew cask install/upgrade and installer -pkg -target / commands',
+        reason: result.reason,
       }
     }
 
@@ -177,8 +180,8 @@ export class PrivilegedExecutionBroker {
 
   private async appendAudit(payload: Record<string, unknown>): Promise<void> {
     try {
-      await mkdir(dirname(AUDIT_LOG_PATH), { recursive: true })
-      await appendFile(AUDIT_LOG_PATH, `${JSON.stringify({ timestamp: new Date().toISOString(), ...payload })}\n`, 'utf8')
+      await mkdir(dirname(this.auditLogPath), { recursive: true })
+      await appendFile(this.auditLogPath, `${JSON.stringify({ timestamp: new Date().toISOString(), ...payload })}\n`, 'utf8')
     } catch (error) {
       this.logger.warn('[PrivilegedExecutionBroker] Failed to write audit log:', error)
     }

@@ -65,6 +65,7 @@ export {
   type PathExpansionResult,
   type MetadataStrippingResult,
   type ConfigValidationResult as PreToolUseConfigValidationResult,
+  type PromptInfo,
   // Centralized pipeline types
   type PreToolUseCheckResult,
   type PreToolUseInput,
@@ -78,10 +79,21 @@ export {
   expandToolPaths,
   stripToolMetadata,
   validateConfigWrite,
+  classifyAdminApproval,
+  wrapCommandForMacAdminPrompt,
   // Centralized pipeline
   runPreToolUseChecks,
   shouldPromptInAskMode,
 } from './pre-tool-use.ts';
+
+// Admin approval policy utilities
+export {
+  type AdminApprovalCommandKind,
+  type ParsedAdminApprovalCommand,
+  type AdminApprovalValidationResult,
+  parseAdminApprovalCommand,
+  validateAdminApprovalCommand,
+} from './admin-approval.ts';
 
 // Prerequisite Manager
 export { PrerequisiteManager } from './prerequisite-manager.ts';
