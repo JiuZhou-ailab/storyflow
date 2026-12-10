@@ -193,6 +193,13 @@
         "jose": "^6.0.0",
       },
     },
+    "apps/staging-mock-upstream": {
+      "name": "@craft-agent/staging-mock-upstream",
+      "version": "0.26.11",
+      "devDependencies": {
+        "@cloudflare/workers-types": "5.20260916.1",
+      },
+    },
     "apps/tool-gateway-worker": {
       "name": "@craft-agent/tool-gateway-worker",
       "version": "0.26.11",
@@ -590,6 +597,8 @@
     "@craft-agent/session-tools-core": ["@craft-agent/session-tools-core@workspace:packages/session-tools-core"],
 
     "@craft-agent/shared": ["@craft-agent/shared@workspace:packages/shared"],
+
+    "@craft-agent/staging-mock-upstream": ["@craft-agent/staging-mock-upstream@workspace:apps/staging-mock-upstream"],
 
     "@craft-agent/tool-gateway-worker": ["@craft-agent/tool-gateway-worker@workspace:apps/tool-gateway-worker"],
 
