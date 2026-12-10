@@ -51,6 +51,10 @@ import {
   type PermissionsContext,
 } from '../permissions-config.ts';
 import type { PrerequisiteCheckResult } from './prerequisite-manager.ts';
+import {
+  parseAdminApprovalCommand,
+  wrapCommandForMacAdminPrompt,
+} from './admin-approval.ts';
 
 // ============================================================
 // TYPES
@@ -851,7 +855,7 @@ export function runPreToolUseChecks(ctx: PreToolUseInput): PreToolUseCheckResult
 // ASK-MODE PROMPT DECISION (centralized — fixes Copilot + Pi bugs)
 // ============================================================
 
-interface PromptInfo {
+export interface PromptInfo {
   promptType: 'bash' | 'file_write' | 'mcp_mutation' | 'api_mutation' | 'admin_approval';
   description: string;
   command?: string;
@@ -872,71 +876,59 @@ function toDisplayName(token: string): string {
   return token.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
-function classifyAdminApproval(command: string): PromptInfo | null {
-  const trimmed = command.trim();
-  const normalized = trimmed.toLowerCase();
+export function classifyAdminApproval(command: string): PromptInfo | null {
+  const parsed = parseAdminApprovalCommand(command);
+  if (!parsed) {
+    return null;
+  }
 
-  const brewInstallCask = normalized.match(/^brew\s+install\s+--cask\s+([^\s]+).*$/);
-  if (brewInstallCask) {
-    const appToken = brewInstallCask[1] ?? 'application';
+  if (parsed.kind === 'brew_install_cask') {
+    const appToken = parsed.caskName.toLowerCase();
     return {
       promptType: 'admin_approval',
       description: `Admin approval required for cask install: ${appToken}`,
-      command: trimmed,
+      command: parsed.command,
       appName: toDisplayName(appToken),
       reason: 'Homebrew needs admin access to complete post-install steps.',
       impact: 'May install files in /Applications and system-managed directories.',
       requiresSystemPrompt: process.platform === 'darwin',
       rememberForMinutes: 10,
-      commandHash: hashCommand(trimmed),
+      commandHash: hashCommand(parsed.command),
       approvalTtlSeconds: 120,
     };
   }
 
-  const brewUpgradeCask = normalized.match(/^brew\s+upgrade\s+--cask\s+([^\s]+).*$/);
-  if (brewUpgradeCask) {
-    const appToken = brewUpgradeCask[1] ?? 'application';
+  if (parsed.kind === 'brew_upgrade_cask') {
+    const appToken = parsed.caskName.toLowerCase();
     return {
       promptType: 'admin_approval',
       description: `Admin approval required for cask upgrade: ${appToken}`,
-      command: trimmed,
+      command: parsed.command,
       appName: toDisplayName(appToken),
       reason: 'Homebrew needs admin access to replace app files in protected locations.',
       impact: 'May replace app binaries in /Applications and system-managed directories.',
       requiresSystemPrompt: process.platform === 'darwin',
       rememberForMinutes: 10,
-      commandHash: hashCommand(trimmed),
+      commandHash: hashCommand(parsed.command),
       approvalTtlSeconds: 120,
     };
   }
 
-  if (/^installer\s+-pkg\s+.+\s+-target\s+\//.test(normalized)) {
-    return {
-      promptType: 'admin_approval',
-      description: 'Admin approval required for macOS installer package',
-      command: trimmed,
-      appName: 'Installer Package',
-      reason: 'The installer writes files to protected system locations.',
-      impact: 'May install system services, app files, or startup items.',
-      requiresSystemPrompt: process.platform === 'darwin',
-      rememberForMinutes: 5,
-      commandHash: hashCommand(trimmed),
-      approvalTtlSeconds: 120,
-    };
-  }
-
-  return null;
+  return {
+    promptType: 'admin_approval',
+    description: 'Admin approval required for macOS installer package',
+    command: parsed.command,
+    appName: 'Installer Package',
+    reason: 'The installer writes files to protected system locations.',
+    impact: 'May install system services, app files, or startup items.',
+    requiresSystemPrompt: process.platform === 'darwin',
+    rememberForMinutes: 5,
+    commandHash: hashCommand(parsed.command),
+    approvalTtlSeconds: 120,
+  };
 }
 
-function wrapCommandForMacAdminPrompt(command: string): string {
-  // Escape for AppleScript shell string: \ -> \\, " -> \", $ -> \$
-  const escaped = command
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, '\\$');
-
-  return `osascript -e 'do shell script "${escaped}" with administrator privileges'`;
-}
+export { wrapCommandForMacAdminPrompt };
 
 /**
  * Determine if user approval is needed in 'ask' mode.

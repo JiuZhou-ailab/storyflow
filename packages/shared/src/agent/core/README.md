@@ -4,6 +4,7 @@ Provider-agnostic Product Host capabilities used by the Pi runtime. Runtime exec
 
 - `index.ts` — public exports
 - `types.ts` — shared contracts
+- `admin-approval.ts` — strict macOS install command allowlist and safe `osascript` wrapping
 - `permission-manager.ts` — tool permission decisions
 - `pre-tool-use.ts` — pre-execution policy checks
 - `prerequisite-manager.ts` — required source-guide reads
