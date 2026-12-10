@@ -185,11 +185,14 @@ describe('auto-update stale cache handling', () => {
       ...updater,
       setTimeout,
       clearTimeout,
-      BrowserWindow: { getAllWindows: () => [{ webContents: {
+      BrowserWindow: { getAllWindows: () => [{
         isDestroyed: () => false,
-        isLoading: () => false,
-        executeJavaScript: async () => approved,
-      } }] },
+        webContents: {
+          isDestroyed: () => false,
+          isLoading: () => false,
+          executeJavaScript: async () => approved,
+        },
+      }] },
       quitCoordinator: createQuitCoordinator({ isUpdating: updater.isUpdating, prepare, exit() {} }),
     })
     markDownloadedThisSession()
@@ -206,6 +209,66 @@ describe('auto-update stale cache handling', () => {
     approved = true
     await updater.installUpdate()
 
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true)
+    expect(updater.isUpdating()).toBe(true)
+  })
+
+  it('calls quitAndInstall when a second window is destroyed while the first waits for confirmation', async () => {
+    const updater = await import('../auto-update')
+    const broadcasts: string[] = []
+    updater.setAutoUpdateEventSink((_channel, _target, info) => {
+      broadcasts.push((info as { downloadState: string }).downloadState)
+    })
+    const firstLeaveStarted = Promise.withResolvers<void>()
+    const firstLeaveDecision = Promise.withResolvers<boolean>()
+    let secondDestroyed = false
+    const secondWindow = {
+      isDestroyed: () => secondDestroyed,
+      get webContents() {
+        if (secondDestroyed) throw new TypeError('Object has been destroyed')
+        return {
+          isDestroyed: () => false,
+          isLoading: () => false,
+          executeJavaScript: async () => true,
+        }
+      },
+    }
+    const firstWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => false,
+        executeJavaScript: (code: string) => {
+          if (code.includes('typeof window.requestDocumentLeave')) return Promise.resolve(true)
+          firstLeaveStarted.resolve()
+          return firstLeaveDecision.promise
+        },
+      },
+    }
+    const prepare = mock(async () => {})
+    const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
+    const preparation = index.slice(index.indexOf('const DOCUMENT_LEAVE_TIMEOUT_MS'), index.indexOf('let checkingDocumentQuit'))
+    runInNewContext(new Bun.Transpiler({ loader: 'ts' }).transformSync(preparation), {
+      ...updater,
+      setTimeout,
+      clearTimeout,
+      mainLog: logger,
+      BrowserWindow: { getAllWindows: () => [firstWindow, secondWindow] },
+      quitCoordinator: createQuitCoordinator({ isUpdating: updater.isUpdating, prepare, exit() {} }),
+    })
+    markDownloadedThisSession()
+    autoUpdater.emit('update-downloaded', latestUpdateInfo)
+
+    const installPromise = updater.installUpdate()
+    await firstLeaveStarted.promise
+
+    secondDestroyed = true
+    firstLeaveDecision.resolve(true)
+    await installPromise
+
+    expect(updater.getUpdateInfo().downloadState).toBe('installing')
+    expect(broadcasts).toEqual(['ready', 'installing'])
     expect(prepare).toHaveBeenCalledTimes(1)
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true)
     expect(updater.isUpdating()).toBe(true)

@@ -14,7 +14,11 @@ export function DocumentLeaveDialog() {
     host.requestDocumentLeave = requestDocumentLeave
     const unload = (event: BeforeUnloadEvent) => { if (hasDirtyDocuments()) { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', unload)
-    return () => { delete host.requestDocumentLeave; window.removeEventListener('beforeunload', unload) }
+    return () => {
+      answerLeavePrompt('cancel')
+      delete host.requestDocumentLeave
+      window.removeEventListener('beforeunload', unload)
+    }
   }, [])
   return <Dialog open={!!model} onOpenChange={open => { if (!open) answerLeavePrompt('cancel') }}>
     <DialogContent><DialogHeader><DialogTitle>{t('textDocument.unsaved')}</DialogTitle><DialogDescription>{model?.target.path}</DialogDescription></DialogHeader>

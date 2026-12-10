@@ -39,10 +39,13 @@ it.each([false, true])('installs on native app.exit after document approval (cle
       const isUpdating = () => false;
       const setUpdateInstallPreparation = () => {};
       let approved = false;
-      const BrowserWindow = { getAllWindows: () => [{ webContents: {
-        isDestroyed: () => false, isLoading: () => false,
-        executeJavaScript: async () => { events.push(['document', approved]); return approved; },
-      } }] };
+      const BrowserWindow = { getAllWindows: () => [{
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false, isLoading: () => false,
+          executeJavaScript: async () => { events.push(['document', approved]); return approved; },
+        },
+      }] };
       const mainLog = console;
       ${new Bun.Transpiler({ loader: 'ts' }).transformSync(coordinator.replace('export function', 'function'))}
       const quitCoordinator = createQuitCoordinator({
