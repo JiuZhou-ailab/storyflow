@@ -21,27 +21,55 @@ type MockWebContents = {
   executeJavaScript: (code: string) => Promise<unknown>
 }
 
-function runQuit(options: {
+type MockWindow = {
+  isDestroyed: () => boolean
+  readonly webContents: MockWebContents
+}
+
+function createMockWindow(options: {
   leave: (code: string) => Promise<unknown>
+  isDestroyed?: () => boolean
+  isWebContentsDestroyed?: () => boolean
+}): MockWindow {
+  const isWindowDestroyed = () => options.isDestroyed?.() ?? false
+  const webContents: MockWebContents = {
+    isDestroyed: () => options.isWebContentsDestroyed?.() ?? isWindowDestroyed(),
+    isLoading: () => false,
+    executeJavaScript: options.leave,
+  }
+  return {
+    isDestroyed: isWindowDestroyed,
+    get webContents() {
+      if (isWindowDestroyed()) throw new TypeError('Object has been destroyed')
+      return webContents
+    },
+  }
+}
+
+function runQuit(options: {
+  leave?: (code: string) => Promise<unknown>
+  windows?: MockWindow[]
   isUpdating?: boolean
   isDestroyed?: () => boolean
 }) {
   const events: string[] = []
   const warnings: string[] = []
+  const errors: unknown[] = []
   class TestUpdateInstallCancelledError extends Error {}
-  const webContents: MockWebContents = {
-    isDestroyed: () => options.isDestroyed?.() ?? false,
-    isLoading: () => false,
-    executeJavaScript: options.leave,
-  }
+  const windows = options.windows ?? [
+    createMockWindow({
+      leave: options.leave ?? (async () => true),
+      isWebContentsDestroyed: options.isDestroyed,
+    }),
+  ]
   const context = {
     DOCUMENT_LEAVE_TIMEOUT_MS: undefined as number | undefined,
     setTimeout,
     clearTimeout,
-    BrowserWindow: { getAllWindows: () => [{ webContents }] },
+    BrowserWindow: { getAllWindows: () => windows },
     mainLog: {
       warn: (message: string) => { warnings.push(message) },
-      error: () => {},
+      error: (...args: unknown[]) => { errors.push(args) },
       info: () => {},
     },
     setUpdateInstallPreparation: (fn: () => Promise<void>) => { context.prepareUpdate = fn },
@@ -69,6 +97,7 @@ function runQuit(options: {
   return {
     events,
     warnings,
+    errors,
     UpdateInstallCancelledError: TestUpdateInstallCancelledError,
     beforeQuit: async () => {
       let prevented = false
@@ -254,6 +283,37 @@ it('checks the document again after the user cancels the first quit', async () =
   expect(quit.events).toEqual(['exit'])
 })
 
+it('completes quit and update preparation when a second window is destroyed during confirmation', async () => {
+  for (const mode of ['quit', 'update'] as const) {
+    const firstLeaveStarted = Promise.withResolvers<void>()
+    const firstLeaveDecision = Promise.withResolvers<boolean>()
+    let secondDestroyed = false
+    const firstWindow = createMockWindow({
+      leave: (code) => {
+        if (code.includes('typeof window.requestDocumentLeave')) return Promise.resolve(true)
+        firstLeaveStarted.resolve()
+        return firstLeaveDecision.promise
+      },
+    })
+    const secondWindow = createMockWindow({
+      isDestroyed: () => secondDestroyed,
+      leave: async () => true,
+    })
+    const quit = runQuit({ windows: [firstWindow, secondWindow] })
+
+    const pending = mode === 'quit' ? quit.beforeQuit() : quit.prepareUpdate()
+    await firstLeaveStarted.promise
+
+    secondDestroyed = true
+    firstLeaveDecision.resolve(true)
+    await pending
+
+    expect(quit.errors).toEqual([])
+    expect(quit.warnings).toEqual([])
+    expect(quit.events).toEqual([mode === 'quit' ? 'exit' : 'prepare'])
+  }
+})
+
 it('handles slow confirmation dialogs and genuinely hung renderers in a real Electron BrowserWindow', () => {
   const directory = mkdtempSync(join(tmpdir(), 'storyflow-document-quit-'))
   try {
@@ -353,6 +413,126 @@ it('handles slow confirmation dialogs and genuinely hung renderers in a real Ele
     rmSync(directory, { recursive: true, force: true })
   }
 }, 30_000)
+
+it.each(['quit', 'update'] as const)(
+  'finishes native %s when a second BrowserWindow is destroyed while the first waits for confirmation',
+  (mode) => {
+    const directory = mkdtempSync(join(tmpdir(), `storyflow-two-window-${mode}-`))
+    try {
+      const coordinator = readFileSync(new URL('../quit-coordinator.ts', import.meta.url), 'utf8')
+      const script = join(directory, `two-window-${mode}.cjs`)
+      const receipt = join(directory, 'result.json')
+      writeFileSync(script, `
+        const { app, BrowserWindow } = require('electron');
+        const { writeFileSync } = require('node:fs');
+        const { BaseUpdater } = require(${JSON.stringify(require.resolve('electron-updater/out/BaseUpdater'))});
+        const events = [];
+        const warnings = [];
+        const errors = [];
+        let updating = false;
+        let prepareUpdate = async () => {};
+        const isUpdating = () => updating;
+        const setUpdateInstallPreparation = (fn) => { prepareUpdate = fn; };
+        class UpdateInstallCancelledError extends Error {}
+        const mainLog = {
+          warn: (msg) => warnings.push(String(msg)),
+          error: (...args) => errors.push(args.map(a => a instanceof Error ? a.message : String(a))),
+          info: () => {},
+        };
+        class TestUpdater extends BaseUpdater {
+          doInstall(options) {
+            events.push(['install', options.isSilent, options.isForceRunAfter]);
+            return true;
+          }
+        }
+        const updater = new TestUpdater();
+        updater.logger = null;
+        updater.downloadedUpdateHelper = { file: 'test-installer', downloadedFileInfo: {} };
+        ${new Bun.Transpiler({ loader: 'ts' }).transformSync(coordinator.replace('export function', 'function'))}
+        const quitCoordinator = createQuitCoordinator({
+          isUpdating,
+          prepare: async () => { events.push(['prepare']); },
+          onPrepareIncomplete: (reason) => events.push([reason]),
+          exit: (code) => app.exit(code),
+        });
+        ${new Bun.Transpiler({ loader: 'ts' }).transformSync(wiring)}
+
+        app.on('quit', (_event, code) => {
+          events.push(['quit', code]);
+          writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ events, warnings, errors }));
+        });
+
+        app.whenReady().then(async () => {
+          const loadHtml = async (win, html) => {
+            const stopped = new Promise(resolve => win.webContents.once('did-stop-loading', resolve));
+            await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+            if (win.webContents.isLoading()) await stopped;
+          };
+
+          const winA = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true } });
+          const winB = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true } });
+          await Promise.all([
+            loadHtml(winA, '<!doctype html><p>a</p>'),
+            loadHtml(winB, '<!doctype html><p>b</p>'),
+          ]);
+
+          const [firstWin, secondWin] = BrowserWindow.getAllWindows();
+          await firstWin.webContents.executeJavaScript(\`
+            window.__leavePending = false;
+            window.requestDocumentLeave = () => new Promise(resolve => {
+              window.__leavePending = true;
+              window.__resolveLeave = resolve;
+            });
+            true;
+          \`);
+
+          const runFlow = ${JSON.stringify(mode)} === 'quit'
+            ? Promise.resolve().then(() => { app.quit(); })
+            : (async () => {
+                await prepareUpdate();
+                updating = true;
+                updater.quitAndInstall(false, true);
+              })();
+
+          const deadline = Date.now() + 5_000;
+          while (!(await firstWin.webContents.executeJavaScript('Boolean(window.__leavePending)'))) {
+            if (Date.now() > deadline) throw new Error('Timed out waiting for first window confirmation');
+            await new Promise(r => setTimeout(r, 20));
+          }
+
+          secondWin.destroy();
+          if (!secondWin.isDestroyed()) throw new Error('Expected second window to be destroyed');
+
+          await firstWin.webContents.executeJavaScript('window.__resolveLeave(true); true;');
+          await runFlow;
+        }).catch((error) => {
+          console.error(error);
+          errors.push([error instanceof Error ? error.message : String(error)]);
+          writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ events, warnings, errors }));
+          app.exit(1);
+        });
+      `)
+
+      const env = { ...process.env }
+      delete env.ELECTRON_RUN_AS_NODE
+      const result = spawnSync(require('electron') as string, [...LINUX_CI_SANDBOX_ARGS, script, `--user-data-dir=${directory}/profile`], {
+        env, encoding: 'utf8', timeout: 15_000,
+      })
+      expect({ status: result.status, error: result.error, stderr: result.stderr }).toMatchObject({ status: 0, error: undefined })
+      const summary = JSON.parse(readFileSync(receipt, 'utf8'))
+      expect(summary.errors).toEqual([])
+      expect(summary.warnings).toEqual([])
+      expect(summary.events).toEqual(
+        mode === 'quit'
+          ? [['prepare'], ['quit', 0]]
+          : [['prepare'], ['install', false, true], ['quit', 0]],
+      )
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  },
+  20_000,
+)
 
 it('logs a GPU child process exit and ignores other child processes', () => {
   const logged: string[] = []

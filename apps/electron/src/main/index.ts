@@ -1228,8 +1228,10 @@ function checkWindowDocumentLeave(
 
 async function allowDocumentExit(): Promise<boolean> {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win.webContents.isDestroyed() || win.webContents.isLoading()) continue
-    const allowed = await checkWindowDocumentLeave(win.webContents)
+    if (win.isDestroyed()) continue
+    const webContents = win.webContents
+    if (webContents.isDestroyed() || webContents.isLoading()) continue
+    const allowed = await checkWindowDocumentLeave(webContents)
     if (allowed === 'timeout') {
       mainLog.warn('Document leave check timed out; allowing exit')
       continue
