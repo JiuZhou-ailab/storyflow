@@ -82,6 +82,9 @@ const USAGE_SCAN_BUDGET_MS = 40_000
 const USAGE_RECEIPT_TIMEOUT_MS = 5_000
 // Each row uses one connection at a time, leaving room under Workers' six-connection limit.
 const USAGE_SCAN_CONCURRENCY = 4
+const BILLING_RPC_RETRY_BASE_MS = 150
+const RETRYABLE_BILLING_RPC_RE = /d1 db is overloaded|\bdb overloaded\b|too many resources consumed|too many requests queued|requests queued for too long|\b7429\b|network connection lost|workers runtime canceled this request|storage caused object to be reset|d1 db reset|d1 reset|cannot resolve d1 db due to transient issue|sqlite_busy|database is locked/i
+const NON_RETRYABLE_SQLITE_RE = /sqlite_constraint|unique constraint failed|check constraint failed|foreign key constraint failed|not null constraint failed|sqlite_error|syntax error|no such table|no such column/i
 
 class ForbiddenGatewayTokenError extends Error {}
 
@@ -281,7 +284,7 @@ export async function handleRequest(
   if (billThisModel && !releaseCanary) {
     if (!billing) return walletFailure('wallet_unavailable')
     try {
-      const decision = await billing.admit(usage)
+      const decision = await retryBillingRpc('admit', () => billing.admit(usage))
       if ('code' in decision) return walletFailure(decision.code)
       paidUsageId = decision.id
     } catch {
@@ -409,11 +412,49 @@ async function recordModelUsage(
   const receiptId = validNewApiRequestId(requestId) ? requestId : null
   try {
     if (!billing) throw new Error('Billing authority is not configured')
-    if (paidUsageId) await billing.recordUsage(paidUsageId, receiptId)
-    else await billing.recordUnchargedUsage(usage, receiptId)
+    if (paidUsageId) {
+      await retryBillingRpc('record_usage', () => billing.recordUsage(paidUsageId, receiptId))
+    } else if (receiptId !== null) {
+      await retryBillingRpc('record_uncharged_usage', () => billing.recordUnchargedUsage(usage, receiptId))
+    } else {
+      await billing.recordUnchargedUsage(usage, null)
+    }
   } catch {
     // Registration failure cannot undo an already-forwarded model request.
     console.error({ error: 'wallet_usage_record_failed', usage_id: paidUsageId, model: usage.model })
+  }
+}
+
+function isRetryableBillingRpcError(error: unknown): boolean {
+  let current: unknown = error
+  const seen = new Set<unknown>()
+  let matchedRetryable = false
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const record = current as { message?: unknown; overloaded?: unknown; cause?: unknown }
+    if (typeof record.message === 'string') {
+      if (NON_RETRYABLE_SQLITE_RE.test(record.message)) return false
+      if (RETRYABLE_BILLING_RPC_RE.test(record.message)) matchedRetryable = true
+    }
+    if (record.overloaded === true) matchedRetryable = true
+    current = record.cause
+  }
+  if (typeof error === 'string') {
+    if (NON_RETRYABLE_SQLITE_RE.test(error)) return false
+    if (RETRYABLE_BILLING_RPC_RE.test(error)) matchedRetryable = true
+  }
+  return matchedRetryable
+}
+
+async function retryBillingRpc<T>(op: string, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call()
+  } catch (error) {
+    if (!isRetryableBillingRpcError(error)) throw error
+    const delayMs = Math.max(1, Math.round(BILLING_RPC_RETRY_BASE_MS * (0.5 + Math.random() * 0.5)))
+    console.warn({ error: 'wallet_billing_rpc_retry', op, delay_ms: delayMs })
+    await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+    return call()
   }
 }
 
