@@ -3,7 +3,10 @@
 // pos: Guards the edge boundary that keeps the NewAPI service key off desktop clients
 
 import { describe, expect, it, spyOn } from 'bun:test'
-import { handleRequest, handleScheduled, type Env } from './index'
+import { build } from 'esbuild'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
 import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
 
@@ -1358,6 +1361,388 @@ describe('model gateway worker', () => {
       expect(logged).not.toContain('private prompt content')
     } finally {
       errorSpy.mockRestore()
+    }
+  })
+
+  it('handles 10 concurrent 10 MB requests without OOM and blocks duplicate-model smuggling', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-10mb' })
+    const TEN_MB = 10 * 1024 * 1024
+    const padding = 'x'.repeat(TEN_MB)
+    const validBodyModelFirst = `{"model":"gpt-5.6-sol","input":[{"role":"user","content":"${padding}"}]}`
+    const validBodyModelLast = `{"input":[{"role":"user","content":"${padding}"}],"model":"gpt-5.6-sol"}`
+    const smuggledBody = `{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"${padding}"}],"\\u006dodel":"gpt-6.1-sol"}`
+
+    const forwardedSizes: number[] = []
+    const fetchStub = async (upstream: Request) => {
+      let bytes = 0
+      const reader = upstream.body?.getReader()
+      if (reader) {
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            bytes += value.byteLength
+          }
+        } finally {
+          reader.releaseLock()
+        }
+      }
+      forwardedSizes.push(bytes)
+      return Response.json({ ok: true })
+    }
+
+    const validResponses = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        handleRequest(
+          new Request('https://model.storyflow.example.com/v1/responses', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: index % 2 === 0 ? validBodyModelFirst : validBodyModelLast,
+          }),
+          makeEnv(),
+          fetchStub,
+        ),
+      ),
+    )
+
+    expect(validResponses.map(r => r.status)).toEqual(Array(10).fill(200))
+    expect(forwardedSizes.length).toBe(10)
+    for (const size of forwardedSizes) {
+      expect(size).toBeGreaterThan(TEN_MB)
+    }
+
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    let smuggledUpstreamCalls = 0
+    try {
+      const smuggled = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: smuggledBody,
+        }),
+        makeEnv(),
+        async () => {
+          smuggledUpstreamCalls += 1
+          return Response.json({ ok: true })
+        },
+      )
+      expect(smuggled.status).toBe(403)
+      expect(await smuggled.json()).toMatchObject({ code: 'model_not_allowed' })
+      expect(smuggledUpstreamCalls).toBe(0)
+      expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'model_request_rejected',
+        reason: 'duplicate_model_key',
+        user: 'neon:neon_user_123',
+      }))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  }, 30_000)
+
+  it('observes per-user rate limits in log-only mode without blocking requests or failing closed', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sub: 'feishu:ou_burst', user_name: 'Burst User' })
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    const keys: string[] = []
+    let upstreamCalls = 0
+
+    try {
+      const envWouldLimit: Env = {
+        ...makeEnv(),
+        MODEL_RATE_LIMITER: {
+          async limit(input) {
+            keys.push(input.key)
+            return { success: false }
+          },
+        },
+      }
+      const res1 = await handleRequest(modelPost(token), envWouldLimit, async () => {
+        upstreamCalls += 1
+        return Response.json({ ok: true })
+      })
+      expect(res1.status).toBe(200)
+      expect(upstreamCalls).toBe(1)
+      expect(keys).toEqual(['feishu:ou_burst:model'])
+      expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'model_rate_limit_observed',
+        mode: 'observe',
+        action: 'would_limit',
+        user: 'feishu:ou_burst',
+        user_name: 'Burst User',
+        model: 'gpt-5.6-sol',
+        api: 'openai-responses',
+      }))
+
+      // Limiter failures must fail open in observe-only mode.
+      const envBrokenLimiter: Env = {
+        ...makeEnv(),
+        MODEL_RATE_LIMITER: {
+          async limit() {
+            throw new Error('rate limiter unavailable')
+          },
+        },
+      }
+      const res2 = await handleRequest(modelPost(token), envBrokenLimiter, async () => {
+        upstreamCalls += 1
+        return Response.json({ ok: true })
+      })
+      expect(res2.status).toBe(200)
+      expect(upstreamCalls).toBe(2)
+      expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'model_rate_limit_error',
+        mode: 'observe',
+        user: 'feishu:ou_burst',
+        model: 'gpt-5.6-sol',
+      }))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('binds MODEL_RATE_LIMITER in local workerd and keeps forwarding past the observation threshold', async () => {
+    const config = Bun.TOML.parse(await Bun.file(join(import.meta.dir, '../wrangler.toml')).text()) as {
+      ratelimits: Array<{ name: string; namespace_id: string; simple: { limit: number; period: number } }>
+    }
+    const limiter = config.ratelimits.find(entry => entry.name === 'MODEL_RATE_LIMITER')
+    expect(limiter).toBeDefined()
+    expect(limiter?.namespace_id).toBe('19004')
+
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sub: 'feishu:ou_workerd' })
+    const bundle = await build({
+      entryPoints: [join(import.meta.dir, 'index.ts')],
+      bundle: true,
+      platform: 'neutral',
+      format: 'esm',
+      write: false,
+    })
+    const script = `
+      import { Miniflare } from ${JSON.stringify(pathToFileURL(require.resolve('miniflare')).href)};
+      let upstreamCalls = 0;
+      const mf = new Miniflare({
+        modules: true,
+        script: ${JSON.stringify(bundle.outputFiles[0]!.text)},
+        compatibilityDate: '2026-05-28',
+        bindings: {
+          STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+          STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: ${JSON.stringify(CURRENT_MODEL_KEY_ID)},
+          STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: ${JSON.stringify(CURRENT_MODEL_SECRET)},
+          STORYFLOW_GATEWAY_JWT_AUDIENCE: 'storyflow-model-gateway',
+          NEWAPI_API_KEY: 'server-only-newapi-key',
+          NEWAPI_UPSTREAM_BASE_URL: 'https://upstream.test',
+        },
+        ratelimits: {
+          MODEL_RATE_LIMITER: { namespace_id: ${JSON.stringify(limiter!.namespace_id)}, simple: { limit: 2, period: 60 } },
+        },
+        outboundService: () => {
+          upstreamCalls += 1;
+          return Response.json({ ok: true });
+        },
+      });
+      try {
+        const statuses = [];
+        for (let i = 0; i < 4; i++) {
+          const res = await mf.dispatchFetch('https://model.test/v1/responses', {
+            method: 'POST',
+            headers: { Authorization: ${JSON.stringify(`Bearer ${token}`)}, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-5.6-sol', input: [] }),
+          });
+          statuses.push(res.status);
+        }
+        console.log('RESULT:' + JSON.stringify({ statuses, upstreamCalls }));
+      } finally {
+        await mf.dispose();
+      }
+    `
+    const child = Bun.spawn(['node', '--input-type=module', '--eval', script], { stdout: 'pipe', stderr: 'pipe' })
+    const timer = setTimeout(() => child.kill(), 20_000)
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    clearTimeout(timer)
+    expect(exit, stderr).toBe(0)
+    const result = JSON.parse(stdout.split('RESULT:')[1]!.trim()) as { statuses: number[]; upstreamCalls: number }
+    expect(result.statuses).toEqual([200, 200, 200, 200])
+    expect(result.upstreamCalls).toBe(4)
+  }, 30_000)
+
+  it('caches /v1/models across isolate & edge cache with stale-while-revalidate while preserving per-user filtering', async () => {
+    let nowMs = Date.now()
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, {
+      sid: 'session-cache',
+      scopes: ['catalog:read'],
+      exp: Math.floor(nowMs / 1000) + 3600,
+    })
+    const edgeStore = new Map<string, Response>()
+    const edgeCache = {
+      async match(req: RequestInfo | URL) {
+        const key = req instanceof Request ? req.url : String(req)
+        return edgeStore.get(key)?.clone()
+      },
+      async put(req: RequestInfo | URL, res: Response) {
+        const key = req instanceof Request ? req.url : String(req)
+        edgeStore.set(key, res.clone())
+      },
+    }
+
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => nowMs)
+    let upstreamCalls = 0
+    let upstreamModels = [{ id: 'gemini-3.6-pro-preview' }]
+    const fetchStub = async () => {
+      upstreamCalls += 1
+      return Response.json({ object: 'list', data: upstreamModels })
+    }
+    const pendingTasks: Promise<unknown>[] = []
+    const ctx: ExecutionContextLike = {
+      waitUntil(promise) {
+        pendingTasks.push(promise)
+      },
+    }
+
+    try {
+      const restrictedEnv: Env = {
+        ...makeEnv(),
+        STORYFLOW_ACCESS_ENFORCEMENT: 'required',
+        ACCESS_AUTHORITY: {
+          async authorize() {
+            return { policy: { scopes: ['catalog:read'], models: ['gpt-5.6-sol'] } }
+          },
+        },
+      }
+      const unrestrictedEnv: Env = {
+        ...makeEnv(),
+        STORYFLOW_ACCESS_ENFORCEMENT: 'required',
+        ACCESS_AUTHORITY: {
+          async authorize() {
+            return { policy: { scopes: ['catalog:read'], models: null } }
+          },
+        },
+      }
+
+      // First request populates isolate + edge cache.
+      const res1 = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      await Promise.all(pendingTasks.splice(0))
+      expect(res1.status).toBe(200)
+      expect(upstreamCalls).toBe(1)
+      expect(((await res1.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+      // Edge cache URL must never contain credentials.
+      expect([...edgeStore.keys()].every(key => !key.includes('server-only-newapi-key'))).toBe(true)
+
+      // Second request within 45s TTL hits isolate cache and still applies per-user policy filtering.
+      nowMs += 20_000
+      const res2 = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        restrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      expect(res2.status).toBe(200)
+      expect(upstreamCalls).toBe(1)
+      expect(((await res2.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toEqual(['gpt-5.6-sol'])
+
+      // Cold isolate (fresh fetchImpl) reads from edge cache without calling upstream.
+      let coldUpstreamCalls = 0
+      const coldRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        async () => {
+          coldUpstreamCalls += 1
+          return Response.json({ object: 'list', data: [] })
+        },
+        ctx,
+        edgeCache,
+      )
+      expect(coldRes.status).toBe(200)
+      expect(coldUpstreamCalls).toBe(0)
+      expect(((await coldRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+
+      // Stale-while-revalidate after 45s TTL serves cached value immediately and refreshes in background.
+      nowMs += 30_000 // total age 50s > 45s TTL
+      upstreamModels = [{ id: 'gemini-3.6-pro-preview' }, { id: 'gemini-3.6-ultra-preview' }]
+      const staleRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      expect(staleRes.status).toBe(200)
+      expect(((await staleRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).not.toContain('gemini-3.6-ultra-preview')
+      await Promise.all(pendingTasks.splice(0))
+      expect(upstreamCalls).toBe(2)
+
+      // Next request immediately sees the background-refreshed catalog without another upstream call.
+      const refreshedRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      expect(refreshedRes.status).toBe(200)
+      expect(upstreamCalls).toBe(2)
+      expect(((await refreshedRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+
+      // After full expiry (fresh + stale window), upstream error falls back to stale cache without poisoning TTL.
+      nowMs += 200_000
+      let failedUpstreamCalls = 0
+      const failingFetch = async () => {
+        failedUpstreamCalls += 1
+        return new Response('upstream down', { status: 503 })
+      }
+      const fallbackRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        failingFetch,
+        ctx,
+        edgeCache,
+      )
+      expect(fallbackRes.status).toBe(200)
+      expect(failedUpstreamCalls).toBe(1)
+      expect(((await fallbackRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('caches imported HMAC CryptoKeys across verified gateway JWT requests', async () => {
+    const secret = `cached-gateway-secret-${crypto.randomUUID()}`
+    const token = await signTestJwt(secret)
+    const importSpy = spyOn(crypto.subtle, 'importKey')
+    try {
+      const env = { ...makeEnv(), STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: secret }
+      for (let i = 0; i < 3; i++) {
+        const res = await handleRequest(modelPost(token), env, async () => Response.json({ ok: true }))
+        expect(res.status).toBe(200)
+      }
+      expect(importSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      importSpy.mockRestore()
     }
   })
 })

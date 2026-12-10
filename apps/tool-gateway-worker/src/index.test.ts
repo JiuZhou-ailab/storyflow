@@ -282,4 +282,72 @@ describe('tool gateway worker', () => {
     expect(mappedPrivateUrl.status).toBe(400)
     expect(upstreamCalls).toBe(1)
   })
+
+  it('caches imported ES256 SPKI CryptoKeys across verification and readiness checks and supports rotation', async () => {
+    const primaryKeys = await generateKeyPair('ES256', { extractable: true })
+    const primarySpki = await exportSPKI(primaryKeys.publicKey)
+    const rotatedKeys = await generateKeyPair('ES256', { extractable: true })
+    const rotatedSpki = await exportSPKI(rotatedKeys.publicKey)
+
+    const signWith = (privateKey: CryptoKey, kid: string) => new SignJWT({ scopes: ['web:search'] })
+      .setProtectedHeader({ alg: 'ES256', typ: 'JWT', kid })
+      .setIssuer('storyflow-auth-broker')
+      .setAudience('storyflow-tool-gateway')
+      .setSubject('neon:cache-user')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey)
+
+    const primaryToken = await signWith(primaryKeys.privateKey, 'tool-primary')
+    const rotatedToken = await signWith(rotatedKeys.privateKey, 'tool-rotated')
+    const env = makeEnv({
+      STORYFLOW_TOOL_GATEWAY_JWT_CURRENT_KEY_ID: 'tool-primary',
+      STORYFLOW_TOOL_GATEWAY_JWT_CURRENT_PUBLIC_KEY: primarySpki,
+      STORYFLOW_TOOL_GATEWAY_JWT_PREVIOUS_KEY_ID: 'tool-rotated',
+      STORYFLOW_TOOL_GATEWAY_JWT_PREVIOUS_PUBLIC_KEY: rotatedSpki,
+    })
+    const fetchStub = async () => Response.json({
+      result: { content: [{ type: 'text', text: 'Cached key result' }] },
+    })
+
+    const importSpy = spyOn(crypto.subtle, 'importKey')
+    try {
+      expect((await handleRequest(new Request('https://tools.storyflow.example.com/ready'), env)).status).toBe(200)
+      for (let i = 0; i < 3; i++) {
+        const res = await handleRequest(
+          new Request('https://tools.storyflow.example.com/v1/search', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${primaryToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 'Storyflow' }),
+          }),
+          env,
+          fetchStub,
+        )
+        expect(res.status).toBe(200)
+      }
+      expect(importSpy.mock.calls.filter(call => call[0] === 'spki').length).toBe(1)
+
+      // Previous/rotated key imports once and is cached independently.
+      for (let i = 0; i < 2; i++) {
+        const res = await handleRequest(
+          new Request('https://tools.storyflow.example.com/v1/search', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${rotatedToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 'Storyflow' }),
+          }),
+          env,
+          fetchStub,
+        )
+        expect(res.status).toBe(200)
+      }
+      expect(importSpy.mock.calls.filter(call => call[0] === 'spki').length).toBe(2)
+
+      // Invalid PEM fails readiness without poisoning the cache.
+      const invalidEnv = makeEnv({ STORYFLOW_TOOL_GATEWAY_JWT_CURRENT_PUBLIC_KEY: 'not-a-pem' })
+      expect((await handleRequest(new Request('https://tools.storyflow.example.com/ready'), invalidEnv)).status).toBe(503)
+      expect((await handleRequest(new Request('https://tools.storyflow.example.com/ready'), invalidEnv)).status).toBe(503)
+    } finally {
+      importSpy.mockRestore()
+    }
+  })
 })

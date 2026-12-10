@@ -33,6 +33,8 @@ check it against `upstream_status` before calling the deploy healthy.
 
 With `STORYFLOW_ACCESS_ENFORCEMENT = "required"`, verified JWTs also require a current account/session decision through the Broker's private `ACCESS_AUTHORITY` Service Binding. No allow cache is used; dependency failures return 503 before upstream work. `legacy` exists only for the coordinated [managed access cutover](../../docs/managed-access-qa.md).
 
+`src/model-json-scanner.ts` extracts and validates the top-level `"model"` field via a constant-memory streaming JSON scanner (rejecting duplicate top-level `"model"` keys to prevent routing smuggling) instead of buffering `request.clone().json()`. `/v1/models` caches upstream NewAPI model inventory for 45 seconds (Isolate + Cloudflare Cache API with stale-while-revalidate) while still applying per-user `ACCESS_AUTHORITY` model filtering on every request. `MODEL_RATE_LIMITER` (namespace `19004`) currently runs in observe-only logging mode and never blocks requests.
+
 The authenticated model catalog includes approved fallback capabilities and may be
 empty after account filtering. Consumers must persist an empty success rather than
 restore bundled models. New Pi clients request `x-storyflow-error-format: sdk-v1`:

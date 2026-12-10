@@ -14,6 +14,20 @@ FEEDBACK_GITHUB_LABELS = "feedback,needs-triage"
 binding = "FEEDBACK_ASSETS"
 bucket_name = "storyflow-feedback-assets"
 
+# Serialize GitHub issue creation through a Cloudflare Queue so incident spikes
+# do not trigger GitHub secondary rate limits and return 502 to desktop clients.
+[[queues.producers]]
+binding = "FEEDBACK_ISSUE_QUEUE"
+queue = "storyflow-feedback-issues"
+
+[[queues.consumers]]
+queue = "storyflow-feedback-issues"
+max_batch_size = 5
+max_batch_timeout = 10
+max_retries = 8
+max_concurrency = 1
+retry_delay = 30
+
 # Account-local namespace reserved for Storyflow feedback (tool gateway uses 19001/19002).
 [[ratelimits]]
 name = "FEEDBACK_RATE_LIMITER"

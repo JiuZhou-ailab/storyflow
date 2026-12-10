@@ -9,12 +9,20 @@ cd apps/feedback-worker
 bunx wrangler secret put FEEDBACK_GITHUB_TOKEN
 ```
 
-Optional public asset base URL:
+Optional public asset base URL and one-time queue provisioning:
 
 ```bash
 bunx wrangler r2 bucket create storyflow-feedback-assets
+bunx wrangler queues create storyflow-feedback-issues
 bunx wrangler deploy --var FEEDBACK_ASSET_PUBLIC_BASE_URL:https://feedback-assets.example.com
 ```
+
+When `FEEDBACK_ISSUE_QUEUE` is bound, `POST /api/feedback` validates and streams base64
+attachments directly to binary buffers without buffering the 21 MiB raw JSON body, uploads
+screenshots to R2, enqueues metadata + asset URLs onto `storyflow-feedback-issues`, and
+returns `202 Accepted`. The queue consumer creates GitHub issues sequentially
+(`max_concurrency = 1`) with exponential backoff and `Retry-After` / `X-RateLimit-Reset`
+handling. Removing the queue bindings rolls back cleanly to synchronous issue creation.
 
 Desktop builds should bake the first-party custom domain:
 
