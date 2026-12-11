@@ -8,8 +8,6 @@ import { useEffect, useState, useMemo, useCallback } from "react"
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   CircleAlert,
   ExternalLink,
   Info,
@@ -21,7 +19,6 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import { Markdown, CollapsibleMarkdownProvider, StreamingMarkdown, type RenderMode } from "@/components/markdown"
 import type { MentionFileReference } from "@/components/ui/mention-menu"
-import { AnimatedCollapsibleContent } from "@/components/ui/collapsible"
 import {
   Spinner,
   FileChangesSummary,
@@ -72,7 +69,13 @@ import {
   type ChatOpeningCommand,
   type ChatOpeningPrompt,
 } from "./chat-opening"
-import { getErrorMessageBody, handleErrorMessageAction } from "./error-message-actions"
+import { findRetryTargetUserMessage } from "./error-message-actions"
+import { ErrorMessage } from "./ErrorMessage"
+import {
+  PROCESSING_STALL_THRESHOLD_MS,
+  getInitialProcessingProgressTimestamp,
+  getProcessingProgressSignature,
+} from "./processing-stall"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
 import { loadTurnCommentarySummaries, TurnDetailsOverlay } from "./TurnDetailsOverlay"
 
@@ -346,18 +349,52 @@ interface ProcessingIndicatorProps {
   startTime?: number
   /** Override cycling messages with explicit status (e.g., "Compacting...") */
   statusMessage?: string
+  /** Session ID owning this indicator */
+  sessionId?: string
+  /** Compact signature of observable active-turn progress */
+  progressSignature?: string | null
+  /** Baseline progress timestamp when attaching to an already-processing session */
+  initialProgressTimestamp?: number
+  /** Pause stall detection while messages are still loading */
+  pauseStallDetection?: boolean
+  /** Pause stall detection while waiting on user input (permission/question/credential) */
+  hasStructuredPrompt?: boolean
 }
 
 /**
  * ProcessingIndicator - Shows cycling status messages with elapsed time
- * Matches TurnCard header layout for visual continuity
+ * and surfaces a calm stall warning if no observable progress arrives.
+ * Matches TurnCard header layout for visual continuity.
  */
-function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndicatorProps) {
+function ProcessingIndicator({
+  startTime,
+  statusMessage,
+  sessionId,
+  progressSignature,
+  initialProgressTimestamp,
+  pauseStallDetection = false,
+  hasStructuredPrompt = false,
+}: ProcessingIndicatorProps) {
   const { t } = useTranslation()
   const [elapsed, setElapsed] = React.useState(0)
   const [messageIndex, setMessageIndex] = React.useState(() =>
     Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
   )
+  const [stalledKey, setStalledKey] = React.useState<string | null>(null)
+  const stallTrackerRef = React.useRef<{
+    signature: string | null
+    lastProgressAt: number
+    wasStructuredPrompt: boolean
+  }>({
+    signature: null,
+    lastProgressAt: 0,
+    wasStructuredPrompt: false,
+  })
+
+  const activeStallKey = !pauseStallDetection && !hasStructuredPrompt && progressSignature
+    ? `${sessionId ?? ''}::${progressSignature}`
+    : null
+  const isStalled = stalledKey !== null && stalledKey === activeStallKey
 
   // Update elapsed time every second using provided startTime
   React.useEffect(() => {
@@ -371,9 +408,9 @@ function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndicatorPr
     return () => clearInterval(interval)
   }, [startTime])
 
-  // Cycle through messages every 10 seconds (only when not showing status)
+  // Cycle through messages every 10 seconds (only when not showing status or stall hint)
   React.useEffect(() => {
-    if (statusMessage) return  // Don't cycle when showing status
+    if (statusMessage || isStalled) return  // Don't cycle when showing status or stall hint
     const interval = setInterval(() => {
       setMessageIndex(prev => {
         // Pick a random different message
@@ -385,19 +422,61 @@ function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndicatorPr
       })
     }, 10000)
     return () => clearInterval(interval)
-  }, [statusMessage])
+  }, [statusMessage, isStalled])
 
-  // Use status message if provided, otherwise cycle through default messages
-  const displayMessage = statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
+  // Detect prolonged lack of observable turn progress and surface a stall warning
+  React.useEffect(() => {
+    const prev = stallTrackerRef.current
+    const now = Date.now()
+    const resumedFromStructuredPrompt = prev.wasStructuredPrompt && !hasStructuredPrompt
+    prev.wasStructuredPrompt = hasStructuredPrompt
+
+    if (!activeStallKey) {
+      return
+    }
+
+    if (resumedFromStructuredPrompt) {
+      prev.signature = progressSignature ?? null
+      prev.lastProgressAt = now
+    } else if (prev.signature === null) {
+      prev.signature = progressSignature ?? null
+      prev.lastProgressAt = initialProgressTimestamp !== undefined
+        ? Math.min(now, initialProgressTimestamp)
+        : now
+    } else if (prev.signature !== (progressSignature ?? null)) {
+      prev.signature = progressSignature ?? null
+      prev.lastProgressAt = now
+    }
+
+    const remainingMs = Math.max(0, PROCESSING_STALL_THRESHOLD_MS - (now - prev.lastProgressAt))
+    const timer = window.setTimeout(() => {
+      setStalledKey(activeStallKey)
+    }, remainingMs)
+    return () => window.clearTimeout(timer)
+  }, [activeStallKey, hasStructuredPrompt, initialProgressTimestamp, progressSignature])
+
+  const stalledMessage = isStalled
+    ? (statusMessage
+        ? `${statusMessage} · ${t('chat.processing.stalled')}`
+        : t('chat.processing.stalled'))
+    : undefined
+  // Use stall hint or status message if provided, otherwise cycle through default messages
+  const displayMessage = stalledMessage || statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
 
   return (
-    <div className="flex items-center gap-2 px-3 py-1 -mb-1 text-[13px] text-muted-foreground">
+    <div
+      role={isStalled ? 'status' : undefined}
+      className={cn(
+        'flex items-center gap-2 px-3 py-1 -mb-1 text-[13px]',
+        isStalled ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground',
+      )}
+    >
       {/* Spinner in same location as TurnCard chevron */}
       <div className="w-3 h-3 flex items-center justify-center shrink-0">
         <Spinner className="text-[10px]" />
       </div>
       {/* Label with crossfade animation on content change only */}
-      <span className="relative h-5 flex items-center">
+      <span className="relative min-h-5 flex flex-wrap items-center">
         <AnimatePresence mode="wait" initial={false}>
           <motion.span
             key={displayMessage}
@@ -410,7 +489,7 @@ function ProcessingIndicator({ startTime, statusMessage }: ProcessingIndicatorPr
           </motion.span>
         </AnimatePresence>
         {elapsed >= 1 && (
-          <span className="text-muted-foreground/60 ml-1 tabular-nums">
+          <span className={cn('ml-1 tabular-nums', isStalled ? 'opacity-75' : 'text-muted-foreground/60')}>
             {formatElapsed(elapsed)}
           </span>
         )}
@@ -737,6 +816,16 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const queuedUserMessages = partitionedMessages.queuedUserMessages
   const transcriptMessages = partitionedMessages.transcriptMessages
   const latestUserMessage = partitionedMessages.latestUserMessage
+  const progressSignature = React.useMemo(
+    () => getProcessingProgressSignature(session, transcriptMessages),
+    [session, transcriptMessages],
+  )
+  const initialProgressTimestamp = React.useMemo(
+    () => session?.isProcessing
+      ? getInitialProcessingProgressTimestamp(session, transcriptMessages)
+      : undefined,
+    [session, transcriptMessages],
+  )
   const nextMessageSuggestion = session?.nextMessageSuggestion
   const currentSuggestion = nextMessageSuggestion && !session?.isProcessing
     && queuedUserMessages.length === 0
@@ -1630,6 +1719,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return undefined
   }, [pendingPermission, pendingCredential, pendingUserQuestion])
 
+  const onSendMessageRef = React.useRef(onSendMessage)
+  onSendMessageRef.current = onSendMessage
+  const sessionMessagesRef = React.useRef(session?.messages)
+  sessionMessagesRef.current = session?.messages
+  const tRef = React.useRef(t)
+  tRef.current = t
+
   const rewindPendingRef = React.useRef(false)
   const handleRewindUserMessage = useCallback(async (message: Message) => {
     if (!session) return
@@ -2010,13 +2106,22 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             onOpenUrl={onOpenUrl}
                             sessionId={session?.id}
                             onRetry={turn.message.role === 'error' ? () => {
-                              const msgs = session?.messages
+                              const msgs = sessionMessagesRef.current
                               if (!msgs) return
-                              const errorIdx = msgs.findIndex(m => m.id === turn.message.id)
-                              const lastUserMsg = msgs.slice(0, errorIdx).findLast(m => m.role === 'user')
-                              if (lastUserMsg) {
-                                onSendMessage(lastUserMsg.content)
+                              const lastUserMsg = findRetryTargetUserMessage(msgs, turn.message.id)
+                              if (!lastUserMsg) return
+                              if (!lastUserMsg.attachments?.length) {
+                                void onSendMessageRef.current(lastUserMsg.content)
+                                return
                               }
+                              void readQueuedAttachments(lastUserMsg.attachments)
+                                .then(attachments => onSendMessageRef.current(lastUserMsg.content, attachments))
+                                .catch(error => {
+                                  console.error('[ChatDisplay] Failed to restore attachments for retry:', error)
+                                  toast.error(tRef.current('toast.failedToOpenFile'), {
+                                    description: error instanceof Error ? error.message : undefined,
+                                  })
+                                })
                             } : undefined}
                           />
                         </div>
@@ -2249,8 +2354,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 {/* Processing Indicator - always visible while processing */}
                 {session.isProcessing && (
                   <ProcessingIndicator
+                    key={session.id}
                     startTime={latestUserMessage?.timestamp}
                     statusMessage={session.currentStatus?.message}
+                    sessionId={session.id}
+                    progressSignature={progressSignature}
+                    initialProgressTimestamp={initialProgressTimestamp}
+                    pauseStallDetection={messagesLoading}
+                    hasStructuredPrompt={Boolean(structuredInput)}
                   />
                 )}
               </div>
@@ -2403,83 +2514,6 @@ interface MessageBubbleProps {
   onRetry?: () => void
   /** Callback to edit this user message in a rewind branch */
   onEdit?: () => void
-}
-
-/**
- * ErrorMessage - Separate component for error messages to allow useState hook
- */
-function ErrorMessage({ message, onOpenUrl, sessionId, onRetry }: { message: Message; onOpenUrl?: (url: string) => void; sessionId?: string; onRetry?: () => void }) {
-  const { t } = useTranslation()
-  const hasDetails = (message.errorDetails && message.errorDetails.length > 0) || message.errorOriginal
-  const body = getErrorMessageBody(message)
-  const [detailsOpen, setDetailsOpen] = React.useState(false)
-  const actions = message.errorActions?.filter(a => {
-    if (a.action === 'open_url') return !!a.url && !!onOpenUrl
-    return true
-  })
-
-  return (
-    <div className="flex justify-start mt-4">
-      {/* Subtle bg (3% opacity) + tinted shadow for softer error appearance */}
-      <div
-        className="max-w-[80%] shadow-tinted rounded-[8px] pl-5 pr-4 pt-2 pb-2.5 break-words"
-        style={{
-          backgroundColor: 'oklch(from var(--destructive) l c h / 0.03)',
-          '--shadow-color': 'var(--destructive-rgb)',
-        } as React.CSSProperties}
-      >
-        <div className="text-xs text-destructive/50 mb-0.5 font-semibold">
-          {message.errorTitle || t('common.error')}
-        </div>
-        <p className="text-sm text-destructive">{body}</p>
-
-        {/* Action buttons */}
-        {actions && actions.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {actions.map((action) => (
-              <button
-                key={action.key}
-                onClick={() => {
-                  handleErrorMessageAction(action, {
-                    sessionId,
-                    onOpenUrl,
-                    onRetry,
-                  })
-                }}
-                className="text-xs px-2 py-0.5 rounded border border-destructive/20 text-destructive/70 hover:text-destructive hover:border-destructive/40 transition-colors"
-              >
-                {action.label}{action.action === 'open_url' ? ' ↗' : ''}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Collapsible Details Toggle */}
-        {hasDetails && (
-          <div className="mt-2">
-            <button
-              onClick={() => setDetailsOpen(!detailsOpen)}
-              className="flex items-center gap-1 text-xs text-destructive/70 hover:text-destructive transition-colors"
-            >
-              {detailsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-              <span>{detailsOpen ? t('chat.hideTechnicalDetails') : t('chat.showTechnicalDetails')}</span>
-            </button>
-
-            <AnimatedCollapsibleContent isOpen={detailsOpen} className="overflow-hidden">
-              <div className="mt-2 pt-2 border-t border-destructive/20 text-xs text-destructive/60 font-mono space-y-0.5">
-                {message.errorDetails?.map((detail, i) => (
-                  <div key={i}>{detail}</div>
-                ))}
-                {message.errorOriginal && !message.errorDetails?.some(d => d.includes('Raw error:')) && (
-                  <div className="mt-1">{t('chat.rawError')} {message.errorOriginal.slice(0, 200)}{message.errorOriginal.length > 200 ? '...' : ''}</div>
-                )}
-              </div>
-            </AnimatedCollapsibleContent>
-          </div>
-        )}
-      </div>
-    </div>
-  )
 }
 
 function MessageBubble({
@@ -2643,8 +2677,11 @@ const MemoizedMessageBubble = React.memo(MessageBubble, (prev, next) => {
     prev.message.id === next.message.id &&
     prev.message.content === next.message.content &&
     prev.message.role === next.message.role &&
+    prev.message.errorCanRetry === next.message.errorCanRetry &&
+    prev.message.errorActions === next.message.errorActions &&
     prev.sessionId === next.sessionId &&
     prev.compactMode === next.compactMode &&
+    Boolean(prev.onRetry) === Boolean(next.onRetry) &&
     Boolean(prev.onEdit) === Boolean(next.onEdit)
   )
 })

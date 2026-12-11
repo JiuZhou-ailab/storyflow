@@ -39,16 +39,15 @@ const gatewayRejection = (status: number, body: Record<string, string>): TypedEr
   originalError: `${status} ${JSON.stringify(body)}`,
 })
 
-it('presents only wallet gateway denials with a Wallet action and does not renew access or offer turn retry', async () => {
+it('presents 402 wallet denials with Open Wallet and 503 wallet_unavailable with Retry without renewing access', async () => {
   const renew = neverRenew()
   const i18n = setupI18n()
-  const walletRejections = [
+  const billingRejections = [
     ['wallet_jumeng_unbound', 402, 'settings.wallet.unbound'],
     ['wallet_jumeng_insufficient_balance', 402, 'settings.wallet.jumengInsufficient'],
     ['wallet_payment_due', 402, 'settings.wallet.paymentDue'],
-    ['wallet_unavailable', 503, 'settings.wallet.unavailable'],
   ] as const
-  for (const [walletCode, status, messageKey] of walletRejections) {
+  for (const [walletCode, status, messageKey] of billingRejections) {
     const envelope = JSON.stringify({ error: { code: walletCode, type: walletCode, message: 'provider detail', retryable: false } })
     for (const raw of [`${status} ${envelope}`, `got status: ${status} ${JSON.stringify({ message: envelope })}`]) {
       const error = { ...baseInvalidApiKeyError, originalError: raw }
@@ -61,9 +60,88 @@ it('presents only wallet gateway denials with a Wallet action and does not renew
       expect(await normalizeManagedDefaultGatewayAuthError(error, 'custom-provider', renew)).toBe(error)
     }
   }
+
+  const unavailableEnvelope = JSON.stringify({ error: { code: 'wallet_unavailable', type: 'wallet_unavailable', message: 'Wallet is unavailable', retryable: false } })
+  for (const raw of [`503 ${unavailableEnvelope}`, `got status: 503 ${JSON.stringify({ message: unavailableEnvelope })}`]) {
+    const error = { ...baseInvalidApiKeyError, code: 'service_error' as const, retryDelayMs: 2000, originalError: raw }
+    const presented = await normalizeManagedDefaultGatewayAuthError(error, 'storyflow-managed', renew)
+    expect(presented).toMatchObject({
+      code: 'service_unavailable',
+      title: i18n.t('settings.wallet.title'),
+      message: i18n.t('settings.wallet.serviceUnavailable'),
+      actions: [{ key: 'r', label: i18n.t('common.retry'), action: 'retry' }],
+      canRetry: true,
+      originalError: JSON.stringify({ code: 'wallet_unavailable' }),
+    })
+    expect(presented.retryDelayMs).toBeUndefined()
+    expect(await normalizeManagedDefaultGatewayAuthError(error, 'custom-provider', renew)).toBe(error)
+  }
+
+  await i18n.changeLanguage('zh-Hans')
+  try {
+    const zhUnavailable = await normalizeManagedDefaultGatewayAuthError({
+      ...baseInvalidApiKeyError,
+      code: 'service_error',
+      originalError: `503 ${unavailableEnvelope}`,
+    }, 'storyflow-managed', renew)
+    expect(zhUnavailable.message).toBe('钱包服务暂时不可用，请稍后重试。')
+    expect(zhUnavailable.actions).toEqual([{ key: 'r', label: '重试', action: 'retry' }])
+  } finally {
+    await i18n.changeLanguage('en')
+  }
+
   const quota = { ...baseInvalidApiKeyError, code: 'billing_error' as const, originalError: '402 {"error":{"code":"insufficient_quota"}}' }
   expect(await normalizeManagedDefaultGatewayAuthError(quota, 'storyflow-managed', renew)).toBe(quota)
   expect(renew).not.toHaveBeenCalled()
+})
+
+it('persists manual retry action on wallet_unavailable without replaying the turn', async () => {
+  const sm = new SessionManager((_workspaceId, managed) => managed.workspace)
+  const managed = managedSession('managed-wallet-unavailable')
+  managed.agent = { isProcessing: () => false }
+  managed.isProcessing = true
+  managed.messages = [{ id: 'user-1', role: 'user', content: 'hello', timestamp: 1 }]
+  ;(sm as any).sessions.set(managed.id, managed)
+  const sendMessage = jest.fn().mockResolvedValue(undefined)
+  ;(sm as any).sendMessage = sendMessage
+  const ensureManagedModelAccessToken = jest.fn()
+  setSessionRuntimeHooks({ ensureManagedModelAccessToken })
+
+  const events: Array<{ type?: string; error?: unknown }> = []
+  sm.setEventSink((channel, _target, event) => {
+    if (channel === 'session:event') events.push(event as { type?: string; error?: unknown })
+  })
+
+  await (sm as any).processEvent(managed, {
+    type: 'typed_error',
+    error: {
+      code: 'service_error',
+      title: 'Service Error',
+      message: 'The AI service is temporarily unavailable.',
+      actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+      canRetry: true,
+      retryDelayMs: 2000,
+      originalError: '503 {"error":{"code":"wallet_unavailable","type":"wallet_unavailable","retryable":false}}',
+    },
+  })
+
+  expect(ensureManagedModelAccessToken).not.toHaveBeenCalled()
+  expect(sendMessage).not.toHaveBeenCalled()
+  expect(managed.messages.at(-1)).toMatchObject({
+    role: 'error',
+    errorCode: 'service_unavailable',
+    errorCanRetry: true,
+    errorActions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+    errorOriginal: JSON.stringify({ code: 'wallet_unavailable' }),
+  })
+  expect(events.at(-1)).toMatchObject({
+    type: 'typed_error',
+    error: {
+      code: 'service_unavailable',
+      canRetry: true,
+      actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
+    },
+  })
 })
 
 type RenewalResult = { token: string; refreshed: boolean }

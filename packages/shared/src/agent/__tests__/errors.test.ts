@@ -108,4 +108,11 @@ describe('parseError', () => {
     expect(parsed.message.toLowerCase()).toContain('safety filter')
     expect(parsed.originalError).toBe('Provider finish_reason: content_filtered')
   })
+
+  it('classifies gateway wallet errors even when HTTP status numbers are omitted', () => {
+    expect(parseError(new Error('{"error":{"code":"wallet_unavailable","message":"Wallet is unavailable"}}')).code).toBe('service_error')
+    expect(parseError(new Error('{"error":{"code":"wallet_payment_due"}}')).code).toBe('billing_error')
+    expect(parseError(new Error('{"error":{"code":"wallet_jumeng_unbound"}}')).code).toBe('billing_error')
+    expect(parseError(new Error('{"error":{"code":"wallet_jumeng_insufficient_balance"}}')).code).toBe('billing_error')
+  })
 })

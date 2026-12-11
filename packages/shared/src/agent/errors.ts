@@ -395,7 +395,13 @@ export function parseError(
   } else if (looksLikeHtmlPayload(lowerMessage) || lowerMessage.includes('upstream_html_response') || lowerMessage.includes('upstream_origin_error')) {
     code = 'service_error';
   // Check for specific HTTP status codes or patterns
-  } else if (lowerMessage.includes('402') || lowerMessage.includes('payment required')) {
+  } else if (
+    lowerMessage.includes('402') ||
+    lowerMessage.includes('payment required') ||
+    lowerMessage.includes('wallet_jumeng_unbound') ||
+    lowerMessage.includes('wallet_jumeng_insufficient_balance') ||
+    lowerMessage.includes('wallet_payment_due')
+  ) {
     code = 'billing_error';
   } else if (lowerMessage.includes('managed_access_denied')) {
     code = 'service_error';
@@ -420,7 +426,7 @@ export function parseError(
     code = 'rate_limited';
   } else if (isAnthropicMessageStopStreamError(lowerMessage)) {
     code = 'provider_error';
-  } else if (lowerMessage.includes('500') || lowerMessage.includes('502') || lowerMessage.includes('503') || lowerMessage.includes('504') || lowerMessage.includes('520') || lowerMessage.includes('524') || lowerMessage.includes('525') || lowerMessage.includes('internal server error') || lowerMessage.includes('service unavailable') || lowerMessage.includes('overloaded')) {
+  } else if (lowerMessage.includes('500') || lowerMessage.includes('502') || lowerMessage.includes('503') || lowerMessage.includes('504') || lowerMessage.includes('520') || lowerMessage.includes('524') || lowerMessage.includes('525') || lowerMessage.includes('internal server error') || lowerMessage.includes('service unavailable') || lowerMessage.includes('overloaded') || lowerMessage.includes('wallet_unavailable')) {
     code = 'service_error';
   } else if (lowerMessage.includes('network') || lowerMessage.includes('econnrefused') || lowerMessage.includes('enotfound') || lowerMessage.includes('fetch failed') || lowerMessage.includes('connection')) {
     code = 'network_error';

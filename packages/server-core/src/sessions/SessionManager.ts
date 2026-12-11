@@ -4840,7 +4840,7 @@ export class SessionManager implements ISessionManager {
       errorDetails: typedError.details,
       errorOriginal: typedError.originalError,
       errorCanRetry: typedError.canRetry,
-      ...(typedError.actions.some(action => action.action === 'wallet') ? { errorActions: typedError.actions } : {}),
+      ...(typedError.actions.length > 0 ? { errorActions: typedError.actions } : {}),
     }
     managed.messages.push(typedErrorMessage)
     // Send typed_error event with full structure for renderer to handle

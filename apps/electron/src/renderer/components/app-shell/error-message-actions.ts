@@ -4,6 +4,21 @@ import type { Message, SettingsSubpage } from '../../../shared/types'
 
 export type ErrorMessageAction = NonNullable<Message['errorActions']>[number]
 
+export function findRetryTargetUserMessage(
+  messages: readonly Message[],
+  errorMessageId: string,
+): Message | undefined {
+  const errorIndex = messages.findIndex(message => message.id === errorMessageId)
+  if (errorIndex <= 0) return undefined
+  for (let index = errorIndex - 1; index >= 0; index--) {
+    const candidate = messages[index]
+    if (candidate?.role === 'user' && !candidate.isQueued && !candidate.isStoppedQueue) {
+      return candidate
+    }
+  }
+  return undefined
+}
+
 export function getErrorMessageBody(
   message: Pick<Message, 'content' | 'errorTitle'>,
 ): string {

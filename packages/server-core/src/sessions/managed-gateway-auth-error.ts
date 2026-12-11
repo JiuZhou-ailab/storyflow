@@ -111,11 +111,20 @@ export function readGatewayWalletErrorCode(raw: string | undefined): WalletError
 
 function presentWalletRejection(code: WalletErrorCode): TypedError {
   const i18n = setupI18n()
-  const messages: Record<WalletErrorCode, () => string> = {
+  if (code === 'wallet_unavailable') {
+    return {
+      code: 'service_unavailable',
+      title: i18n.t('settings.wallet.title'),
+      message: i18n.t('settings.wallet.serviceUnavailable'),
+      actions: [{ key: 'r', label: i18n.t('common.retry'), action: 'retry' }],
+      canRetry: true,
+      originalError: JSON.stringify({ code }),
+    }
+  }
+  const messages: Record<Exclude<WalletErrorCode, 'wallet_unavailable'>, () => string> = {
     wallet_jumeng_unbound: () => i18n.t('settings.wallet.unbound'),
     wallet_payment_due: () => i18n.t('settings.wallet.paymentDue'),
     wallet_jumeng_insufficient_balance: () => i18n.t('settings.wallet.jumengInsufficient'),
-    wallet_unavailable: () => i18n.t('settings.wallet.unavailable'),
   }
   return {
     code: 'billing_error',
