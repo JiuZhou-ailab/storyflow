@@ -2,6 +2,7 @@
 // output: Regression coverage for login exchanges, company identity, and renewable scoped capabilities
 // pos: Tests the deployed HTTPS auth broker used by packaged desktop client auth
 import { describe, expect, it, spyOn } from 'bun:test'
+import type { D1Database } from '@cloudflare/workers-types'
 import { decodeProtectedHeader, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify, SignJWT } from 'jose'
 import { handleRequest } from './index'
 
@@ -18,8 +19,26 @@ const toolAccessKeyPair = await generateKeyPair('ES256', { extractable: true })
 const TOOL_ACCESS_PRIVATE_KEY = await exportPKCS8(toolAccessKeyPair.privateKey)
 const TOOL_ACCESS_PUBLIC_KEY = await exportSPKI(toolAccessKeyPair.publicKey)
 
-function makeEnv(overrides: Record<string, string | undefined> = {}) {
+const READY_ACCESS_DB = {
+  withSession() {
+    return {
+      prepare() {
+        return {
+          async all() {
+            return { results: [] }
+          },
+        }
+      },
+    }
+  },
+} as unknown as D1Database
+
+function makeEnv(overrides: Record<string, unknown> = {}) {
   return {
+    ACCESS_DB: READY_ACCESS_DB,
+    JUMENG_WALLET_BASE_URL: 'https://jumeng.example.com',
+    JUMENG_WALLET_INTERNAL_KEY: 'jumeng-internal-key',
+    JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
     STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
     CRAFT_WEBUI_FEISHU_APP_ID: 'cli_test',
     CRAFT_WEBUI_FEISHU_APP_SECRET: 'feishu-secret',
@@ -128,6 +147,15 @@ describe('auth broker worker', () => {
       }),
     )
 
+    const missingWalletDb = await handleRequest(
+      new Request('https://auth.example.com/ready'),
+      makeEnv({ ACCESS_DB: undefined }),
+    )
+    const missingWalletProvider = await handleRequest(
+      new Request('https://auth.example.com/ready'),
+      makeEnv({ JUMENG_WALLET_INTERNAL_KEY: undefined }),
+    )
+
     expect(ready.status).toBe(200)
     expect(await ready.json()).toEqual({ status: 'ready' })
     expect(legacyOnly.status).toBe(503)
@@ -135,6 +163,8 @@ describe('auth broker worker', () => {
       status: 'not_ready',
       code: 'configuration_invalid',
     })
+    expect(missingWalletDb.status).toBe(503)
+    expect(missingWalletProvider.status).toBe(503)
   })
 
   it('exposes public Feishu config without server secrets', async () => {

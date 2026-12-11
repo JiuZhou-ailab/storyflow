@@ -108,7 +108,7 @@ try {
   assert(!postDebitsPlan.some(d => d === 'SCAN p'), postDebitsPlan.join('\n'))
   const { privateKey } = await generateKeyPair('ES256', { extractable: true })
   const brokerBindings = {
-    STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: 'true',
+    STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
     CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu', CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret', CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
     CRAFT_WEBUI_FEISHU_SCOPE: 'contact:user.id:readonly,contact:user.phone:readonly',
     STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
@@ -179,10 +179,11 @@ try {
   }
   assert(await billingReady(env))
   assert.equal(await billingReady({ ...env, JUMENG_WALLET_DEDUCTION_TYPE: undefined }), false)
-  assert(await billingReady({ ACCESS_DB: db, STORYFLOW_BILLING_ENABLED: 'false' }))
+  assert.equal(await billingReady({ ACCESS_DB: db }), false)
   const readyRequest = () => new Request('https://auth.test/ready')
   assert.equal((await handleRequest(readyRequest(), env, external)).status, 200)
   assert.equal((await handleRequest(readyRequest(), { ...env, ACCESS_DB: undefined }, external)).status, 503)
+  assert.equal((await handleRequest(readyRequest(), { ...env, JUMENG_WALLET_DEDUCTION_TYPE: undefined }, external)).status, 503)
   assert.equal((await http('wallet')).status, 401)
   assert.equal((await (await http('feishu/config')).json() as { scope: string }).scope, 'contact:user.id:readonly')
   const token = await signIn()
@@ -633,13 +634,13 @@ try {
   let upstreamCalls = 0
   let debitCalls = 0
   let followed = 0
-  const receiptCosts: Record<string, string> = { 'native-free': '3', 'native-4': '3', 'native-5': '0.999999999' }
+  const receiptCosts: Record<string, string> = { 'native-free': '3', 'native-4': '0.999999999' }
   const redirect = () => new Response(null, { status: 307, headers: { location: 'https://redirect.test/replay', 'x-oneapi-request-id': 'redirect-receipt' } })
   const modelScript = await readFile(join(process.argv[3]!, 'model.js'), 'utf8')
-  const modelWorker = (name: string, billingEnabled: string) => ({
+  const modelWorker = (name: string) => ({
     name, modules: true, script: modelScript, compatibilityDate: '2026-05-28',
     routes: [`${name}.test/*`],
-    bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', STORYFLOW_BILLING_ENABLED: billingEnabled,
+    bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
       STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
       NEWAPI_API_KEY: 'fake-newapi-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test' },
     serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
@@ -667,8 +668,7 @@ try {
         return external(request.url, { headers: [...request.headers], body: await request.text() })
       },
     },
-    modelWorker('model', 'true'),
-    modelWorker('cost-only', 'false'),
+    modelWorker('model'),
   ] })
   try {
     const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
@@ -741,22 +741,20 @@ try {
     assert.equal(await nativeDb.prepare("SELECT status FROM billing_payments WHERE status = 'unknown'").first('status'), 'unknown')
     assert.equal(balance, 9)
     redirectedPath = ''
-    assert.equal((await call('cost-only.test', unbound.modelAccessToken)).status, 200)
-    await cron('cost-only.test')
-    assert.deepEqual(await recorded('native-4'), {
-      status: 'settled', cost_units: 3_000_000_000, charge_user: 0, receipt: JSON.stringify(usage('native-4', '3')), due_points: null,
-    })
+    const unboundPaid = await call('model.test', unbound.modelAccessToken)
+    assert.equal(unboundPaid.status, 402)
+    assert.equal(((await unboundPaid.json()) as { error?: { code?: string } }).error?.code, 'wallet_jumeng_unbound')
     assert.equal((await call()).status, 200)
     await cron('model.test')
-    assert.deepEqual(await recorded('native-5'), {
-      status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-5', '0.999999999')), due_points: null,
+    assert.deepEqual(await recorded('native-4'), {
+      status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-4', '0.999999999')), due_points: null,
     })
     await cron('auth.test')
     assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0', 0.5], ['gpt-5.6-sol', null, 0.5], ['gpt-5.6-sol', '-1', 0.5]])
-    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['gpt-5.6-sol', '0', undefined], ['deepseek-v4-flash', '0', undefined]])
+    assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0', undefined]])
     assert.equal(balance, 9)
     assert.equal(followed, 0)
-    assert.equal(upstreamCalls, 5)
+    assert.equal(upstreamCalls, 4)
     assert.equal(debitCalls, 2)
   } finally { await native.dispose() }
 } finally { Date.now = wallClock; await mf.dispose() }

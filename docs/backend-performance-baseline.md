@@ -71,7 +71,7 @@ Staging configurations live in standalone `wrangler.staging.toml` files and `scr
 
 ### Running Local Miniflare Multi-Worker Staging Tests
 
-Boots bundled production `auth-broker-worker`, `model-gateway-worker`, and `tool-gateway-worker` under Node/Miniflare with real D1, native Service Bindings, `STORYFLOW_ACCESS_ENFORCEMENT=required`, `STORYFLOW_BILLING_ENABLED=true`, and the controllable mock upstream:
+Boots bundled production `auth-broker-worker`, `model-gateway-worker`, and `tool-gateway-worker` under Node/Miniflare with real D1, native Service Bindings, `STORYFLOW_ACCESS_ENFORCEMENT=required`, billing always enabled, and the controllable mock upstream:
 
 ```sh
 # Fast 10x rate smoke + Scenario D conservation reconciliation

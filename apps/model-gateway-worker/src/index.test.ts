@@ -96,7 +96,6 @@ function billingEnv(overrides: Partial<BillingAuthority> = {}): Env {
           : { policy: { models: null, scopes: ['catalog:read', 'model:chat', 'model:video'] } }
       },
     },
-    STORYFLOW_BILLING_ENABLED: 'true',
     BILLING_AUTHORITY: { ...billingAuthority, ...overrides },
   }
 }
@@ -162,24 +161,19 @@ describe('model gateway wallet', () => {
     expect(calls).toEqual(['admit', 'forward', 'record'])
   })
 
-  it.each([
-    { model: 'deepseek-v4-flash', billing: 'true' },
-    { model: 'gpt-5.6-sol', billing: 'false' },
-  ])('records $model with billing=$billing without wallet admission', async ({ model, billing }) => {
+  it('records free hosted usage without wallet admission', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     const journaled: unknown[] = []
     const env = {
       ...billingEnv({
         async recordUnchargedUsage(usage, requestId) { journaled.push({ ...usage, requestId }) },
       }),
-      STORYFLOW_BILLING_ENABLED: billing,
     }
-    const request = model === 'deepseek-v4-flash'
-      ? new Request('https://model.storyflow.example.com/v1/chat/completions', {
-        method: 'POST', headers: { authorization: `Bearer ${token}` },
-        body: JSON.stringify({ model, messages: [] }),
-      })
-      : modelPost(token, model)
+    const model = 'deepseek-v4-flash'
+    const request = new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model, messages: [] }),
+    })
     const response = await handleRequest(request, env, async (upstream) => {
       expect((await upstream.json() as { model: string }).model).toBe(model)
       return Response.json({ text: 'unbilled reply' }, { headers: { 'x-oneapi-request-id': 'uncharged-receipt' } })
@@ -294,6 +288,11 @@ describe('model gateway wallet', () => {
       calls.push(request.method)
       return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
     }
+    const flashPost = () => new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+    })
     for (const env of [broken, missing]) {
       const denied = await handleRequest(modelPost(token), env, upstream)
       expect(denied.status).toBe(503)
@@ -305,9 +304,7 @@ describe('model gateway wallet', () => {
     const readiness = await handleRequest(new Request('https://model.storyflow.example.com/ready'), billingEnv(), upstream)
     expect(readiness.status).toBe(200)
     for (const env of [broken, missing]) {
-      const disabled = { ...env, STORYFLOW_BILLING_ENABLED: 'false' }
-      expect((await handleRequest(new Request('https://model.storyflow.example.com/ready'), disabled, upstream)).status).toBe(503)
-      expect((await handleRequest(modelPost(token), disabled, upstream)).status).toBe(200)
+      expect((await handleRequest(flashPost(), env, upstream)).status).toBe(200)
     }
     expect(calls).toEqual(['GET', 'POST', 'POST'])
   })
@@ -414,18 +411,22 @@ describe('model gateway wallet', () => {
           throw new Error('D1 DB is overloaded')
         },
       }),
-      STORYFLOW_BILLING_ENABLED: 'false',
     }
-    const r1 = await handleRequest(modelPost(token), unchargedEnv, async () =>
+    const flashPost = () => new Request('https://model.storyflow.example.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+    })
+    const r1 = await handleRequest(flashPost(), unchargedEnv, async () =>
       Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'uncharged-ok' } }))
-    const r2 = await handleRequest(modelPost(token), unchargedEnv, async () => Response.json({ ok: true }))
+    const r2 = await handleRequest(flashPost(), unchargedEnv, async () => Response.json({ ok: true }))
     expect(r1.status).toBe(200)
     expect(r2.status).toBe(200)
     expect(unchargedWithReceipt).toBe(2)
     expect(unchargedWithoutReceipt).toBe(1)
   })
 
-  it('collects costs even with charging off and defers missing, mismatched, or failed receipts', async () => {
+  it('collects costs and defers missing, mismatched, or failed receipts', async () => {
     const requestIds = ['settled', 'missing', 'mismatched', 'network-error', 'invalid-json', 'last', '..']
     const settled: Array<[string, string, unknown]> = []
     const deferred: string[] = []
@@ -453,7 +454,7 @@ describe('model gateway wallet', () => {
         pending.delete(id)
       },
     })
-    await handleScheduled({ ...env, STORYFLOW_BILLING_ENABLED: 'false', STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', ACCESS_AUTHORITY: undefined }, async (request) => {
+    await handleScheduled({ ...env, STORYFLOW_ACCESS_ENFORCEMENT: 'legacy', ACCESS_AUTHORITY: undefined }, async (request) => {
       const url = new URL(request.url)
       const id = url.pathname.split('/').at(-1) ?? ''
       expect(url.href).toBe(`https://jzapi.duanju.com/v1/chat/completions/usage/${id}`)
@@ -1532,24 +1533,48 @@ describe('model gateway worker', () => {
       import { Miniflare } from ${JSON.stringify(pathToFileURL(require.resolve('miniflare')).href)};
       let upstreamCalls = 0;
       const mf = new Miniflare({
-        modules: true,
-        script: ${JSON.stringify(bundle.outputFiles[0]!.text)},
-        compatibilityDate: '2026-05-28',
-        bindings: {
-          STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
-          STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: ${JSON.stringify(CURRENT_MODEL_KEY_ID)},
-          STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: ${JSON.stringify(CURRENT_MODEL_SECRET)},
-          STORYFLOW_GATEWAY_JWT_AUDIENCE: 'storyflow-model-gateway',
-          NEWAPI_API_KEY: 'server-only-newapi-key',
-          NEWAPI_UPSTREAM_BASE_URL: 'https://upstream.test',
-        },
-        ratelimits: {
-          MODEL_RATE_LIMITER: { namespace_id: ${JSON.stringify(limiter!.namespace_id)}, simple: { limit: 2, period: 60 } },
-        },
-        outboundService: () => {
-          upstreamCalls += 1;
-          return Response.json({ ok: true });
-        },
+        workers: [
+          {
+            name: 'model',
+            modules: true,
+            script: ${JSON.stringify(bundle.outputFiles[0]!.text)},
+            compatibilityDate: '2026-05-28',
+            bindings: {
+              STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+              STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: ${JSON.stringify(CURRENT_MODEL_KEY_ID)},
+              STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: ${JSON.stringify(CURRENT_MODEL_SECRET)},
+              STORYFLOW_GATEWAY_JWT_AUDIENCE: 'storyflow-model-gateway',
+              NEWAPI_API_KEY: 'server-only-newapi-key',
+              NEWAPI_UPSTREAM_BASE_URL: 'https://upstream.test',
+            },
+            serviceBindings: {
+              BILLING_AUTHORITY: { name: 'billing', entrypoint: 'BillingAuthority' },
+            },
+            ratelimits: {
+              MODEL_RATE_LIMITER: { namespace_id: ${JSON.stringify(limiter!.namespace_id)}, simple: { limit: 2, period: 60 } },
+            },
+            outboundService: () => {
+              upstreamCalls += 1;
+              return Response.json({ ok: true });
+            },
+          },
+          {
+            name: 'billing',
+            modules: true,
+            compatibilityDate: '2026-05-28',
+            script: \`import { WorkerEntrypoint } from 'cloudflare:workers';
+              export class BillingAuthority extends WorkerEntrypoint {
+                ready() { return true }
+                admit() { return { id: 'rate-limit-test' } }
+                recordUsage() {}
+                recordUnchargedUsage() {}
+                pendingUsage() { return [] }
+                settleUsage() { return false }
+                deferUsage() {}
+              }
+              export default { fetch() { return new Response() } }\`,
+          },
+        ],
       });
       try {
         const statuses = [];
@@ -1781,7 +1806,6 @@ describe('model gateway worker', () => {
     }
     const env: Env = {
       ...makeEnv(),
-      STORYFLOW_BILLING_ENABLED: 'true',
       BILLING_AUTHORITY: billing,
       METRICS: metrics,
     }

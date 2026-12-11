@@ -59,6 +59,15 @@ test('a signed-in session can be revoked without revoking a second installation'
       body: JSON.stringify({ model: 'gpt-5.5', input: 'test' }),
     }), { ...env, NEWAPI_API_KEY: 'server-test-key', NEWAPI_UPSTREAM_BASE_URL: 'https://upstream.test',
       ACCESS_AUTHORITY: { authorize: (identity, scope, model) => authorizeAccess(env, identity, scope, model) },
+      BILLING_AUTHORITY: {
+        async ready() { return true },
+        async admit() { return { id: 'billing-test' } },
+        async recordUsage() {},
+        async recordUnchargedUsage() {},
+        async pendingUsage() { return [] },
+        async settleUsage() { return false },
+        async deferUsage() {},
+      },
     }, async () => { upstreamCalls++; return Response.json({ ok: true }) })
     expect((await modelRequest()).status).toBe(200)
     expect((await request('session/revoke', first.appSessionToken)).status).toBe(204)

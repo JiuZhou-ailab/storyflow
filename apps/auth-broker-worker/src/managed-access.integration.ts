@@ -34,7 +34,10 @@ const options: MiniflareOptions = { d1Persist: join(bundles, 'd1'), workers: [
   { name: 'model', modules: true, script: await bundle('model'), compatibilityDate: '2026-05-28',
     bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'required', STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'model-test-secret',
       NEWAPI_API_KEY: 'server-test-key', NEWAPI_UPSTREAM_BASE_URL: 'https://upstream.test' },
-    serviceBindings: { ACCESS_AUTHORITY: { name: 'broker', entrypoint: 'AccessAuthority' } },
+    serviceBindings: {
+      ACCESS_AUTHORITY: { name: 'broker', entrypoint: 'AccessAuthority' },
+      BILLING_AUTHORITY: { name: 'billing', entrypoint: 'BillingAuthority' },
+    },
     outboundService: () => { upstreamCalls++; return Response.json({ data: [{ id: 'gpt-5.5' }, { id: 'deepseek-v4-flash' }] }) },
   },
   { name: 'tools', modules: true, script: await bundle('tools'), compatibilityDate: '2026-05-28',
@@ -43,6 +46,19 @@ const options: MiniflareOptions = { d1Persist: join(bundles, 'd1'), workers: [
     serviceBindings: { ACCESS_AUTHORITY: { name: 'broker', entrypoint: 'AccessAuthority' } },
     ratelimits: { SEARCH_RATE_LIMITER: { namespace_id: '1', simple: { limit: 60, period: 60 } }, SCRAPE_RATE_LIMITER: { namespace_id: '2', simple: { limit: 10, period: 60 } } },
     outboundService: () => { toolCalls++; return Response.json({ result: { content: [{ type: 'text', text: 'Search results' }] } }) },
+  },
+  { name: 'billing', modules: true, compatibilityDate: '2026-05-28',
+    script: `import { WorkerEntrypoint } from 'cloudflare:workers'
+      export class BillingAuthority extends WorkerEntrypoint {
+        ready() { return true }
+        admit() { return { id: 'access-test' } }
+        recordUsage() {}
+        recordUnchargedUsage() {}
+        pendingUsage() { return [] }
+        settleUsage() { return false }
+        deferUsage() {}
+      }
+      export default { fetch() { return new Response() } }`,
   },
 ] }
 let mf = new Miniflare(options)

@@ -85,9 +85,7 @@ describe('staging performance environment isolation', () => {
       vars?: Record<string, string>
     }
     expect(brokerStaging.vars?.STORYFLOW_ACCESS_ENFORCEMENT).toBe('required')
-    expect(brokerStaging.vars?.STORYFLOW_BILLING_ENABLED).toBe('true')
     expect(modelStaging.vars?.STORYFLOW_ACCESS_ENFORCEMENT).toBe('required')
-    expect(modelStaging.vars?.STORYFLOW_BILLING_ENABLED).toBe('true')
   })
 
   it('keeps scripts/backend-perf/deploy-staging.sh isolated from production configs, secrets, workers, and D1', () => {
