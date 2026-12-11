@@ -12,7 +12,7 @@ Storyflow 是面向写作与短剧创作的 AI Agent 工作台：在本地项目
 
 | 编号 | 能力名称 | 对外形式 | 状态 | 文档 |
 | --- | --- | --- | --- | --- |
-| SF-1 | 无头 Agent 服务端与命令行 | 命令行（cli） | 可接入（available） | [docs/api/headless-agent-runtime.md](api/headless-agent-runtime.md) |
+| SF-1 | 无头 Agent 服务端与命令行 | 命令行（cli） | 可接入（available） | [docs/portal/api/headless-agent-runtime.md](api/headless-agent-runtime.md) |
 | SF-2 | 短剧榜单与媒资目录 | HTTP、MCP | 产品内使用（internal） | - |
 | SF-3 | 托管模型网关 | HTTP | 产品内使用（internal） | - |
 | SF-4 | 托管搜索与网页抓取 | HTTP | 产品内使用（internal） | - |
@@ -22,20 +22,37 @@ internal 的能力还缺按调用方的身份、配额与对外契约，需要�
 ## 快速接入
 
 1. **权限**：SF-1 为自托管，不需要申请；访问令牌由部署方自己生成。SF-2 到 SF-4 联系 Owner 申请评估，不要从仓库或他人处获取任何令牌。
-2. **部署服务端**：
+2. **部署服务端**（从源码运行时需先构建 Pi 子进程）：
 
 ```bash
 git clone https://github.com/JiuZhou-ailab/storyflow.git
 cd storyflow
 bun install
+bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 ```
 
-3. **调用示例**（假数据）：
+3. **调用示例**（假数据，连接第 2 步启动的远程服务端；`send` 需带 `--workspace` 以接收该工作区的流式事件）：
 
 ```bash
-bun run apps/cli/src/index.ts --url wss://<服务地址>:9100 --token <访问令牌> ping
-bun run apps/cli/src/index.ts --url wss://<服务地址>:9100 --token <访问令牌> \
+export CRAFT_SERVER_URL=wss://<服务地址>:9100
+export CRAFT_SERVER_TOKEN=<访问令牌>
+
+# 连通性检查（也可直接传 --url / --token）
+bun run apps/cli/src/index.ts ping
+
+# 建会话、发消息、清理
+SESSION_JSON=$(bun run apps/cli/src/index.ts --json session create --name "demo")
+SESSION_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.id')
+WORKSPACE_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.workspaceId')
+bun run apps/cli/src/index.ts --workspace "$WORKSPACE_ID" send "$SESSION_ID" "总结这个工作区里的章节结构"
+bun run apps/cli/src/index.ts session delete "$SESSION_ID"
+```
+
+**本地一次性示例**（`run` 固定在本机临时拉起服务端，会忽略 `--url`/`--token`，需提供 `LLM_API_KEY`）：
+
+```bash
+LLM_API_KEY=<模型 API Key> bun run apps/cli/src/index.ts \
   run --workspace-dir ./demo-project "总结这个工作区里的章节结构"
 ```
 
@@ -159,7 +176,7 @@ bun run electron:start
 | `bun run electron:dist:dev:mac` | 通过 runtime-staged 打包路径构建未签名的 macOS 开发包 |
 | `bun run e2e:core` | 驱动真实 Pi 编辑（不改变用户 Git 状态）与重启恢复的 Electron 核心闭环 |
 | `bun run release -- --platform=darwin --arch=arm64` | 运行版本检查、CI 验证和 runtime-staged 本地打包 |
-| `bun run server:start` | 启动独立无头服务端 |
+| `bun run server:start` | 启动独立无头服务端，需先运行 `bun run server:build:subprocess` 构建 Pi 子进程 |
 | `bun run server:dev` | 以 debug 设置启动无头服务端 |
 | `bun run webui:dev` | 启动浏览器客户端 |
 | `bun run viewer:dev` | 启动会话查看器 |
@@ -227,6 +244,7 @@ apps/electron/src/renderer/components/writing/
 独立服务端可以在没有 Electron UI 的情况下运行 Agent 会话和工具。
 
 ```bash
+bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 ```
 
