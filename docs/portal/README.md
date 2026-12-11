@@ -32,7 +32,7 @@ bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 ```
 
-3. **调用示例**（假数据，连接第 2 步启动的远程服务端；`send` 需带 `--workspace` 以接收该工作区的流式事件）：
+3. **调用示例**（假数据，连接第 2 步启动的远程服务端；新启动的空服务端需先创建工作区，当前 CLI 暂无独立创建工作区子命令，首次初始化先通过 `invoke server:createWorkspace` 完成；`send` 需带 `--workspace` 以接收该工作区的流式事件）：
 
 ```bash
 export CRAFT_SERVER_URL=wss://<服务地址>:9100
@@ -41,10 +41,11 @@ export CRAFT_SERVER_TOKEN=<访问令牌>
 # 连通性检查（也可直接传 --url / --token）
 bun run apps/cli/src/index.ts ping
 
+# 首次初始化：创建工作区并取得工作区 ID（如已有工作区，可跳过此步改用 workspaces 查看现有 ID）
+WORKSPACE_ID=$(bun run apps/cli/src/index.ts --json invoke server:createWorkspace '"demo"' | jq -r '.id')
+
 # 建会话、发消息、清理
-SESSION_JSON=$(bun run apps/cli/src/index.ts --json session create --name "demo")
-SESSION_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.id')
-WORKSPACE_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.workspaceId')
+SESSION_ID=$(bun run apps/cli/src/index.ts --json --workspace "$WORKSPACE_ID" session create --name "demo" | jq -r '.id')
 bun run apps/cli/src/index.ts --workspace "$WORKSPACE_ID" send "$SESSION_ID" "总结这个工作区里的章节结构"
 bun run apps/cli/src/index.ts session delete "$SESSION_ID"
 ```
@@ -75,7 +76,7 @@ SF-1（命令行）：
 | `Connection timeout` | 服务端没启动或不可达 | 确认服务端已启动、地址正确 |
 | `AUTH_FAILED` | 令牌不对 | 确认与服务端的 `CRAFT_SERVER_TOKEN` 一致 |
 | `PROTOCOL_VERSION_UNSUPPORTED` | 版本不一致 | 命令行和服务端更新到同一版本 |
-| `No workspace available` | 还没有工作区 | 先用桌面端或 API 创建 |
+| `No workspace available` | 还没有工作区 | 先用桌面端创建，或运行 `bun run apps/cli/src/index.ts --json invoke server:createWorkspace '"demo"'` |
 
 SF-2（产品内，供参考）：400 参数不在白名单或越界（如 `unknown_query_parameter:*`、`limit_out_of_range`）；401 `unauthorized`；404 `ranking_snapshot_not_found` / `series_not_found`；409 `manifest_not_ready`（分集不完整）；502 `reelshort_search_unavailable`；503 `catalog_unavailable`。
 

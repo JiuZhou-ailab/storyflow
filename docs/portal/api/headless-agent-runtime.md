@@ -79,6 +79,8 @@ CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 
 ## 请求示例（假数据）
 
+新启动的空服务端需先创建工作区；当前 CLI 暂无独立创建工作区子命令，首次初始化先通过 `invoke server:createWorkspace` 完成（如已有工作区，可跳过创建步骤，改用 `craft-cli --json workspaces` 查看现有 ID）：
+
 ```bash
 export CRAFT_SERVER_URL=wss://<服务地址>:9100
 export CRAFT_SERVER_TOKEN=<访问令牌>
@@ -86,10 +88,11 @@ export CRAFT_SERVER_TOKEN=<访问令牌>
 # 连通性检查（也可直接传 --url / --token）
 craft-cli ping
 
+# 首次初始化：创建工作区并取得工作区 ID
+WORKSPACE_ID=$(craft-cli --json invoke server:createWorkspace '"demo"' | jq -r '.id')
+
 # 建会话、发消息、清理
-SESSION_JSON=$(craft-cli --json session create --name "demo")
-SESSION_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.id')
-WORKSPACE_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.workspaceId')
+SESSION_ID=$(craft-cli --json --workspace "$WORKSPACE_ID" session create --name "demo" | jq -r '.id')
 craft-cli --workspace "$WORKSPACE_ID" send "$SESSION_ID" "总结这个工作区里的章节结构"
 craft-cli session delete "$SESSION_ID"
 
@@ -118,12 +121,12 @@ LLM_API_KEY=<模型 API Key> craft-cli run --workspace-dir ./demo-project "列�
 | `AUTH_FAILED` | 令牌不对 | 确认与服务端的 `CRAFT_SERVER_TOKEN` 一致 |
 | `PROTOCOL_VERSION_UNSUPPORTED` | 版本不一致 | 把命令行和服务端更新到同一版本 |
 | `WebSocket connection error` | 网络或 TLS 问题 | 自签名证书用 `--tls-ca` |
-| `No workspace available` | 还没有工作区 | 先用桌面端或 API 创建 |
+| `No workspace available` | 还没有工作区 | 先用桌面端创建，或运行 `craft-cli --json invoke server:createWorkspace '"demo"'` |
 
 ## 限制
 
 - 不提供托管实例、配额或 SLA；并发、资源与成本由部署方承担。
 - 默认只绑定 `127.0.0.1`；对外暴露时请启用 TLS 并妥善保管令牌。
 - `run` 默认权限模式为 `allow-all`，Agent 可在工作区内执行工具（包括命令行），只对可信目录使用。
-- 底层 RPC channel 随版本演进，脚本请优先使用上面列出的命令。
+- 底层 RPC channel 随版本演进，脚本请优先使用上面列出的正式命令（当前仅空服务端首次创建工作区需临时调用 `invoke server:createWorkspace`）。
 - 服务端可承载的并发会话数、限流：待补充。
