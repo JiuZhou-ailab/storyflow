@@ -5,7 +5,6 @@ import { object, walletProvider, type FetchLike, type WalletProviderEnv } from '
 
 export interface BillingEnv extends WalletProviderEnv {
   ACCESS_DB?: D1Database
-  STORYFLOW_BILLING_ENABLED?: string
 }
 
 type Database = D1DatabaseSession
@@ -197,7 +196,7 @@ function errorSummary(error: unknown): string {
 
 export async function billingReady(env: BillingEnv): Promise<boolean> {
   try {
-    if (active(env) && !walletProvider(env)) return false
+    if (!walletProvider(env)) return false
     await database(env).prepare(`SELECT u.charge_user, u.cost_units, p.provider_balance, c.paid_points FROM billing_wallets w
       LEFT JOIN billing_jumeng_bindings b USING(subject) LEFT JOIN billing_usage u USING(subject)
       LEFT JOIN billing_charges c ON c.usage_id = u.id LEFT JOIN billing_payments p ON p.usage_id = c.usage_id LIMIT 0`).all()
@@ -206,7 +205,6 @@ export async function billingReady(env: BillingEnv): Promise<boolean> {
 }
 
 export async function bindJumengFromFeishu(env: BillingEnv, subject: string, feishuUnionId: string, fetchImpl: FetchLike): Promise<WalletView['jumengBindingStatus']> {
-  if (!active(env)) return
   const provider = walletProvider(env, fetchImpl)
   if (!provider) return 'lookup_failed'
   try {
@@ -226,7 +224,6 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, fei
 }
 
 export async function admitBilling(env: BillingEnv, { subject, model }: BillingAdmission, fetchImpl: FetchLike = fetch): Promise<BillingAdmissionResult> {
-  if (!active(env)) return { code: 'wallet_unavailable' }
   const startedAt = Date.now()
   let d1ReadMs = 0
   let providerBalanceMs = 0
@@ -468,7 +465,6 @@ export async function settleUsage(env: BillingEnv, id: string, requestId: string
 }
 
 export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = fetch): Promise<void> {
-  if (!active(env)) return
   const provider = walletProvider(env, fetchImpl)
   if (!provider) throw new Error('Jumeng direct billing is not configured')
   const now = Date.now()
@@ -511,7 +507,6 @@ export async function walletRequest(
   request: Request, env: BillingEnv, subject: string, fetchImpl: FetchLike,
   jumengBindingStatus?: WalletView['jumengBindingStatus'],
 ): Promise<Response> {
-  if (!active(env)) return walletError('wallet_unavailable', 404)
   const url = new URL(request.url)
   const path = url.pathname.slice('/api/client-auth/wallet'.length)
   if (path !== '' && path !== '/jumeng' && path !== '/entries') return walletError('wallet_not_found', 404)
@@ -647,10 +642,6 @@ export async function walletRequest(
 function database(env: BillingEnv): Database {
   if (!env.ACCESS_DB) throw new Error('Wallet database unavailable')
   return env.ACCESS_DB.withSession('first-primary')
-}
-
-function active(env: BillingEnv): boolean {
-  return env.STORYFLOW_BILLING_ENABLED === 'true'
 }
 
 function binding(db: Database, subject: string): Promise<Binding | null> {

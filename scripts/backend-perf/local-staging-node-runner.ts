@@ -65,7 +65,6 @@ const mf = new Miniflare({
       d1Databases: { ACCESS_DB: 'storyflow-access-staging' },
       bindings: {
         STORYFLOW_ACCESS_ENFORCEMENT: 'required',
-        STORYFLOW_BILLING_ENABLED: 'true',
         CRAFT_WEBUI_FEISHU_APP_ID: 'staging-feishu-app',
         CRAFT_WEBUI_FEISHU_APP_SECRET: 'staging-feishu-secret',
         CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
@@ -95,7 +94,6 @@ const mf = new Miniflare({
       routes: ['model.staging.local/*'],
       bindings: {
         STORYFLOW_ACCESS_ENFORCEMENT: 'required',
-        STORYFLOW_BILLING_ENABLED: 'true',
         STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: 'staging-model-access-2026',
         STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: configJson.modelAccessSecret,
         STORYFLOW_GATEWAY_JWT_AUDIENCE: 'storyflow-model-gateway-staging',

@@ -11,7 +11,7 @@ use the same Pi projection. Missing capabilities still exclude a candidate;
 discovery never approves a new family. Tests use these product declarations,
 not only synthetic fixture metadata.
 
-The desktop does not select a paid fallback for free DeepSeek Flash. With hosted billing enabled, the gateway also rejects a paid fallback identified by an older client's preferred-model header before calling upstream. That header cannot exempt a paid model from billing. Pro may still fall back to Flash.
+The desktop does not select a paid fallback for free DeepSeek Flash. The gateway also rejects a paid fallback identified by an older client's preferred-model header before calling upstream. That header cannot exempt a paid model from billing. Pro may still fall back to Flash.
 
 Capability evidence checked 2026-09-16 (output limits and function/tool calling):
 

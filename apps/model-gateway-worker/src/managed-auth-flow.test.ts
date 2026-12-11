@@ -65,7 +65,7 @@ describe('managed auth flow', () => {
       const model = 'gpt-6.1-sol'
       const gateway = (request: Request) => handleModelGatewayRequest(
         request,
-        { ...brokerEnv, STORYFLOW_BILLING_ENABLED: 'true', BILLING_AUTHORITY: billing,
+        { ...brokerEnv, BILLING_AUTHORITY: billing,
           ACCESS_AUTHORITY: {
             authorize: identity => authorizeAccess(brokerEnv, identity),
             consumeReleaseGeminiCanary: tokenHash => consumeReleaseGeminiCanary(brokerEnv, tokenHash),
@@ -158,11 +158,20 @@ describe('managed auth flow', () => {
     const gatewayEnv = {
       STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID: MODEL_ACCESS_KEY_ID,
       STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: MODEL_ACCESS_SECRET,
-        STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+      STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
       STORYFLOW_GATEWAY_JWT_AUDIENCE: 'storyflow-model-gateway',
       STORYFLOW_GATEWAY_JWT_ISSUER: 'storyflow-auth-broker',
       NEWAPI_API_KEY: 'server-only-newapi-key',
       NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.example.com',
+      BILLING_AUTHORITY: {
+        async ready() { return true },
+        async admit() { return { id: 'billing-test' } },
+        async recordUsage() {},
+        async recordUnchargedUsage() {},
+        async pendingUsage() { return [] },
+        async settleUsage() { return false },
+        async deferUsage() {},
+      },
     }
     const accepted = await handleModelGatewayRequest(
       new Request('https://model.example.com/v1/responses', {

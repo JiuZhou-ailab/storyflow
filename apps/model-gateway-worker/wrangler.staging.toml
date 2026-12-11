@@ -41,7 +41,6 @@ crons = ["* * * * *"]
 
 [vars]
 STORYFLOW_ACCESS_ENFORCEMENT = "required"
-STORYFLOW_BILLING_ENABLED = "true"
 STORYFLOW_GATEWAY_JWT_CURRENT_KEY_ID = "staging-model-access-2026"
 STORYFLOW_GATEWAY_JWT_AUDIENCE = "storyflow-model-gateway-staging"
 STORYFLOW_GATEWAY_JWT_ISSUER = "storyflow-auth-broker-staging"

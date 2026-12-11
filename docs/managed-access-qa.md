@@ -48,28 +48,28 @@ bun scripts/access-admin.ts --database "$ACCESS_DATABASE_ID" --operation models 
 
 Mixed modes are a maintenance transition, never an accepted steady state. Do not deploy a gateway to a different account and expose an HTTP authorization endpoint as a workaround. Subsequent releases must retain `required`; remove the migration escape hatch once all managed deployments have completed their cutover and the old-client recovery window has closed.
 
-### Hosted wallet activation
+### Hosted wallet deployment
 
 Billing can run in either access mode; leave `STORYFLOW_ACCESS_ENFORCEMENT` unchanged for a billing-only release. With `legacy`, already-issued credentials can still be used until expiry; immediate session and account revocation requires the separate `required` cutover above.
 
-Keep `STORYFLOW_BILLING_ENABLED` off on both Workers during deployment and migration. Use the existing `storyflow-access` database. Check its migration history and apply pending migrations, including `0009_release_gemini_canary.sql`, without rewriting earlier migrations. These migrations do not move or change Storyflow's own wallet balances or entries.
+Use the existing `storyflow-access` database. Check its migration history and apply pending migrations, including `0009_release_gemini_canary.sql`, without rewriting earlier migrations. These migrations do not move or change Storyflow's own wallet balances or entries.
 
-The gateway records NewAPI model calls even with charging off. The Model Gateway cron fetches the final receipt; D1 `billing_usage` stores the raw receipt and exact cost (`cost_units`, in billionths of a JM_POINT). A missing or unconfirmed cost stays null; it is not a zero-cost call. Catalog reads, custom providers, and BYOK do not enter this journal.
+The gateway records NewAPI model calls. The Model Gateway cron fetches the final receipt; D1 `billing_usage` stores the raw receipt and exact cost (`cost_units`, in billionths of a JM_POINT). A missing or unconfirmed cost stays null; it is not a zero-cost call. Catalog reads, custom providers, and BYOK do not enter this journal.
 
-With charging on, `deepseek-v4-flash` still requires hosted authentication but not a Jumeng binding or balance. Storyflow covers its recorded NewAPI cost; it does not create a wallet charge or debit. Other hosted models go through wallet admission and settlement. The rule does not depend on desktop version or User-Agent; there is no old-client free period. Make the wallet-enabled candidate available before activating billing.
+`deepseek-v4-flash` still requires hosted authentication but not a Jumeng binding or balance. Storyflow covers its recorded NewAPI cost; it does not create a wallet charge or debit. Other hosted models go through wallet admission and settlement. The rule does not depend on desktop version or User-Agent.
 
 Deploy managed auth with `deploy=true` before using the updated verification script in verify-only mode. The Broker uses the existing CI signing key and a valid canary session to issue a short-lived chat capability. Live generation goes through the Model Gateway and records its NewAPI cost under `release-canary` as uncharged usage. The ordinary model capability verifies the deployed catalog and receives a one-use authorization for the workflow's fixed non-streaming Gemini probe.
 
-Before enabling billing:
+Before rolling out billing changes:
 
 - Verify a genuine Storyflow Feishu login returns `union_id` and links the correct Jumeng account without phone authorization. Test one formerly linked user signing in again.
 - Configure `JUMENG_WALLET_BASE_URL` (HTTPS), the private `JUMENG_WALLET_INTERNAL_KEY`, and `JUMENG_WALLET_DEDUCTION_TYPE=storyflow_topup`, the agreed Jumeng debit type. This is the provider's transaction code, not a Storyflow wallet top-up: confirmed model payments settle the usage charge directly. Confirm permitted `pointGrant` refund access before a live smoke test.
 - With the actual operating New API key, verify final exact `JM_POINT` cost lookup for each enabled model protocol, including canceled and interrupted streams. Missing or invalid receipts must not produce a charge.
-- In an isolated, billing-enabled environment, verify the read-only desktop wallet, zero-balance refusal, admission without pre-debit, and partial collection and known debt. Lose a debit response and verify the original charge is not replayed, later usage is admitted with a positive live balance, and its independent charge can settle. Confirm BYOK is unchanged.
-- Verify an unbound account can use Flash and its exact NewAPI cost is recorded without a wallet charge or debit. With charging off, verify the same for a normally paid model. With charging on, an explicitly selected Pro still needs a wallet, and neither the candidate nor an older client's automatic fallback may turn a free Flash turn into a paid request.
+- In an isolated environment, verify the read-only desktop wallet, zero-balance refusal, admission without pre-debit, and partial collection and known debt. Lose a debit response and verify the original charge is not replayed, later usage is admitted with a positive live balance, and its independent charge can settle. Confirm BYOK is unchanged.
+- Verify an unbound account can use Flash and its exact NewAPI cost is recorded without a wallet charge or debit. An explicitly selected Pro still needs a wallet, and neither the candidate nor an older client's automatic fallback may turn a free Flash turn into a paid request.
 - Run the candidate Broker and Gateway on restricted test endpoints against a separate D1 with the same migrations, not on the public route. After the fixture cases pass, repeat one approved small live charge with production provider endpoints/credentials and a dedicated Feishu/Jumeng account. Match the exact receipt, D1 charge and payment, and the Jumeng amount and trace; then refund only the confirmed amount once and retain both traces. Investigate missing debit or refund responses without replaying the write. A failing candidate leaves the public route unchanged.
 
-After approval, enable billing on both Workers for the authorized rollout. Watch pending receipts and charges, expired claims, payment debt, and unknown debits. To pause without admitting unbilled traffic, pause hosted model traffic before turning off both billing flags. Keep the database and review unsettled charges before re-enabling. Do not deploy the old top-up implementation with billing enabled against the new schema.
+After approval, roll out both Workers. Watch pending receipts and charges, expired claims, payment debt, and unknown debits. Billing is always enabled; to pause paid traffic without admitting unbilled calls, pause hosted model traffic during a maintenance window. Keep the database and review unsettled charges before resuming. Do not deploy the old top-up implementation against the new schema.
 
 #### Resolve an unknown Jumeng debit
 

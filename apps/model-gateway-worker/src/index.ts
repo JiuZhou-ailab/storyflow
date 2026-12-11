@@ -28,7 +28,6 @@ export interface Env extends AccessEnvironment, MetricsEnv {
   NEWAPI_UPSTREAM_BASE_URL?: string
   CATALOG_ORIGIN_URL?: string
   CATALOG_ORIGIN_TOKEN?: string
-  STORYFLOW_BILLING_ENABLED?: string
   BILLING_AUTHORITY?: BillingAuthority
   MODEL_RATE_LIMITER?: RateLimitBinding
 }
@@ -350,8 +349,7 @@ export async function handleRequest(
     upstreamHeaders.set('authorization', `Bearer ${newApiKey}`)
   }
 
-  const billingEnabled = env.STORYFLOW_BILLING_ENABLED === 'true'
-  const billThisModel = billingEnabled && !isFreeHostedModel(requestedModel)
+  const billThisModel = !isFreeHostedModel(requestedModel)
   // Older desktops can still request a paid fallback. The header can only deny a charge, never waive one.
   if (billThisModel && isFreeHostedModel(modelLogContext.requested_model)) {
     const code = 'paid_model_fallback_not_allowed'
@@ -366,9 +364,7 @@ export async function handleRequest(
     ? 'canary'
     : billThisModel
       ? 'paid'
-      : billingEnabled
-        ? 'free'
-        : 'unbilled'
+      : 'free'
 
   const upstreamRequest = new Request(
     buildUpstreamUrl(upstreamBaseUrl, requestUrl.pathname, requestUrl.search),
