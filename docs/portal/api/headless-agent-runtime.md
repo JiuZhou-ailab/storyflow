@@ -31,7 +31,10 @@ craft-cli --help
 
 ## 启动服务端
 
+从源码运行时，先构建 Pi 子进程，再启动服务端：
+
 ```bash
+bun run server:build:subprocess
 CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 ```
 
@@ -50,7 +53,7 @@ CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 | --- | --- | --- | --- |
 | `--url <ws[s]://...>` | `CRAFT_SERVER_URL` | - | 服务端地址 |
 | `--token <令牌>` | `CRAFT_SERVER_TOKEN` | - | 访问令牌 |
-| `--workspace <id>` | - | 自动取第一个 | 工作区 ID |
+| `--workspace <id>` | - | 自动取第一个（`send` 需显式指定） | 工作区 ID；`send` 需传此参数绑定工作区以接收流式事件 |
 | `--timeout <ms>` | - | `10000` | 普通请求超时 |
 | `--send-timeout <ms>` | - | `300000` | `send` 命令超时 |
 | `--tls-ca <path>` | `CRAFT_TLS_CA` | - | 自签名证书的 CA |
@@ -68,7 +71,7 @@ CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 | `session messages <id>` / `session delete <id>` | 读取会话消息 / 删除会话 |
 | `send <session-id> <message>` | 发送消息并流式输出结果；也可从标准输入读取 |
 | `cancel <id>` | 取消正在处理的会话 |
-| `run <prompt>` | 一次性运行：自动拉起本地服务端、建会话、发送、输出后退出 |
+| `run <prompt>` | 本地一次性运行：自动拉起本地服务端、建会话、发送、输出后退出（忽略 `--url`/`--token`） |
 | `--validate-server` | 对服务端跑一遍集成自检（会临时创建并清理会话、来源和技能） |
 | `invoke <channel> [json]` / `listen <channel>` | 直接调用底层 RPC channel / 订阅推送事件（高级用法，channel 不承诺稳定） |
 
@@ -77,15 +80,20 @@ CRAFT_SERVER_TOKEN=<访问令牌> bun run server:start
 ## 请求示例（假数据）
 
 ```bash
-# 连通性检查
-craft-cli --url wss://<服务地址>:9100 --token <访问令牌> ping
+export CRAFT_SERVER_URL=wss://<服务地址>:9100
+export CRAFT_SERVER_TOKEN=<访问令牌>
+
+# 连通性检查（也可直接传 --url / --token）
+craft-cli ping
 
 # 建会话、发消息、清理
-SESSION_ID=$(craft-cli --json session create --name "demo" | jq -r '.id')
-craft-cli send "$SESSION_ID" "总结这个工作区里的章节结构"
+SESSION_JSON=$(craft-cli --json session create --name "demo")
+SESSION_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.id')
+WORKSPACE_ID=$(printf '%s' "$SESSION_JSON" | jq -r '.workspaceId')
+craft-cli --workspace "$WORKSPACE_ID" send "$SESSION_ID" "总结这个工作区里的章节结构"
 craft-cli session delete "$SESSION_ID"
 
-# 一次性运行（自动拉起本地服务端）
+# 本地一次性运行（自动拉起本地服务端，忽略 --url/--token，需提供 LLM_API_KEY）
 LLM_API_KEY=<模型 API Key> craft-cli run --workspace-dir ./demo-project "列出所有 Markdown 文件"
 ```
 
