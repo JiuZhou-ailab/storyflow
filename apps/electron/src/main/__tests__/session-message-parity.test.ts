@@ -65,6 +65,7 @@ function createFullMessage(): Message {
     errorDetails: ['DNS lookup failed'],
     errorOriginal: 'ENOTFOUND',
     errorCanRetry: true,
+    errorActions: [{ key: 'r', label: 'Retry', action: 'retry' }],
     planPath: '/plans/plan.md',
     authRequestId: 'auth-req-1',
     authRequestType: 'credential',
@@ -121,7 +122,7 @@ describe('messageToStored/storedToMessage round-trip', () => {
       'taskId', 'shellId', 'elapsedSeconds', 'isBackground',
       'isError', 'attachments', 'badges', 'annotations',
       'isIntermediate', 'turnId', 'canBranch', 'infoLevel',
-      'errorCode', 'errorTitle', 'errorDetails', 'errorOriginal', 'errorCanRetry',
+      'errorCode', 'errorTitle', 'errorDetails', 'errorOriginal', 'errorCanRetry', 'errorActions',
       'planPath',
       'authRequestId', 'authRequestType', 'authSourceSlug', 'authSourceName',
       'authStatus', 'authCredentialMode', 'authHeaderName', 'authHeaderNames',
@@ -171,6 +172,7 @@ describe('messageToStored/storedToMessage round-trip', () => {
     expect(restored.errorDetails).toEqual(original.errorDetails)
     expect(restored.errorOriginal).toBe(original.errorOriginal)
     expect(restored.errorCanRetry).toBe(original.errorCanRetry)
+    expect(restored.errorActions).toEqual(original.errorActions)
     expect(restored.planPath).toBe(original.planPath)
     expect(restored.authRequestId).toBe(original.authRequestId)
     expect(restored.authRequestType).toBe(original.authRequestType)

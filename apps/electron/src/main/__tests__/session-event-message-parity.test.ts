@@ -349,7 +349,7 @@ describe('typed_error → error Message field parity', () => {
         details: ['DNS lookup failed', 'Retried 3 times'],
         originalError: 'ENOTFOUND api.anthropic.com',
         canRetry: true,
-        actions: [],
+        actions: [{ key: 'r', label: 'Retry', action: 'retry' }],
       },
       timestamp: 1700000000000,
     }
@@ -363,6 +363,7 @@ describe('typed_error → error Message field parity', () => {
       errorDetails: event.error.details,
       errorOriginal: event.error.originalError,
       errorCanRetry: event.error.canRetry,
+      errorActions: event.error.actions as Message['errorActions'],
     }
 
     // Renderer (handleTypedError)
@@ -374,9 +375,10 @@ describe('typed_error → error Message field parity', () => {
       errorDetails: event.error.details,
       errorOriginal: event.error.originalError,
       errorCanRetry: event.error.canRetry,
+      errorActions: event.error.actions as Message['errorActions'],
     }
 
-    const errorFields = ['role', 'content', 'errorCode', 'errorTitle', 'errorDetails', 'errorOriginal', 'errorCanRetry'] as const
+    const errorFields = ['role', 'content', 'errorCode', 'errorTitle', 'errorDetails', 'errorOriginal', 'errorCanRetry', 'errorActions'] as const
     for (const field of errorFields) {
       expect((mainMsg as any)[field]).toEqual((rendererMsg as any)[field])
     }

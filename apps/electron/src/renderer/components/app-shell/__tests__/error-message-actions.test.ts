@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from 'bun:test'
 import {
+  findRetryTargetUserMessage,
   getErrorMessageBody,
   handleErrorMessageAction,
   type ErrorMessageAction,
@@ -93,5 +94,32 @@ describe('handleErrorMessageAction', () => {
     handleErrorMessageAction({ key: 'w', label: 'Open Wallet', action: 'wallet' }, { onOpenSettings, onRetry })
     expect(onOpenSettings).toHaveBeenCalledWith('wallet')
     expect(onRetry).not.toHaveBeenCalled()
+  })
+})
+
+describe('findRetryTargetUserMessage', () => {
+  it('finds the preceding non-queued user message before an error', () => {
+    const target = findRetryTargetUserMessage([
+      { id: 'u1', role: 'user', content: 'first prompt', timestamp: 1 },
+      { id: 'a1', role: 'assistant', content: 'ok', timestamp: 2 },
+      { id: 'u2', role: 'user', content: 'retry me', timestamp: 3 },
+      { id: 'u-queued', role: 'user', content: 'queued draft', isQueued: true, timestamp: 4 },
+      { id: 'u-stopped', role: 'user', content: 'stopped draft', isQueued: true, isStoppedQueue: true, timestamp: 5 },
+      { id: 'err-1', role: 'error', content: 'Wallet service unavailable', timestamp: 6 },
+    ], 'err-1')
+
+    expect(target?.id).toBe('u2')
+    expect(target?.content).toBe('retry me')
+  })
+
+  it('returns undefined when the error message has no preceding user message or is missing', () => {
+    expect(findRetryTargetUserMessage([
+      { id: 'err-1', role: 'error', content: 'failed', timestamp: 1 },
+      { id: 'u1', role: 'user', content: 'later', timestamp: 2 },
+    ], 'err-1')).toBeUndefined()
+
+    expect(findRetryTargetUserMessage([
+      { id: 'u1', role: 'user', content: 'hello', timestamp: 1 },
+    ], 'missing-error')).toBeUndefined()
   })
 })
