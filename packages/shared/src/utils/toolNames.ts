@@ -101,22 +101,3 @@ export function getToolDisplayName(toolName: string): string {
   // Fallback to generic formatting
   return formatToolName(toolName);
 }
-
-/**
- * Check if a tool should be hidden from the UI
- */
-export function shouldHideTool(toolName: string): boolean {
-  // Check full name first
-  if (HIDDEN_TOOLS.has(toolName)) {
-    return true;
-  }
-
-  // For MCP tools, also check the base name
-  if (toolName.startsWith('mcp__')) {
-    const parts = toolName.split('__');
-    const baseName = parts[parts.length - 1] || '';
-    return HIDDEN_TOOLS.has(baseName);
-  }
-
-  return false;
-}

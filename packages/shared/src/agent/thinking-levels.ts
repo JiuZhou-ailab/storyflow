@@ -68,20 +68,6 @@ export const THINKING_LEVELS: readonly ThinkingLevelDefinition[] = [
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium';
 
 /**
- * Map ThinkingLevel to Anthropic SDK effort parameter.
- * Used with adaptive thinking (thinking: { type: 'adaptive' }).
- * Returns null for 'off' (thinking should be disabled entirely).
- */
-export const THINKING_TO_EFFORT: Record<ThinkingLevel, 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null> = {
-  off: null,
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
-};
-
-/**
  * Token budgets per model family.
  * Used as fallback for models that don't support adaptive thinking
  * (e.g., non-Claude models via OpenRouter/Ollama).

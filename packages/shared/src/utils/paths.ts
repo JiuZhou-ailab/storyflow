@@ -94,26 +94,6 @@ export function toPortablePath(absolutePath: string): string {
   return normalized;
 }
 
-/**
- * Check if a path contains unexpanded variables.
- */
-export function hasPathVariables(path: string): boolean {
-  if (!path) return false;
-  return (
-    path.startsWith('~') ||
-    path.includes('${HOME}') ||
-    path.includes('$HOME/')
-  );
-}
-
-/**
- * Check if a path is already portable (has ~ prefix or is relative).
- */
-export function isPortablePath(path: string): boolean {
-  if (!path) return false;
-  return path.startsWith('~') || path.startsWith('./') || !isAbsolute(path);
-}
-
 // ============================================================
 // Cross-Platform Path Utilities
 // ============================================================
@@ -193,24 +173,6 @@ export function pathStartsWithForPlatform(
  */
 export function pathStartsWith(filePath: string, dirPath: string): boolean {
   return pathStartsWithForPlatform(filePath, dirPath, process.platform);
-}
-
-/**
- * Strip a directory prefix from a path (cross-platform).
- * Returns the relative path portion after the prefix.
- *
- * @example
- * stripPathPrefix('/home/user/docs/file.txt', '/home/user') // 'docs/file.txt'
- * stripPathPrefix('C:\\foo\\bar\\baz.txt', 'C:\\foo')       // 'bar/baz.txt'
- */
-export function stripPathPrefix(filePath: string, prefix: string): string {
-  const normalizedFile = normalizePathForComparison(filePath);
-  const normalizedPrefix = normalizePathForComparison(prefix);
-  const normalizedPrefixWithSlash = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
-  if (normalizedFile.startsWith(normalizedPrefixWithSlash)) {
-    return normalizedFile.slice(normalizedPrefixWithSlash.length);
-  }
-  return filePath;
 }
 
 // ============================================================

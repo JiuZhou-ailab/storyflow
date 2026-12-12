@@ -80,20 +80,6 @@ function getBundledDocs(): Record<string, string> {
   return _bundledDocs;
 }
 
-/**
- * Get the docs directory path
- */
-export function getDocsDir(): string {
-  return DOCS_DIR;
-}
-
-/**
- * Get path to a specific doc file
- */
-export function getDocPath(filename: string): string {
-  return join(DOCS_DIR, filename);
-}
-
 // App root path reference for prompt/display text only.
 // IMPORTANT: This is intentionally a human-readable, non-instance-aware path.
 // Do NOT use APP_ROOT for real filesystem reads/writes.
@@ -126,21 +112,6 @@ export const DOC_REFS = {
   craftCli: `${APP_ROOT}/docs/craft-cli.md`,
   docsDir: `${APP_ROOT}/docs/`,
 } as const;
-
-/**
- * Check if docs directory exists
- */
-export function docsExist(): boolean {
-  return existsSync(DOCS_DIR);
-}
-
-/**
- * List available doc files
- */
-export function listDocs(): string[] {
-  if (!existsSync(DOCS_DIR)) return [];
-  return readdirSync(DOCS_DIR).filter(f => f.endsWith('.md'));
-}
 
 /**
  * Initialize docs directory with bundled documentation.

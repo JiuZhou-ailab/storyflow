@@ -11,7 +11,7 @@
 
 import { existsSync, lstatSync, writeFileSync } from 'fs';
 import type { WorkspaceLabelConfig, LabelConfig } from './types.ts';
-import { flattenLabels, findLabelById } from './tree.ts';
+import { findLabelById } from './tree.ts';
 import { readJsonFileSync } from '../utils/files.ts';
 import { migrateLabelColors } from '../colors/migrate.ts';
 import { debug } from '../utils/debug.ts';
@@ -162,15 +162,6 @@ export function saveLabelConfig(
 export function listLabels(workspaceRootPath: string): LabelConfig[] {
   const config = loadLabelConfig(workspaceRootPath);
   return config.labels;
-}
-
-/**
- * Get all labels as a flat list (tree flattened depth-first).
- * Useful for lookups, session label validation, and non-hierarchical display.
- */
-export function listLabelsFlat(workspaceRootPath: string): LabelConfig[] {
-  const config = loadLabelConfig(workspaceRootPath);
-  return flattenLabels(config.labels);
 }
 
 /**

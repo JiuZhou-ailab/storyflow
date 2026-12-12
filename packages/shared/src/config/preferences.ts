@@ -137,58 +137,6 @@ export function formatPreferencesForPrompt(): string {
 }
 
 /**
- * Format preferences as readable text for display
- */
-export function formatPreferencesDisplay(): string {
-  const prefs = loadPreferences();
-
-  const lines: string[] = ['**Your Preferences**', ''];
-
-  // Check if any preferences are actually set
-  const hasName = !!prefs.name;
-  const hasTimezone = !!prefs.timezone;
-  const hasLocation = prefs.location && (prefs.location.city || prefs.location.region || prefs.location.country);
-  const hasNotes = !!prefs.notes;
-  const hasAnyPrefs = hasName || hasTimezone || hasLocation || hasNotes;
-
-  lines.push('Your preferences help personalise your experience. The assistant uses these to provide more relevant responses (e.g., timezone for scheduling, language for communication).');
-  lines.push('');
-
-  if (!hasAnyPrefs) {
-    lines.push('**Status:** Nothing saved yet.');
-    lines.push('');
-  } else {
-    lines.push(`- Name: ${prefs.name || '(not set)'}`);
-    lines.push(`- Timezone: ${prefs.timezone || '(not set)'}`);
-
-    if (hasLocation) {
-      const loc = prefs.location!;
-      const parts = [loc.city, loc.region, loc.country].filter(Boolean);
-      lines.push(`- Location: ${parts.join(', ')}`);
-    } else {
-      lines.push('- Location: (not set)');
-    }
-
-    const displayLangCode = getCurrentLanguageCode();
-    lines.push(`- Language: ${getLanguageNativeName(displayLangCode)} (via Appearance settings)`);
-
-    if (hasNotes) {
-      lines.push('', '**Notes**', prefs.notes!);
-    }
-
-    if (prefs.updatedAt) {
-      lines.push('', `_Last updated: ${new Date(prefs.updatedAt).toLocaleString()}_`);
-    }
-    lines.push('');
-  }
-
-  lines.push('**How to update:** Just tell the assistant (e.g., "My name is Alex" or "I\'m in London, GMT timezone").');
-  lines.push(`**Config file:** \`${PREFERENCES_FILE}\``);
-
-  return lines.join('\n');
-}
-
-/**
  * Whether the Co-Authored-By trailer should be included on git commits.
  * Defaults to true when the preference is not explicitly set.
  */

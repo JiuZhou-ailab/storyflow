@@ -61,10 +61,3 @@ export const DEFAULT_ICON_SVGS: Record<string, string> = {
   <path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
 </svg>`,
 };
-
-/**
- * Get default icon SVG by status ID
- */
-export function getDefaultIconSvg(statusId: string): string | undefined {
-  return DEFAULT_ICON_SVGS[statusId];
-}

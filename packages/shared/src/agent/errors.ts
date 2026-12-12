@@ -540,20 +540,6 @@ export function parseError(
 }
 
 /**
- * Check if an error is a billing/auth error that blocks usage
- */
-export function isBillingError(error: AgentError): boolean {
-  return error.code === 'billing_error' || error.code === 'invalid_api_key' || error.code === 'expired_oauth_token';
-}
-
-/**
- * Check if an error can be automatically retried
- */
-export function canAutoRetry(error: AgentError): boolean {
-  return error.canRetry && error.retryDelayMs !== undefined;
-}
-
-/**
  * Parse SDK error text and return a typed AgentError if detected.
  *
  * The SDK emits errors in two distinctive formats:
@@ -591,9 +577,3 @@ export function parseSDKErrorText(text: string): AgentError | null {
   return null;
 }
 
-/**
- * Quick check if text looks like an SDK error (for filtering).
- */
-export function isSDKErrorText(text: string): boolean {
-  return parseSDKErrorText(text) !== null;
-}
