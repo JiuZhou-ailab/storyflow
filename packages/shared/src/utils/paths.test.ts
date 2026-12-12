@@ -67,4 +67,12 @@ describe('Windows path normalization and containment', () => {
       ),
     ).toBe('final/Chapter.md');
   });
+
+  it('uses the same Windows normalization when a POSIX browser views a Windows path', () => {
+    const filePath = 'C:\\Users\\Alice\\ws\\docs\\ch1.md';
+    const prefix = 'C:/Users/Alice/ws';
+
+    expect(pathStartsWithForPlatform(filePath, prefix, 'linux')).toBe(true);
+    expect(stripPathPrefixForPlatform(filePath, prefix, 'linux')).toBe('docs/ch1.md');
+  });
 });

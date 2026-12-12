@@ -8,10 +8,12 @@ import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ToolDisplayMeta, AnnotationV1, TurnMetrics } from '@craft-agent/core'
 import {
+  isWindowsPath,
   normalizePath,
   pathStartsWithForPlatform,
   stripPathPrefixForPlatform,
-} from '@craft-agent/shared/utils'
+  type PathPlatform,
+} from '@craft-agent/shared/utils/path-compare'
 import { motion, AnimatePresence } from 'motion/react'
 import {
   ChevronRight,
@@ -415,9 +417,11 @@ function getTimestampOrderedActivities(activities: ActivityItem[]): ActivityItem
 function stripSessionFolderPath(filePath: string, sessionFolderPath?: string): string {
   if (!sessionFolderPath) return filePath
 
-  const platform = typeof navigator !== 'undefined' && /win/i.test(navigator.platform)
+  const platform: PathPlatform = isWindowsPath(filePath) || isWindowsPath(sessionFolderPath)
     ? 'win32'
-    : 'linux'
+    : typeof navigator !== 'undefined' && /win/i.test(navigator.platform)
+      ? 'win32'
+      : 'posix'
 
   // Get workspace path (parent of sessions folder)
   // sessionFolderPath: /path/workspaces/{uuid}/sessions/{sessionId}
