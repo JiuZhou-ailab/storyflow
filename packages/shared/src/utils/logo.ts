@@ -112,14 +112,6 @@ export function getProviderDomain(provider: string): string | undefined {
 }
 
 /**
- * Reset the provider domain cache (for testing).
- * Allows tests to clear cached state between test cases.
- */
-export function _resetProviderDomainCache(): void {
-  _mergedProviderDomains = null;
-}
-
-/**
  * Extract domain from URL
  */
 export function extractDomain(url: string): string | null {

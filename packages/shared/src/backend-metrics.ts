@@ -73,38 +73,6 @@ export interface BackendMetricEvent {
   extraMs?: number
 }
 
-/**
- * Canonical column layout for Workers Analytics Engine (`storyflow_metrics` / `storyflow_metrics_staging`).
- * Keep indexes and blob/double positions append-only so historical SQL queries remain valid.
- */
-export const BACKEND_METRIC_COLUMNS = {
-  index1: 'subject_index',
-  blob1: 'event',
-  blob2: 'service',
-  blob3: 'outcome',
-  blob4: 'subject',
-  blob5: 'model_or_op',
-  blob6: 'billing_tier',
-  blob7: 'route_or_kind',
-  blob8: 'error_code',
-  blob9: 'stage_or_upstream_status',
-  blob10: 'extra_tag',
-  double1: 'total_ms',
-  double2: 'http_status',
-  double3: 'auth_ms',
-  double4: 'admit_ms',
-  double5: 'd1_ms',
-  double6: 'provider_ms',
-  double7: 'overhead_or_read_ms',
-  double8: 'jwt_or_insert_ms',
-  double9: 'record_or_debt_ms',
-  double10: 'cost_units',
-  double11: 'points',
-  double12: 'secondary_count_or_flag',
-  double13: 'rows_or_attempts',
-  double14: 'extra_ms',
-} as const
-
 // Cloudflare Workers Analytics Engine hard limits: index <= 96 bytes, total blobs <= 16 KB.
 export const MAX_ANALYTICS_INDEX_BYTES = 96
 export const MAX_ANALYTICS_BLOB_BYTES = 160

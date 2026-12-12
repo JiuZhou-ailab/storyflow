@@ -436,7 +436,3 @@ export const REMOTE_ELIGIBLE_CHANNELS = channelsOfClass('REMOTE_ELIGIBLE')
 export function isLocalOnly(channel: string): boolean {
   return LOCAL_ONLY_CHANNELS.has(channel)
 }
-
-export function isRemoteEligible(channel: string): boolean {
-  return REMOTE_ELIGIBLE_CHANNELS.has(channel)
-}

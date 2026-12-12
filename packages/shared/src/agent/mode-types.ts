@@ -50,15 +50,6 @@ export const PERMISSION_MODE_TO_CANONICAL: Record<PermissionMode, PermissionMode
 };
 
 /**
- * Canonical -> internal mapping.
- */
-export const CANONICAL_TO_PERMISSION_MODE: Record<PermissionModeCanonical, PermissionMode> = {
-  explore: 'safe',
-  ask: 'ask',
-  execute: 'allow-all',
-};
-
-/**
  * Convert internal mode key to canonical user-facing mode name.
  */
 export function toCanonicalPermissionMode(mode: PermissionMode): PermissionModeCanonical {

@@ -121,10 +121,6 @@ const textEncoder = new TextEncoder()
 const gatewayHmacKeyCache = new Map<string, CryptoKey>()
 const modelCatalogCacheByFetch = new WeakMap<FetchLike, Map<string, CachedModelCatalog>>()
 
-export function clearModelCatalogCache(): void {
-  modelCatalogCacheByFetch.delete(fetch)
-}
-
 class ForbiddenGatewayTokenError extends Error {}
 
 export default {

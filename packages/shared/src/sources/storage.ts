@@ -362,38 +362,6 @@ export function loadSourceGuide(workspaceRootPath: string, sourceSlug: string): 
 }
 
 /**
- * Extract a short tagline from guide.md content
- * Looks for the first non-empty paragraph after the title, or falls back to scope section
- * @returns Tagline string (max 100 chars) or null if not found
- */
-export function extractTagline(guide: SourceGuide | null): string | null {
-  if (!guide?.raw) return null;
-
-  const content = guide.raw;
-
-  // Try to get first paragraph after the title (# Title)
-  // Match: # Title\n\n<first paragraph>
-  const titleMatch = content.match(/^#[^\n]+\n+([^\n#][^\n]*)/);
-  if (titleMatch?.[1]?.trim()) {
-    const tagline = titleMatch[1].trim();
-    // Skip if it looks like a section or placeholder
-    if (!tagline.startsWith('##') && !tagline.startsWith('(')) {
-      return tagline.slice(0, 100);
-    }
-  }
-
-  // Fallback to first line of scope section
-  if (guide.scope) {
-    const firstLine = guide.scope.split('\n')[0]?.trim();
-    if (firstLine && !firstLine.startsWith('(')) {
-      return firstLine.slice(0, 100);
-    }
-  }
-
-  return null;
-}
-
-/**
  * Save guide.md
  */
 export function saveSourceGuide(

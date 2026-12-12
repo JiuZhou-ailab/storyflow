@@ -1670,44 +1670,6 @@ export function validateThemeContent(jsonString: string, displayFile: string = '
 }
 
 /**
- * Validate app-level theme override content from a JSON string (no disk reads).
- * Unlike preset validation, this accepts partial ThemeOverrides objects and rejects unknown keys.
- */
-export function validateThemeOverrideContent(jsonString: string, displayFile: string = 'theme.json'): ValidationResult {
-  const errors: ValidationIssue[] = [];
-
-  // Parse JSON
-  let content: unknown;
-  try {
-    content = safeJsonParse(jsonString);
-  } catch (e) {
-    return {
-      valid: false,
-      errors: [{
-        file: displayFile,
-        path: '',
-        message: `Invalid JSON: ${e instanceof Error ? e.message : 'Unknown error'}`,
-        severity: 'error',
-      }],
-      warnings: [],
-    };
-  }
-
-  // Validate schema
-  const result = ThemeOverrideSchema.safeParse(content);
-  if (!result.success) {
-    errors.push(...zodErrorToIssues(result.error, displayFile));
-    return { valid: false, errors, warnings: [] };
-  }
-
-  return {
-    valid: true,
-    errors: [],
-    warnings: [],
-  };
-}
-
-/**
  * Check if a theme file at the given path is valid.
  * Returns true if the file exists and passes schema validation.
  */

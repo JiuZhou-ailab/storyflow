@@ -235,14 +235,6 @@ export const BACKGROUND_HEX = {
 } as const;
 
 /**
- * Get background color hex value for BrowserWindow backgroundColor.
- * Use this in the main process where CSS variables aren't available.
- */
-export function getBackgroundColor(isDark: boolean): string {
-  return isDark ? BACKGROUND_HEX.dark : BACKGROUND_HEX.light;
-}
-
-/**
  * Default theme values (matches current index.css)
  */
 export const DEFAULT_THEME: ThemeOverrides = {
