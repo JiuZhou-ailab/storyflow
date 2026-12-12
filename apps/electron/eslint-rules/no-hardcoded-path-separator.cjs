@@ -9,8 +9,11 @@
  *   path.startsWith(prefix + '/')
  *
  * Good:
- *   import { pathStartsWith } from '@craft-agent/core/utils'
+ *   import { pathStartsWith } from '@craft-agent/shared/utils'
  *   pathStartsWith(filePath, dir)
+ *
+ * Or in renderer/UI code:
+ *   import { pathStartsWithForPlatform } from '@craft-agent/shared/utils/path-compare'
  *
  * Or in Node.js main process:
  *   import { sep } from 'path'
@@ -29,7 +32,7 @@ module.exports = {
     messages: {
       hardcodedSeparator:
         "Avoid hardcoded '/' or '\\\\' in path operations - this breaks on Windows/Unix. " +
-        "Use pathStartsWith() from @craft-agent/core/utils, or path.sep in Node.js code.",
+        "Use pathStartsWith() from @craft-agent/shared/utils (or pathStartsWithForPlatform() from @craft-agent/shared/utils/path-compare in UI), or path.sep in Node.js code.",
     },
     schema: [],
   },

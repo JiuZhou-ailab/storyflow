@@ -10,14 +10,18 @@ function normalizeSeparators(inputPath: string): string {
 
 function stripWindowsExtendedPrefix(inputPath: string): string {
   const normalized = normalizeSeparators(inputPath);
-  if (normalized.startsWith('//?/UNC/')) return `//${normalized.slice(8)}`;
+  if (/^\/\/\?\/UNC\//i.test(normalized)) return `//${normalized.slice(8)}`;
   if (normalized.startsWith('//?/')) return normalized.slice(4);
   return normalized;
 }
 
 export function isWindowsPath(inputPath: string): boolean {
   const normalized = normalizeSeparators(inputPath);
-  return /^[A-Za-z]:(?:\/|$)/.test(normalized) || normalized.startsWith('//');
+  return (
+    /^[A-Za-z]:(?:\/|$)/.test(normalized) ||
+    /^\/\/[^/]+\/[^/]+/.test(normalized) ||
+    normalized.startsWith('//?/')
+  );
 }
 
 function resolvePlatform(
@@ -43,11 +47,11 @@ function normalizeInternal(inputPath: string, platform: PathPlatform, lowercase:
     if (drive) {
       root = `${drive[1]!.toLowerCase()}:/`;
       rest = rest.slice(drive[0].length);
-    } else if (rest.startsWith('//')) {
+    } else if (/^\/\/[^/]+\/[^/]+/.test(rest)) {
       const uncParts = rest.slice(2).split('/');
       const server = uncParts.shift() ?? '';
       const share = uncParts.shift() ?? '';
-      root = `//${server}/${share}`;
+      root = `//${server}/${share}/`;
       rest = uncParts.join('/');
     } else if (rest.startsWith('/')) {
       root = '/';
@@ -98,6 +102,7 @@ export function pathStartsWithForPlatform(
   const effectivePlatform = resolvePlatform(filePath, dirPath, platform);
   const normalizedFile = normalizeInternal(filePath, effectivePlatform, effectivePlatform === 'win32');
   const normalizedDir = normalizeInternal(dirPath, effectivePlatform, effectivePlatform === 'win32');
+  if (!normalizedFile || !normalizedDir) return false;
   if (normalizedFile === normalizedDir) return true;
   const prefix = normalizedDir.endsWith('/') ? normalizedDir : `${normalizedDir}/`;
   return normalizedFile.startsWith(prefix);
@@ -111,7 +116,7 @@ export function stripPathPrefixForPlatform(
   const effectivePlatform = resolvePlatform(filePath, prefix, platform);
   const normalizedFile = normalizeInternal(filePath, effectivePlatform, effectivePlatform === 'win32');
   const normalizedPrefix = normalizeInternal(prefix, effectivePlatform, effectivePlatform === 'win32');
-  if (normalizedFile === normalizedPrefix) return filePath;
+  if (!normalizedFile || !normalizedPrefix || normalizedFile === normalizedPrefix) return filePath;
 
   const prefixWithSlash = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`;
   if (!normalizedFile.startsWith(prefixWithSlash)) return filePath;

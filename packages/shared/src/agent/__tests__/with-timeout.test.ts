@@ -44,4 +44,20 @@ describe('withTimeout()', () => {
     await withTimeout(promise, 1000, 'timeout');
     expect(completed).toBe(true);
   });
+
+  it('supports error factory functions without invoking them when settled in time', async () => {
+    let factoryCalls = 0;
+    const factory = () => {
+      factoryCalls += 1;
+      return new TypeError('factory timeout error');
+    };
+
+    const result = await withTimeout(Promise.resolve('fast'), 100, factory);
+    expect(result).toBe('fast');
+    expect(factoryCalls).toBe(0);
+
+    const neverResolves = new Promise<string>(() => {});
+    await expect(withTimeout(neverResolves, 20, factory)).rejects.toThrow('factory timeout error');
+    expect(factoryCalls).toBe(1);
+  });
 });

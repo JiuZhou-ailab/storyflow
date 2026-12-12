@@ -171,6 +171,7 @@ export function pathStartsWith(filePath: string, dirPath: string): boolean {
 function toPathPlatform(platform: NodeJS.Platform): PathPlatform {
   return platform === 'win32' ? 'win32' : 'posix';
 }
+
 // ============================================================
 // Bundled Assets Resolution
 // ============================================================
