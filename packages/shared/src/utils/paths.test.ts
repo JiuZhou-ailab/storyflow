@@ -6,6 +6,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   normalizePathForPlatform,
   pathStartsWithForPlatform,
+  stripPathPrefixForPlatform,
 } from './paths.ts';
 
 describe('Windows path normalization and containment', () => {
@@ -48,5 +49,22 @@ describe('Windows path normalization and containment', () => {
         'win32',
       ),
     ).toBe(false);
+  });
+
+  it('resolves dot segments before checking containment', () => {
+    expect(
+      pathStartsWithForPlatform(
+        'C:\\Users\\Alice\\workspace\\drafts\\..\\final\\chapter.md',
+        'c:/users/alice/WORKSPACE/final',
+        'win32',
+      ),
+    ).toBe(true);
+    expect(
+      stripPathPrefixForPlatform(
+        'C:\\Users\\Alice\\workspace\\drafts\\..\\final\\Chapter.md',
+        'c:/users/alice/WORKSPACE',
+        'win32',
+      ),
+    ).toBe('final/Chapter.md');
   });
 });

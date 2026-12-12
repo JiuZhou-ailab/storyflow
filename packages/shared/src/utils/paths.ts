@@ -163,6 +163,27 @@ export function pathStartsWithForPlatform(
 }
 
 /**
+ * Strip a directory prefix using explicit platform semantics.
+ * Returns the normalized relative path portion after the prefix.
+ */
+export function stripPathPrefixForPlatform(
+  filePath: string,
+  prefix: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (!pathStartsWithForPlatform(filePath, prefix, platform)) return filePath;
+
+  const normalizedFile = normalizePathForPlatform(filePath, platform);
+  const normalizedPrefix = normalizePathForPlatform(prefix, platform);
+  if (normalizedFile === normalizedPrefix) return filePath;
+
+  const relativePath = platform === 'win32'
+    ? win32.relative(win32.resolve(stripWindowsExtendedPrefix(prefix)), win32.resolve(stripWindowsExtendedPrefix(filePath)))
+    : posix.relative(posix.resolve(prefix), posix.resolve(filePath));
+  return normalizePath(relativePath);
+}
+
+/**
  * Check if a file path starts with a directory path (cross-platform).
  * Handles both Windows backslashes and Unix forward slashes.
  *

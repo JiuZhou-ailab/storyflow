@@ -21,10 +21,10 @@ import { THINKING_TO_PI } from '../../shared/src/agent/backend/pi/constants.ts';
 import type { PiInitMessage } from '../../shared/src/agent/backend/pi/protocol.ts';
 import {
   LLM_QUERY_TIMEOUT_MS,
-  withTimeout,
   type LLMQueryRequest,
   type LLMQueryResult,
 } from '../../shared/src/agent/llm-tool.ts';
+import { withTimeout } from '../../shared/src/utils/with-timeout.ts';
 import { createProviderHooks } from './provider-hooks.ts';
 import { createSystemPromptOverride } from './system-prompt-override.ts';
 import { resolveChatGptPlanModel, resolvePiModel, isDeniedMiniModelId } from './model-resolution.ts';

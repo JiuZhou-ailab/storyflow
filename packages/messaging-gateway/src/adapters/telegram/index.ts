@@ -21,6 +21,7 @@ import type {
   ButtonPress,
   MessagingLogger,
 } from '../../types'
+import { withTimeout } from '@craft-agent/shared/utils'
 import { formatForTelegram } from './format'
 
 /**
@@ -64,24 +65,6 @@ const NOOP_LOGGER: MessagingLogger = {
   warn: () => {},
   error: () => {},
   child: () => NOOP_LOGGER,
-}
-
-/**
- * Race a promise against a timeout. If `ms` elapses before `p` settles, reject
- * with a labelled error. Used to surface grammY's silent-retry hangs on
- * `bot.init()` / `deleteWebhook()` as real, actionable errors.
- */
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`[telegram] ${label} timed out after ${ms}ms`)),
-      ms,
-    )
-    p.then(
-      (v) => { clearTimeout(timer); resolve(v) },
-      (e) => { clearTimeout(timer); reject(e) },
-    )
-  })
 }
 
 /**
@@ -431,7 +414,7 @@ export class TelegramAdapter implements PlatformAdapter {
       await withTimeout(
         this.bot.api.deleteWebhook({ drop_pending_updates: false }),
         10_000,
-        'deleteWebhook',
+        () => new Error('[telegram] deleteWebhook timed out after 10000ms'),
       )
       this.log.info('[telegram] deleteWebhook ok')
     } catch (err) {
@@ -442,7 +425,11 @@ export class TelegramAdapter implements PlatformAdapter {
     // grammY retries transient errors indefinitely with no logs, which looks
     // identical to a deadlock from the outside.
     try {
-      await withTimeout(this.bot.init(), 10_000, 'bot.init')
+      await withTimeout(
+        this.bot.init(),
+        10_000,
+        () => new Error('[telegram] bot.init timed out after 10000ms'),
+      )
       this.log.info('[telegram] bot.init ok', {
         username: this.bot.botInfo?.username,
       })

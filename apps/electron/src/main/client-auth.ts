@@ -12,6 +12,7 @@ import {
 } from '@craft-agent/server-core/webui'
 import { createCallbackServer, type CallbackServer } from '@craft-agent/shared/auth/callback-server'
 import type { WalletRequest } from '@craft-agent/shared/billing'
+import { withTimeout } from '@craft-agent/shared/utils'
 import { walletAccountKey, type WalletReply } from '../shared/wallet'
 import {
   ClientAuthTokenLifecycle,
@@ -883,23 +884,6 @@ function readPositiveIntegerEnv(value: string | undefined): number | undefined {
     throw new Error(`Invalid positive integer env value: ${value}`)
   }
   return parsed
-}
-
-function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  createError: () => Error,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(createError()), timeoutMs)
-  })
-
-  return Promise.race([promise, timeout])
-    .finally(() => {
-      if (timer) clearTimeout(timer)
-    })
 }
 
 function createFeishuLoginTimeoutError(redirectUri: string): Error {

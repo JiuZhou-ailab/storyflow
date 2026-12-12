@@ -3,7 +3,7 @@
  * and properly cleans up the timer to prevent unhandled rejections.
  */
 import { describe, it, expect } from 'bun:test';
-import { withTimeout } from '../llm-tool.ts';
+import { withTimeout } from '../../utils/with-timeout.ts';
 
 describe('withTimeout()', () => {
   it('resolves when promise completes before timeout', async () => {
