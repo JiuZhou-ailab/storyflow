@@ -10,8 +10,20 @@
  */
 
 import { homedir } from 'os';
-import { resolve, join, normalize, isAbsolute, posix, win32 } from 'path';
+import { resolve, join, normalize, isAbsolute } from 'path';
 import { existsSync } from 'fs';
+import {
+  normalizePathForPlatform as normalizePurePathForPlatform,
+  pathStartsWithForPlatform as pathStartsWithPureForPlatform,
+  stripPathPrefixForPlatform as stripPathPrefixPureForPlatform,
+  type PathPlatform,
+} from './path-compare.ts';
+
+export {
+  normalizePath,
+  isWindowsPath,
+  type PathPlatform,
+} from './path-compare.ts';
 
 /**
  * Expand path variables (~, ${HOME}, $HOME) to absolute paths.
@@ -99,28 +111,6 @@ export function toPortablePath(absolutePath: string): string {
 // ============================================================
 
 /**
- * Normalize a path to use forward slashes for consistent cross-platform comparison.
- * Use this before comparing paths or using regex patterns on paths.
- *
- * @example
- * normalizePath('C:\\Users\\foo\\bar') // 'C:/Users/foo/bar'
- * normalizePath('/Users/foo/bar')      // '/Users/foo/bar' (unchanged)
- */
-export function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/');
-}
-
-function stripWindowsExtendedPrefix(inputPath: string): string {
-  if (inputPath.startsWith('\\\\?\\UNC\\') || inputPath.startsWith('//?/UNC/')) {
-    return '\\\\' + inputPath.slice(8);
-  }
-  if (inputPath.startsWith('\\\\?\\') || inputPath.startsWith('//?/')) {
-    return inputPath.slice(4);
-  }
-  return inputPath;
-}
-
-/**
  * Normalize a path for comparison using an explicit platform semantics.
  * Useful both on native Windows and in cross-platform win32 unit tests.
  */
@@ -128,12 +118,7 @@ export function normalizePathForPlatform(
   inputPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  if (platform === 'win32') {
-    const stripped = stripWindowsExtendedPrefix(inputPath);
-    const resolved = win32.resolve(stripped);
-    return normalizePath(resolved).toLowerCase();
-  }
-  return normalizePath(posix.resolve(inputPath));
+  return normalizePurePathForPlatform(inputPath, toPathPlatform(platform));
 }
 
 /**
@@ -155,11 +140,19 @@ export function pathStartsWithForPlatform(
   dirPath: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const normalizedFile = normalizePathForPlatform(filePath, platform);
-  const normalizedDir = normalizePathForPlatform(dirPath, platform);
-  if (normalizedFile === normalizedDir) return true;
-  const prefix = normalizedDir.endsWith('/') ? normalizedDir : `${normalizedDir}/`;
-  return normalizedFile.startsWith(prefix);
+  return pathStartsWithPureForPlatform(filePath, dirPath, toPathPlatform(platform));
+}
+
+/**
+ * Strip a directory prefix using explicit platform semantics.
+ * Returns the normalized relative path portion after the prefix.
+ */
+export function stripPathPrefixForPlatform(
+  filePath: string,
+  prefix: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return stripPathPrefixPureForPlatform(filePath, prefix, toPathPlatform(platform));
 }
 
 /**
@@ -173,6 +166,10 @@ export function pathStartsWithForPlatform(
  */
 export function pathStartsWith(filePath: string, dirPath: string): boolean {
   return pathStartsWithForPlatform(filePath, dirPath, process.platform);
+}
+
+function toPathPlatform(platform: NodeJS.Platform): PathPlatform {
+  return platform === 'win32' ? 'win32' : 'posix';
 }
 
 // ============================================================

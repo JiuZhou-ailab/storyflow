@@ -46,6 +46,7 @@
     "./writing/file-categories": "./src/writing/file-categories.ts",
     "./writing/selection-context": "./src/writing/selection-context.ts",
     "./utils": "./src/utils/index.ts",
+    "./utils/path-compare": "./src/utils/path-compare.ts",
     "./utils/debug": "./src/utils/debug.ts",
     "./utils/file-safety": "./src/utils/file-safety.ts",
     "./utils/binary-detection": "./src/utils/binary-detection.ts",

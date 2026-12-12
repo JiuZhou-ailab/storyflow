@@ -6,6 +6,7 @@ export * from './url-safety.ts';
 export * from './cli-icon-resolver.ts';
 export * from './icon-encoder.ts';
 export * from './paths.ts';
+export * from './with-timeout.ts';
 export * from './perf.ts';
 export * from './large-response.ts';
 export * from './title-generator.ts';

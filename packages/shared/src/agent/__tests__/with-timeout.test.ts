@@ -3,7 +3,7 @@
  * and properly cleans up the timer to prevent unhandled rejections.
  */
 import { describe, it, expect } from 'bun:test';
-import { withTimeout } from '../llm-tool.ts';
+import { withTimeout } from '../../utils/with-timeout.ts';
 
 describe('withTimeout()', () => {
   it('resolves when promise completes before timeout', async () => {
@@ -43,5 +43,21 @@ describe('withTimeout()', () => {
     });
     await withTimeout(promise, 1000, 'timeout');
     expect(completed).toBe(true);
+  });
+
+  it('supports error factory functions without invoking them when settled in time', async () => {
+    let factoryCalls = 0;
+    const factory = () => {
+      factoryCalls += 1;
+      return new TypeError('factory timeout error');
+    };
+
+    const result = await withTimeout(Promise.resolve('fast'), 100, factory);
+    expect(result).toBe('fast');
+    expect(factoryCalls).toBe(0);
+
+    const neverResolves = new Promise<string>(() => {});
+    await expect(withTimeout(neverResolves, 20, factory)).rejects.toThrow('factory timeout error');
+    expect(factoryCalls).toBe(1);
   });
 });

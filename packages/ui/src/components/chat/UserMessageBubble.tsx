@@ -18,7 +18,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Clock, PencilLine } from 'lucide-react'
 import type { StoredAttachment, ContentBadge } from '@craft-agent/core'
-import { normalizePath } from '@craft-agent/core/utils'
+import { normalizePath } from '@craft-agent/shared/utils/path-compare'
 import { cn } from '../../lib/utils'
 import { Markdown } from '../markdown'
 import { CopyButton } from '../overlay/CopyButton'

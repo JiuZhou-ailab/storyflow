@@ -7,7 +7,13 @@ import { useMemo, useEffect, useRef, useCallback, useState } from 'react'
 import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ToolDisplayMeta, AnnotationV1, TurnMetrics } from '@craft-agent/core'
-import { normalizePath, pathStartsWith, stripPathPrefix } from '@craft-agent/core/utils'
+import {
+  isWindowsPath,
+  normalizePath,
+  pathStartsWithForPlatform,
+  stripPathPrefixForPlatform,
+  type PathPlatform,
+} from '@craft-agent/shared/utils/path-compare'
 import { motion, AnimatePresence } from 'motion/react'
 import {
   ChevronRight,
@@ -411,18 +417,24 @@ function getTimestampOrderedActivities(activities: ActivityItem[]): ActivityItem
 function stripSessionFolderPath(filePath: string, sessionFolderPath?: string): string {
   if (!sessionFolderPath) return filePath
 
+  const platform: PathPlatform = isWindowsPath(filePath) || isWindowsPath(sessionFolderPath)
+    ? 'win32'
+    : typeof navigator !== 'undefined' && /win/i.test(navigator.platform)
+      ? 'win32'
+      : 'posix'
+
   // Get workspace path (parent of sessions folder)
   // sessionFolderPath: /path/workspaces/{uuid}/sessions/{sessionId}
   const workspacePath = normalizePath(sessionFolderPath).replace(/\/sessions\/[^/]+$/, '')
 
   // Try session folder first (more specific)
-  if (pathStartsWith(filePath, sessionFolderPath)) {
-    return stripPathPrefix(filePath, sessionFolderPath)
+  if (pathStartsWithForPlatform(filePath, sessionFolderPath, platform)) {
+    return stripPathPrefixForPlatform(filePath, sessionFolderPath, platform)
   }
 
   // Then try workspace folder
-  if (pathStartsWith(filePath, workspacePath)) {
-    return stripPathPrefix(filePath, workspacePath)
+  if (pathStartsWithForPlatform(filePath, workspacePath, platform)) {
+    return stripPathPrefixForPlatform(filePath, workspacePath, platform)
   }
 
   return filePath
