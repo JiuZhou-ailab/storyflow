@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type RefObject } from 'react'
 import { RICH_BLOCK_DEFAULTS, type RichBlockInteractionOptions } from './rich-block-interaction-spec'
 
 export function clampScale(value: number, min: number, max: number): number {
@@ -33,7 +33,7 @@ export function computeFitScale(
 }
 
 interface UseRichBlockInteractionsOptions extends RichBlockInteractionOptions {
-  containerRef: RefObject<HTMLDivElement | null>
+  containerRef?: RefObject<HTMLDivElement | null>
 }
 
 export function useRichBlockInteractions({
@@ -45,39 +45,55 @@ export function useRichBlockInteractions({
   wheelSensitivity = RICH_BLOCK_DEFAULTS.wheelSensitivity,
   keyboardShortcuts = true,
 }: UseRichBlockInteractionsOptions) {
-  const [scale, setScale] = useState(1)
-  const [translate, setTranslate] = useState({ x: 0, y: 0 })
+  const [transform, setTransform] = useState({ scale: 1, translate: { x: 0, y: 0 } })
+  const { scale, translate } = transform
   const [isDragging, setIsDragging] = useState(false)
   const [isAnimating, setIsAnimating] = useState(false)
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null)
 
+  const containerElRef = useRef<HTMLDivElement | null>(null)
+  const translateRef = useRef(translate)
+  translateRef.current = translate
   const isDraggingRef = useRef(false)
   const dragStartRef = useRef({ x: 0, y: 0 })
   const translateAtDragStartRef = useRef({ x: 0, y: 0 })
 
+  // Callback ref ensures effects attach even when Portal mounts children in a follow-up commit.
+  const setContainerRef = useCallback((node: HTMLDivElement | null) => {
+    containerElRef.current = node
+    if (containerRef && 'current' in containerRef) {
+      ;(containerRef as MutableRefObject<HTMLDivElement | null>).current = node
+    }
+    setContainerEl(prev => (prev === node ? prev : node))
+  }, [containerRef])
+
   const reset = useCallback(() => {
     setIsAnimating(true)
-    setScale(1)
-    setTranslate({ x: 0, y: 0 })
+    setTransform({ scale: 1, translate: { x: 0, y: 0 } })
   }, [])
 
   const zoomByStep = useCallback((direction: 'in' | 'out') => {
     setIsAnimating(true)
-    setScale(prev => {
-      const next = zoomStepScale(prev, direction, zoomStepFactor, minScale, maxScale)
-      const ratio = next / prev
-      setTranslate(t => ({ x: t.x * ratio, y: t.y * ratio }))
-      return next
+    setTransform(prev => {
+      const next = zoomStepScale(prev.scale, direction, zoomStepFactor, minScale, maxScale)
+      const ratio = next / prev.scale
+      return {
+        scale: next,
+        translate: { x: prev.translate.x * ratio, y: prev.translate.y * ratio },
+      }
     })
   }, [zoomStepFactor, minScale, maxScale])
 
   const zoomToPreset = useCallback((percent: number) => {
     setIsAnimating(true)
-    setScale(clampScale(percent / 100, minScale, maxScale))
-    setTranslate({ x: 0, y: 0 })
+    setTransform({
+      scale: clampScale(percent / 100, minScale, maxScale),
+      translate: { x: 0, y: 0 },
+    })
   }, [minScale, maxScale])
 
   const zoomToFit = useCallback((content: { width: number; height: number } | null) => {
-    const container = containerRef.current
+    const container = containerElRef.current ?? containerRef?.current
     if (!container || !content) {
       reset()
       return
@@ -86,8 +102,7 @@ export function useRichBlockInteractions({
     const rect = container.getBoundingClientRect()
     const fit = computeFitScale({ width: rect.width, height: rect.height }, content, minScale, maxScale)
     setIsAnimating(true)
-    setScale(fit)
-    setTranslate({ x: 0, y: 0 })
+    setTransform({ scale: fit, translate: { x: 0, y: 0 } })
   }, [containerRef, minScale, maxScale, reset])
 
   const onMouseDown = useCallback((e: ReactMouseEvent) => {
@@ -97,10 +112,7 @@ export function useRichBlockInteractions({
     setIsDragging(true)
     setIsAnimating(false)
     dragStartRef.current = { x: e.clientX, y: e.clientY }
-    setTranslate(t => {
-      translateAtDragStartRef.current = { x: t.x, y: t.y }
-      return t
-    })
+    translateAtDragStartRef.current = { x: translateRef.current.x, y: translateRef.current.y }
   }, [])
 
   const onDoubleClick = useCallback(() => {
@@ -111,10 +123,13 @@ export function useRichBlockInteractions({
     const handleMouseMove = (e: MouseEvent) => {
       if (!isDraggingRef.current) return
       setIsAnimating(false)
-      setTranslate({
-        x: translateAtDragStartRef.current.x + (e.clientX - dragStartRef.current.x),
-        y: translateAtDragStartRef.current.y + (e.clientY - dragStartRef.current.y),
-      })
+      setTransform(prev => ({
+        scale: prev.scale,
+        translate: {
+          x: translateAtDragStartRef.current.x + (e.clientX - dragStartRef.current.x),
+          y: translateAtDragStartRef.current.y + (e.clientY - dragStartRef.current.y),
+        },
+      }))
     }
 
     const handleMouseUp = () => {
@@ -132,7 +147,8 @@ export function useRichBlockInteractions({
   }, [])
 
   useEffect(() => {
-    const container = containerRef.current
+    if (!isOpen) return
+    const container = containerEl ?? containerRef?.current
     if (!container) return
 
     const handleWheel = (e: WheelEvent) => {
@@ -149,17 +165,19 @@ export function useRichBlockInteractions({
       const sensitivity = e.ctrlKey ? wheelSensitivity.trackpadPinch : wheelSensitivity.mouse
       const factor = Math.pow(2, -e.deltaY * sensitivity)
 
-      setScale(prev => {
-        const next = clampScale(prev * factor, minScale, maxScale)
-        const ratio = next / prev
-        setTranslate(t => cursorAnchoredTranslate(t, cursor, ratio))
-        return next
+      setTransform(prev => {
+        const next = clampScale(prev.scale * factor, minScale, maxScale)
+        const ratio = next / prev.scale
+        return {
+          scale: next,
+          translate: cursorAnchoredTranslate(prev.translate, cursor, ratio),
+        }
       })
     }
 
     container.addEventListener('wheel', handleWheel, { passive: false })
     return () => container.removeEventListener('wheel', handleWheel)
-  }, [containerRef, minScale, maxScale, wheelSensitivity])
+  }, [isOpen, containerEl, containerRef, minScale, maxScale, wheelSensitivity])
 
   useEffect(() => {
     if (!isOpen || !keyboardShortcuts) return
@@ -186,8 +204,7 @@ export function useRichBlockInteractions({
 
   useEffect(() => {
     if (!isOpen) return
-    setScale(1)
-    setTranslate({ x: 0, y: 0 })
+    setTransform({ scale: 1, translate: { x: 0, y: 0 } })
     setIsDragging(false)
     isDraggingRef.current = false
   }, [isOpen])
@@ -198,6 +215,7 @@ export function useRichBlockInteractions({
     isDragging,
     isAnimating,
     setIsAnimating,
+    setContainerRef,
     zoomByStep,
     zoomToPreset,
     zoomToFit,

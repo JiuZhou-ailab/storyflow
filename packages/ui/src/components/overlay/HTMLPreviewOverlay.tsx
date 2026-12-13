@@ -16,6 +16,7 @@ import { Globe } from 'lucide-react'
 import { PreviewOverlay } from './PreviewOverlay'
 import { CopyButton } from './CopyButton'
 import { ItemNavigator } from './ItemNavigator'
+import { useCachedSrcLoader } from '../../lib/useCachedSrcLoader'
 
 /**
  * Inject `<base target="_top">` so link clicks navigate the top frame,
@@ -73,7 +74,7 @@ export function HTMLPreviewOverlay({
   const { t } = useTranslation()
   const resolvedItems = React.useMemo<PreviewItem[]>(() => {
     if (items && items.length > 0) return items
-    if (html) return [{ src: '__single__' }]
+    if (html !== undefined) return [{ src: '__single__' }]
     return []
   }, [items, html])
 
@@ -81,57 +82,44 @@ export function HTMLPreviewOverlay({
   const iframeRef = React.useRef<HTMLIFrameElement>(null)
   const [contentSize, setContentSize] = React.useState<{ width: number; height: number } | null>(null)
 
-  // Internal content cache (merges external + locally loaded)
-  const [internalCache, setInternalCache] = React.useState<Record<string, string>>({})
-  const [loadingItem, setLoadingItem] = React.useState(false)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
-
-  // Merge caches — external takes precedence, plus single html prop
-  const mergedCache = React.useMemo(() => {
-    const merged: Record<string, string> = { ...internalCache }
-    if (externalCache) Object.assign(merged, externalCache)
-    if (html) merged['__single__'] = html
-    return merged
-  }, [internalCache, externalCache, html])
+  const externalCacheWithSingle = React.useMemo(() => {
+    if (html === undefined) return externalCache
+    return { ...externalCache, __single__: html }
+  }, [externalCache, html])
 
   const activeItem = resolvedItems[activeIdx]
-  const activeContent = activeItem ? mergedCache[activeItem.src] : undefined
+
+  const {
+    activeValue: activeContent,
+    loading: loadingItem,
+    error: loadError,
+  } = useCachedSrcLoader<string>({
+    enabled: isOpen,
+    src: activeItem?.src,
+    externalCache: externalCacheWithSingle,
+    load: onLoadContent,
+    fallbackError: 'Failed to load content',
+  })
 
   // Reset index when overlay opens
   React.useEffect(() => {
     if (isOpen) {
-      setActiveIdx(initialIndex)
+      const bounded = resolvedItems.length > 0
+        ? Math.max(0, Math.min(initialIndex, resolvedItems.length - 1))
+        : 0
+      setActiveIdx(bounded)
       setContentSize(null)
     }
-  }, [isOpen, initialIndex])
+  }, [isOpen, initialIndex, resolvedItems.length])
 
-  // Reset size when active item changes
+  // Reset measured iframe size when active item changes
   React.useEffect(() => {
     setContentSize(null)
-    setLoadError(null)
-  }, [activeIdx])
-
-  // Load content for active item if not cached
-  React.useEffect(() => {
-    if (!isOpen || !activeItem?.src) return
-    if (mergedCache[activeItem.src]) return
-    if (!onLoadContent) return
-
-    setLoadingItem(true)
-    setLoadError(null)
-    onLoadContent(activeItem.src)
-      .then((content) => {
-        setInternalCache((prev) => ({ ...prev, [activeItem.src]: content }))
-      })
-      .catch((err) => {
-        setLoadError(err instanceof Error ? err.message : 'Failed to load content')
-      })
-      .finally(() => setLoadingItem(false))
-  }, [isOpen, activeItem?.src, mergedCache, onLoadContent])
+  }, [activeIdx, activeItem?.src])
 
   // Preprocess active HTML
   const processedHtml = React.useMemo(
-    () => activeContent ? injectBaseTarget(activeContent) : null,
+    () => activeContent !== undefined ? injectBaseTarget(activeContent) : null,
     [activeContent]
   )
 
@@ -165,7 +153,7 @@ export function HTMLPreviewOverlay({
   const headerActions = (
     <div className="flex items-center gap-2">
       <ItemNavigator items={resolvedItems} activeIndex={activeIdx} onSelect={setActiveIdx} size="md" />
-      <CopyButton content={activeContent || ''} label="Copy HTML" className="bg-background shadow-minimal" />
+      <CopyButton content={activeContent ?? ''} label="Copy HTML" className="bg-background shadow-minimal" />
     </div>
   )
 
@@ -183,13 +171,13 @@ export function HTMLPreviewOverlay({
       headerActions={headerActions}
     >
       <div className="px-6 pb-6">
-        {loadingItem && !activeContent && (
+        {loadingItem && activeContent === undefined && (
           <div className="py-12 text-center text-muted-foreground text-sm">{t('common.loading')}</div>
         )}
-        {loadError && !activeContent && (
+        {loadError && activeContent === undefined && (
           <div className="py-12 text-center text-destructive/70 text-sm">{loadError}</div>
         )}
-        {processedHtml && (
+        {processedHtml !== null && (
           <div
             className="bg-white rounded-[12px] overflow-hidden shadow-minimal mx-auto"
             style={{

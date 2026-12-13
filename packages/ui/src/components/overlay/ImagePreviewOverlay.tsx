@@ -2,7 +2,6 @@
  * ImagePreviewOverlay - In-app image preview for the link interceptor and markdown blocks.
  */
 
-import * as React from 'react'
 import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Image } from 'lucide-react'
@@ -51,14 +50,13 @@ export function ImagePreviewOverlay({
   const [error, setError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
 
-  const containerRef = React.useRef<HTMLDivElement>(null)
-
   const {
     scale,
     translate,
     isDragging,
     isAnimating,
     setIsAnimating,
+    setContainerRef,
     zoomByStep,
     zoomToPreset,
     zoomToFit,
@@ -67,7 +65,6 @@ export function ImagePreviewOverlay({
     onDoubleClick,
   } = useRichBlockInteractions({
     isOpen,
-    containerRef,
   })
 
   const activeItem = resolvedItems[activeIdx]
@@ -164,7 +161,7 @@ export function ImagePreviewOverlay({
       headerActions={headerActions}
     >
       <div
-        ref={containerRef}
+        ref={setContainerRef}
         className="min-h-full flex items-center justify-center p-4 select-none"
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
