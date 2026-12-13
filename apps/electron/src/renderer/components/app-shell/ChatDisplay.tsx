@@ -539,6 +539,7 @@ function ProcessingIndicator({
 
   return (
     <div
+      data-testid="processing-indicator"
       role={isStalled ? 'status' : undefined}
       className={cn(
         'flex items-center gap-2 px-3 py-1 -mb-1 text-[13px]',

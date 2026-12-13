@@ -363,6 +363,10 @@ function Harness() {
   const [pendingUserQuestion, setPendingUserQuestion] = React.useState(undefined)
   const [pendingCredential, setPendingCredential] = React.useState(undefined)
 
+  React.useEffect(() => {
+    window.__commitCount = (window.__commitCount || 0) + 1
+  })
+
   window.__setState = {
     setSession,
     setPendingPermission,
@@ -502,166 +506,213 @@ await build({
       const bundleCode = readFileSync(bundlePath, 'utf-8')
 
       const checks = `async () => {
-        const wait = async (test) => {
+        const wait = async (test, label = 'condition') => {
           for (let i = 0; i < 200; i++) {
             if (test()) return;
             await window.__pause(25);
           }
-          throw new Error('UI mount timeout');
+          throw new Error('Timeout waiting for: ' + label);
         };
-        const hasStalledText = () => document.body.textContent.includes('No new progress for a while');
+        const flushCommit = async (mutate) => {
+          const before = window.__commitCount || 0;
+          mutate();
+          await wait(() => (window.__commitCount || 0) > before, 'react commit');
+          // Let 0ms timers (e.g. already-stalled session detection) and effects settle.
+          await window.__pause(30);
+        };
+        const getIndicator = () => document.querySelector('[data-testid="processing-indicator"]');
+        const isStalledIndicator = () => {
+          const el = getIndicator();
+          return Boolean(el && el.getAttribute('role') === 'status');
+        };
+        const hasStalledText = () => {
+          const el = getIndicator();
+          return Boolean(el && el.textContent && el.textContent.includes('No new progress for a while'));
+        };
         const waitForStall = async (expected) => {
-          for (let i = 0; i < 40; i++) {
-            if (hasStalledText() === expected) return expected;
-            await window.__pause(30);
-          }
-          return hasStalledText();
+          await wait(
+            () => isStalledIndicator() === expected && hasStalledText() === expected,
+            'stall=' + expected,
+          );
+          return expected;
         };
 
-        await wait(() => window.__mounted && document.body.textContent.includes('hello'));
+        await wait(
+          () => window.__mounted && (window.__commitCount || 0) >= 1 && Boolean(getIndicator()) && document.body.textContent.includes('hello'),
+          'initial mount',
+        );
         await window.__pause(50);
-        const initial = hasStalledText();
+        const initial = isStalledIndicator() || hasStalledText();
 
         // 1) Stall after 60s -> Permission prompt opens -> closes -> must wait another 60s
         await window.__advanceTime(60000);
         const after60s = await waitForStall(true);
 
-        window.__setState.setPendingPermission({
-          requestId: 'perm-1',
-          sessionId: 'session-1',
-          toolName: 'Bash',
-          command: 'ls',
-          description: 'Run ls',
+        await flushCommit(() => {
+          window.__setState.setPendingPermission({
+            requestId: 'perm-1',
+            sessionId: 'session-1',
+            toolName: 'Bash',
+            command: 'ls',
+            description: 'Run ls',
+          });
         });
+        await wait(() => document.body.textContent.includes('Permission required'), 'permission prompt open');
         const whilePermissionOpen = await waitForStall(false);
 
-        window.__setState.setPendingPermission(undefined);
+        await flushCommit(() => {
+          window.__setState.setPendingPermission(undefined);
+        });
+        await wait(() => !document.body.textContent.includes('Permission required'), 'permission prompt closed');
         await window.__pause(550);
-        const immediatelyAfterPermissionClose = hasStalledText();
+        const immediatelyAfterPermissionClose = isStalledIndicator() || hasStalledText();
 
         await window.__advanceTime(59999);
         await window.__pause(550);
-        const beforeFull60sAfterPermissionClose = hasStalledText();
+        const beforeFull60sAfterPermissionClose = isStalledIndicator() || hasStalledText();
 
         await window.__advanceTime(1);
         const afterFull60sAfterPermissionClose = await waitForStall(true);
 
         // 2) Question prompt & Credential prompt also clear stalled state on close
-        window.__setState.setPendingUserQuestion({
-          requestId: 'q-1',
-          sessionId: 'session-1',
-          questions: [{ header: 'Pick', question: 'Which option?', options: [{ label: 'A', description: 'Option A' }], multiSelect: false }],
+        await flushCommit(() => {
+          window.__setState.setPendingUserQuestion({
+            requestId: 'q-1',
+            sessionId: 'session-1',
+            questions: [{ header: 'Pick', question: 'Which option?', options: [{ label: 'A', description: 'Option A' }], multiSelect: false }],
+          });
         });
+        await wait(() => document.body.textContent.includes('Which option?'), 'question prompt open');
         const whileQuestionOpen = await waitForStall(false);
-        window.__setState.setPendingUserQuestion(undefined);
+
+        await flushCommit(() => {
+          window.__setState.setPendingUserQuestion(undefined);
+        });
+        await wait(() => !document.body.textContent.includes('Which option?'), 'question prompt closed');
         await window.__pause(550);
-        const immediatelyAfterQuestionClose = hasStalledText();
+        const immediatelyAfterQuestionClose = isStalledIndicator() || hasStalledText();
 
         await window.__advanceTime(60000);
         const afterQuestionStalledAgain = await waitForStall(true);
 
-        window.__setState.setPendingCredential({
-          requestId: 'cred-1',
-          sessionId: 'session-1',
-          sourceSlug: 'github',
-          sourceName: 'GitHub',
-          type: 'credential',
-          mode: 'bearer',
+        await flushCommit(() => {
+          window.__setState.setPendingCredential({
+            requestId: 'cred-1',
+            sessionId: 'session-1',
+            sourceSlug: 'github',
+            sourceName: 'GitHub',
+            type: 'credential',
+            mode: 'bearer',
+          });
         });
+        await wait(() => document.body.textContent.includes('GitHub'), 'credential prompt open');
         const whileCredentialOpen = await waitForStall(false);
-        window.__setState.setPendingCredential(undefined);
+
+        await flushCommit(() => {
+          window.__setState.setPendingCredential(undefined);
+        });
+        await wait(() => !document.body.textContent.includes('GitHub'), 'credential prompt closed');
         await window.__pause(550);
-        const immediatelyAfterCredentialClose = hasStalledText();
+        const immediatelyAfterCredentialClose = isStalledIndicator() || hasStalledText();
 
         // 3) Same-length content replacement refreshes the 60s timer in ChatDisplay
         const tProgress1 = window.__now();
-        window.__setState.setSession({
-          id: 'session-1',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: true,
-          lastMessageAt: 1_000_000,
-          messages: [
-            { id: 'u1', role: 'user', content: 'hello', timestamp: 1_000_000 },
-            { id: 'a1', role: 'assistant', content: 'Step 1/5', isStreaming: true, timestamp: tProgress1 },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-1',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: true,
+            lastMessageAt: 1_000_000,
+            messages: [
+              { id: 'u1', role: 'user', content: 'hello', timestamp: 1_000_000 },
+              { id: 'a1', role: 'assistant', content: 'Step 1/5', isStreaming: true, timestamp: tProgress1 },
+            ],
+          });
         });
-        await window.__pause(50);
         await window.__advanceTime(50000);
         const tProgress2 = window.__now();
-        window.__setState.setSession({
-          id: 'session-1',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: true,
-          lastMessageAt: 1_000_000,
-          messages: [
-            { id: 'u1', role: 'user', content: 'hello', timestamp: 1_000_000 },
-            { id: 'a1', role: 'assistant', content: 'Step 2/5', isStreaming: true, timestamp: tProgress2 },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-1',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: true,
+            lastMessageAt: 1_000_000,
+            messages: [
+              { id: 'u1', role: 'user', content: 'hello', timestamp: 1_000_000 },
+              { id: 'a1', role: 'assistant', content: 'Step 2/5', isStreaming: true, timestamp: tProgress2 },
+            ],
+          });
         });
-        await window.__pause(50);
         await window.__advanceTime(20000);
         await window.__pause(550);
-        const afterSameLengthUpdate20s = hasStalledText();
+        const afterSameLengthUpdate20s = isStalledIndicator() || hasStalledText();
         await window.__advanceTime(40000);
         const afterSameLengthUpdate60s = await waitForStall(true);
 
         // 4) Switching from stalled session to fresh session clears stall immediately; switching to stuck session flags it
         const tSwitch = window.__now();
-        window.__setState.setSession({
-          id: 'session-2',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: true,
-          lastMessageAt: tSwitch,
-          messages: [
-            { id: 'u2', role: 'user', content: 'fresh session', timestamp: tSwitch },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-2',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: true,
+            lastMessageAt: tSwitch,
+            messages: [
+              { id: 'u2', role: 'user', content: 'fresh session', timestamp: tSwitch },
+            ],
+          });
         });
         await window.__pause(550);
-        const freshSwitchedStalled = hasStalledText();
+        const freshSwitchedStalled = isStalledIndicator() || hasStalledText();
 
-        window.__setState.setSession({
-          id: 'session-3',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: true,
-          lastMessageAt: tSwitch - 65000,
-          messages: [
-            { id: 'u3', role: 'user', content: 'stuck session', timestamp: tSwitch - 65000 },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-3',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: true,
+            lastMessageAt: tSwitch - 65000,
+            messages: [
+              { id: 'u3', role: 'user', content: 'stuck session', timestamp: tSwitch - 65000 },
+            ],
+          });
         });
         const stuckSwitchedStalled = await waitForStall(true);
 
         // 5) Starting processing from idle on the same session starts a fresh 60s window even with an older lastMessageAt
         const tIdle = window.__now();
-        window.__setState.setSession({
-          id: 'session-4',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: false,
-          lastMessageAt: tIdle - 120000,
-          messages: [
-            { id: 'u4', role: 'user', content: 'earlier message', timestamp: tIdle - 120000 },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-4',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: false,
+            lastMessageAt: tIdle - 120000,
+            messages: [
+              { id: 'u4', role: 'user', content: 'earlier message', timestamp: tIdle - 120000 },
+            ],
+          });
         });
-        await window.__pause(50);
-        window.__setState.setSession({
-          id: 'session-4',
-          workspaceId: 'ws-1',
-          workspaceName: 'Test',
-          isProcessing: true,
-          lastMessageAt: tIdle - 120000,
-          messages: [
-            { id: 'u4', role: 'user', content: 'earlier message', timestamp: tIdle - 120000 },
-          ],
+        await flushCommit(() => {
+          window.__setState.setSession({
+            id: 'session-4',
+            workspaceId: 'ws-1',
+            workspaceName: 'Test',
+            isProcessing: true,
+            lastMessageAt: tIdle - 120000,
+            messages: [
+              { id: 'u4', role: 'user', content: 'earlier message', timestamp: tIdle - 120000 },
+            ],
+          });
         });
         await window.__pause(550);
-        const sameSessionStartStalled = hasStalledText();
+        const sameSessionStartStalled = isStalledIndicator() || hasStalledText();
         await window.__advanceTime(59999);
         await window.__pause(550);
-        const sameSessionBefore60s = hasStalledText();
+        const sameSessionBefore60s = isStalledIndicator() || hasStalledText();
         await window.__advanceTime(1);
         const sameSessionAt60s = await waitForStall(true);
 
@@ -711,7 +762,7 @@ app.whenReady().then(async () => {
         stdout: 'pipe',
         stderr: 'pipe',
       })
-      const timer = setTimeout(() => child.kill(), 25_000)
+      const timer = setTimeout(() => child.kill(), 45_000)
       const [stdout, stderr, exit] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
@@ -743,5 +794,5 @@ app.whenReady().then(async () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  }, 30_000)
+  }, 50_000)
 })
