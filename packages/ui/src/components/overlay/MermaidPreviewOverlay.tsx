@@ -2,7 +2,6 @@
  * MermaidPreviewOverlay — fullscreen diagram preview with zoom and pan.
  */
 
-import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitGraph } from 'lucide-react'
 import { PreviewOverlay } from './PreviewOverlay'
@@ -33,7 +32,6 @@ export function MermaidPreviewOverlay({
   code,
 }: MermaidPreviewOverlayProps) {
   const { t } = useTranslation()
-  const containerRef = useRef<HTMLDivElement>(null)
 
   const {
     scale,
@@ -41,6 +39,7 @@ export function MermaidPreviewOverlay({
     isDragging,
     isAnimating,
     setIsAnimating,
+    setContainerRef,
     zoomByStep,
     zoomToPreset,
     zoomToFit,
@@ -49,7 +48,6 @@ export function MermaidPreviewOverlay({
     onDoubleClick,
   } = useRichBlockInteractions({
     isOpen,
-    containerRef,
   })
 
   const isDefaultView = scale === 1 && translate.x === 0 && translate.y === 0
@@ -86,7 +84,7 @@ export function MermaidPreviewOverlay({
       headerActions={headerActions}
     >
       <div
-        ref={containerRef}
+        ref={setContainerRef}
         className="flex items-center justify-center select-none"
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}

@@ -36,6 +36,7 @@ import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
 import { useTranslation } from 'react-i18next'
+import { getOwnRecordValue, useCachedSrcLoader } from '../../lib/useCachedSrcLoader'
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -124,32 +125,26 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
   const [activeIndex, setActiveIndex] = React.useState(0)
   const [isFullscreen, setIsFullscreen] = React.useState(false)
 
-  // Content cache: src path → loaded HTML string
-  const [contentCache, setContentCache] = React.useState<Record<string, string>>({})
-  const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-
   const activeItem = items[activeIndex]
-  const activeHtml = activeItem ? contentCache[activeItem.src] : undefined
 
-  // Load active item's content when it changes
   React.useEffect(() => {
-    if (!activeItem?.src || !onReadFile) return
-    if (contentCache[activeItem.src]) {
-      setError(null)
-      return
+    if (!activeItem || activeIndex > items.length - 1) {
+      setActiveIndex(0)
     }
-    setLoading(true)
-    setError(null)
-    onReadFile(activeItem.src)
-      .then((content) => {
-        setContentCache((prev) => ({ ...prev, [activeItem.src]: content }))
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to read HTML file')
-      })
-      .finally(() => setLoading(false))
-  }, [activeItem?.src, onReadFile, contentCache])
+  }, [activeIndex, activeItem, items.length])
+
+  const {
+    cache: contentCache,
+    cacheRef: contentCacheRef,
+    activeValue: activeHtml,
+    loading,
+    error,
+    setInternalCache: setContentCache,
+  } = useCachedSrcLoader<string>({
+    src: activeItem?.src,
+    load: onReadFile,
+    fallbackError: 'Failed to read HTML file',
+  })
 
   // Preprocess all cached HTML (inject base target for links)
   const processedCache = React.useMemo(() => {
@@ -165,12 +160,13 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
 
   // Stable onLoadContent callback for the overlay
   const handleLoadContent = React.useCallback(async (src: string) => {
-    if (contentCache[src]) return contentCache[src]
+    const cached = getOwnRecordValue(contentCacheRef.current, src)
+    if (cached !== undefined) return cached
     if (!onReadFile) throw new Error('Cannot load content')
     const content = await onReadFile(src)
     setContentCache((prev) => ({ ...prev, [src]: content }))
     return content
-  }, [contentCache, onReadFile])
+  }, [contentCacheRef, onReadFile, setContentCache])
 
   // Invalid spec → fall back to code block
   if (!spec || items.length === 0) {
@@ -210,7 +206,7 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
         <div className="relative max-h-[400px] overflow-hidden">
           {/* Render all cached items as hidden iframes — prevents flash on tab switch */}
           {items.map((item, i) => {
-            const processed = processedCache[item.src]
+            const processed = getOwnRecordValue(processedCache, item.src)
             if (!processed) return null
             return (
               <iframe
@@ -228,12 +224,12 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
           })}
 
           {/* Loading state for uncached active item */}
-          {!activeHtml && loading && (
+          {activeHtml === undefined && loading && (
             <div className="py-8 text-center text-muted-foreground text-[13px]">{t('common.loading')}</div>
           )}
 
           {/* Error state for uncached active item */}
-          {!activeHtml && !loading && error && (
+          {activeHtml === undefined && !loading && error && (
             <div className="py-6 text-center text-destructive/70 text-[13px]">{error}</div>
           )}
 

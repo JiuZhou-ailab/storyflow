@@ -36,6 +36,7 @@ import { PDFPreviewOverlay } from '../overlay/PDFPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
 import { useTranslation } from 'react-i18next'
+import { getOwnRecordValue, useCachedSrcLoader } from '../../lib/useCachedSrcLoader'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
 
@@ -112,51 +113,49 @@ export function MarkdownPdfBlock({ code, className, onCreateRegionAnnotation: _o
   const [activeIndex, setActiveIndex] = React.useState(0)
   const [isFullscreen, setIsFullscreen] = React.useState(false)
 
-  // Content cache: src path → loaded Uint8Array (master copy, never passed to react-pdf directly)
-  const [contentCache, setContentCache] = React.useState<Record<string, Uint8Array>>({})
-  const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-
   const activeItem = items[activeIndex]
-  const activePdfData = activeItem ? contentCache[activeItem.src] : undefined
 
-  // Load active item's content when it changes
   React.useEffect(() => {
-    if (!activeItem?.src || !onReadFileBinary) return
-    if (contentCache[activeItem.src]) {
-      setError(null)
-      return
+    if (!activeItem || activeIndex > items.length - 1) {
+      setActiveIndex(0)
     }
-    setLoading(true)
-    setError(null)
-    onReadFileBinary(activeItem.src)
-      .then((data) => {
-        // Store a copy — react-pdf transfers ArrayBuffers to workers, detaching the original
-        setContentCache((prev) => ({ ...prev, [activeItem.src]: new Uint8Array(data) }))
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to read PDF file')
-      })
-      .finally(() => setLoading(false))
-  }, [activeItem?.src, onReadFileBinary, contentCache])
+  }, [activeIndex, activeItem, items.length])
+
+  // Content cache: src path → loaded Uint8Array (master copy, never passed to react-pdf directly)
+  const {
+    cache: contentCache,
+    cacheRef: contentCacheRef,
+    activeValue: activePdfData,
+    loading,
+    error,
+  } = useCachedSrcLoader<Uint8Array>({
+    src: activeItem?.src,
+    load: onReadFileBinary,
+    // Store a copy — react-pdf transfers ArrayBuffers to workers, detaching the original
+    transform: (data) => new Uint8Array(data),
+    fallbackError: 'Failed to read PDF file',
+  })
 
   // Stable file objects per item (ref ensures Documents don't remount on re-render).
   // Each Document gets its own Uint8Array copy since react-pdf transfers the ArrayBuffer.
   const fileObjsRef = React.useRef<Record<string, { data: Uint8Array }>>({})
+  const fileObjSourcesRef = React.useRef<Record<string, Uint8Array>>({})
   for (const [src, data] of Object.entries(contentCache)) {
-    if (!fileObjsRef.current[src]) {
+    if (!Object.hasOwn(fileObjsRef.current, src) || getOwnRecordValue(fileObjSourcesRef.current, src) !== data) {
       fileObjsRef.current[src] = { data: new Uint8Array(data) }
+      fileObjSourcesRef.current[src] = data
     }
   }
 
-  const activeFileObj = activeItem ? fileObjsRef.current[activeItem.src] : undefined
+  const activeFileObj = getOwnRecordValue(fileObjsRef.current, activeItem?.src)
 
   // Fullscreen overlay: always provide a fresh copy (the overlay's Document will also transfer it)
   const loadPdfData = React.useCallback(async (path: string) => {
-    if (contentCache[path]) return new Uint8Array(contentCache[path])
+    const cached = getOwnRecordValue(contentCacheRef.current, path)
+    if (cached !== undefined) return new Uint8Array(cached)
     if (!onReadFileBinary) throw new Error('Cannot load PDF')
     return onReadFileBinary(path)
-  }, [contentCache, onReadFileBinary])
+  }, [contentCacheRef, onReadFileBinary])
 
   const hasMultiple = items.length > 1
 
@@ -241,7 +240,7 @@ export function MarkdownPdfBlock({ code, className, onCreateRegionAnnotation: _o
       <PDFPreviewOverlay
         isOpen={isFullscreen}
         onClose={() => setIsFullscreen(false)}
-        filePath={activeItem!.src}
+        filePath={activeItem?.src ?? ''}
         items={items}
         initialIndex={activeIndex}
         loadPdfData={loadPdfData}
