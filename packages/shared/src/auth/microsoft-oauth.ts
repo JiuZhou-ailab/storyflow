@@ -17,7 +17,7 @@
 import { URL } from 'url';
 import { randomBytes, createHash } from 'crypto';
 import { openUrl } from '../utils/open-url.ts';
-import { createCallbackServer, type AppType } from './callback-server.ts';
+import { createCallbackServer, type AppType, type CallbackServer } from './callback-server.ts';
 import { type MicrosoftService } from '../sources/types.ts';
 import { type OAuthSessionContext, buildOAuthDeeplinkUrl } from './types.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult } from './oauth-flow-types.ts';
@@ -356,6 +356,7 @@ export async function exchangeMicrosoftOAuth(params: OAuthExchangeParams): Promi
 export async function startMicrosoftOAuth(
   options: MicrosoftOAuthOptions = {}
 ): Promise<MicrosoftOAuthResult> {
+  let callbackServer: CallbackServer | null = null;
   try {
     // Verify OAuth credentials are configured
     if (!isMicrosoftOAuthConfigured()) {
@@ -376,7 +377,11 @@ export async function startMicrosoftOAuth(
     // Start callback server with deeplink for returning to chat session
     const appType = options.appType || 'electron';
     const deeplinkUrl = buildOAuthDeeplinkUrl(options.sessionContext);
-    const callbackServer = await createCallbackServer({ appType, deeplinkUrl });
+    callbackServer = await createCallbackServer({
+      appType,
+      deeplinkUrl,
+      expectedState: state,
+    });
     const redirectUri = `${callbackServer.url}/callback`;
 
     // Build authorization URL
@@ -442,5 +447,7 @@ export async function startMicrosoftOAuth(
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error during Microsoft OAuth',
     };
+  } finally {
+    await callbackServer?.close();
   }
 }

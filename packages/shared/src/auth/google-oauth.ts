@@ -14,7 +14,7 @@
 import { URL } from 'url';
 import { randomBytes, createHash } from 'crypto';
 import { openUrl } from '../utils/open-url.ts';
-import { createCallbackServer, type AppType } from './callback-server.ts';
+import { createCallbackServer, type AppType, type CallbackServer } from './callback-server.ts';
 import { type GoogleService } from '../sources/types.ts';
 import { type OAuthSessionContext, buildOAuthDeeplinkUrl } from './types.ts';
 import type { PreparedOAuthFlow, OAuthExchangeParams, OAuthExchangeResult } from './oauth-flow-types.ts';
@@ -382,6 +382,7 @@ export async function exchangeGoogleOAuth(params: OAuthExchangeParams): Promise<
 export async function startGoogleOAuth(
   options: GoogleOAuthOptions = {}
 ): Promise<GoogleOAuthResult> {
+  let callbackServer: CallbackServer | null = null;
   try {
     // Resolve credentials: use provided values or fall back to env vars
     const clientId = options.clientId || GOOGLE_CLIENT_ID_ENV;
@@ -407,7 +408,11 @@ export async function startGoogleOAuth(
     // Start callback server with deeplink for returning to chat session
     const appType = options.appType || 'electron';
     const deeplinkUrl = buildOAuthDeeplinkUrl(options.sessionContext);
-    const callbackServer = await createCallbackServer({ appType, deeplinkUrl });
+    callbackServer = await createCallbackServer({
+      appType,
+      deeplinkUrl,
+      expectedState: state,
+    });
     const redirectUri = `${callbackServer.url}/callback`;
 
     // Build authorization URL
@@ -481,5 +486,7 @@ export async function startGoogleOAuth(
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error during Google OAuth',
     };
+  } finally {
+    await callbackServer?.close();
   }
 }

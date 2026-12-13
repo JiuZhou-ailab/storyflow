@@ -8,6 +8,53 @@ import { CRAFT_LOGO_HTML } from '../branding.ts';
 
 export type AppType = 'terminal' | 'electron';
 
+const APP_DEEPLINK_PROTOCOL = /^craftagents\d*:$/i;
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&#39;';
+      default:
+        return character;
+    }
+  });
+}
+
+function validateDeeplinkUrl(deeplinkUrl: string | undefined): string | undefined {
+  if (deeplinkUrl === undefined) return undefined;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(deeplinkUrl);
+  } catch {
+    throw new Error('Invalid deeplink URL');
+  }
+
+  if (!APP_DEEPLINK_PROTOCOL.test(parsed.protocol)) {
+    throw new Error('Invalid deeplink URL protocol');
+  }
+
+  return parsed.href;
+}
+
+function serializeForScript(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003C')
+    .replace(/>/g, '\\u003E')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 /**
  * Generate a minimal, clean callback page matching the app's design system.
  * Logo at top, status message in a card below.
@@ -19,7 +66,8 @@ export function generateCallbackPage(options: {
   appType?: AppType;
   deeplinkUrl?: string;
 }): string {
-  const { title, isSuccess, errorDetail, deeplinkUrl } = options;
+  const { title, isSuccess, errorDetail } = options;
+  const deeplinkUrl = validateDeeplinkUrl(options.deeplinkUrl);
 
   // Status message based on success/error
   const statusMessage = isSuccess
@@ -28,11 +76,15 @@ export function generateCallbackPage(options: {
       ? `Authorization failed: ${errorDetail}`
       : 'Authorization failed';
 
+  const escapedTitle = escapeHtml(title);
+  const escapedStatusMessage = escapeHtml(statusMessage);
+  const escapedDeeplinkUrl = deeplinkUrl ? escapeHtml(deeplinkUrl) : undefined;
+
   // Generate deeplink redirect and auto-close for success
   const autoCloseScript = isSuccess
     ? `
     setTimeout(() => {
-      ${deeplinkUrl ? `window.location.href = '${deeplinkUrl}';` : ''}
+      ${deeplinkUrl ? `window.location.href = ${serializeForScript(deeplinkUrl)};` : ''}
       window.close();
     }, 1500);`
     : '';
@@ -43,7 +95,7 @@ export function generateCallbackPage(options: {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Craft - ${title}</title>
+  <title>Craft - ${escapedTitle}</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -172,10 +224,10 @@ export function generateCallbackPage(options: {
   <div class="content">
     <pre class="logo">${CRAFT_LOGO_HTML}</pre>
     <div class="card">
-      <div class="status">${statusMessage}</div>
+      <div class="status">${escapedStatusMessage}</div>
     </div>
     <div class="hint">${isSuccess ? 'You can now return to the application.' : 'Please close this window and try again.'}</div>
-    ${deeplinkUrl ? `<a href="${deeplinkUrl}" class="return-link">Craft Agents</a>` : ''}
+    ${escapedDeeplinkUrl ? `<a href="${escapedDeeplinkUrl}" class="return-link">Craft Agents</a>` : ''}
   </div>
   <script>${autoCloseScript}</script>
 </body>
