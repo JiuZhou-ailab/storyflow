@@ -32,6 +32,27 @@ function findActiveTurnStartIndex(transcriptMessages: readonly Message[]): numbe
   return 0
 }
 
+function digestText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '0'
+  let fnv = 0x811c9dc5
+  let mix = 0x9e3779b1
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    fnv = Math.imul(fnv ^ code, 0x01000193) >>> 0
+    mix = Math.imul(mix ^ (code + index + 1), 0x85ebca6b) >>> 0
+  }
+  return `${value.length}:${fnv.toString(36)}:${mix.toString(36)}`
+}
+
+function digestToolInput(toolInput: Message['toolInput']): string {
+  if (!toolInput) return '0'
+  try {
+    return digestText(JSON.stringify(toolInput))
+  } catch {
+    return '1'
+  }
+}
+
 /**
  * Compute a compact signature of observable active-turn progress.
  * Returns null when the session is not actively processing.
@@ -56,12 +77,12 @@ export function getProcessingProgressSignature(
     parts.push([
       message.id,
       message.role,
-      typeof message.content === 'string' ? message.content.length : 0,
+      digestText(message.content),
       message.isStreaming ? '1' : '0',
       message.toolStatus ?? '',
-      typeof message.toolResult === 'string' ? message.toolResult.length : 0,
+      digestText(message.toolResult),
       message.elapsedSeconds ?? '',
-      message.toolInput ? '1' : '0',
+      digestToolInput(message.toolInput),
     ].join(':'))
   }
 
@@ -115,7 +136,12 @@ export function advanceProcessingProgressTracker(
   const signature = getProcessingProgressSignature(session, transcriptMessages)
   if (signature === null) return null
 
-  if (!previous || previous.sessionId !== session.id) {
+  if (
+    !previous
+    || previous.sessionId !== session.id
+    || wasIdleOnSameSession
+    || wasStructuredPromptOpen
+  ) {
     const lastProgressAt = (wasIdleOnSameSession || wasStructuredPromptOpen)
       ? now
       : getInitialProcessingProgressTimestamp(session, transcriptMessages, now)
@@ -137,11 +163,20 @@ export function advanceProcessingProgressTracker(
   }
 }
 
+export function getRemainingProcessingStallMs(
+  tracker: ProcessingProgressTracker | null,
+  now = Date.now(),
+  thresholdMs = PROCESSING_STALL_THRESHOLD_MS,
+): number | null {
+  if (!tracker) return null
+  return Math.max(0, thresholdMs - (now - tracker.lastProgressAt))
+}
+
 export function isProcessingStalled(
   tracker: ProcessingProgressTracker | null,
   now = Date.now(),
   thresholdMs = PROCESSING_STALL_THRESHOLD_MS,
 ): boolean {
-  if (!tracker) return false
-  return now - tracker.lastProgressAt >= thresholdMs
+  const remainingMs = getRemainingProcessingStallMs(tracker, now, thresholdMs)
+  return remainingMs !== null && remainingMs === 0
 }
