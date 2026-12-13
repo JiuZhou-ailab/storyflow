@@ -72,9 +72,11 @@ import {
 import { findRetryTargetUserMessage } from "./error-message-actions"
 import { ErrorMessage } from "./ErrorMessage"
 import {
-  PROCESSING_STALL_THRESHOLD_MS,
-  getInitialProcessingProgressTimestamp,
+  advanceProcessingProgressTracker,
   getProcessingProgressSignature,
+  getRemainingProcessingStallMs,
+  isProcessingStalled,
+  type ProcessingProgressTracker,
 } from "./processing-stall"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
 import { loadTurnCommentarySummaries, TurnDetailsOverlay } from "./TurnDetailsOverlay"
@@ -349,16 +351,138 @@ interface ProcessingIndicatorProps {
   startTime?: number
   /** Override cycling messages with explicit status (e.g., "Compacting...") */
   statusMessage?: string
-  /** Session ID owning this indicator */
-  sessionId?: string
-  /** Compact signature of observable active-turn progress */
-  progressSignature?: string | null
-  /** Baseline progress timestamp when attaching to an already-processing session */
-  initialProgressTimestamp?: number
-  /** Pause stall detection while messages are still loading */
-  pauseStallDetection?: boolean
-  /** Pause stall detection while waiting on user input (permission/question/credential) */
+  /** Whether no observable turn progress has arrived within the stall threshold */
+  isStalled?: boolean
+}
+
+/**
+ * Derive stall state for the active turn using the shared pure tracker
+ * so UI timing, pause/resume transitions, and unit tests follow one state machine.
+ */
+function useProcessingStalled({
+  session,
+  transcriptMessages,
+  messagesLoading = false,
+  hasStructuredPrompt = false,
+}: {
+  session: Session | null | undefined
+  transcriptMessages: readonly Message[]
+  messagesLoading?: boolean
   hasStructuredPrompt?: boolean
+}): boolean {
+  const trackerRef = React.useRef<ProcessingProgressTracker | null>(null)
+  const prevStateRef = React.useRef<{
+    sessionId: string | null
+    isProcessing: boolean
+    hasStructuredPrompt: boolean
+    wasIdlePendingResume: boolean
+    wasPromptOpenPendingResume: boolean
+  }>({
+    sessionId: null,
+    isProcessing: false,
+    hasStructuredPrompt: false,
+    wasIdlePendingResume: false,
+    wasPromptOpenPendingResume: false,
+  })
+  const [stalledTracker, setStalledTracker] = React.useState<ProcessingProgressTracker | null>(null)
+  const stalledTrackerRef = React.useRef<ProcessingProgressTracker | null>(null)
+  stalledTrackerRef.current = stalledTracker
+
+  const sessionId = session?.id
+  const isProcessing = session?.isProcessing
+  const lastMessageAt = session?.lastMessageAt
+  const statusType = session?.currentStatus?.statusType
+  const statusMessage = session?.currentStatus?.message
+  const contextTokens = session?.tokenUsage?.contextTokens
+  const stallSession = React.useMemo(() => {
+    if (!sessionId) return null
+    return {
+      id: sessionId,
+      isProcessing: Boolean(isProcessing),
+      lastMessageAt: lastMessageAt ?? 0,
+      currentStatus: statusMessage !== undefined || statusType !== undefined
+        ? { message: statusMessage ?? '', statusType }
+        : undefined,
+      tokenUsage: contextTokens !== undefined
+        ? { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens, costUsd: 0 }
+        : undefined,
+    }
+  }, [sessionId, isProcessing, lastMessageAt, statusType, statusMessage, contextTokens])
+
+  const currentSignature = React.useMemo(() => {
+    if (messagesLoading || hasStructuredPrompt) return null
+    return getProcessingProgressSignature(stallSession, transcriptMessages)
+  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
+
+  React.useEffect(() => {
+    const now = Date.now()
+    const prev = prevStateRef.current
+    const currentSessionId = stallSession?.id ?? null
+    const activeProcessing = Boolean(stallSession?.isProcessing)
+    const isSameSession = currentSessionId !== null && prev.sessionId === currentSessionId
+
+    let wasIdlePendingResume = isSameSession ? prev.wasIdlePendingResume : false
+    let wasPromptOpenPendingResume = isSameSession ? prev.wasPromptOpenPendingResume : false
+
+    if (!activeProcessing) {
+      wasIdlePendingResume = false
+      wasPromptOpenPendingResume = false
+    } else {
+      if (isSameSession && !prev.isProcessing) {
+        wasIdlePendingResume = true
+      }
+      if (isSameSession && prev.hasStructuredPrompt && !hasStructuredPrompt) {
+        wasPromptOpenPendingResume = true
+      }
+    }
+
+    const nextTracker = advanceProcessingProgressTracker(trackerRef.current, {
+      session: stallSession,
+      transcriptMessages,
+      messagesLoading,
+      hasStructuredPrompt,
+      wasIdleOnSameSession: wasIdlePendingResume,
+      wasStructuredPromptOpen: wasPromptOpenPendingResume,
+      now,
+    })
+    trackerRef.current = nextTracker
+
+    prevStateRef.current = {
+      sessionId: currentSessionId,
+      isProcessing: activeProcessing,
+      hasStructuredPrompt,
+      wasIdlePendingResume: nextTracker ? false : wasIdlePendingResume,
+      wasPromptOpenPendingResume: nextTracker ? false : wasPromptOpenPendingResume,
+    }
+
+    if (!nextTracker) {
+      if (stalledTrackerRef.current === null) return
+      const timer = window.setTimeout(() => {
+        setStalledTracker(null)
+      }, 0)
+      return () => window.clearTimeout(timer)
+    }
+
+    const remainingMs = isProcessingStalled(nextTracker, now)
+      ? 0
+      : (getRemainingProcessingStallMs(nextTracker, now) ?? 0)
+    if (remainingMs === 0 && stalledTrackerRef.current === nextTracker) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      setStalledTracker(current => (current === nextTracker ? current : nextTracker))
+    }, remainingMs)
+    return () => window.clearTimeout(timer)
+  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
+
+  return (
+    stalledTracker !== null
+    && stalledTracker === trackerRef.current
+    && currentSignature !== null
+    && stalledTracker.sessionId === sessionId
+    && stalledTracker.signature === currentSignature
+  )
 }
 
 /**
@@ -369,32 +493,13 @@ interface ProcessingIndicatorProps {
 function ProcessingIndicator({
   startTime,
   statusMessage,
-  sessionId,
-  progressSignature,
-  initialProgressTimestamp,
-  pauseStallDetection = false,
-  hasStructuredPrompt = false,
+  isStalled = false,
 }: ProcessingIndicatorProps) {
   const { t } = useTranslation()
   const [elapsed, setElapsed] = React.useState(0)
   const [messageIndex, setMessageIndex] = React.useState(() =>
     Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
   )
-  const [stalledKey, setStalledKey] = React.useState<string | null>(null)
-  const stallTrackerRef = React.useRef<{
-    signature: string | null
-    lastProgressAt: number
-    wasStructuredPrompt: boolean
-  }>({
-    signature: null,
-    lastProgressAt: 0,
-    wasStructuredPrompt: false,
-  })
-
-  const activeStallKey = !pauseStallDetection && !hasStructuredPrompt && progressSignature
-    ? `${sessionId ?? ''}::${progressSignature}`
-    : null
-  const isStalled = stalledKey !== null && stalledKey === activeStallKey
 
   // Update elapsed time every second using provided startTime
   React.useEffect(() => {
@@ -424,37 +529,6 @@ function ProcessingIndicator({
     return () => clearInterval(interval)
   }, [statusMessage, isStalled])
 
-  // Detect prolonged lack of observable turn progress and surface a stall warning
-  React.useEffect(() => {
-    const prev = stallTrackerRef.current
-    const now = Date.now()
-    const resumedFromStructuredPrompt = prev.wasStructuredPrompt && !hasStructuredPrompt
-    prev.wasStructuredPrompt = hasStructuredPrompt
-
-    if (!activeStallKey) {
-      return
-    }
-
-    if (resumedFromStructuredPrompt) {
-      prev.signature = progressSignature ?? null
-      prev.lastProgressAt = now
-    } else if (prev.signature === null) {
-      prev.signature = progressSignature ?? null
-      prev.lastProgressAt = initialProgressTimestamp !== undefined
-        ? Math.min(now, initialProgressTimestamp)
-        : now
-    } else if (prev.signature !== (progressSignature ?? null)) {
-      prev.signature = progressSignature ?? null
-      prev.lastProgressAt = now
-    }
-
-    const remainingMs = Math.max(0, PROCESSING_STALL_THRESHOLD_MS - (now - prev.lastProgressAt))
-    const timer = window.setTimeout(() => {
-      setStalledKey(activeStallKey)
-    }, remainingMs)
-    return () => window.clearTimeout(timer)
-  }, [activeStallKey, hasStructuredPrompt, initialProgressTimestamp, progressSignature])
-
   const stalledMessage = isStalled
     ? (statusMessage
         ? `${statusMessage} · ${t('chat.processing.stalled')}`
@@ -465,6 +539,7 @@ function ProcessingIndicator({
 
   return (
     <div
+      data-testid="processing-indicator"
       role={isStalled ? 'status' : undefined}
       className={cn(
         'flex items-center gap-2 px-3 py-1 -mb-1 text-[13px]',
@@ -816,16 +891,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const queuedUserMessages = partitionedMessages.queuedUserMessages
   const transcriptMessages = partitionedMessages.transcriptMessages
   const latestUserMessage = partitionedMessages.latestUserMessage
-  const progressSignature = React.useMemo(
-    () => getProcessingProgressSignature(session, transcriptMessages),
-    [session, transcriptMessages],
-  )
-  const initialProgressTimestamp = React.useMemo(
-    () => session?.isProcessing
-      ? getInitialProcessingProgressTimestamp(session, transcriptMessages)
-      : undefined,
-    [session, transcriptMessages],
-  )
   const nextMessageSuggestion = session?.nextMessageSuggestion
   const currentSuggestion = nextMessageSuggestion && !session?.isProcessing
     && queuedUserMessages.length === 0
@@ -1719,6 +1784,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return undefined
   }, [pendingPermission, pendingCredential, pendingUserQuestion])
 
+  const isTurnStalled = useProcessingStalled({
+    session,
+    transcriptMessages,
+    messagesLoading,
+    hasStructuredPrompt: Boolean(structuredInput),
+  })
+
   const onSendMessageRef = React.useRef(onSendMessage)
   onSendMessageRef.current = onSendMessage
   const sessionMessagesRef = React.useRef(session?.messages)
@@ -2357,11 +2429,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     key={session.id}
                     startTime={latestUserMessage?.timestamp}
                     statusMessage={session.currentStatus?.message}
-                    sessionId={session.id}
-                    progressSignature={progressSignature}
-                    initialProgressTimestamp={initialProgressTimestamp}
-                    pauseStallDetection={messagesLoading}
-                    hasStructuredPrompt={Boolean(structuredInput)}
+                    isStalled={isTurnStalled}
                   />
                 )}
               </div>
