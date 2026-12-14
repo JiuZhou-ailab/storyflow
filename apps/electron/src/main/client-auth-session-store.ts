@@ -22,38 +22,39 @@ const MANAGED_MODEL_CREDENTIAL_IDS: CredentialId[] = [
 type ClientAuthCredentialManager = Pick<CredentialManager, 'get' | 'set' | 'deleteStrict'>
 
 export interface PersistentClientAuthSessionStore extends ClientAuthSessionStore {
-  load(): Promise<ClientAuthSession | null>
+  load(onLoadError?: (error: unknown) => void): Promise<ClientAuthSession | null>
 }
 
 export function createClientAuthSessionStore(
   credentialManager: ClientAuthCredentialManager = getCredentialManager(),
 ): PersistentClientAuthSessionStore {
   return {
-    async load(): Promise<ClientAuthSession | null> {
-      const credential = await credentialManager.get(CLIENT_AUTH_SESSION_ID)
-      const session = credential?.value ? parseClientAuthSession(credential.value) : null
-      if (credential && !session) {
-        await clearStoredSession(credentialManager)
-        return null
-      }
-      if (!session) {
-        await clearManagedModelCredentials(credentialManager)
-        return null
-      }
-      if (!session.appSessionToken) {
-        await clearStoredSession(credentialManager)
-        return null
-      }
+    async load(onLoadError): Promise<ClientAuthSession | null> {
+      try {
+        const credential = await credentialManager.get(CLIENT_AUTH_SESSION_ID)
+        const session = credential?.value ? parseClientAuthSession(credential.value) : null
+        if (!session?.appSessionToken) {
+          if (credential) {
+            await clearStoredSession(credentialManager)
+          } else {
+            await clearManagedModelCredentials(credentialManager)
+          }
+          return null
+        }
 
-      const renewableSession = withoutModelAccessToken(session)
-      const serializedSession = JSON.stringify(renewableSession)
-      if (credential?.value !== serializedSession) {
-        await credentialManager.set(CLIENT_AUTH_SESSION_ID, {
-          value: serializedSession,
-        })
+        const renewableSession = withoutModelAccessToken(session)
+        const serializedSession = JSON.stringify(renewableSession)
+        if (credential?.value !== serializedSession) {
+          await credentialManager.set(CLIENT_AUTH_SESSION_ID, {
+            value: serializedSession,
+          })
+        }
+        await clearManagedModelCredentials(credentialManager)
+        return renewableSession
+      } catch (error) {
+        onLoadError?.(error)
+        return null
       }
-      await clearManagedModelCredentials(credentialManager)
-      return renewableSession
     },
 
     async save(session: ClientAuthSession): Promise<void> {

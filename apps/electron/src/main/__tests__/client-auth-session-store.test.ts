@@ -2,7 +2,7 @@
 // output: Regression coverage for bounded identity-session persistence and transient token cleanup
 // pos: Guards the identity-session boundary without depending on the real credential backend
 
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, mock } from 'bun:test'
 import { LEGACY_MANAGED_LLM_CONNECTION_SLUG, MANAGED_LLM_CONNECTION_SLUGS } from '@craft-agent/shared/config'
 import { CredentialManager, credentialIdToAccount, type CredentialBackend, type StoredCredential } from '@craft-agent/shared/credentials'
 import { createClientAuthService } from '../client-auth'
@@ -16,7 +16,47 @@ function modelToken(exp: number): string {
   ].join('.')
 }
 
+function createManagerWithBackend(backend: CredentialBackend): CredentialManager {
+  const manager = new CredentialManager()
+  Object.assign(manager, {
+    backends: [backend],
+    writeBackend: backend,
+    initialized: true,
+  })
+  return manager
+}
+
 describe('createClientAuthSessionStore', () => {
+  it.each(['read', 'write'] as const)('continues startup after a credential %s failure and rejects saving', async failure => {
+    const storageError = new Error(failure === 'read' ? 'Machine identity unavailable' : 'write failed')
+    const set = mock(async () => {})
+    const store = createClientAuthSessionStore(createManagerWithBackend({
+      name: 'test-backend',
+      priority: 100,
+      isAvailable: async () => true,
+      get: async id => {
+        if (failure === 'read') throw storageError
+        if (id.type === 'llm_api_key' && id.connectionSlug === LEGACY_MANAGED_LLM_CONNECTION_SLUG) {
+          return { value: 'stale-model-token' }
+        }
+        return null
+      },
+      set,
+      delete: async () => { throw storageError },
+      list: async () => [],
+    }))
+    const reportLoadFailure = mock((_error: unknown) => {})
+
+    expect(await store.load(reportLoadFailure)).toBeNull()
+    expect(reportLoadFailure).toHaveBeenCalledTimes(1)
+    expect(reportLoadFailure.mock.calls[0]?.[0]).toMatchObject({ errors: [storageError] })
+    await expect(store.save({
+      user: { provider: 'neon', userId: 'user-1' },
+      appSessionToken: 'session-to-save',
+    })).rejects.toThrow('Credential deletion could not be confirmed for llm_api_key')
+    expect(set).not.toHaveBeenCalled()
+  })
+
   it('reports a backend deletion failure from sign-out and still clears the other credentials', async () => {
     const sessionId = { type: 'client_auth_session' } as const
     const session = {
@@ -41,15 +81,9 @@ describe('createClientAuthSessionStore', () => {
       },
       list: async () => [sessionId],
     }
-    const manager = new CredentialManager()
-    Object.assign(manager, {
-      backends: [backend],
-      writeBackend: backend,
-      initialized: true,
-    })
     const service = createClientAuthService({ required: true, authBrokerUrl: 'https://auth.test' }, {
       initialSession: session,
-      sessionStore: createClientAuthSessionStore(manager),
+      sessionStore: createClientAuthSessionStore(createManagerWithBackend(backend)),
       createAuthBrokerClient: () => ({
         revokeSession: async () => {},
         exchangeNeonToken: async () => { throw new Error('not used') },
