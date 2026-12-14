@@ -4,6 +4,7 @@
 import { createServer, type Server } from 'http';
 import { URL } from 'url';
 import { randomBytes, createHash } from 'crypto';
+import { BlockList, isIP } from 'node:net';
 import { openUrl } from '../utils/open-url.ts';
 import { generateCallbackPage } from './callback-page.ts';
 import { type OAuthSessionContext, buildOAuthDeeplinkUrl } from './types.ts';
@@ -76,7 +77,7 @@ export class CraftOAuth {
   }> {
     const redirectUri = `http://localhost:${port}${CALLBACK_PATH}`;
 
-    const response = await fetch(registrationEndpoint, {
+    const response = await fetchMcpOAuthEndpoint(registrationEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -117,7 +118,7 @@ export class CraftOAuth {
       code_verifier: codeVerifier,
     });
 
-    const response = await fetch(tokenEndpoint, {
+    const response = await fetchMcpOAuthEndpoint(tokenEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params.toString(),
@@ -161,7 +162,7 @@ export class CraftOAuth {
       client_id: clientId,
     });
 
-    const response = await fetch(metadata.token_endpoint, {
+    const response = await fetchMcpOAuthEndpoint(metadata.token_endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params.toString(),
@@ -471,7 +472,7 @@ async function registerMcpOAuthClient(
 ): Promise<{ client_id: string; client_secret?: string }> {
   let response: Response;
   try {
-    response = await fetch(registrationEndpoint, {
+    response = await fetchMcpOAuthEndpoint(registrationEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -513,7 +514,7 @@ async function exchangeMcpCodeForTokens(
     code_verifier: codeVerifier,
   });
 
-  const response = await fetch(tokenEndpoint, {
+  const response = await fetchMcpOAuthEndpoint(tokenEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -662,11 +663,26 @@ async function tryFetchAuthServerMetadata(
     onLog?.(`  Trying: ${url}`);
     const { response, data } = await fetchJsonWithTimeout<OAuthMetadata>(url);
     if (response.ok) {
-      if (data?.authorization_endpoint && data.token_endpoint) {
-        onLog?.(`  ✓ Found OAuth metadata at ${url}`);
-        return data;
+      if (typeof data?.authorization_endpoint !== 'string' || typeof data.token_endpoint !== 'string') {
+        onLog?.(`  ✗ Invalid metadata at ${url} (missing required fields)`);
+        return null;
       }
-      onLog?.(`  ✗ Invalid metadata at ${url} (missing required fields)`);
+      if (new URL(data.authorization_endpoint).protocol !== 'https:') {
+        onLog?.('  ✗ authorization_endpoint must use HTTPS');
+        return null;
+      }
+      for (const field of ['token_endpoint', 'registration_endpoint'] as const) {
+        const endpoint = data[field];
+        if (field === 'registration_endpoint' && endpoint === undefined) continue;
+
+        const check = isUrlSafeToFetch(endpoint);
+        if (!check.safe) {
+          onLog?.(`  ✗ Unsafe ${field} rejected: ${check.reason}`);
+          return null;
+        }
+      }
+      onLog?.(`  ✓ Found OAuth metadata at ${url}`);
+      return data;
     } else {
       onLog?.(`  ✗ ${response.status} at ${url}`);
     }
@@ -692,11 +708,25 @@ interface ProtectedResourceMetadata {
 /** Default timeout for OAuth discovery requests (5 seconds) */
 const DISCOVERY_TIMEOUT_MS = 5000;
 
+const privateAddresses = new BlockList();
+privateAddresses.addSubnet('0.0.0.0', 8);
+privateAddresses.addSubnet('10.0.0.0', 8);
+privateAddresses.addSubnet('100.64.0.0', 10);
+privateAddresses.addSubnet('127.0.0.0', 8);
+privateAddresses.addSubnet('169.254.0.0', 16);
+privateAddresses.addSubnet('172.16.0.0', 12);
+privateAddresses.addSubnet('192.168.0.0', 16);
+privateAddresses.addAddress('::', 'ipv6');
+privateAddresses.addAddress('::1', 'ipv6');
+privateAddresses.addSubnet('fc00::', 7, 'ipv6');
+privateAddresses.addSubnet('fe80::', 10, 'ipv6');
+
 /**
- * Check if a URL is safe to fetch (SSRF protection).
- * Rejects private IPs, localhost, and non-HTTPS URLs.
+ * Rejects non-HTTPS URLs, localhost names, and private IP literals.
  */
-function isUrlSafeToFetch(urlString: string): { safe: boolean; reason?: string } {
+function isUrlSafeToFetch(urlString: unknown): { safe: boolean; reason?: string } {
+  if (typeof urlString !== 'string') return { safe: false, reason: 'Invalid URL' };
+
   let url: URL;
   try {
     url = new URL(urlString);
@@ -704,38 +734,30 @@ function isUrlSafeToFetch(urlString: string): { safe: boolean; reason?: string }
     return { safe: false, reason: 'Invalid URL' };
   }
 
-  // Must be HTTPS (allow HTTP only for localhost in dev)
   if (url.protocol !== 'https:') {
     return { safe: false, reason: 'URL must use HTTPS' };
   }
 
-  // Check hostname for private IP ranges
-  const hostname = url.hostname.toLowerCase();
-
-  // Block localhost variants
-  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
+  const hostname = url.hostname.replace(/\.$/, '');
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1' || hostname === '[::1]') {
     return { safe: false, reason: 'Localhost not allowed' };
   }
 
-  // Block private IP ranges (basic check - covers most cases)
-  // This catches: 10.x.x.x, 172.16-31.x.x, 192.168.x.x, 169.254.x.x
-  const ipMatch = hostname.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (ipMatch) {
-    const a = Number(ipMatch[1]);
-    const b = Number(ipMatch[2]);
-    if (
-      a === 0 ||                             // 0.0.0.0/8
-      a === 10 ||                           // 10.0.0.0/8
-      a === 127 ||                          // 127.0.0.0/8
-      (a === 172 && b >= 16 && b <= 31) ||  // 172.16.0.0/12
-      (a === 192 && b === 168) ||           // 192.168.0.0/16
-      (a === 169 && b === 254)              // 169.254.0.0/16 (link-local/AWS metadata)
-    ) {
-      return { safe: false, reason: 'Private IP range not allowed' };
-    }
+  const address = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+  const family = isIP(address);
+  if (family && privateAddresses.check(address, family === 6 ? 'ipv6' : 'ipv4')) {
+    return { safe: false, reason: 'Private IP range not allowed' };
   }
 
   return { safe: true };
+}
+
+async function fetchMcpOAuthEndpoint(url: string, options: RequestInit): Promise<Response> {
+  const check = isUrlSafeToFetch(url);
+  if (!check.safe) throw new Error(`Unsafe MCP OAuth endpoint: ${check.reason}`);
+
+  // Never replay an OAuth POST (such as a code exchange or refresh) at a redirect target.
+  return fetch(url, { ...options, redirect: 'error' });
 }
 
 /**

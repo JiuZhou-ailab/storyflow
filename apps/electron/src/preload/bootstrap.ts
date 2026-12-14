@@ -28,6 +28,7 @@ import { RoutedClient } from '../transport/routed-client'
 import { buildClientApi } from '../transport/build-api'
 import { CHANNEL_MAP } from '../transport/channel-map'
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
+import { requireHttpUrl } from '@craft-agent/shared/utils/url-safety'
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -321,7 +322,7 @@ client.onConnectionStateChanged((state) => {
     state = startResult.state
 
     // 3. Open browser for user consent (local — must open on the user's machine, not remote server)
-    await shell.openExternal(startResult.authUrl)
+    await shell.openExternal(requireHttpUrl(startResult.authUrl))
 
     // 4. Wait for OAuth provider to redirect to our callback server
     const callback = await callbackServer.promise
@@ -368,7 +369,7 @@ client.onConnectionStateChanged((state) => {
   try {
     const result = await client.invoke('onboarding:startClaudeOAuth', connectionSlug)
     if (result.success && result.authUrl) {
-      await shell.openExternal(result.authUrl)
+      await shell.openExternal(requireHttpUrl(result.authUrl))
     }
     return result
   } catch (err) {

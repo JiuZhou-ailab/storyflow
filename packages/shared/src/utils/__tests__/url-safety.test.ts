@@ -1,5 +1,17 @@
 import { describe, it, expect } from 'bun:test'
-import { classifyExternalUrl, isSafeExternalUrl, formatBlockedUrlError } from '../url-safety.ts'
+import { classifyExternalUrl, isSafeExternalUrl, formatBlockedUrlError, requireHttpUrl } from '../url-safety.ts'
+import { openUrl } from '../open-url.ts'
+
+describe('HTTP(S) URL opening', () => {
+  it.each(['http://localhost:3000/authorize', 'https://example.com/authorize'])('accepts %s', (url) => {
+    expect(requireHttpUrl(url)).toBe(url)
+  })
+
+  it.each(['mailto:user@example.com', 'file:///tmp/example.txt', '/relative'])('rejects %s before opening', async (url) => {
+    expect(() => requireHttpUrl(url)).toThrow('URL must use HTTP or HTTPS')
+    await expect(openUrl(url)).rejects.toThrow('URL must use HTTP or HTTPS')
+  })
+})
 
 describe('classifyExternalUrl — safe external (standard web schemes)', () => {
   it('classifies http:// as safe-external', () => {

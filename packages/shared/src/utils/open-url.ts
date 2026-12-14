@@ -1,3 +1,5 @@
+import { requireHttpUrl } from './url-safety.ts';
+
 /**
  * Opens a URL in the default browser.
  *
@@ -14,10 +16,12 @@
  * @param url - The URL to open in the default browser
  */
 export async function openUrl(url: string): Promise<void> {
+  const href = requireHttpUrl(url);
+
   // Prefer Electron's native API — no child process spawn, no PATH issues.
   try {
     const { shell } = await import('electron');
-    await shell.openExternal(url);
+    await shell.openExternal(href);
     return;
   } catch {
     // Not in Electron main process — fall back to 'open' package.
@@ -25,5 +29,5 @@ export async function openUrl(url: string): Promise<void> {
 
   const open = await import('open');
   const openFn = open.default || open;
-  await openFn(url);
+  await openFn(href);
 }

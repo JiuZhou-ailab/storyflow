@@ -84,6 +84,19 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
   return classifyExternalUrl(rawUrl).kind === 'safe-external'
 }
 
+/** Returns the parsed URL for callers that only open web links. */
+export function requireHttpUrl(rawUrl: unknown): string {
+  if (typeof rawUrl === 'string') {
+    try {
+      const url = new URL(rawUrl)
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.href
+    } catch {
+      // Malformed URLs use the same error as unsupported protocols.
+    }
+  }
+  throw new Error('URL must use HTTP or HTTPS')
+}
+
 export function formatBlockedUrlError(classification: UrlClassification): string {
   if (classification.kind !== 'dangerous') return ''
   const suffix = classification.scheme ? ` (${classification.scheme})` : ''
