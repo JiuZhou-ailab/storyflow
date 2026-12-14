@@ -4,9 +4,10 @@
 
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import yaml from 'js-yaml';
 
 const rootDir = join(import.meta.dir, '..', '..');
 
@@ -14,21 +15,15 @@ function readRepoFile(path: string): string {
   return readFileSync(join(rootDir, path), 'utf8');
 }
 
-function writeMacManifest(path: string, arch: 'arm64' | 'x64'): void {
-  writeFileSync(
-    path,
-    [
-      'version: 0.9.12',
-      'files:',
-      `  - url: Storyflow-${arch}.zip`,
-      `    sha512: ${arch === 'arm64' ? 'arm64-sha512' : 'x64-sha512'}`,
-      `    size: ${arch === 'arm64' ? '1234' : '5678'}`,
-      `path: Storyflow-${arch}.zip`,
-      `sha512: ${arch === 'arm64' ? 'arm64-sha512' : 'x64-sha512'}`,
-      'releaseDate: 2026-05-21T00:00:00.000Z',
-      '',
-    ].join('\n'),
+function mergeMacManifests(output: string, ...inputs: string[]): unknown {
+  const result = spawnSync(
+    'python3',
+    [join(rootDir, 'scripts/merge-macos-update-manifests.py'), output, ...inputs],
+    { encoding: 'utf8' },
   );
+
+  expect(result.status).toBe(0);
+  return yaml.load(readFileSync(output, 'utf8'));
 }
 
 describe('macOS release configuration', () => {
@@ -279,52 +274,63 @@ describe('macOS release configuration', () => {
     expect(envLoader).toContain('cat\\s+');
   });
 
-  test('macOS manifest helper annotates a single architecture manifest', () => {
+  test('macOS manifest helper annotates every file without replacing its checksum', () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'storyflow-mac-manifest-'));
-    const input = join(tempDir, 'latest-mac.yml');
-    const output = join(tempDir, 'latest-mac-arm64.yml');
-    writeMacManifest(input, 'arm64');
+    try {
+      const input = join(tempDir, 'latest-mac.yml');
+      const output = join(tempDir, 'latest-mac-arm64.yml');
+      writeFileSync(input, [
+        'version: 0.26.11',
+        'files:',
+        '  - url: Storyflow-arm64.zip',
+        '    sha512: zip-sha512',
+        '    size: 1234',
+        '  - url: Storyflow-arm64.dmg',
+        '    sha512: dmg-sha512',
+        '    size: 5678',
+        'path: Storyflow-arm64.zip',
+        'sha512: zip-sha512',
+        "releaseDate: '2026-12-07T21:04:34.778Z'",
+        '',
+      ].join('\n'));
 
-    const result = spawnSync(
-      'python3',
-      [join(rootDir, 'scripts/merge-macos-update-manifests.py'), output, `arm64=${input}`],
-      { encoding: 'utf8' },
-    );
-
-    expect(result.status).toBe(0);
-    const manifest = readFileSync(output, 'utf8');
-    expect(manifest).toContain('  - url: Storyflow-arm64.zip');
-    expect(manifest).toContain('    arch: arm64');
-    expect(manifest).toContain('    size: 1234');
+      expect(mergeMacManifests(output, `arm64=${input}`)).toEqual({
+        version: '0.26.11',
+        files: [
+          { url: 'Storyflow-arm64.zip', sha512: 'zip-sha512', arch: 'arm64', size: 1234 },
+          { url: 'Storyflow-arm64.dmg', sha512: 'dmg-sha512', arch: 'arm64', size: 5678 },
+        ],
+        path: 'Storyflow-arm64.zip',
+        sha512: 'zip-sha512',
+        releaseDate: '2026-12-07T21:04:34.778Z',
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
-  test('macOS manifest helper merges arm64 and x64 manifests', () => {
+  test('macOS manifest helper merges the published v0.26.11 manifests', () => {
+    // These release assets already contain stray path and releaseDate fields in files.
+    const fixtureDir = join(import.meta.dir, 'fixtures/macos-update/v0.26.11');
+    const arm64 = join(fixtureDir, 'latest-mac-arm64.yml');
+    const x64 = join(fixtureDir, 'latest-mac-x64.yml');
+    type Manifest = { files: { url: string; sha512: string; arch: string; size: number }[] };
+    const arm64Manifest = yaml.load(readFileSync(arm64, 'utf8')) as Manifest;
+    const x64Manifest = yaml.load(readFileSync(x64, 'utf8')) as Manifest;
     const tempDir = mkdtempSync(join(tmpdir(), 'storyflow-mac-manifest-'));
-    const arm64 = join(tempDir, 'latest-mac-arm64.yml');
-    const x64 = join(tempDir, 'latest-mac-x64.yml');
-    const output = join(tempDir, 'latest-mac.yml');
-    writeMacManifest(arm64, 'arm64');
-    writeMacManifest(x64, 'x64');
-
-    const result = spawnSync(
-      'python3',
-      [
-        join(rootDir, 'scripts/merge-macos-update-manifests.py'),
-        output,
-        `arm64=${arm64}`,
-        `x64=${x64}`,
-      ],
-      { encoding: 'utf8' },
-    );
-
-    expect(result.status).toBe(0);
-    const manifest = readFileSync(output, 'utf8');
-    expect(manifest).toContain('  - url: Storyflow-arm64.zip');
-    expect(manifest).toContain('    arch: arm64');
-    expect(manifest).toContain('    size: 1234');
-    expect(manifest).toContain('  - url: Storyflow-x64.zip');
-    expect(manifest).toContain('    arch: x64');
-    expect(manifest).toContain('    size: 5678');
-    expect(manifest).toContain('path: Storyflow-arm64.zip');
+    try {
+      const output = join(tempDir, 'latest-mac.yml');
+      expect(mergeMacManifests(output, `arm64=${arm64}`, `x64=${x64}`)).toEqual({
+        version: '0.26.11',
+        files: [...arm64Manifest.files, ...x64Manifest.files].map(({ url, sha512, arch, size }) => ({
+          url, sha512, arch, size,
+        })),
+        path: 'Storyflow-arm64.zip',
+        sha512: arm64Manifest.files[0].sha512,
+        releaseDate: '2026-12-07T21:04:34.778Z',
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

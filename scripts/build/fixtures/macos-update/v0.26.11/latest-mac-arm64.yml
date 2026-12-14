@@ -1,0 +1,11 @@
+version: 0.26.11
+files:
+  - url: Storyflow-arm64.zip
+    sha512: RkAztWVZ01GWwgcQwOCQzbqRNv/LIqMlfOwPC+Qs15TYIilFW+A+KNJvvvC881BX+ZevIZAlsjwzBZ3OOrU0Jg==
+    arch: arm64
+    size: 193589778
+    path: Storyflow-arm64.zip
+    releaseDate: '2026-12-07T21:04:34.778Z'
+path: Storyflow-arm64.zip
+sha512: RkAztWVZ01GWwgcQwOCQzbqRNv/LIqMlfOwPC+Qs15TYIilFW+A+KNJvvvC881BX+ZevIZAlsjwzBZ3OOrU0Jg==
+releaseDate: '2026-12-07T21:04:34.778Z'
