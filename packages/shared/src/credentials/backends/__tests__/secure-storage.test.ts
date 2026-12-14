@@ -94,6 +94,8 @@ describe('SecureStorageBackend recovery', () => {
     machineId = 'stable-test-machine';
     expect(await backend.get(id)).toEqual(credential);
     expect(readFileSync(file)).toEqual(original);
+    await backend.set(id, { value: 'replacement' });
+    expect(await new SecureStorageBackend(file, () => machineId).get(id)).toEqual({ value: 'replacement' });
   });
 
   test.each(['fallback', 'legacy'] as const)('%s credentials remain readable without identity, but cannot be overwritten', async identity => {
@@ -144,6 +146,40 @@ describe('SecureStorageBackend recovery', () => {
 });
 
 describe('SecureStorageBackend writes', () => {
+  const secondId = { type: 'llm_api_key', connectionSlug: 'second' } as const;
+  const secondCredential = { value: 'second-secret' };
+
+  test('preserves both credentials when writes run concurrently', async () => {
+    const backend = new SecureStorageBackend(file, () => 'stable-id');
+    await Promise.all([backend.set(id, credential), backend.set(secondId, secondCredential)]);
+
+    const reopened = new SecureStorageBackend(file, () => 'stable-id');
+    expect(await reopened.get(id)).toEqual(credential);
+    expect(await reopened.get(secondId)).toEqual(secondCredential);
+  });
+
+  test('keeps both credentials deleted when deletions run concurrently', async () => {
+    const backend = new SecureStorageBackend(file, () => 'stable-id');
+    await backend.set(id, credential);
+    await backend.set(secondId, secondCredential);
+
+    expect(await Promise.all([backend.delete(id), backend.delete(secondId)])).toEqual([true, true]);
+
+    const reopened = new SecureStorageBackend(file, () => 'stable-id');
+    expect(await reopened.list()).toEqual([]);
+  });
+
+  test('preserves a deletion and a write when they run concurrently', async () => {
+    const backend = new SecureStorageBackend(file, () => 'stable-id');
+    await backend.set(id, credential);
+
+    await Promise.all([backend.delete(id), backend.set(secondId, secondCredential)]);
+
+    const reopened = new SecureStorageBackend(file, () => 'stable-id');
+    expect(await reopened.get(id)).toBeNull();
+    expect(await reopened.get(secondId)).toEqual(secondCredential);
+  });
+
   test('writes atomically with owner-only permissions and no temp residue', async () => {
     const backend = new SecureStorageBackend(file, () => 'stable-id');
     await backend.set(id, credential);

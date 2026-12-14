@@ -507,7 +507,9 @@ app.whenReady().then(async () => {
       mainLog.info(`[client-auth] Applying overrides from ${clientAuthOverrides.filePath}: ${clientAuthOverrideKeys.join(', ')}`)
     }
     const clientAuthSessionStore = createClientAuthSessionStore()
-    const initialClientAuthSession = await clientAuthSessionStore.load()
+    const initialClientAuthSession = await clientAuthSessionStore.load(error => {
+      mainLog.warn('[client-auth] Failed to restore the saved session. Continuing startup without it.', error)
+    })
     const broadcastClientAuthState = (nextState: ClientAuthState) => {
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) {

@@ -2,7 +2,7 @@
 // output: Minimal durable identity sessions plus cleanup of transient or legacy credentials
 // pos: Main-process persistence boundary; model capability tokens remain process-local
 
-import { getCredentialManager, type CredentialManager } from '@craft-agent/shared/credentials'
+import { getCredentialManager, type CredentialId, type CredentialManager } from '@craft-agent/shared/credentials'
 import {
   LEGACY_MANAGED_LLM_CONNECTION_SLUG,
   MANAGED_LLM_CONNECTION_SLUGS,
@@ -15,49 +15,46 @@ import type {
 import { isClientModelAccessTokenFresh } from './client-auth-token-lifecycle'
 
 const CLIENT_AUTH_SESSION_ID = { type: 'client_auth_session' as const }
-const MANAGED_MODEL_CREDENTIAL_IDS = MANAGED_LLM_CONNECTION_SLUGS.map(connectionSlug => ({
-  type: 'llm_api_key' as const,
-  connectionSlug,
-}))
-const LEGACY_MANAGED_MODEL_CREDENTIAL_ID = {
-  type: 'llm_api_key' as const,
-  connectionSlug: LEGACY_MANAGED_LLM_CONNECTION_SLUG,
-}
-type ClientAuthCredentialManager = Pick<CredentialManager, 'get' | 'set' | 'delete'>
+const MANAGED_MODEL_CREDENTIAL_IDS: CredentialId[] = [
+  ...MANAGED_LLM_CONNECTION_SLUGS,
+  LEGACY_MANAGED_LLM_CONNECTION_SLUG,
+].map(connectionSlug => ({ type: 'llm_api_key', connectionSlug }))
+type ClientAuthCredentialManager = Pick<CredentialManager, 'get' | 'set' | 'deleteStrict'>
 
 export interface PersistentClientAuthSessionStore extends ClientAuthSessionStore {
-  load(): Promise<ClientAuthSession | null>
+  load(onLoadError?: (error: unknown) => void): Promise<ClientAuthSession | null>
 }
 
 export function createClientAuthSessionStore(
   credentialManager: ClientAuthCredentialManager = getCredentialManager(),
 ): PersistentClientAuthSessionStore {
   return {
-    async load(): Promise<ClientAuthSession | null> {
-      const credential = await credentialManager.get(CLIENT_AUTH_SESSION_ID)
-      const session = credential?.value ? parseClientAuthSession(credential.value) : null
-      if (credential && !session) {
-        await clearStoredSession(credentialManager)
-        return null
-      }
-      if (!session) {
-        await clearManagedModelCredentials(credentialManager)
-        return null
-      }
-      if (!session.appSessionToken) {
-        await clearStoredSession(credentialManager)
-        return null
-      }
+    async load(onLoadError): Promise<ClientAuthSession | null> {
+      try {
+        const credential = await credentialManager.get(CLIENT_AUTH_SESSION_ID)
+        const session = credential?.value ? parseClientAuthSession(credential.value) : null
+        if (!session?.appSessionToken) {
+          if (credential) {
+            await clearStoredSession(credentialManager)
+          } else {
+            await clearManagedModelCredentials(credentialManager)
+          }
+          return null
+        }
 
-      const renewableSession = withoutModelAccessToken(session)
-      const serializedSession = JSON.stringify(renewableSession)
-      if (credential?.value !== serializedSession) {
-        await credentialManager.set(CLIENT_AUTH_SESSION_ID, {
-          value: serializedSession,
-        })
+        const renewableSession = withoutModelAccessToken(session)
+        const serializedSession = JSON.stringify(renewableSession)
+        if (credential?.value !== serializedSession) {
+          await credentialManager.set(CLIENT_AUTH_SESSION_ID, {
+            value: serializedSession,
+          })
+        }
+        await clearManagedModelCredentials(credentialManager)
+        return renewableSession
+      } catch (error) {
+        onLoadError?.(error)
+        return null
       }
-      await clearManagedModelCredentials(credentialManager)
-      return renewableSession
     },
 
     async save(session: ClientAuthSession): Promise<void> {
@@ -80,13 +77,10 @@ export function createClientAuthSessionStore(
 }
 
 async function clearStoredSession(credentialManager: ClientAuthCredentialManager): Promise<void> {
-  const results = await Promise.allSettled([
-    credentialManager.delete(CLIENT_AUTH_SESSION_ID),
-    ...MANAGED_MODEL_CREDENTIAL_IDS.map(id => credentialManager.delete(id)),
-    credentialManager.delete(LEGACY_MANAGED_MODEL_CREDENTIAL_ID),
+  await clearCredentials(credentialManager, [
+    CLIENT_AUTH_SESSION_ID,
+    ...MANAGED_MODEL_CREDENTIAL_IDS,
   ])
-  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-  if (failure) throw failure.reason
 }
 
 // ponytail: cleanup is limited to reserved pre-migration credential IDs; remove only
@@ -94,12 +88,22 @@ async function clearStoredSession(credentialManager: ClientAuthCredentialManager
 async function clearManagedModelCredentials(
   credentialManager: ClientAuthCredentialManager,
 ): Promise<void> {
-  const results = await Promise.allSettled([
-    ...MANAGED_MODEL_CREDENTIAL_IDS.map(id => credentialManager.delete(id)),
-    credentialManager.delete(LEGACY_MANAGED_MODEL_CREDENTIAL_ID),
-  ])
-  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-  if (failure) throw failure.reason
+  await clearCredentials(credentialManager, MANAGED_MODEL_CREDENTIAL_IDS)
+}
+
+async function clearCredentials(
+  credentialManager: ClientAuthCredentialManager,
+  ids: CredentialId[],
+): Promise<void> {
+  const failures: unknown[] = []
+  for (const id of ids) {
+    try {
+      await credentialManager.deleteStrict(id)
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length > 0) throw failures[0]
 }
 
 function parseClientAuthSession(value: string): ClientAuthSession | null {

@@ -278,21 +278,19 @@ export class SourceCredentialManager {
    */
   async delete(source: LoadedSource): Promise<boolean> {
     const credentialId = this.getCredentialId(source);
-    const manager = getCredentialManager();
     const legacyWorkspaceId = this.getUniqueLegacyWorkspaceId(source);
-    const results = await Promise.all([
-      manager.delete(credentialId),
-      manager.delete({
+    const deleted = await this.deleteCredentials([
+      credentialId,
+      {
         ...credentialId,
         sourceId: source.config.slug,
-      }),
-      ...(legacyWorkspaceId ? [manager.delete({
+      },
+      ...(legacyWorkspaceId ? [{
         ...credentialId,
         workspaceId: legacyWorkspaceId,
         sourceId: source.config.slug,
-      })] : []),
+      }] : []),
     ]);
-    const deleted = results.some(Boolean);
     if (deleted) {
       debug(`[SourceCredentialManager] Deleted ${credentialId.type} for ${source.config.slug}`);
     }
@@ -301,16 +299,21 @@ export class SourceCredentialManager {
 
   /** Remove every auth representation owned by the exact Source definition. */
   async deleteAll(source: LoadedSource): Promise<boolean> {
+    return this.deleteCredentials(this.getAllCredentialIds(source));
+  }
+
+  private async deleteCredentials(credentialIds: CredentialId[]): Promise<boolean> {
     const manager = getCredentialManager();
-    const credentialIds = this.getAllCredentialIds(source);
-    const results = await Promise.all(credentialIds.map(id => manager.delete(id)));
-    return results.some(Boolean);
+    let deleted = false;
+    for (const credentialId of credentialIds) {
+      if (await manager.delete(credentialId)) deleted = true;
+    }
+    return deleted;
   }
 
   /** Delete and verify every current and legacy auth representation for explicit revocation. */
   async deleteAllStrict(source: LoadedSource): Promise<void> {
     const manager = getCredentialManager();
-    // One backend may store every credential in a single read-modify-write file.
     for (const credentialId of this.getAllCredentialIds(source)) {
       await manager.deleteStrict(credentialId);
     }
