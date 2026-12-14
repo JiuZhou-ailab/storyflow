@@ -89,6 +89,14 @@ export async function validateFilePath(
   filePath: string,
   additionalAllowedDirs?: string[],
 ): Promise<string> {
+  return validateFilePathInDirs(filePath, [homedir(), tmpdir(), ...(additionalAllowedDirs ?? [])])
+}
+
+/** Validate an attachment or other file against an explicit set of allowed directories. */
+export async function validateFilePathInDirs(
+  filePath: string,
+  allowedDirectories: string[],
+): Promise<string> {
   // Normalize the path to resolve . and .. components
   let normalizedPath = normalize(filePath)
 
@@ -105,7 +113,7 @@ export async function validateFilePath(
   const realFilePath = await resolveRealPathWithMissingLeaf(normalizedPath)
 
   const normalizedReal = normalize(realFilePath)
-  const allowedDirs = [homedir(), tmpdir(), ...(additionalAllowedDirs ?? [])]
+  const allowedDirs = allowedDirectories
     .filter(Boolean)
     .map(dir => normalize(dir))
   const isWithinAllowedDir = (dir: string) => {

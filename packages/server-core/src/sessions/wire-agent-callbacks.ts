@@ -3,7 +3,7 @@
 // pos: Agent runtime wiring; the only place product callbacks are attached to a live Pi agent
 
 import type { IBrowserPaneManager } from '@craft-agent/server-core/handlers'
-import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { validateFilePath, validateFilePathInDirs, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
   getPermissionModeDiagnostics,
@@ -77,6 +77,17 @@ export function wireAgentCallbacks(
   managed: ManagedSession,
   deps: WireAgentCallbacksDeps,
 ): void {
+  const getWorkspaceSession = (sessionId: string) => {
+    const target = deps.getSession(sessionId)
+    return target?.workspace.id === managed.workspace.id ? target : undefined
+  }
+
+  const requireWorkspaceSession = (sessionId: string) => {
+    const target = getWorkspaceSession(sessionId)
+    if (!target) throw new Error(`Session not found: ${sessionId}`)
+    return target
+  }
+
   // Set up permission handler to forward requests to renderer
   agent.onPermissionRequest = (request: {
     requestId: string;
@@ -276,12 +287,12 @@ export function wireAgentCallbacks(
     // Build FileAttachment[] from paths (if any)
     let fileAttachments: FileAttachment[] | undefined
     if (request.attachments?.length) {
+      const allowedDirs = getWorkspaceAllowedDirs(managed.workspace.id)
+      if (session.workingDirectory) allowedDirs.push(session.workingDirectory)
       const attachments: FileAttachment[] = []
       for (const a of request.attachments) {
         try {
-          const extraDirs = getWorkspaceAllowedDirs(managed.workspace.id)
-          if (request.workingDirectory) extraDirs.push(request.workingDirectory)
-          const safePath = await validateFilePath(a.path, extraDirs)
+          const safePath = await validateFilePathInDirs(a.path, allowedDirs)
           const attachment = readFileAttachment(safePath)
           if (attachment) {
             if (a.name) attachment.name = a.name
@@ -332,14 +343,15 @@ export function wireAgentCallbacks(
       }, managed.workspace.id)
     }),
     setSessionLabelsFn: async (sessionId: string | undefined, labels: string[]) => {
-      await deps.setSessionLabels(sessionId ?? managed.id, labels)
+      const target = requireWorkspaceSession(sessionId ?? managed.id)
+      await deps.setSessionLabels(target.id, labels)
     },
     setSessionStatusFn: async (sessionId: string | undefined, status: string) => {
-      await deps.setSessionStatus(sessionId ?? managed.id, status as SessionStatus)
+      const target = requireWorkspaceSession(sessionId ?? managed.id)
+      await deps.setSessionStatus(target.id, status as SessionStatus)
     },
     getSessionInfoFn: (sessionId?: string) => {
-      const targetId = sessionId ?? managed.id
-      const session = deps.getSession(targetId)
+      const session = getWorkspaceSession(sessionId ?? managed.id)
       if (!session) return null
       return {
         id: session.id,
@@ -420,6 +432,7 @@ export function wireAgentCallbacks(
       return { resolved: null, available }
     },
     sendAgentMessageFn: async (sessionId: string, message: string, attachments?: Array<{ path: string; name?: string }>) => {
+      const target = requireWorkspaceSession(sessionId)
       // Build FileAttachment[] from paths (same pattern as spawn_session)
       let fileAttachments: FileAttachment[] | undefined
       if (attachments?.length) {
@@ -439,9 +452,11 @@ export function wireAgentCallbacks(
           }
         }
         if (builtAttachments.length > 0) fileAttachments = builtAttachments
+        // Attachment validation yields, so check the target again before delivery.
+        requireWorkspaceSession(sessionId)
       }
 
-      await deps.sendMessage(sessionId, message, fileAttachments)
+      await deps.sendMessage(target.id, message, fileAttachments)
     },
     clearSourceBackoffFn: (sourceSlug: string) => managed.mcpPool?.clearBackoff(sourceSlug),
     activateSourceInSessionFn: async (sourceSlug: string) => {
