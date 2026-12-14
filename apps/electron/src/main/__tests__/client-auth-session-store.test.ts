@@ -3,8 +3,9 @@
 // pos: Guards the identity-session boundary without depending on the real credential backend
 
 import { describe, expect, it } from 'bun:test'
-import { MANAGED_LLM_CONNECTION_SLUGS } from '@craft-agent/shared/config'
-import type { StoredCredential } from '@craft-agent/shared/credentials'
+import { LEGACY_MANAGED_LLM_CONNECTION_SLUG, MANAGED_LLM_CONNECTION_SLUGS } from '@craft-agent/shared/config'
+import { CredentialManager, credentialIdToAccount, type CredentialBackend, type StoredCredential } from '@craft-agent/shared/credentials'
+import { createClientAuthService } from '../client-auth'
 import { createClientAuthSessionStore } from '../client-auth-session-store'
 
 function modelToken(exp: number): string {
@@ -16,6 +17,52 @@ function modelToken(exp: number): string {
 }
 
 describe('createClientAuthSessionStore', () => {
+  it('reports a backend deletion failure from sign-out and still clears the other credentials', async () => {
+    const sessionId = { type: 'client_auth_session' } as const
+    const session = {
+      user: { provider: 'neon' as const, userId: 'user-1' },
+      appSessionToken: 'session-to-revoke',
+    }
+    const records = new Map<string, StoredCredential>([
+      [credentialIdToAccount(sessionId), { value: JSON.stringify(session) }],
+    ])
+    for (const connectionSlug of [...MANAGED_LLM_CONNECTION_SLUGS, LEGACY_MANAGED_LLM_CONNECTION_SLUG]) {
+      records.set(credentialIdToAccount({ type: 'llm_api_key', connectionSlug }), { value: 'stale-model-token' })
+    }
+    const backend: CredentialBackend = {
+      name: 'test-backend',
+      priority: 100,
+      isAvailable: async () => true,
+      get: async id => records.get(credentialIdToAccount(id)) ?? null,
+      set: async (id, value) => { records.set(credentialIdToAccount(id), value) },
+      delete: async id => {
+        if (id.type === 'client_auth_session') throw new Error('write failed')
+        return records.delete(credentialIdToAccount(id))
+      },
+      list: async () => [sessionId],
+    }
+    const manager = new CredentialManager()
+    Object.assign(manager, {
+      backends: [backend],
+      writeBackend: backend,
+      initialized: true,
+    })
+    const service = createClientAuthService({ required: true, authBrokerUrl: 'https://auth.test' }, {
+      initialSession: session,
+      sessionStore: createClientAuthSessionStore(manager),
+      createAuthBrokerClient: () => ({
+        revokeSession: async () => {},
+        exchangeNeonToken: async () => { throw new Error('not used') },
+        exchangeFeishuCode: async () => { throw new Error('not used') },
+        refreshModelAccessToken: async () => { throw new Error('not used') },
+      }),
+    })
+
+    await expect(service.signOut()).rejects.toThrow('Credential deletion could not be confirmed for client_auth_session')
+    expect([...records.keys()]).toEqual([credentialIdToAccount(sessionId)])
+    service.dispose()
+  })
+
   it('persists only the identity session and removes managed model-token projections', async () => {
     const records = new Map<string, StoredCredential>()
     const keyFor = (id: unknown) => JSON.stringify(id)
@@ -24,8 +71,8 @@ describe('createClientAuthSessionStore', () => {
       set: async (id, credential) => {
         records.set(keyFor(id), credential)
       },
-      delete: async (id) => {
-        return records.delete(keyFor(id))
+      deleteStrict: async (id) => {
+        records.delete(keyFor(id))
       },
     })
 
@@ -78,10 +125,9 @@ describe('createClientAuthSessionStore', () => {
     const store = createClientAuthSessionStore({
       get: async () => ({ value: JSON.stringify({ user: { provider: 'neon' } }) }),
       set: async () => {},
-      delete: async (id) => {
+      deleteStrict: async (id) => {
         if (id.type === 'llm_api_key') managedCredentialDeleted = true
         if (id.type === 'client_auth_session') malformedSessionDeleted = true
-        return false
       },
     })
 
@@ -107,7 +153,7 @@ describe('createClientAuthSessionStore', () => {
       set: async (id, credential) => {
         records.set(keyFor(id), credential)
       },
-      delete: async (id) => records.delete(keyFor(id)),
+      deleteStrict: async (id) => { records.delete(keyFor(id)) },
     })
 
     expect(await store.load()).toBeNull()
@@ -133,7 +179,7 @@ describe('createClientAuthSessionStore', () => {
       set: async (id, credential) => {
         records.set(keyFor(id), credential)
       },
-      delete: async (id) => records.delete(keyFor(id)),
+      deleteStrict: async (id) => { records.delete(keyFor(id)) },
     })
 
     expect(await store.load()).toEqual({

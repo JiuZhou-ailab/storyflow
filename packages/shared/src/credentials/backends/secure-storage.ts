@@ -122,6 +122,7 @@ export class SecureStorageBackend implements CredentialBackend {
   private stableMachineId: string | null = null;
   private encryptionKey: { cacheKey: string; key: Buffer } | null = null;
   private salt: Buffer | null = null;
+  private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly credentialsFile = CREDENTIALS_FILE,
@@ -141,44 +142,48 @@ export class SecureStorageBackend implements CredentialBackend {
     return store.credentials[key] || null;
   }
 
-  async set(id: CredentialId, credential: StoredCredential): Promise<void> {
-    let store = await this.loadStore();
+  set(id: CredentialId, credential: StoredCredential): Promise<void> {
+    return this.enqueueMutation(async () => {
+      let store = await this.loadStore();
 
-    if (!store) {
-      // Initialize new store
-      store = {
-        version: 1,
-        credentials: {},
-        metadata: {
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-      };
-    }
+      if (!store) {
+        // Initialize new store
+        store = {
+          version: 1,
+          credentials: {},
+          metadata: {
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        };
+      }
 
-    const key = credentialIdToAccount(id);
-    await this.saveStore({
-      ...store,
-      credentials: { ...store.credentials, [key]: credential },
-      metadata: { ...store.metadata, updatedAt: Date.now() },
+      const key = credentialIdToAccount(id);
+      await this.saveStore({
+        ...store,
+        credentials: { ...store.credentials, [key]: credential },
+        metadata: { ...store.metadata, updatedAt: Date.now() },
+      });
     });
   }
 
-  async delete(id: CredentialId): Promise<boolean> {
-    const store = await this.loadStore();
-    if (!store) return false;
+  delete(id: CredentialId): Promise<boolean> {
+    return this.enqueueMutation(async () => {
+      const store = await this.loadStore();
+      if (!store) return false;
 
-    const key = credentialIdToAccount(id);
-    if (!(key in store.credentials)) return false;
+      const key = credentialIdToAccount(id);
+      if (!(key in store.credentials)) return false;
 
-    const credentials = { ...store.credentials };
-    delete credentials[key];
-    await this.saveStore({
-      ...store,
-      credentials,
-      metadata: { ...store.metadata, updatedAt: Date.now() },
+      const credentials = { ...store.credentials };
+      delete credentials[key];
+      await this.saveStore({
+        ...store,
+        credentials,
+        metadata: { ...store.metadata, updatedAt: Date.now() },
+      });
+      return true;
     });
-    return true;
   }
 
   async list(filter?: Partial<CredentialId>): Promise<CredentialId[]> {
@@ -202,6 +207,13 @@ export class SecureStorageBackend implements CredentialBackend {
   // ============================================================
   // Private Methods
   // ============================================================
+
+  private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = this.mutationTail.then(operation);
+    // Let later operations proceed even if this one rejects for its caller.
+    this.mutationTail = pending.then(() => undefined, () => undefined);
+    return pending;
+  }
 
   private async loadStore(): Promise<CredentialStore | null> {
     // Return cached store if available
