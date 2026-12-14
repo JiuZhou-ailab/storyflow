@@ -8,8 +8,18 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 KNOWN_ARCHES = {"arm64", "x64"}
+METADATA_KEYS = {"version", "files", "path", "releaseDate"}
+
+
+class Manifest(TypedDict):
+    version: str
+    releaseDate: str
+    path: str
+    sha512: str
+    files: list[dict[str, str]]
 
 
 def infer_arch(path: Path, file_url: str, explicit_arch: str | None) -> str:
@@ -25,7 +35,7 @@ def infer_arch(path: Path, file_url: str, explicit_arch: str | None) -> str:
     raise SystemExit(f"Unable to infer macOS architecture for {file_url} from {path}")
 
 
-def read_manifest(path: Path, explicit_arch: str | None = None) -> dict[str, object]:
+def read_manifest(path: Path, explicit_arch: str | None = None) -> Manifest:
     text = path.read_text()
     version = re.search(r"^version:\s*(.+)$", text, re.M)
     release_date = re.search(r"^releaseDate:\s*(.+)$", text, re.M)
@@ -33,8 +43,13 @@ def read_manifest(path: Path, explicit_arch: str | None = None) -> dict[str, obj
     sha512 = re.search(r"^sha512:\s*(.+)$", text, re.M)
     files: list[dict[str, str]] = []
     current: dict[str, str] = {}
+    in_files = False
 
     for line in text.splitlines():
+        if not in_files:
+            in_files = line.rstrip() == "files:"
+            continue
+
         url = re.match(r"^\s*-\s*url:\s*(.+)$", line)
         if url:
             if current:
@@ -42,8 +57,12 @@ def read_manifest(path: Path, explicit_arch: str | None = None) -> dict[str, obj
             current = {"url": url.group(1).strip()}
             continue
 
-        field = re.match(r"^\s*([A-Za-z][A-Za-z0-9_-]*):\s*(.+)$", line)
-        if field and current:
+        if line and line[0] not in " \t#":
+            break
+
+        field = re.match(r"^[ \t]+([A-Za-z][A-Za-z0-9_-]*):\s*(.+)$", line)
+        # Older manifests can already have top-level metadata copied into files.
+        if field and current and field.group(1) not in METADATA_KEYS:
             current[field.group(1)] = field.group(2).strip()
 
     if current:
@@ -58,6 +77,8 @@ def read_manifest(path: Path, explicit_arch: str | None = None) -> dict[str, obj
     return {
         "version": version.group(1).strip(),
         "releaseDate": release_date.group(1).strip(),
+        "path": path_value.group(1).strip(),
+        "sha512": sha512.group(1).strip(),
         "files": files,
     }
 
@@ -70,13 +91,16 @@ def merge_manifests(inputs: list[tuple[Path, str | None]], output: Path) -> None
 
     files: list[dict[str, str]] = []
     for manifest in manifests:
-        files.extend(manifest["files"])  # type: ignore[arg-type]
+        files.extend(manifest["files"])
 
     missing_arch = [file for file in files if "arch" not in file]
     if missing_arch:
         raise SystemExit(f"Missing arch in macOS manifest file entries: {missing_arch}")
 
-    primary = next((file for file in files if file.get("arch") == "arm64"), files[0])
+    primary = next(
+        (manifest for manifest in manifests if any(file["arch"] == "arm64" for file in manifest["files"])),
+        manifests[0],
+    )
     lines = [
         f"version: {manifests[0]['version']}",
         "files:",
@@ -93,7 +117,7 @@ def merge_manifests(inputs: list[tuple[Path, str | None]], output: Path) -> None
                 lines.append(f"    {key}: {value}")
 
     lines.extend([
-        f"path: {primary['url']}",
+        f"path: {primary['path']}",
         f"sha512: {primary['sha512']}",
         f"releaseDate: {manifests[0]['releaseDate']}",
         "",

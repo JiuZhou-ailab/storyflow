@@ -73,6 +73,7 @@ COPY apps/electron/package.json apps/electron/
 COPY apps/feedback-worker/package.json apps/feedback-worker/
 COPY apps/marketing/package.json apps/marketing/
 COPY apps/model-gateway-worker/package.json apps/model-gateway-worker/
+COPY apps/staging-mock-upstream/package.json apps/staging-mock-upstream/
 COPY apps/tool-gateway-worker/package.json apps/tool-gateway-worker/
 COPY apps/viewer/package.json apps/viewer/
 COPY apps/webui/package.json apps/webui/
