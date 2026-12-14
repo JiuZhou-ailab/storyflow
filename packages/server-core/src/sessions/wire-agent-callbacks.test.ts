@@ -1,11 +1,12 @@
 // input: Agent callbacks, in-memory sessions, and temporary attachment files
-// output: Coverage for workspace-scoped session tools and spawn attachments
+// output: Coverage for workspace-scoped session tools and session attachments
 // pos: Regression tests at the SessionManager-to-agent callback boundary
 
-import { afterEach, expect, it, mock } from 'bun:test'
+import { afterEach, expect, it, mock, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as handlers from '@craft-agent/server-core/handlers'
 import { CONSOLE_LOGGER } from '@craft-agent/server-core/runtime'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
@@ -64,6 +65,7 @@ function setup(workspace = {
 
   return {
     agent,
+    peer,
     callbacks: getSessionScopedToolCallbacks(managed.id)!,
     createSession,
     sendMessage,
@@ -99,6 +101,35 @@ it('allows same-workspace callbacks and defaults metadata tools to the current s
   expect(setSessionLabels.mock.calls).toEqual([[sameWorkspaceId, ['review']], [sourceId, []]])
   expect(setSessionStatus.mock.calls).toEqual([[sameWorkspaceId, 'done'], [sourceId, 'todo']])
   expect(sendMessage).toHaveBeenCalledWith(sameWorkspaceId, 'hello', undefined)
+})
+
+it('forwards only workspace and target working directory attachments via send_agent_message', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'storyflow-message-')))
+  const homeDir = realpathSync(mkdtempSync(join(homedir(), 'storyflow-message-')))
+  const workspaceDir = join(root, 'workspace')
+  const allowedDirs = spyOn(handlers, 'getWorkspaceAllowedDirs').mockImplementation(() => [workspaceDir])
+  try {
+    const { callbacks, peer, sendMessage } = setup()
+    peer.workingDirectory = join(root, 'target')
+    mkdirSync(workspaceDir)
+    mkdirSync(peer.workingDirectory)
+    const workspaceFile = join(workspaceDir, 'project.txt')
+    const targetFile = join(peer.workingDirectory, 'target.txt')
+    const files = [join(homeDir, 'home.txt'), workspaceFile, join(root, 'temp.txt'), targetFile]
+    for (const path of files) writeFileSync(path, 'attachment')
+
+    await callbacks.sendAgentMessageFn!(sameWorkspaceId, 'Review', files.map(path => ({ path })))
+
+    expect(allowedDirs).toHaveBeenCalledWith(peer.workspace.id)
+    expect(sendMessage.mock.calls).toEqual([[sameWorkspaceId, 'Review', [
+      expect.objectContaining({ path: workspaceFile }),
+      expect.objectContaining({ path: targetFile }),
+    ]]])
+  } finally {
+    allowedDirs.mockRestore()
+    rmSync(homeDir, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('only forwards allowed Free Conversation attachments when the requested cwd is ignored', async () => {

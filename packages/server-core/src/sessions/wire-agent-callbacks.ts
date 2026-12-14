@@ -3,7 +3,7 @@
 // pos: Agent runtime wiring; the only place product callbacks are attached to a live Pi agent
 
 import type { IBrowserPaneManager } from '@craft-agent/server-core/handlers'
-import { validateFilePath, validateFilePathInDirs, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
+import { validateFilePathInDirs, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { PrivilegedExecutionBroker } from '@craft-agent/server-core/services'
 import {
   getPermissionModeDiagnostics,
@@ -86,6 +86,12 @@ export function wireAgentCallbacks(
     const target = getWorkspaceSession(sessionId)
     if (!target) throw new Error(`Session not found: ${sessionId}`)
     return target
+  }
+
+  const getAttachmentAllowedDirs = (workingDirectory?: string) => {
+    const allowedDirs = getWorkspaceAllowedDirs(managed.workspace.id)
+    if (workingDirectory) allowedDirs.push(workingDirectory)
+    return allowedDirs
   }
 
   // Set up permission handler to forward requests to renderer
@@ -287,8 +293,7 @@ export function wireAgentCallbacks(
     // Build FileAttachment[] from paths (if any)
     let fileAttachments: FileAttachment[] | undefined
     if (request.attachments?.length) {
-      const allowedDirs = getWorkspaceAllowedDirs(managed.workspace.id)
-      if (session.workingDirectory) allowedDirs.push(session.workingDirectory)
+      const allowedDirs = getAttachmentAllowedDirs(session.workingDirectory)
       const attachments: FileAttachment[] = []
       for (const a of request.attachments) {
         try {
@@ -436,11 +441,11 @@ export function wireAgentCallbacks(
       // Build FileAttachment[] from paths (same pattern as spawn_session)
       let fileAttachments: FileAttachment[] | undefined
       if (attachments?.length) {
+        const allowedDirs = getAttachmentAllowedDirs(target.workingDirectory)
         const builtAttachments: FileAttachment[] = []
         for (const a of attachments) {
           try {
-            const extraDirs = getWorkspaceAllowedDirs(managed.workspace.id)
-            const safePath = await validateFilePath(a.path, extraDirs)
+            const safePath = await validateFilePathInDirs(a.path, allowedDirs)
             const attachment = readFileAttachment(safePath)
             if (attachment) {
               if (a.name) attachment.name = a.name
