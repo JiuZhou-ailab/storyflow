@@ -12,6 +12,7 @@ import i18n from 'i18next'
 import { toast } from 'sonner'
 import { openExternalUrl } from '@craft-agent/ui'
 import { WsRpcClient } from '@craft-agent/server-core/transport'
+import { requireHttpUrl } from '@craft-agent/shared/utils/url-safety'
 import { buildClientApi } from '../../../electron/src/transport/build-api'
 import { CHANNEL_MAP } from '../../../electron/src/transport/channel-map'
 import type { ElectronAPI, TransportConnectionState } from '../../../electron/src/shared/types'
@@ -254,6 +255,7 @@ export function createWebApi(options: WebApiOptions): {
       // entirely. NOTE: dropped `noopener` because the spec returns null
       // for `noopener` opens in some browsers, defeating the pre-open.
       const popup = window.open('about:blank', '_blank')
+      let flow: { flowId: string; state: string } | undefined
 
       try {
         const callbackUrl = `${window.location.origin}/api/oauth/callback`
@@ -263,23 +265,22 @@ export function createWebApi(options: WebApiOptions): {
           sessionId: args.sessionId,
           authRequestId: args.authRequestId,
         })
+        flow = { flowId: result.flowId, state: result.state }
+        const authUrl = requireHttpUrl(result.authUrl)
 
         if (popup && !popup.closed) {
           // Happy path — pre-opened popup is still open, redirect it.
-          popup.location.href = result.authUrl
+          popup.location.href = authUrl
         } else if (popup === null) {
           // Popup blocked entirely (popup === null) — fall back to a
           // same-window redirect. The OAuth callback lands back on the
           // WebUI; cookie-based session means the user picks up where
           // they left off after auth.
-          window.location.href = result.authUrl
+          window.location.href = authUrl
         } else {
           // Popup was opened but the user closed it while we waited for
           // the RPC. Abort rather than redirecting their main tab.
-          return {
-            success: false,
-            error: 'Sign-in window was closed before authentication started.',
-          }
+          throw new Error('Sign-in window was closed before authentication started.')
         }
 
         // The server completes the flow when the callback arrives and pushes
@@ -287,6 +288,7 @@ export function createWebApi(options: WebApiOptions): {
         return { success: true }
       } catch (err) {
         if (popup && !popup.closed) popup.close()
+        if (flow) client.invoke('oauth:cancel', flow).catch(() => {})
         return {
           success: false,
           error: err instanceof Error ? err.message : 'OAuth flow failed',
@@ -301,10 +303,11 @@ export function createWebApi(options: WebApiOptions): {
       try {
         const result = await client.invoke('onboarding:startClaudeOAuth')
         if (result.success && result.authUrl) {
+          const authUrl = requireHttpUrl(result.authUrl)
           if (popup && !popup.closed) {
-            popup.location.href = result.authUrl
+            popup.location.href = authUrl
           } else {
-            window.location.href = result.authUrl
+            window.location.href = authUrl
           }
         } else if (popup && !popup.closed) {
           // No auth URL — close the placeholder we opened on the click.

@@ -1,5 +1,5 @@
 import { describe, it, expect, mock, beforeEach, afterEach } from 'bun:test';
-import { getMcpBaseUrl, discoverOAuthMetadata, prepareMcpOAuth } from '../oauth';
+import { getMcpBaseUrl, discoverOAuthMetadata, exchangeMcpOAuth, prepareMcpOAuth } from '../oauth';
 
 // ============================================================
 // Unit tests for internal helpers exported only for testing
@@ -514,6 +514,26 @@ describe('discoverOAuthMetadata', () => {
 
       const result = await discoverOAuthMetadata('https://example.com/mcp');
       expect(result).toBeNull();
+    });
+
+    it.each([
+      ['authorization_endpoint', 'http://example.com/oauth/authorize'],
+      ['authorization_endpoint', 'custom-app:authorize'],
+      ['token_endpoint', 'https://10.0.0.1/oauth/token'],
+      ['registration_endpoint', 'https://[fd00::1]/oauth/register'],
+      ['registration_endpoint', null],
+    ])('rejects unsafe metadata field %s (%s)', async (field, endpoint) => {
+      const metadata = {
+        authorization_endpoint: 'https://example.com/oauth/authorize',
+        token_endpoint: 'https://example.com/oauth/token',
+        registration_endpoint: 'https://example.com/oauth/register',
+        [field]: endpoint,
+      };
+      mockFetch.mockImplementation((_url: string, options?: RequestInit) => Promise.resolve(
+        options?.method === 'HEAD' ? new Response() : Response.json(metadata),
+      ));
+
+      expect(await discoverOAuthMetadata('https://example.com/mcp')).toBeNull();
     });
 
     it('handles network errors gracefully', async () => {
@@ -1202,6 +1222,10 @@ describe('prepareMcpOAuth', () => {
     expect(result.clientId).toBe('dynamic-client');
     expect(result.clientSecret).toBe('secret-123');
     expect(result.authUrl).toContain('client_id=dynamic-client');
+    expect(mockFetch).toHaveBeenCalledWith('https://example.com/oauth/register', expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+    }));
   });
 
   it('throws on unexpected registration failures instead of silently falling back', async () => {
@@ -1223,5 +1247,41 @@ describe('prepareMcpOAuth', () => {
     });
 
     await expect(prepareMcpOAuth('https://example.com/mcp', { callbackPort: 8914 })).rejects.toThrow('Failed to register OAuth client: Server error');
+  });
+});
+
+describe('exchangeMcpOAuth', () => {
+  const params = {
+    tokenEndpoint: 'https://example.com/oauth/token',
+    code: 'test-code',
+    codeVerifier: 'test-verifier',
+    clientId: 'test-client',
+    redirectUri: 'http://localhost:8914/oauth/callback',
+  };
+  const originalFetch = globalThis.fetch;
+  let mockFetch: ReturnType<typeof mock>;
+
+  beforeEach(() => {
+    mockFetch = mock(() => Promise.resolve(Response.json({ access_token: 'test-token' })));
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('rejects an unsafe token endpoint from a previously prepared flow before fetching', async () => {
+    const result = await exchangeMcpOAuth({ ...params, tokenEndpoint: 'https://[::1]/oauth/token' });
+
+    expect(result.success).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('exchanges a code at an HTTPS token endpoint with redirects disabled', async () => {
+    expect(await exchangeMcpOAuth(params)).toMatchObject({ success: true, accessToken: 'test-token' });
+    expect(mockFetch).toHaveBeenCalledWith(params.tokenEndpoint, expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+    }));
   });
 });
