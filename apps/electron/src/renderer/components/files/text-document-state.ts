@@ -30,7 +30,51 @@ export interface DocumentModel {
   flush?: () => boolean
 }
 const documents = new Map<string, DocumentModel>()
+const storeListeners = new Set<() => void>()
+let cachedDirtySignature = ''
+let cachedDirtyPaths: ReadonlySet<string> = new Set()
+
 export const dirtyDocument = (model: DocumentModel) => model.state.conflict || model.state.content !== model.state.baseline
+export const isDocumentUnsaved = (model: DocumentModel) => (
+  Boolean(model.flush)
+  || Boolean(model.state.snapshotError)
+  || Boolean(model.state.saveFailure)
+  || dirtyDocument(model)
+)
+
+function computeDirtyPaths(): { signature: string; paths: Set<string> } {
+  const paths = new Set<string>()
+  for (const model of documents.values()) {
+    if (isDocumentUnsaved(model)) paths.add(model.target.path)
+  }
+  const signature = [...paths].sort().join('\0')
+  return { signature, paths }
+}
+
+export function getDirtyDocumentPaths(): ReadonlySet<string> {
+  const { signature, paths } = computeDirtyPaths()
+  if (signature !== cachedDirtySignature) {
+    cachedDirtySignature = signature
+    cachedDirtyPaths = paths
+  }
+  return cachedDirtyPaths
+}
+
+export function notifyDocumentListeners() {
+  const { signature, paths } = computeDirtyPaths()
+  if (signature === cachedDirtySignature) return
+  cachedDirtySignature = signature
+  cachedDirtyPaths = paths
+  for (const listener of storeListeners) listener()
+}
+
+export function subscribeDocumentStore(listener: () => void): () => void {
+  storeListeners.add(listener)
+  return () => {
+    storeListeners.delete(listener)
+  }
+}
+
 export const flushDocument = (model: DocumentModel) => model.flush?.() ?? true
 export function documentModel(workspaceId: string, target: TextDocumentTarget): DocumentModel {
   const key = JSON.stringify([workspaceId, target.sessionId, target.path])
@@ -46,6 +90,7 @@ export function releaseDocument(model: DocumentModel) {
   // Dirty drafts survive responsive/unexpected view replacement and remain in the leave gate.
   if (!model.listeners.size && !model.flush && !dirtyDocument(model) && !model.state.saving) {
     for (const [key, candidate] of documents) if (candidate === model) documents.delete(key)
+    notifyDocumentListeners()
   }
 }
 export function updateDocument(model: DocumentModel, change: Partial<DocumentState>) {
@@ -55,6 +100,7 @@ export function updateDocument(model: DocumentModel, change: Partial<DocumentSta
   }
   model.state = { ...model.state, ...change }
   for (const listener of model.listeners) listener()
+  notifyDocumentListeners()
 }
 export async function reloadDocument(model: DocumentModel, { discardConflict = false } = {}) {
   if (model.state.saving || (model.state.conflict && !discardConflict) || !flushDocument(model)) return

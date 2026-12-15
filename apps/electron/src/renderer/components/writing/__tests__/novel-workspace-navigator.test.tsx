@@ -6,6 +6,7 @@ import * as React from 'react'
 import { beforeAll, describe, expect, it, mock } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
+import { TooltipProvider } from '@craft-agent/ui/tooltip'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 
 mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
@@ -20,7 +21,11 @@ let NovelDocumentTabStrip: typeof import('../NovelDocumentTabStrip').NovelDocume
 let countMarkdownTextCharacters: typeof import('../NovelDocumentEditorPanel').countMarkdownTextCharacters
 
 function renderLocalized(node: React.ReactNode): string {
-  return renderToStaticMarkup(<I18nextProvider i18n={testI18n}>{node}</I18nextProvider>)
+  return renderToStaticMarkup(
+    <TooltipProvider>
+      <I18nextProvider i18n={testI18n}>{node}</I18nextProvider>
+    </TooltipProvider>
+  )
 }
 
 beforeAll(async () => {
@@ -72,6 +77,52 @@ describe('novel writing workspace layout', () => {
     expect(html).toContain('a.md')
     expect(html).not.toContain('data-workspace-action="create-file"')
     expect(html).not.toContain('aria-label="New file"')
+  })
+
+  it('renders unsaved indicators, overflow search trigger, and full-view controls on 10+ tabs', () => {
+    const files = Array.from({ length: 12 }, (_, index) => ({
+      path: `/novel/story/chapters/chapter-${index + 1}.md`,
+      relativePath: `story/chapters/chapter-${index + 1}.md`,
+    }))
+
+    const normalHtml = renderLocalized(
+      <NovelDocumentTabStrip
+        files={files}
+        activePath={files[10]!.path}
+        dirtyPaths={new Set([files[2]!.path, files[10]!.path])}
+        onActivate={() => {}}
+        onClose={() => {}}
+        onToggleMaximize={() => {}}
+        forceOverflowMenu
+      />
+    )
+
+    expect(normalHtml).toContain('data-testid="tab-overflow-trigger"')
+    expect(normalHtml).toContain('data-testid="tab-dirty-dot"')
+    expect(normalHtml).toContain('data-dirty="true"')
+    expect(normalHtml).toContain('data-testid="right-workspace-maximize-toggle"')
+    expect(normalHtml).toContain('aria-pressed="false"')
+    expect(normalHtml).not.toContain('data-testid="right-workspace-return-to-chat"')
+
+    const maximizedHtml = renderLocalized(
+      <NovelDocumentTabStrip
+        files={files}
+        activePath={files[10]!.path}
+        onActivate={() => {}}
+        onClose={() => {}}
+        leadingActions={<button type="button" data-testid="dir-toggle-slot">目录</button>}
+        maximized
+        onToggleMaximize={() => {}}
+        onReturnToChat={() => {}}
+        onRevealInFinder={() => {}}
+        forceOverflowMenu
+      />
+    )
+
+    expect(maximizedHtml).toContain('aria-pressed="true"')
+    expect(maximizedHtml).toContain('data-testid="right-workspace-return-to-chat"')
+    expect(maximizedHtml).toContain('data-testid="dir-toggle-slot"')
+    expect(maximizedHtml).toContain('Return to chat')
   })
 
   it('renders the selected Markdown document in a single editable writing surface', () => {

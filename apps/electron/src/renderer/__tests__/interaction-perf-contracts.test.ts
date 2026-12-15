@@ -310,4 +310,14 @@ describe('interaction perf contracts (ADR-0001 CI proxy)', () => {
       expect(store.get(sessionAtomFamily(id))?.messages).toEqual([])
     }
   })
+
+  it('prunes closed tab DOM refs and cleans up observers in WorkspaceTabStrip', () => {
+    const tabStripSource = readFileSync(
+      new URL('../components/right-sidebar/WorkspaceTabStrip.tsx', import.meta.url),
+      'utf8',
+    )
+    expect(tabStripSource).toContain('tabNodeRefs.current.delete(key)')
+    expect(tabStripSource).toContain('return () => observer.disconnect()')
+    expect(tabStripSource).toContain('registerRightWorkspaceTabCloser(')
+  })
 })
