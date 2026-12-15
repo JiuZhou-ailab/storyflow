@@ -3390,7 +3390,7 @@ function AppShellContent({
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
       onActivate={(file) => { void handleSelectNovelFile(file) }}
-      onClose={(filePath) => { void handleCloseNovelFileTab(filePath) }}
+      onClose={handleCloseNovelFileTab}
       onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
       leadingActions={directoryToggleButton}
       trailingActions={selectedNovelFile ? (

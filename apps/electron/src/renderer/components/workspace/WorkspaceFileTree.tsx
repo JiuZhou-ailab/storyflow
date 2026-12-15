@@ -190,6 +190,12 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
       }
     }, [openFile])
 
+    const selectAndOpenFile = React.useCallback((node: RowRendererProps<WorkspaceFileTreeNode>['node']) => {
+      node.select()
+      node.focus()
+      openFile(node, 'append')
+    }, [openFile])
+
     const renderRow = React.useCallback(({
       node,
       attrs,
@@ -206,14 +212,18 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
             return
           }
 
-          node.select()
-          node.focus()
-          openFile(node, 'append')
+          selectAndOpenFile(node)
+        }}
+        onDoubleClick={(event) => {
+          if (node.data.type !== 'file') return
+          if (event.target instanceof Element && event.target.closest('button, input')) return
+          event.preventDefault()
+          selectAndOpenFile(node)
         }}
       >
         {children}
       </div>
-    ), [openFile])
+    ), [selectAndOpenFile])
 
     const handleToggle = React.useCallback((id: string) => {
       if (syncingExpandedStateRef.current) return
