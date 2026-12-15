@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { EVENT_BUFFER_MAX_SIZE, type MessageEnvelope } from '@craft-agent/shared/protocol'
 import {
+  LOCAL_CLIENT_CAPABILITIES,
   serializeEnvelope,
   WsRpcClient,
   WsRpcServer,
@@ -748,6 +749,39 @@ describe('edge cases', () => {
 // ---------------------------------------------------------------------------
 
 describe('invokeClient', () => {
+  const fileChannels = ['client:openPath', 'client:showItemInFolder', 'client:openFileDialog']
+
+  test('remote mode filters file capabilities and rejects requests even with handlers registered', async () => {
+    const { server, client, clientId } = await createPair({}, {
+      mode: 'remote',
+      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+    })
+    const advertised = (server as any).clients.get(clientId).capabilities as Set<string>
+    expect(advertised).toEqual(new Set(['client:openExternal', 'client:confirmDialog']))
+
+    const calls: string[] = []
+    for (const channel of fileChannels) {
+      client.handleCapability(channel, () => calls.push(channel))
+      // Simulate a server that sends requests regardless of the handshake.
+      advertised.add(channel)
+      await expect(server.invokeClient(clientId, channel)).rejects.toMatchObject({ code: 'CHANNEL_NOT_FOUND' })
+    }
+    expect(calls).toEqual([])
+    client.handleCapability('client:openExternal', () => 'opened')
+    expect(await server.invokeClient(clientId, 'client:openExternal')).toBe('opened')
+  })
+
+  test('local mode advertises and handles all three file capabilities', async () => {
+    const { server, client, clientId } = await createPair({}, {
+      mode: 'local',
+      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+    })
+    for (const channel of fileChannels) {
+      client.handleCapability(channel, () => channel)
+      expect(await server.invokeClient(clientId, channel)).toBe(channel)
+    }
+  })
+
   test('server invokes client capability and receives result', async () => {
     const { server, client, clientId } = await createPair(
       {},

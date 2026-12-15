@@ -21,13 +21,21 @@ export const CLIENT_CONFIRM_DIALOG = 'client:confirmDialog'
 /** Capability: show a native file/folder picker on the client. */
 export const CLIENT_OPEN_FILE_DIALOG = 'client:openFileDialog'
 
-/** All capabilities a local Electron client advertises on handshake. */
-export const LOCAL_CLIENT_CAPABILITIES: readonly string[] = [
-  CLIENT_OPEN_EXTERNAL,
+/** Only the embedded server may access the local filesystem. */
+export const LOCAL_ONLY_CLIENT_CAPABILITIES: readonly string[] = [
   CLIENT_OPEN_PATH,
   CLIENT_SHOW_IN_FOLDER,
-  CLIENT_CONFIRM_DIALOG,
   CLIENT_OPEN_FILE_DIALOG,
+]
+
+export const REMOTE_CLIENT_CAPABILITIES: readonly string[] = [
+  CLIENT_OPEN_EXTERNAL,
+  CLIENT_CONFIRM_DIALOG,
+]
+
+export const LOCAL_CLIENT_CAPABILITIES: readonly string[] = [
+  ...REMOTE_CLIENT_CAPABILITIES,
+  ...LOCAL_ONLY_CLIENT_CAPABILITIES,
 ]
 
 // ---------------------------------------------------------------------------

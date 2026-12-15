@@ -11,6 +11,7 @@
  *   listeners are re-subscribed transparently (make-before-break)
  */
 
+import { LOCAL_ONLY_CLIENT_CAPABILITIES } from '@craft-agent/server-core/transport'
 import type { RpcClient, WsRpcClient, TransportConnectionState } from '@craft-agent/server-core/transport'
 import type { RemoteServerConfig } from '@craft-agent/core/types'
 import { isLocalOnly, RPC_CHANNELS, FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
@@ -214,9 +215,10 @@ export class RoutedClient implements RpcClient {
   }
 
   handleCapability(channel: string, handler: (...args: any[]) => Promise<any> | any): void {
-    this.capabilities.set(channel, handler)
-    // Register on both clients — either server can invoke capabilities
     this.localClient.handleCapability(channel, handler)
+    if (LOCAL_ONLY_CLIENT_CAPABILITIES.includes(channel)) return
+
+    this.capabilities.set(channel, handler)
     if (this.workspaceClient !== this.localClient) {
       this.workspaceClient.handleCapability(channel, handler)
     }
