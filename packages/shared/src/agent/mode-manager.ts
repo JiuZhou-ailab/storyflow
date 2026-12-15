@@ -22,6 +22,7 @@ import { debug } from '../utils/debug.ts';
 import { dirname, isAbsolute, relative, resolve } from 'path';
 import { getSessionSafeAllowedToolNames } from '@craft-agent/session-tools-core';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
+import { containsBrowserUpload } from './browser-tool-runtime.ts';
 import { isBrowserToolNameOrAlias } from './browser-tool-names.ts';
 import type { ApiToolPermission } from '../sources/types.ts';
 import { isApiEndpointAllowed as matchesApiEndpointRules } from './permissions-config.ts';
@@ -1700,8 +1701,6 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'TaskList',
   'SubmitPlan',                     // Plan submission
   'LSP',                            // Language server (read-only)
-  // Browser automation tool (canonical wrapper)
-  'browser_tool',
 ]);
 
 /**
@@ -1768,6 +1767,17 @@ export function shouldAllowToolInMode(
     };
   }
 
+  if (isBrowserToolNameOrAlias(toolName)) {
+    try {
+      if (containsBrowserUpload((toolInput as { command?: unknown } | null)?.command)) {
+        return { allowed: false, reason: `Browser uploads are blocked in ${config.displayName}.` };
+      }
+    } catch {
+      return { allowed: false, reason: 'Invalid browser command.' };
+    }
+    return { allowed: true };
+  }
+
   // Always-allowed tools (read-only by nature)
   if (ALWAYS_ALLOWED_TOOLS.has(toolName)) {
     return { allowed: true };
@@ -1778,12 +1788,6 @@ export function shouldAllowToolInMode(
     if (toolName.endsWith(`__${allowedTool}`)) {
       return { allowed: true };
     }
-  }
-
-  // Browser tool aliases (legacy browser_open/browser_snapshot/...)
-  // are normalized centrally to avoid drift across permission checks.
-  if (isBrowserToolNameOrAlias(toolName)) {
-    return { allowed: true };
   }
 
   // Handle Bash - check if command is read-only

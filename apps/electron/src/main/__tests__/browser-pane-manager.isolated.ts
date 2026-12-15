@@ -8,6 +8,9 @@
  * session binding, and navigation behavior.
  */
 
+import { pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import { describe, it, expect, beforeEach, mock } from 'bun:test'
 
 const createdWindows: any[] = []
@@ -20,6 +23,7 @@ function createMockWebContents() {
   const listeners: Record<string, Function[]> = {}
   let currentUrl = 'about:blank'
   return {
+    mainFrame: {},
     userAgent: 'Mock Chrome Electron/99.0.0',
     session: {},
     isDestroyed: mock(() => false),
@@ -153,7 +157,7 @@ mock.module('electron', () => ({
   },
   BrowserView: class MockBrowserView {
     webContents: any
-    constructor(_opts?: any) {
+    constructor(readonly options?: any) {
       const view = createMockBrowserView()
       this.webContents = view.webContents
       Object.assign(this, view)
@@ -346,7 +350,65 @@ describe('BrowserPaneManager', () => {
     expect(result.overrideBrowserWindowOptions?.webPreferences?.contextIsolation).toBe(true)
   })
 
-  it('denies app deep-link popups and forwards to deep-link handler', async () => {
+  it('only accepts the loaded empty-state page, including its launch hash', async () => {
+    manager.createInstance('empty')
+    const wc = (manager as any).instances.get('empty').pageView.webContents
+    const empty = wc.loadFile.mock.calls.length
+      ? pathToFileURL(wc.loadFile.mock.calls[0][0]).href
+      : wc.loadURL.mock.calls[0][0]
+    for (const url of ['https://example.com/browser-empty-state.html', empty + '?other', empty + '.other']) {
+      wc.getURL = () => url + '#launch=route=settings'
+      expect((await manager.handleEmptyStateLaunchFromRenderer(wc.id, { route: 'settings' })).handled).toBe(false)
+      expect(await (manager as any).maybeHandleEmptyStateLaunch((manager as any).instances.get('empty'), wc.getURL())).toBe(false)
+    }
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
+    wc.getURL = () => empty + '#launch=route=settings'
+    expect((await manager.handleEmptyStateLaunchFromRenderer(wc.id, { route: 'settings' })).handled).toBe(true)
+  })
+
+  it('guards page, popup and redirect navigation while retaining HTTPS', async () => {
+    manager.createInstance('guard')
+    const page = (manager as any).instances.get('guard').pageView.webContents
+    const popup = createMockWindow()
+    page._emit('did-create-window', popup, { url: 'https://example.com' })
+    for (const wc of [page, popup.webContents]) {
+      for (const url of ['CraftAgents://settings', 'file:///tmp/page.html']) {
+        for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
+          const preventDefault = mock(() => {})
+          wc._listeners[name][0]({ url, preventDefault })
+          expect(preventDefault).toHaveBeenCalled()
+        }
+        expect(wc.setWindowOpenHandler.mock.calls[0][0]({ url }).action).toBe('deny')
+        await expect(manager.navigate('guard', url)).rejects.toThrow('Blocked')
+      }
+      const preventDefault = mock(() => {})
+      wc._listeners['will-navigate'][0]({ url: 'https://example.com', preventDefault })
+      expect(preventDefault).not.toHaveBeenCalled()
+      expect(wc.setWindowOpenHandler.mock.calls[0][0]({ url: 'https://example.com' }).action).toBe('allow')
+    }
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
+  })
+
+  it('checks all upload paths against the bound session before sending any to CDP', async () => {
+    const id = manager.createForSession('session-a')
+    const instance = (manager as any).instances.get(id)
+    const send = instance.cdp.setFileInputFiles = mock(async () => ({}))
+    const file = join(__dirname, 'browser-pane-manager.isolated.ts')
+    manager.setUploadDirsResolver(sid => sid === 'session-a' ? [__dirname] : [])
+    for (const outside of [join(__dirname, '../browser-pane-manager.ts'), homedir(), tmpdir()]) {
+      await expect(manager.uploadFile(id, '@e1', [file, outside])).rejects.toThrow('Access denied')
+    }
+    expect(send).not.toHaveBeenCalled()
+    await manager.uploadFile(id, '@e1', [file])
+    expect(send).toHaveBeenCalledWith('@e1', [file])
+    manager.bindSession(id, 'session-b')
+    await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
+    manager.unbindSession(id)
+    await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies app deep-link popups without forwarding them', async () => {
     manager.createInstance('popup-deeplink')
     const instance = (manager as any).instances.get('popup-deeplink')
     const openHandler = instance.pageView.webContents.setWindowOpenHandler.mock.calls[0][0]
@@ -359,7 +421,7 @@ describe('BrowserPaneManager', () => {
 
     expect(result).toEqual({ action: 'deny' })
     await Bun.sleep(0)
-    expect(mockShellOpenExternal).toHaveBeenCalledWith('craftagents://settings')
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
   })
 
   it('destroys child popups when parent instance is destroyed', () => {
@@ -398,7 +460,17 @@ describe('BrowserPaneManager', () => {
     if (!destroyRegistration) throw new Error('Expected browser-toolbar:destroy IPC registration')
 
     const [, destroyHandler] = destroyRegistration
-    await destroyHandler({}, 'd-ipc-destroy')
+    const instance = (manager as any).instances.get('d-ipc-destroy')
+    const toolbar = instance.toolbarView
+    const prefs = toolbar.options.webPreferences
+    expect(prefs.sandbox).toBe(true)
+    expect(prefs.session).toBeUndefined()
+    expect(prefs.partition).toBe('browser-pane-toolbar')
+    const sender = toolbar.webContents
+    await destroyHandler({ sender: instance.pageView.webContents, senderFrame: sender.mainFrame }, instance.id)
+    await destroyHandler({ sender, senderFrame: {} }, instance.id)
+    expect(manager.listInstances()).toHaveLength(1)
+    await destroyHandler({ sender, senderFrame: sender.mainFrame }, instance.id)
 
     expect(manager.listInstances()).toHaveLength(0)
   })
@@ -797,6 +869,7 @@ describe('BrowserPaneManager', () => {
   it('runs early theme extraction shortly after navigation', async () => {
     manager.createInstance('theme-early')
     const instance = (manager as any).instances.get('theme-early')
+    instance.pageView.webContents.getURL = () => 'https://example.com'
     instance.pageView.webContents.executeJavaScript = mock(async () => '#0f1e2d')
 
     instance.pageView.webContents._emit('did-navigate', 'https://example.com')

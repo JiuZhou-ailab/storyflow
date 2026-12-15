@@ -9,11 +9,12 @@
  * shared session/cookie partition and CDP automation support.
  */
 
+import { pathToFileURL } from 'node:url'
 import { join, parse as parsePath } from 'path'
 import { existsSync, mkdirSync } from 'fs'
 import { randomUUID } from 'node:crypto'
-import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
-import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type Session as ElectronSession } from 'electron'
+import { validateFilePathInDirs } from '@craft-agent/server-core/handlers'
+import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type WebContents, type Session as ElectronSession } from 'electron'
 import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
@@ -47,8 +48,27 @@ const THEME_COLOR_NULL_SENTINEL = '__NULL__'
 const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
+const EMPTY_STATE_PATH = join(__dirname, 'renderer', BROWSER_EMPTY_STATE_PAGE)
+const EMPTY_STATE_URL = VITE_DEV_SERVER_URL
+  ? new URL(BROWSER_EMPTY_STATE_PAGE, VITE_DEV_SERVER_URL + '/').href
+  : pathToFileURL(EMPTY_STATE_PATH).href
 const CRAFT_DEEPLINK_SCHEME_PREFIX = `${process.env.CRAFT_DEEPLINK_SCHEME || 'craftagents'}://`
+const BLOCKED_BROWSER_PROTOCOLS = new Set(['file:', 'craftagents:', new URL(CRAFT_DEEPLINK_SCHEME_PREFIX).protocol])
 const DEFAULT_BROWSER_INSTANCE_SOFT_LIMIT = 6
+
+function isBlockedBrowserNavigation(url: string): boolean {
+  const protocol = URL.parse(url)?.protocol
+  return !!protocol && BLOCKED_BROWSER_PROTOCOLS.has(protocol)
+}
+
+function guardBrowserNavigation(contents: WebContents): void {
+  const guard = (event: Electron.Event & { url: string }) => {
+    if (isBlockedBrowserNavigation(event.url)) event.preventDefault()
+  }
+  contents.on('will-frame-navigate', guard)
+  contents.on('will-navigate', guard)
+  contents.on('will-redirect', guard)
+}
 
 function getBrowserInstanceSoftLimit(): number {
   const raw = process.env.CRAFT_BROWSER_INSTANCE_SOFT_LIMIT
@@ -336,10 +356,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private popupWindowsByParentInstanceId = new Map<string, Set<BrowserWindow>>()
   private popupParentByWebContentsId = new Map<number, string>()
   private windowManager: WindowManager | null = null
+  private uploadDirsForSession?: (sessionId: string) => string[]
   private sessionPathResolver: ((sessionId: string) => string | null) | null = null
 
   setWindowManager(windowManager: WindowManager): void {
     this.windowManager = windowManager
+  }
+
+  setUploadDirsResolver(fn: (sessionId: string) => string[]): void {
+    this.uploadDirsForSession = fn
   }
 
   setSessionPathResolver(fn: (sessionId: string) => string | null): void {
@@ -406,11 +431,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const toolbarView = new BrowserView({
       webPreferences: {
         preload: join(__dirname, 'browser-toolbar-preload.cjs'),
-        partition: SESSION_PARTITION,
-        session: ses,
+        partition: 'browser-pane-toolbar',
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
+        sandbox: true,
       },
     })
 
@@ -656,6 +680,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       return { ok: false, handled: false, reason: 'instance_not_found' }
     }
 
+    if (!this.isBrowserEmptyStateUrl(instance.pageView.webContents.getURL())) {
+      return { ok: false, handled: false, reason: 'invalid_sender' }
+    }
+
     const route = payload.route?.trim()
     if (!route) {
       mainLog.warn(`[browser-pane] empty-state launch missing route id=${instance.id}`)
@@ -765,6 +793,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         normalizedUrl = `https://duckduckgo.com/?q=${encodeURIComponent(normalizedUrl)}`
       }
     }
+
+    if (isBlockedBrowserNavigation(normalizedUrl)) throw new Error('Blocked browser navigation')
 
     const timeoutMs = 30_000
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null
@@ -1629,19 +1659,20 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance.downloads.slice(-limit)
   }
 
-  // validateUploadFilePath removed — uses shared validateFilePath from @craft-agent/server-core/handlers
-
   async uploadFile(id: string, ref: string, filePaths: string[]): Promise<ElementGeometry> {
     const instance = this.requireAliveInstance(id)
+    const sessionId = instance.boundSessionId
+    const allowedDirs = sessionId ? this.uploadDirsForSession?.(sessionId) : undefined
+    if (!allowedDirs?.length) throw new Error('Browser upload requires a bound workspace')
 
     const safePaths: string[] = []
     for (const p of filePaths) {
-      const workspaceId = this.resolveLaunchWorkspaceId()
-      const safePath = await validateFilePath(p, getWorkspaceAllowedDirs(workspaceId))
+      const safePath = await validateFilePathInDirs(p, allowedDirs)
       if (!existsSync(safePath)) throw new Error(`File not found: ${p}`)
       safePaths.push(safePath)
     }
 
+    if (instance.boundSessionId !== sessionId) throw new Error('Browser session changed during upload')
     return instance.cdp.setFileInputFiles(ref, safePaths)
   }
 
@@ -2131,8 +2162,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private isBrowserEmptyStateUrl(url: string): boolean {
-    if (!url) return false
-    return url.includes(`/${BROWSER_EMPTY_STATE_PAGE}`) || url.includes(`\\${BROWSER_EMPTY_STATE_PAGE}`)
+    return url.split('#', 1)[0] === EMPTY_STATE_URL
   }
 
   private normalizePageState(url: string, title: string): { url: string; title: string } {
@@ -2144,11 +2174,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   private async loadEmptyStatePage(instance: BrowserInstance): Promise<void> {
     if (VITE_DEV_SERVER_URL) {
-      await instance.pageView.webContents.loadURL(`${VITE_DEV_SERVER_URL}/${BROWSER_EMPTY_STATE_PAGE}`)
+      await instance.pageView.webContents.loadURL(EMPTY_STATE_URL)
       return
     }
 
-    await instance.pageView.webContents.loadFile(join(__dirname, `renderer/${BROWSER_EMPTY_STATE_PAGE}`))
+    await instance.pageView.webContents.loadFile(EMPTY_STATE_PATH)
   }
 
   private async handleDeepLinkUrl(url: string): Promise<void> {
@@ -2303,37 +2333,40 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Register IPC handlers for toolbar actions. Call once at app startup. */
   registerToolbarIpc(): void {
-    const findInstance = (instanceId: string): BrowserInstance | undefined => {
-      return this.instances.get(instanceId)
+    const findInstance = (event: IpcMainInvokeEvent, instanceId: string): BrowserInstance | undefined => {
+      const instance = this.instances.get(instanceId)
+      const toolbar = instance?.toolbarView.webContents
+      if (!toolbar || toolbar.isDestroyed() || event.sender !== toolbar || event.senderFrame !== toolbar.mainFrame) return
+      return instance
     }
 
-    ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (_event, instanceId: string, url: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (event, instanceId: string, url: string) => {
+      const inst = findInstance(event, instanceId)
       if (inst) await this.navigate(inst.id, url)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.GO_BACK, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.GO_BACK, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       if (inst) await this.goBack(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.GO_FORWARD, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.GO_FORWARD, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       if (inst) await this.goForward(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.RELOAD, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.RELOAD, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       if (inst) this.reload(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.STOP, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.STOP, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       if (inst) this.stop(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.MENU_GEOMETRY, async (_event, instanceId: string, open: boolean, height?: number) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.MENU_GEOMETRY, async (event, instanceId: string, open: boolean, height?: number) => {
+      const inst = findInstance(event, instanceId)
       if (!inst) return
 
       const normalizedOpen = !!open
@@ -2356,14 +2389,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       this.layoutAllViews(inst)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.HIDE, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.HIDE, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       mainLog.info(`[browser-pane] toolbar ipc hide requested instanceId=${instanceId} resolved=${inst?.id ?? 'none'}`)
       if (inst) this.hide(inst.id)
     })
 
-    ipcMain.handle(TOOLBAR_CHANNELS.DESTROY, async (_event, instanceId: string) => {
-      const inst = findInstance(instanceId)
+    ipcMain.handle(TOOLBAR_CHANNELS.DESTROY, async (event, instanceId: string) => {
+      const inst = findInstance(event, instanceId)
       mainLog.info(`[browser-pane] toolbar ipc destroy requested instanceId=${instanceId} resolved=${inst?.id ?? 'none'}`)
       if (inst) this.destroyInstance(inst.id)
     })
@@ -2635,7 +2668,64 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return undefined
   }
 
+  private setupBrowserNavigation(instance: BrowserInstance, pageWc: WebContents): void {
+    guardBrowserNavigation(pageWc)
+    pageWc.on('did-create-window', (...rawArgs) => {
+      const args = rawArgs as unknown as any[]
+      const [first, second, third] = args
+      const popupWindow = first?.webContents ? first : second
+      const details = first?.webContents ? second : third
+      if (!popupWindow?.webContents) {
+        mainLog.warn(`[browser-pane] did-create-window ignored id=${instance.id} reason=missing_webContents`)
+        return
+      }
+      const popupUrl = details?.url || popupWindow.webContents.getURL?.() || 'about:blank'
+      this.registerPopupWindow(instance, popupWindow, popupUrl)
+    })
+
+    pageWc.setWindowOpenHandler((details) => {
+      mainLog.info(
+        `[browser-pane] window-open requested id=${instance.id} url=${details.url} disposition=${details.disposition ?? 'unknown'} frameName=${details.frameName || 'none'}`,
+      )
+
+      let parsed: URL
+      try {
+        parsed = new URL(details.url)
+      } catch {
+        mainLog.warn(`[browser-pane] window-open denied id=${instance.id} reason=invalid_url url=${details.url}`)
+        return { action: 'deny' }
+      }
+
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        mainLog.warn(`[browser-pane] window-open denied id=${instance.id} reason=unsupported_protocol protocol=${parsed.protocol} url=${details.url}`)
+        return { action: 'deny' }
+      }
+
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 720,
+          minWidth: 420,
+          minHeight: 520,
+          show: true,
+          autoHideMenuBar: true,
+          parent: instance.window,
+          modal: false,
+          webPreferences: {
+            partition: SESSION_PARTITION,
+            session: pageWc.session,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        },
+      }
+    })
+  }
+
   private registerPopupWindow(parentInstance: BrowserInstance, popupWindow: BrowserWindow, sourceUrl?: string): void {
+    this.setupBrowserNavigation(parentInstance, popupWindow.webContents)
     const popupWcId = popupWindow.webContents.id
     const existingParent = this.popupParentByWebContentsId.get(popupWcId)
     if (existingParent && existingParent !== parentInstance.id) {
@@ -3119,70 +3209,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }
     })
 
-    pageWc.on('will-navigate', (event, url) => {
-      if (url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
-        event.preventDefault()
-        void this.handleDeepLinkUrl(url)
-      }
-    })
-
-    pageWc.on('did-create-window', (...rawArgs) => {
-      const args = rawArgs as unknown as any[]
-      const [first, second, third] = args
-      const popupWindow = first?.webContents ? first : second
-      const details = first?.webContents ? second : third
-      if (!popupWindow?.webContents) {
-        mainLog.warn(`[browser-pane] did-create-window ignored id=${instance.id} reason=missing_webContents`)
-        return
-      }
-      const popupUrl = details?.url || popupWindow.webContents.getURL?.() || 'about:blank'
-      this.registerPopupWindow(instance, popupWindow, popupUrl)
-    })
-
-    pageWc.setWindowOpenHandler((details) => {
-      mainLog.info(
-        `[browser-pane] window-open requested id=${instance.id} url=${details.url} disposition=${details.disposition ?? 'unknown'} frameName=${details.frameName || 'none'}`,
-      )
-
-      if (details.url.startsWith(CRAFT_DEEPLINK_SCHEME_PREFIX)) {
-        void this.handleDeepLinkUrl(details.url)
-        return { action: 'deny' }
-      }
-
-      let parsed: URL
-      try {
-        parsed = new URL(details.url)
-      } catch {
-        mainLog.warn(`[browser-pane] window-open denied id=${instance.id} reason=invalid_url url=${details.url}`)
-        return { action: 'deny' }
-      }
-
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        mainLog.warn(`[browser-pane] window-open denied id=${instance.id} reason=unsupported_protocol protocol=${parsed.protocol} url=${details.url}`)
-        return { action: 'deny' }
-      }
-
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 520,
-          height: 720,
-          minWidth: 420,
-          minHeight: 520,
-          show: true,
-          autoHideMenuBar: true,
-          parent: instance.window,
-          modal: false,
-          webPreferences: {
-            partition: SESSION_PARTITION,
-            session: pageWc.session,
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true,
-          },
-        },
-      }
-    })
+    this.setupBrowserNavigation(instance, pageWc)
+    toolbarWc.on('will-navigate', event => event.preventDefault())
+    toolbarWc.on('will-redirect', event => event.preventDefault())
+    toolbarWc.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     pageWc.on('focus', () => {
       this.interactedCallback?.(instance.id)

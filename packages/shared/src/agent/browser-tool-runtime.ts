@@ -619,6 +619,15 @@ async function verifySelectResult(args: {
 }
 
 
+export function containsBrowserUpload(command: unknown): boolean {
+  if (Array.isArray(command)) return typeof command[0] === 'string' && command[0].toLowerCase() === 'upload';
+  if (typeof command !== 'string') return false;
+  const trimmed = command.trim();
+  const batch = splitBatchCommands(trimmed);
+  const commands = batch.length > 1 ? batch : [trimmed];
+  return commands.some(part => tokenizeCommand(part)[0]?.toLowerCase() === 'upload');
+}
+
 export async function executeBrowserToolCommand(args: {
   command: string | string[];
   fns: BrowserPaneFns;

@@ -634,6 +634,11 @@ export class SessionManager implements ISessionManager {
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
     this.browserPaneManager = bpm
+    bpm.setUploadDirsResolver((sessionId) => {
+      const managed = this.sessions.get(sessionId)
+      if (!managed || managed.permissionMode === 'safe') return []
+      return getWorkspaceAllowedDirs(managed.workspace.id)
+    })
     bpm.setSessionPathResolver((sessionId) => this.getSessionPath(sessionId))
   }
 
