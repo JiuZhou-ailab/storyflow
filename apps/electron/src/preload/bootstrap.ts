@@ -28,7 +28,7 @@ import { RoutedClient } from '../transport/routed-client'
 import { buildClientApi } from '../transport/build-api'
 import { CHANNEL_MAP } from '../transport/channel-map'
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
-import { requireHttpUrl } from '@craft-agent/shared/utils/url-safety'
+import { classifyExternalUrl, requireHttpUrl } from '@craft-agent/shared/utils/url-safety'
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -62,6 +62,20 @@ interface TransportClient extends RpcClient {
 const webContentsId: number = ipcRenderer.sendSync('__get-web-contents-id')
 const isClientOnly = !!process.env.CRAFT_SERVER_URL
 
+// Bind URL policy to the connection. RoutedClient shares handlers across workspace switches.
+function createRemoteClient(url: string, token: string, workspaceId?: string): WsRpcClient {
+  const wsClient = new WsRpcClient(url, {
+    token,
+    workspaceId,
+    webContentsId,
+    autoReconnect: true,
+    mode: 'remote',
+    clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
+  })
+  wsClient.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => shell.openExternal(requireHttpUrl(url)))
+  return wsClient
+}
+
 let client: TransportClient
 
 if (isClientOnly) {
@@ -86,14 +100,7 @@ if (isClientOnly) {
   // Workspace ID is optional — if missing, renderer shows a workspace picker
   const workspaceId = process.env.CRAFT_WORKSPACE_ID || ipcRenderer.sendSync('__get-workspace-id') || undefined
 
-  const wsClient = new WsRpcClient(wsUrl, {
-    token: wsToken,
-    workspaceId,
-    webContentsId,
-    autoReconnect: true,
-    mode: 'remote',
-    clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
-  })
+  const wsClient = createRemoteClient(wsUrl, wsToken, workspaceId)
   wsClient.connect()
   client = wsClient
 
@@ -118,6 +125,14 @@ if (isClientOnly) {
     clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
   })
 
+  localClient.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => {
+    // Window-mode links fall back to the OS protocol handler on the embedded connection.
+    if (classifyExternalUrl(url).kind === 'internal-deeplink') {
+      return shell.openExternal(new URL(url).href)
+    }
+    return shell.openExternal(requireHttpUrl(url))
+  })
+
   localClient.handleCapability(CLIENT_OPEN_PATH, async (path: string) => {
     const error = await shell.openPath(path)
     return { error: error || undefined }
@@ -138,14 +153,7 @@ if (isClientOnly) {
   if (remoteConfig && typeof remoteConfig.url === 'string') {
     if (!remoteConfig.token) throw new Error('Remote server credential is unavailable')
     // Workspace is remote — create a direct connection to the remote server
-    initialWorkspaceClient = new WsRpcClient(remoteConfig.url, {
-      token: remoteConfig.token,
-      workspaceId: remoteConfig.remoteWorkspaceId,
-      webContentsId,
-      autoReconnect: true,
-      mode: 'remote',
-      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
-    })
+    initialWorkspaceClient = createRemoteClient(remoteConfig.url, remoteConfig.token, remoteConfig.remoteWorkspaceId)
     initialWorkspaceClient.connect()
   } else {
     // Workspace is local — workspace client IS the local client
@@ -166,14 +174,7 @@ if (isClientOnly) {
       remoteServer.credentialRef,
     )
     if (!token) throw new Error('Remote server credential is unavailable')
-    return new WsRpcClient(remoteServer.url, {
-      token,
-      workspaceId: remoteServer.remoteWorkspaceId,
-      webContentsId,
-      autoReconnect: true,
-      mode: 'remote',
-      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
-    })
+    return createRemoteClient(remoteServer.url, token, remoteServer.remoteWorkspaceId)
   })
 
   localClient.connect()
@@ -183,8 +184,6 @@ if (isClientOnly) {
 // ---------------------------------------------------------------------------
 // Register client-side capability handlers (server can invoke these)
 // ---------------------------------------------------------------------------
-
-client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => shell.openExternal(requireHttpUrl(url)))
 
 client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: ConfirmDialogSpec) => {
   return await ipcRenderer.invoke('__dialog:showMessageBox', spec)

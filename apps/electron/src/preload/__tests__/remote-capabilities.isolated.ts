@@ -22,7 +22,7 @@ test('thin client registers no file handlers and only opens HTTP(S) URLs', async
     'client:confirmDialog', 'client:openExternal',
   ])
   const open = registrations.mock.calls.find(([channel]) => channel === CLIENT_OPEN_EXTERNAL)![1]
-  for (const url of ['file:///example', 'mailto:user@example.com', 'custom://example', '/relative']) {
+  for (const url of ['file:///example', 'mailto:user@example.com', 'custom://example', 'craftagents://allSessions?window=full', '/relative']) {
     expect(() => open(url)).toThrow('URL must use HTTP or HTTPS')
   }
   expect(openExternal).not.toHaveBeenCalled()
