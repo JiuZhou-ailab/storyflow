@@ -8,6 +8,7 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./path-security": "./src/runtime/path-security.ts",
     "./skill-validation": "./src/skill-validation.ts"
   },
   "scripts": {

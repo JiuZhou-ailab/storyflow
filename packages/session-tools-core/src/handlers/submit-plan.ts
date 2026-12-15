@@ -5,6 +5,7 @@
  * and pauses agent execution until the user responds.
  */
 
+import { resolveContainedFile } from '../runtime/path-security.ts';
 import type { SessionToolContext } from '../context.ts';
 import type { ToolResult } from '../types.ts';
 import { successResponse, errorResponse } from '../response.ts';
@@ -25,17 +26,18 @@ export async function handleSubmitPlan(
   ctx: SessionToolContext,
   args: SubmitPlanArgs
 ): Promise<ToolResult> {
-  const { planPath } = args;
+  let planPath: string;
 
   // Verify the file exists
-  if (!ctx.fs.exists(planPath)) {
+  if (!ctx.fs.exists(args.planPath)) {
     return errorResponse(
-      `Plan file not found at ${planPath}. Please write the plan file first using the Write tool.`
+      `Plan file not found at ${args.planPath}. Please write the plan file first using the Write tool.`
     );
   }
 
   // Read the plan content to verify it's valid
   try {
+    planPath = resolveContainedFile(args.planPath, ctx.plansFolderPath);
     ctx.fs.readFile(planPath);
   } catch (error) {
     return errorResponse(

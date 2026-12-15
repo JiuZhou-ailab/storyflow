@@ -13,7 +13,7 @@ import { AbortReason } from '@craft-agent/shared/agent'
 import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
 import type { FileAttachment, OneShotLlmRequest, SendMessageOptions } from '@craft-agent/shared/protocol'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getSessionFilePath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
+import { getSessionFilePath, getSessionPlansPath, loadSession as loadStoredSession, sessionPersistenceQueue } from '@craft-agent/shared/sessions/storage'
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
@@ -89,6 +89,25 @@ describe('sendMessage durability', () => {
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(id, managed)
     return managed
   }
+
+  it.skipIf(process.platform === 'win32')('kills a shell with literal quotes and backticks in its command', async () => {
+    const managed = buildSession('shell-literal')
+    const marker = join(tmpRoot, 'unexpected')
+    // The child treats the text after # as a comment. Lookup must never evaluate it.
+    const command = 'read value # "quoted" `touch ' + marker + '`'
+    const child = Bun.spawn(['/bin/sh', '-c', command], { stdin: 'pipe' })
+    managed.backgroundShellCommands.set('job', command)
+    try {
+      await sm.killShell(managed.id, 'job')
+      await Promise.race([child.exited, Bun.sleep(1000)])
+      expect(child.signalCode).toBe('SIGTERM')
+      expect(existsSync(marker)).toBe(false)
+      expect(managed.backgroundShellCommands.has('job')).toBe(false)
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill()
+      await child.exited
+    }
+  })
 
   function readPersistedMessageIds(sessionId: string): string[] {
     const path = getSessionFilePath(tmpRoot, sessionId)
@@ -1564,6 +1583,24 @@ describe('plan submission durability', () => {
     rmSync(tmpRoot, { recursive: true, force: true })
   })
 
+  it('rechecks plan containment on the host before publishing a message', async () => {
+    const managed = createManagedSession(
+      { id: 'plan-boundary', name: 'plan boundary' },
+      { id: 'ws_test', rootPath: tmpRoot, name: 'Test Workspace', createdAt: Date.now() } as never,
+      { messagesLoaded: true },
+    )
+    const plans = getSessionPlansPath(tmpRoot, managed.id)
+    mkdirSync(plans, { recursive: true })
+    const outside = join(tmpRoot, 'outside.md')
+    writeFileSync(outside, 'outside')
+    const link = join(plans, 'link.md')
+    fs.symlinkSync(outside, link)
+    const host = sm as unknown as { handlePlanSubmitted(session: unknown, path: string): Promise<void> }
+    await host.handlePlanSubmitted(managed, outside)
+    await host.handlePlanSubmitted(managed, link)
+    expect(managed.messages).toHaveLength(0)
+  })
+
   it('persists and emits usage before completing a plan handoff', async () => {
     const sessionId = 'plan-durability'
     const managed = createManagedSession(
@@ -1589,7 +1626,9 @@ describe('plan submission durability', () => {
     } as never
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(sessionId, managed)
 
-    const planPath = join(tmpRoot, 'PLAN.md')
+    const plans = getSessionPlansPath(tmpRoot, sessionId)
+    mkdirSync(plans, { recursive: true })
+    const planPath = join(plans, 'PLAN.md')
     writeFileSync(planPath, '# Test plan', 'utf-8')
 
     let onDiskAtComplete = false

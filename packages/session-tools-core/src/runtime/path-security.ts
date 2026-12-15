@@ -1,5 +1,5 @@
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 
 function normalizePath(path: string): string {
   return process.platform === 'win32' ? path.toLowerCase() : path;
@@ -63,4 +63,14 @@ export function isPathWithinDirectoryForCreation(targetPath: string, baseDir: st
     }
     current = parent;
   }
+}
+
+/** Resolve the original path before reading. The directory itself must not be a link. */
+export function resolveContainedFile(target: string, directory: string): string {
+  const file = realpathSync.native(target);
+  if (!lstatSync(directory).isDirectory() ||
+      !isWithin(realpathSync.native(directory), file) || !statSync(file).isFile()) {
+    throw new Error(`Expected a file inside ${directory}`);
+  }
+  return file;
 }
