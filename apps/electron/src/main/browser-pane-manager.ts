@@ -4,8 +4,7 @@
 /**
  * BrowserPaneManager
  *
- * Owns browser instances as dedicated BrowserWindow objects.
- * Each instance maps 1:1 to a full native window while preserving
+ * Owns standalone windows and sidebar guests while preserving
  * shared session/cookie partition and CDP automation support.
  */
 
@@ -15,6 +14,8 @@ import { existsSync, mkdirSync } from 'fs'
 import { randomUUID } from 'node:crypto'
 import { validateFilePathInDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type WebContents, type Session as ElectronSession } from 'electron'
+import { GuestLifecycle, allowSidebarURL, prepareSidebarGuest } from './sidebar-browser'
+import { SIDEBAR_BROWSER_PARTITION, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent } from '../shared/sidebar-browser'
 import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
@@ -61,9 +62,11 @@ function isBlockedBrowserNavigation(url: string): boolean {
   return !!protocol && BLOCKED_BROWSER_PROTOCOLS.has(protocol)
 }
 
-function guardBrowserNavigation(contents: WebContents): void {
-  const guard = (event: Electron.Event & { url: string }) => {
-    if (isBlockedBrowserNavigation(event.url)) event.preventDefault()
+function guardBrowserNavigation(contents: WebContents, sidebar: boolean): void {
+  const guard = (event: Electron.Event & { url: string; isMainFrame?: boolean }) => {
+    if (isBlockedBrowserNavigation(event.url) || (sidebar && !allowSidebarURL(event.url, event.isMainFrame === false))) {
+      event.preventDefault()
+    }
   }
   contents.on('will-frame-navigate', guard)
   contents.on('will-navigate', guard)
@@ -147,7 +150,7 @@ const TOOLBAR_CHANNELS = {
   STATE_UPDATE: 'browser-toolbar:state-update',
   THEME_COLOR: 'browser-toolbar:theme-color',
 } as const
-export const BROWSER_PANE_SESSION_PARTITION = 'persist:browser-pane'
+export const BROWSER_PANE_SESSION_PARTITION = SIDEBAR_BROWSER_PARTITION
 const SESSION_PARTITION = BROWSER_PANE_SESSION_PARTITION
 
 interface AgentControlState {
@@ -162,12 +165,20 @@ interface AgentControlLockState {
   previousResizable: boolean
 }
 
-interface BrowserInstance {
-  id: string
+type BrowserSurface = {
+  guest?: never
   window: BrowserWindow
   toolbarView: BrowserView
   pageView: BrowserView
   nativeOverlayView: BrowserView
+} | {
+  guest: { captures: number; lifecycle: GuestLifecycle; selected: boolean; send: (event: SidebarEvent) => void }
+  window: BrowserWindow
+  pageView: Pick<BrowserView, 'webContents'>
+}
+
+type BrowserInstance = BrowserSurface & {
+  id: string
   cdp: BrowserCDP
   currentUrl: string
   title: string
@@ -202,6 +213,7 @@ interface BrowserInstance {
 }
 
 interface CreateBrowserInstanceOptions {
+  skipEmptyState?: boolean
   show?: boolean
   ownerType?: 'session' | 'manual'
   ownerSessionId?: string
@@ -383,6 +395,122 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.interactedCallback = callback
   }
 
+  private makeInstance(instanceId: string, surface: BrowserSurface, cdp: BrowserCDP,
+    ownerType: BrowserInstance['ownerType'], ownerSessionId: string | null, shouldShow: boolean): BrowserInstance {
+    const { window, pageView } = surface
+
+    const instance: BrowserInstance = {
+      id: instanceId,
+      ...surface,
+      cdp,
+      currentUrl: 'about:blank',
+      title: 'New Tab',
+      favicon: null,
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      boundSessionId: ownerSessionId,
+      ownerType,
+      ownerSessionId,
+      isVisible: false,
+      isHiding: false,
+      keepAliveOnWindowClose: true,
+      toolbarReady: false,
+      toolbarMenuOpen: false,
+      toolbarMenuHeight: 0,
+      toolbarMenuOverlayActive: false,
+      showOnCreate: shouldShow,
+      pendingShowOnReady: false,
+      pendingShowToken: 0,
+      lastAction: null,
+      agentControl: null,
+      lockState: {
+        active: false,
+        previousResizable: this.getWindowResizable(window),
+      },
+      nativeOverlayReady: false,
+      themeColor: null,
+      inPageThemeTimer: null,
+      themeObserverToken: null,
+      consoleLogs: [],
+      networkLogs: [],
+      downloads: [],
+      lastLaunchToken: null,
+    }
+
+    const defaultUa = pageView.webContents.userAgent || ''
+    const sanitizedUa = defaultUa.replace(/\sElectron\/[^\s]+/g, '')
+    if (sanitizedUa && sanitizedUa !== defaultUa) {
+      pageView.webContents.setUserAgent(sanitizedUa)
+    }
+
+    return instance
+  }
+
+  installSidebarBrowser(window: BrowserWindow): void {
+    const host = window.webContents
+    const guests = new Map<number, BrowserInstance>()
+    host.on('will-attach-webview', (event, prefs, params) => {
+      if (!prepareSidebarGuest(prefs, params)) {
+        event.preventDefault()
+        return
+      }
+      const ses = session.fromPartition(SESSION_PARTITION)
+      this.setupSessionPermissions(ses)
+      this.setupSessionObservers(ses)
+    })
+    host.on('did-attach-webview', (_event, wc) => {
+      if (wc.session !== session.fromPartition(SESSION_PARTITION)) {
+        wc.close()
+        return
+      }
+      const id = wc.id
+      const cdp = new BrowserCDP(wc)
+      const lifecycle = new GuestLifecycle(state => cdp.setLifecycleState(state),
+        error => mainLog.warn('[browser-pane] guest lifecycle', error))
+      const instance = this.makeInstance(`sidebar-${id}`, {
+        window, pageView: { webContents: wc },
+        guest: { captures: 0, lifecycle, selected: false, send(event) {
+          if (!host.isDestroyed()) host.send(SIDEBAR_EVENT, id, event)
+        } },
+      }, cdp, 'session', null, false)
+      guests.set(id, instance)
+      this.setupPageListeners(instance)
+      wc.once('destroyed', () => {
+        lifecycle.dispose()
+        guests.delete(id)
+        this.inFlightRequestsByWebContentsId.delete(id)
+        this.lastNetworkActivityByWebContentsId.delete(id)
+        this.finalizeDestroyedInstance(instance, 'closed')
+      })
+    })
+    host.ipc.handle(SIDEBAR_COMMAND, async (event, id: number, command: SidebarCommand) => {
+      const instance = guests.get(id)
+      if (event.senderFrame !== host.mainFrame || !instance?.guest) throw new Error('Unknown sidebar tab')
+      const guest = instance.guest
+      if (command.type === 'sync') {
+        if (!command.sessionId || typeof command.sessionId !== 'string'
+          || (instance.ownerSessionId && instance.ownerSessionId !== command.sessionId)) {
+          throw new Error('Invalid sidebar session')
+        }
+        instance.ownerSessionId = command.sessionId
+        guest.selected = command.selected
+        instance.boundSessionId = command.selected ? command.sessionId : null
+        instance.isVisible = command.selected && command.visible
+        this.instances.set(instance.id, instance)
+        this.emitStateChange(instance)
+        await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
+      } else if (command.type === 'navigate') {
+        await this.navigate(instance.id, command.url)
+      } else if (command.type === 'detach') {
+        const url = instance.pageView.webContents.getURL()
+        if (!allowSidebarURL(url)) return
+        const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
+        await this.navigate(target, url)
+      }
+    })
+  }
+
   createInstance(id?: string, options?: CreateBrowserInstanceOptions): string {
     const instanceId = id || `browser-${++instanceCounter}`
     const shouldShow = options?.show ?? false
@@ -471,55 +599,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const overlayWcWithBg = nativeOverlayView.webContents as typeof nativeOverlayView.webContents & { setBackgroundColor?: (color: string) => void }
     overlayWcWithBg.setBackgroundColor?.('#00000000')
 
-    const cdp = new BrowserCDP(pageView.webContents)
-
-    const instance: BrowserInstance = {
-      id: instanceId,
-      window,
-      toolbarView,
-      pageView,
-      nativeOverlayView,
-      cdp,
-      currentUrl: 'about:blank',
-      title: 'New Tab',
-      favicon: null,
-      isLoading: false,
-      canGoBack: false,
-      canGoForward: false,
-      boundSessionId: ownerSessionId,
-      ownerType,
-      ownerSessionId,
-      isVisible: false,
-      isHiding: false,
-      keepAliveOnWindowClose: true,
-      toolbarReady: false,
-      toolbarMenuOpen: false,
-      toolbarMenuHeight: 0,
-      toolbarMenuOverlayActive: false,
-      showOnCreate: shouldShow,
-      pendingShowOnReady: false,
-      pendingShowToken: 0,
-      lastAction: null,
-      agentControl: null,
-      lockState: {
-        active: false,
-        previousResizable: this.getWindowResizable(window),
-      },
-      nativeOverlayReady: false,
-      themeColor: null,
-      inPageThemeTimer: null,
-      themeObserverToken: null,
-      consoleLogs: [],
-      networkLogs: [],
-      downloads: [],
-      lastLaunchToken: null,
-    }
-
-    const defaultUa = pageView.webContents.userAgent || ''
-    const sanitizedUa = defaultUa.replace(/\sElectron\/[^\s]+/g, '')
-    if (sanitizedUa && sanitizedUa !== defaultUa) {
-      pageView.webContents.setUserAgent(sanitizedUa)
-    }
+    const instance = this.makeInstance(instanceId, { window, toolbarView, pageView, nativeOverlayView },
+      new BrowserCDP(pageView.webContents), ownerType, ownerSessionId, shouldShow)
 
     window.addBrowserView(pageView)
     window.addBrowserView(nativeOverlayView)
@@ -542,7 +623,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           this.markToolbarReady(instance, 'toolbar-load-finalized')
         }
       })
-    void this.loadEmptyStatePage(instance).catch((error) => {
+    if (!options?.skipEmptyState) void this.loadEmptyStatePage(instance).catch((error) => {
       mainLog.warn(`[browser-pane] empty-state load failed id=${instance.id}: ${error instanceof Error ? error.message : String(error)}`)
       void pageView.webContents.loadURL('about:blank')
     })
@@ -557,6 +638,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       return
     }
 
+    if (instance.guest) {
+      instance.guest.send({ type: 'close' })
+      instance.guest.lifecycle.dispose()
+      this.finalizeDestroyedInstance(instance, 'destroy')
+      if (!instance.pageView.webContents.isDestroyed()) instance.pageView.webContents.close()
+      return
+    }
     const destroyedBefore = instance.window.isDestroyed()
     mainLog.info(`[browser-pane] destroy requested id=${id} destroyedBefore=${destroyedBefore} keepAlive=${instance.keepAliveOnWindowClose}`)
 
@@ -612,6 +700,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private getAliveInstanceCount(): number {
     let count = 0
     for (const instance of this.instances.values()) {
+      if (instance.guest) continue
       if (instance.window.isDestroyed()) {
         this.cleanupDestroyedInstance(instance, 'alive-count')
         continue
@@ -626,7 +715,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private isSafeCleanupCandidate(instance: BrowserInstance): boolean {
-    if (instance.window.isDestroyed()) return false
+    if (instance.guest || instance.window.isDestroyed()) return false
     if (instance.ownerType !== 'manual') return false
     if (instance.boundSessionId !== null) return false
     if (instance.isVisible || instance.pendingShowOnReady || instance.showOnCreate) return false
@@ -667,6 +756,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       this.cleanupDestroyedInstance(instance, `lookup by id ${id}`)
       throw new Error(`Browser window was closed (instance: ${id})`)
     }
+    return instance
+  }
+
+  private async readyInstance(id: string): Promise<BrowserInstance> {
+    const instance = this.requireAliveInstance(id)
+    if (instance.guest) await instance.guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
     return instance
   }
 
@@ -764,23 +859,26 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.cleanupDestroyedInstance(instance, 'listInstances')
         continue
       }
-      infos.push(this.toInfo(instance))
+      // The tool bridge resolves untargeted close/hide/release in list order.
+      if (instance.guest?.selected) infos.unshift(this.toInfo(instance))
+      else infos.push(this.toInfo(instance))
     }
     return infos
   }
 
   getWindowCount(): number {
-    return this.instances.size
+    return this.getBrowserWindows().length
   }
 
   getBrowserWindows(): BrowserWindow[] {
     return Array.from(this.instances.values())
+      .filter(instance => !instance.guest)
       .map((instance) => instance.window)
       .filter((win) => !win.isDestroyed())
   }
 
   async navigate(id: string, url: string): Promise<{ url: string; title: string }> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     let normalizedUrl = url.trim()
     const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(normalizedUrl)
@@ -794,6 +892,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }
     }
 
+    if (instance.guest && !allowSidebarURL(normalizedUrl)) throw new Error('Unsupported sidebar URL')
     if (isBlockedBrowserNavigation(normalizedUrl)) throw new Error('Blocked browser navigation')
 
     const timeoutMs = 30_000
@@ -816,14 +915,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async goBack(id: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     if (instance.pageView.webContents.canGoBack()) {
       instance.pageView.webContents.goBack()
     }
   }
 
   async goForward(id: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     if (instance.pageView.webContents.canGoForward()) {
       instance.pageView.webContents.goForward()
     }
@@ -848,6 +947,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const win = instance.window
     if (win.isDestroyed()) return
 
+    if (instance.guest) {
+      instance.guest.send({ type: 'focus' })
+      win.focus()
+      return
+    }
     // If toolbar hasn't painted yet, defer showing until markToolbarReady runs.
     // Token guard prevents stale deferred focus from showing after hide/destroy.
     if (!instance.toolbarReady) {
@@ -870,6 +974,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const instance = this.instances.get(id)
     if (!instance) return
 
+    if (instance.guest) {
+      instance.guest.send({ type: 'hide' })
+      return
+    }
     // Re-entrancy guard: bail if a hide is already in progress. Prevents the
     // 'close' listener from re-entering hide() during teardown, which can crash
     // Chromium's compositor when the BrowserView is mid-load.
@@ -913,12 +1021,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async getAccessibilitySnapshot(id: string): Promise<AccessibilitySnapshot> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     return instance.cdp.getAccessibilitySnapshot()
   }
 
   async clickAtCoordinates(id: string, x: number, y: number): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       await instance.cdp.clickAtCoordinates(x, y)
@@ -938,7 +1046,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async drag(id: string, x1: number, y1: number, x2: number, y2: number): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       await instance.cdp.drag(x1, y1, x2, y2)
@@ -958,7 +1066,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async typeText(id: string, text: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       await instance.cdp.typeText(text)
@@ -978,12 +1086,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async setClipboard(id: string, text: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     await instance.cdp.setClipboard(text)
   }
 
   async getClipboard(id: string): Promise<string> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     return instance.cdp.getClipboard()
   }
 
@@ -992,7 +1100,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     ref: string,
     options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }
   ): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       const geometry = await instance.cdp.clickElement(ref)
@@ -1045,7 +1153,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async fillElement(id: string, ref: string, value: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       const geometry = await instance.cdp.fillElement(ref, value)
@@ -1068,7 +1176,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async selectOption(id: string, ref: string, value: string): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     try {
       const geometry = await instance.cdp.selectOption(ref, value)
@@ -1094,7 +1202,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const shouldSuspend = !!instance.agentControl?.active
       && instance.nativeOverlayReady
 
-    if (!shouldSuspend) return false
+    if (instance.guest || !shouldSuspend) return false
 
     instance.nativeOverlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 })
     return true
@@ -1105,13 +1213,42 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.updateNativeOverlayState(instance)
   }
 
+  private async prepareGuestCapture(instance: BrowserInstance): Promise<void> {
+    const { guest } = instance
+    if (!guest) return
+    if (++guest.captures === 1) guest.send({ type: 'capture', active: true })
+    if (instance.isVisible) return
+
+    // Hidden guests have no compositor surface. Wait for the temporary layout
+    // to paint, with a bound for minimized or completely unmounted hosts.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        instance.pageView.webContents.executeJavaScript(
+          'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Open the browser sidebar to capture this tab')), 2000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private finishGuestCapture(instance: BrowserInstance): void {
+    const { guest } = instance
+    if (guest && --guest.captures === 0) guest.send({ type: 'capture', active: false })
+  }
+
   async screenshot(id: string, options?: BrowserScreenshotOptions): Promise<BrowserScreenshotResult> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     // Hide native agent overlay so it doesn't appear in captures
     const suspendedOverlay = this.suspendOverlayForCapture(instance)
 
     try {
+      await this.prepareGuestCapture(instance)
       // When annotating, force agent mode and gather refs from accessibility tree
       const annotate = !!options?.annotate
       const mode = (annotate || options?.mode === 'agent') ? 'agent' : 'raw'
@@ -1242,14 +1379,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         }
       }
     } finally {
+      this.finishGuestCapture(instance)
       this.restoreOverlayAfterCapture(instance, suspendedOverlay)
     }
   }
 
   async screenshotRegion(id: string, target: BrowserScreenshotRegionTarget): Promise<BrowserScreenshotResult> {
-    const instance = this.instances.get(id)
-    if (!instance) throw new Error(`Browser instance not found: ${id}`)
-
+    const instance = await this.readyInstance(id)
     const hasCoords = [target.x, target.y, target.width, target.height].every((v) => typeof v === 'number')
     const hasRef = typeof target.ref === 'string' && target.ref.length > 0
     const hasSelector = typeof target.selector === 'string' && target.selector.length > 0
@@ -1265,6 +1401,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const suspendedOverlay = this.suspendOverlayForCapture(instance)
 
     try {
+      await this.prepareGuestCapture(instance)
       let box: { x: number; y: number; width: number; height: number }
 
       if (hasRef) {
@@ -1334,6 +1471,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         },
       }
     } finally {
+      this.finishGuestCapture(instance)
       this.restoreOverlayAfterCapture(instance, suspendedOverlay)
     }
   }
@@ -1349,6 +1487,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       jpegQuality?: number
     },
   ): Promise<{ imageBuffer: Buffer; imageFormat: 'png' | 'jpeg'; warnings: string[] }> {
+    if (instance.guest) {
+      const imageFormat = options.format ?? 'png'
+      const imageBuffer = await instance.cdp.captureGuest(options.rect, options.dpr, imageFormat, options.jpegQuality)
+      return { imageFormat, imageBuffer, warnings: [] }
+    }
     let rescueUsed = false
     let sawDisplaySurfaceUnavailable = false
     const warnings: string[] = []
@@ -1556,7 +1699,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async waitFor(id: string, args: BrowserWaitArgs): Promise<BrowserWaitResult> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     const timeoutMs = Math.max(100, args.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS)
     const pollMs = Math.max(25, args.pollMs ?? DEFAULT_WAIT_POLL_MS)
@@ -1621,7 +1764,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async sendKey(id: string, args: BrowserKeyArgs): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     const key = args.key?.trim()
     if (!key) throw new Error('browser_key requires key')
@@ -1641,7 +1784,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async getDownloads(id: string, options?: BrowserDownloadOptions): Promise<BrowserDownloadEntry[]> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     const action = options?.action ?? 'list'
     const limit = Math.max(1, Math.min(200, Number(options?.limit ?? 20)))
@@ -1660,7 +1803,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async uploadFile(id: string, ref: string, filePaths: string[]): Promise<ElementGeometry> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     const sessionId = instance.boundSessionId
     const allowedDirs = sessionId ? this.uploadDirsForSession?.(sessionId) : undefined
     if (!allowedDirs?.length) throw new Error('Browser upload requires a bound workspace')
@@ -1681,6 +1824,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const requestedViewportWidth = Math.max(320, Math.floor(width))
     const requestedViewportHeight = Math.max(240, Math.floor(height))
+    if (instance.guest) {
+      const size = { width: requestedViewportWidth, height: requestedViewportHeight }
+      instance.pageView.webContents.enableDeviceEmulation({
+        screenPosition: 'desktop', screenSize: size, viewSize: size,
+        viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, scale: 0,
+      })
+      return size
+    }
     instance.window.setContentSize(requestedViewportWidth, requestedViewportHeight + TOOLBAR_HEIGHT)
 
     this.layoutAllViews(instance)
@@ -1694,7 +1845,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async evaluate(id: string, expression: string): Promise<unknown> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
     return instance.pageView.webContents.executeJavaScript(expression)
   }
 
@@ -1702,6 +1853,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const instance = this.instances.get(id)
     if (!instance || instance.window.isDestroyed()) return { detected: false, provider: 'none', signals: [] }
 
+    if (instance.guest) await this.readyInstance(id)
     const signals: string[] = []
     const title = instance.title || ''
     const url = instance.currentUrl || ''
@@ -1770,7 +1922,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async scroll(id: string, direction: 'up' | 'down' | 'left' | 'right', amount = 500): Promise<void> {
-    const instance = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
 
     const deltaX = direction === 'left' ? -amount : direction === 'right' ? amount : 0
     const deltaY = direction === 'up' ? -amount : direction === 'down' ? amount : 0
@@ -1780,6 +1932,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   bindSession(id: string, sessionId: string): void {
     const instance = this.instances.get(id)
+    if (instance?.guest && instance.ownerSessionId !== sessionId) {
+      throw new Error('Sidebar tab belongs to a different session')
+    }
     if (instance) {
       instance.boundSessionId = sessionId
       instance.ownerType = 'session'
@@ -1792,7 +1947,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const instance = this.instances.get(id)
     if (instance) {
       instance.boundSessionId = null
-      instance.ownerType = 'manual'
+      if (!instance.guest) instance.ownerType = 'manual'
       // Preserve ownerSessionId as last-known owner for lifecycle targeting.
       this.emitStateChange(instance)
     }
@@ -1803,7 +1958,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId) {
         instance.boundSessionId = null
-        instance.ownerType = 'manual'
+        if (!instance.guest) instance.ownerType = 'manual'
         // Keep ownerSessionId for post-turn lifecycle commands like `close` and `hide`.
         instance.ownerSessionId = instance.ownerSessionId ?? sessionId
         this.emitStateChange(instance)
@@ -1812,9 +1967,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
   }
 
+  private selectedGuest(sessionId: string): BrowserInstance | undefined {
+    return Array.from(this.instances.values()).find(i => i.guest?.selected && i.ownerSessionId === sessionId)
+  }
+
   getBoundForSession(sessionId: string): string | null {
+    const selected = this.selectedGuest(sessionId)
+    if (selected) return selected.id
     for (const instance of this.instances.values()) {
-      if (instance.ownerType === 'session' && instance.ownerSessionId === sessionId) {
+      if (!instance.guest && instance.ownerType === 'session' && instance.ownerSessionId === sessionId) {
         if (instance.window.isDestroyed()) {
           this.cleanupDestroyedInstance(instance, `getBoundForSession(${sessionId})`)
           continue
@@ -1826,7 +1987,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private findReusableUnboundInstance(): BrowserInstance | null {
-    const unbound = Array.from(this.instances.values()).filter(i => i.boundSessionId === null && i.ownerType === 'manual')
+    const unbound = Array.from(this.instances.values()).filter(i => !i.guest && i.boundSessionId === null && i.ownerType === 'manual')
     if (unbound.length === 0) return null
 
     // Prefer visible windows first, then fall back to first available.
@@ -1836,6 +1997,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   createForSession(sessionId: string, options?: { show?: boolean }): string {
     const existing = this.getBoundForSession(sessionId)
     if (existing) {
+      const instance = this.instances.get(existing)
+      if (instance?.guest && !instance.boundSessionId) instance.boundSessionId = sessionId
       if (options?.show) {
         this.focus(existing)
       }
@@ -1872,6 +2035,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   getBoundInstanceId(sessionId: string): string | null {
+    const selected = this.selectedGuest(sessionId)
+    if (selected) return selected.id
     for (const [id, instance] of this.instances) {
       if (instance.boundSessionId === sessionId) {
         if (instance.window.isDestroyed()) {
@@ -1886,7 +2051,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   destroyForSession(sessionId: string): void {
     for (const [id, instance] of this.instances) {
-      if (instance.boundSessionId === sessionId) {
+      if (instance.boundSessionId === sessionId || (instance.guest && instance.ownerSessionId === sessionId)) {
         this.destroyInstance(id)
       }
     }
@@ -1894,7 +2059,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   async clearVisualsForSession(sessionId: string): Promise<void> {
     for (const instance of this.instances.values()) {
-      if (instance.boundSessionId === sessionId) {
+      if (instance.boundSessionId === sessionId || instance.agentControl?.sessionId === sessionId) {
         instance.agentControl = null
         this.applyAgentControlLock(instance, false)
         this.updateNativeOverlayState(instance)
@@ -1928,6 +2093,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private async loadNativeOverlayPage(instance: BrowserInstance): Promise<void> {
+    if (instance.guest) return
     const liveFxPlatform: Parameters<typeof getBrowserLiveFxCornerRadii>[0] =
       process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
         ? process.platform
@@ -2010,6 +2176,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private layoutToolbarView(instance: BrowserInstance): void {
+    if (instance.guest) return
     const [width] = instance.window.getContentSize()
     const toolbarHeight = this.getToolbarEffectiveHeight(instance)
 
@@ -2018,6 +2185,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private updateNativeOverlayState(instance: BrowserInstance): void {
+    if (instance.guest) return
     const control = instance.agentControl
     const agentActive = !!control?.active
     const menuActive = !!instance.toolbarMenuOverlayActive
@@ -2085,6 +2253,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private applyAgentControlLock(instance: BrowserInstance, active: boolean): void {
+    if (instance.guest) return
     const wantsLock = active && !!instance.agentControl?.active
 
     if (wantsLock && !instance.lockState.active) {
@@ -2132,6 +2301,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private layoutPageView(instance: BrowserInstance): void {
+    if (instance.guest) return
     const [width, height] = instance.window.getContentSize()
     instance.pageView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width, height: Math.max(100, height - TOOLBAR_HEIGHT) })
     instance.pageView.setAutoResize({ width: true, height: true })
@@ -2139,6 +2309,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private layoutAllViews(instance: BrowserInstance): void {
+    if (instance.guest) return
     this.layoutToolbarView(instance)
     this.layoutPageView(instance)
     if (!instance.window.isDestroyed()) {
@@ -2147,6 +2318,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private forceCloseToolbarMenu(instance: BrowserInstance, reason: string): void {
+    if (instance.guest) return
     if (!instance.toolbarMenuOpen && instance.toolbarMenuHeight === 0 && !instance.toolbarMenuOverlayActive) {
       return
     }
@@ -2243,6 +2415,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private async loadToolbarPage(instance: BrowserInstance): Promise<void> {
+    if (instance.guest) return
     const query = `instanceId=${encodeURIComponent(instance.id)}`
     let lastError: unknown = null
 
@@ -2279,6 +2452,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private async loadToolbarFallback(instance: BrowserInstance, reason: string): Promise<void> {
+    if (instance.guest) return
     const safeReason = reason.replace(/[<>&]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[ch] || ch))
     const html = `<!doctype html>
 <html>
@@ -2319,6 +2493,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private pushToolbarState(instance: BrowserInstance): void {
+    if (instance.guest) return
     if (instance.window.isDestroyed() || instance.toolbarView.webContents.isDestroyed()) return
     const state = {
       url: instance.currentUrl,
@@ -2335,7 +2510,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   registerToolbarIpc(): void {
     const findInstance = (event: IpcMainInvokeEvent, instanceId: string): BrowserInstance | undefined => {
       const instance = this.instances.get(instanceId)
-      const toolbar = instance?.toolbarView.webContents
+      if (!instance || instance.guest) return
+      const toolbar = instance.toolbarView.webContents
       if (!toolbar || toolbar.isDestroyed() || event.sender !== toolbar || event.senderFrame !== toolbar.mainFrame) return
       return instance
     }
@@ -2435,24 +2611,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * bound to the given session. Called from sessions.ts on browser_* tool_start events.
    */
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void {
-    for (const instance of this.instances.values()) {
-      if (instance.boundSessionId === sessionId) {
-        instance.agentControl = {
-          active: true,
-          sessionId,
-          displayName: meta.displayName,
-          intent: meta.intent,
-        }
-
-        const label = this.getAgentControlLabel(instance.agentControl)
-
-        this.reapplyAgentControlVisual(instance)
-        this.emitStateChange(instance)
-
-        mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
-        return
-      }
+    const target = this.getBoundForSession(sessionId)
+    const instance = target && this.instances.get(target)
+    if (!instance) return
+    instance.agentControl = {
+      active: true,
+      sessionId,
+      displayName: meta.displayName,
+      intent: meta.intent,
     }
+
+    const label = this.getAgentControlLabel(instance.agentControl)
+
+    this.reapplyAgentControlVisual(instance)
+    this.emitStateChange(instance)
+
+    mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
   }
 
   /**
@@ -2461,7 +2635,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   clearAgentControl(sessionId: string): void {
     for (const instance of this.instances.values()) {
-      if (instance.boundSessionId === sessionId && instance.agentControl?.active) {
+      if (instance.agentControl?.sessionId === sessionId && instance.agentControl.active) {
         instance.agentControl = null
         this.applyAgentControlLock(instance, false)
         this.updateNativeOverlayState(instance)
@@ -2507,6 +2681,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * Guards against stale extraction (URL change during async executeJavaScript).
    */
   private async extractThemeColor(instance: BrowserInstance): Promise<void> {
+    if (instance.guest) return
     if (instance.themeColor) return // already set by did-change-theme-color or observer
     const urlAtStart = instance.currentUrl
     try {
@@ -2522,6 +2697,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private applyThemeColor(instance: BrowserInstance, color: string | null): void {
+    if (instance.guest) return
     if (instance.themeColor === color) return
     instance.themeColor = color
     if (!instance.window.isDestroyed() && !instance.toolbarView.webContents.isDestroyed()) {
@@ -2531,6 +2707,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private installThemeObserver(instance: BrowserInstance, allowRetry = true): void {
+    if (instance.guest) return
     const token = randomUUID()
     const urlAtInstall = instance.currentUrl
     instance.themeObserverToken = token
@@ -2654,6 +2831,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private scheduleEarlyThemeExtraction(instance: BrowserInstance, urlAtSchedule: string): void {
+    if (instance.guest) return
     setTimeout(() => {
       if (!this.instances.has(instance.id)) return
       if (instance.currentUrl !== urlAtSchedule) return
@@ -2669,7 +2847,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private setupBrowserNavigation(instance: BrowserInstance, pageWc: WebContents): void {
-    guardBrowserNavigation(pageWc)
+    guardBrowserNavigation(pageWc, !!instance.guest)
     pageWc.on('did-create-window', (...rawArgs) => {
       const args = rawArgs as unknown as any[]
       const [first, second, third] = args
@@ -2698,6 +2876,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         mainLog.warn(`[browser-pane] window-open denied id=${instance.id} reason=unsupported_protocol protocol=${parsed.protocol} url=${details.url}`)
+        return { action: 'deny' }
+      }
+
+      if (instance.guest) {
+        instance.guest.send({ type: 'popup', url: details.url })
         return { action: 'deny' }
       }
 
@@ -3011,9 +3194,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private setupWindowListeners(instance: BrowserInstance): void {
-    const pageWc = instance.pageView.webContents
+    if (instance.guest) return
+    this.setupPageListeners(instance)
     const toolbarWc = instance.toolbarView.webContents
     const overlayWc = instance.nativeOverlayView.webContents
+    toolbarWc.on('will-navigate', event => event.preventDefault())
+    toolbarWc.on('will-redirect', event => event.preventDefault())
+    toolbarWc.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     instance.window.on('close', (event) => {
       const explicitDestroy = this.destroyingIds.has(instance.id)
@@ -3052,6 +3239,50 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       mainLog.warn(`[browser-pane] toolbar did-fail-load id=${instance.id} code=${errorCode} url=${validatedURL} error=${errorDescription}`)
     })
 
+    toolbarWc.on('before-input-event', (event) => {
+      if (instance.lockState.active) {
+        event.preventDefault()
+      }
+    })
+
+    overlayWc.on('before-input-event', (event, input) => {
+      if (!instance.toolbarMenuOverlayActive) return
+
+      const inputType = input.type || ''
+      if (inputType === 'mouseDown' || inputType === 'touchStart' || inputType === 'pointerDown') {
+        event.preventDefault()
+        this.forceCloseToolbarMenu(instance, 'overlay-tap')
+      }
+    })
+
+    instance.window.on('focus', () => {
+      this.interactedCallback?.(instance.id)
+    })
+
+    instance.window.on('show', () => {
+      instance.isVisible = true
+      this.emitStateChange(instance)
+      this.reapplyAgentControlVisual(instance)
+      this.pushToolbarState(instance)
+      this.updateNativeOverlayState(instance)
+      if (!instance.themeColor) {
+        void this.extractThemeColor(instance)
+      }
+    })
+
+    instance.window.on('hide', () => {
+      instance.isVisible = false
+      this.emitStateChange(instance)
+      this.updateNativeOverlayState(instance)
+    })
+
+    instance.window.on('closed', () => {
+      this.finalizeDestroyedInstance(instance, 'closed')
+    })
+  }
+
+  private setupPageListeners(instance: BrowserInstance): void {
+    const pageWc = instance.pageView.webContents
     pageWc.on('did-start-loading', () => {
       instance.isLoading = true
       this.emitStateChange(instance)
@@ -3079,22 +3310,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     pageWc.on('before-input-event', (_event, _input) => {
       if (instance.lockState.active) {
         _event.preventDefault()
-      }
-    })
-
-    toolbarWc.on('before-input-event', (event) => {
-      if (instance.lockState.active) {
-        event.preventDefault()
-      }
-    })
-
-    overlayWc.on('before-input-event', (event, input) => {
-      if (!instance.toolbarMenuOverlayActive) return
-
-      const inputType = input.type || ''
-      if (inputType === 'mouseDown' || inputType === 'touchStart' || inputType === 'pointerDown') {
-        event.preventDefault()
-        this.forceCloseToolbarMenu(instance, 'overlay-tap')
       }
     })
 
@@ -3135,7 +3350,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       instance.canGoBack = pageWc.canGoBack()
       instance.canGoForward = pageWc.canGoForward()
 
-      void this.maybeHandleEmptyStateLaunch(instance, url).then((handled) => {
+      void (instance.guest ? Promise.resolve(false) : this.maybeHandleEmptyStateLaunch(instance, url)).then((handled) => {
         if (handled) {
           this.emitStateChange(instance)
           void this.pushToolbarState(instance)
@@ -3210,37 +3425,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     this.setupBrowserNavigation(instance, pageWc)
-    toolbarWc.on('will-navigate', event => event.preventDefault())
-    toolbarWc.on('will-redirect', event => event.preventDefault())
-    toolbarWc.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     pageWc.on('focus', () => {
       this.interactedCallback?.(instance.id)
-    })
-
-    instance.window.on('focus', () => {
-      this.interactedCallback?.(instance.id)
-    })
-
-    instance.window.on('show', () => {
-      instance.isVisible = true
-      this.emitStateChange(instance)
-      this.reapplyAgentControlVisual(instance)
-      this.pushToolbarState(instance)
-      this.updateNativeOverlayState(instance)
-      if (!instance.themeColor) {
-        void this.extractThemeColor(instance)
-      }
-    })
-
-    instance.window.on('hide', () => {
-      instance.isVisible = false
-      this.emitStateChange(instance)
-      this.updateNativeOverlayState(instance)
-    })
-
-    instance.window.on('closed', () => {
-      this.finalizeDestroyedInstance(instance, 'closed')
     })
   }
 
@@ -3265,6 +3452,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private emitStateChange(instance: BrowserInstance): void {
     if (!this.instances.has(instance.id)) {
       return
+    }
+    if (instance.guest && instance.lockState.active !== !!instance.agentControl) {
+      instance.lockState.active = !!instance.agentControl
+      instance.guest.send({ type: 'control', active: instance.lockState.active })
+      void instance.guest.lifecycle.touch(instance.isVisible || instance.lockState.active)
     }
     this.stateChangeCallback?.(this.toInfo(instance))
   }

@@ -130,6 +130,7 @@ export interface CreateWindowOptions {
 }
 
 export class WindowManager {
+  installSidebarBrowser?: (window: BrowserWindow) => void
   constructor(private readonly onLoadFailure: (error: Error) => void = () => {
     dialog.showErrorBox(i18n.t('startup.title'), i18n.t('startup.reason.renderer'))
   }, private readonly hasRuntimeStarted: () => boolean = () => false) {}
@@ -273,10 +274,11 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: false,
-        webviewTag: false // Browser integration uses WebContentsView, not <webview>
+        webviewTag: !!this.installSidebarBrowser
       }
     })
 
+    this.installSidebarBrowser?.(window)
     window.webContents.setZoomFactor(1)
 
     // Show window when first paint is ready (faster perceived startup)

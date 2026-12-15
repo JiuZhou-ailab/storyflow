@@ -164,6 +164,21 @@ export class BrowserCDP {
     }
   }
 
+  async setLifecycleState(state: 'active' | 'frozen'): Promise<void> {
+    await this.send('Page.setWebLifecycleState', { state })
+    if (state === 'frozen') this.detach()
+  }
+
+  async captureGuest(rect?: { x: number; y: number; width: number; height: number }, dpr = 1, format: 'png' | 'jpeg' = 'png', quality = 80): Promise<Buffer> {
+    const { scrollX, scrollY, width, height } = await this.getViewportMetrics()
+    const box = rect ?? { x: 0, y: 0, width, height }
+    const { data } = await this.send('Page.captureScreenshot', {
+      format, quality: format === 'jpeg' ? quality : undefined,
+      clip: { ...box, x: box.x + scrollX, y: box.y + scrollY, scale: 1 / dpr },
+    })
+    return Buffer.from(data, 'base64')
+  }
+
   private allocateRef(backendDOMNodeId?: number): string {
     if (backendDOMNodeId !== undefined) {
       const existing = this.backendNodeRefMap.get(backendDOMNodeId)
@@ -751,6 +766,14 @@ export class BrowserCDP {
   }
 
   async typeText(text: string): Promise<void> {
+    // Guest views can lose key focus between individual CDP key events.
+    if (this.webContents.getType?.() === 'webview') {
+      await this.send('Runtime.evaluate', {
+        expression: `document.execCommand('insertText', false, ${JSON.stringify(text)})`,
+        userGesture: true,
+      })
+      return
+    }
     for (const char of text) {
       await this.send('Input.dispatchKeyEvent', { type: 'keyDown', text: char })
       await this.send('Input.dispatchKeyEvent', { type: 'keyUp', text: char })
@@ -825,17 +848,7 @@ export class BrowserCDP {
         }`,
       })
 
-      // Type the new value character by character for realistic input
-      for (const char of value) {
-        await this.send('Input.dispatchKeyEvent', {
-          type: 'keyDown',
-          text: char,
-        })
-        await this.send('Input.dispatchKeyEvent', {
-          type: 'keyUp',
-          text: char,
-        })
-      }
+      await this.typeText(value)
 
       // Dispatch change event
       await this.send('Runtime.callFunctionOn', {

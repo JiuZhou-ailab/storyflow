@@ -53,6 +53,25 @@ function createMockWebContents(sendCommandImpl?: (method: string, params?: any) 
 // ============================================================================
 
 describe('BrowserCDP', () => {
+  it('freezes a guest, releases the debugger and wakes it before the next capture', async () => {
+    const wc = createMockWebContents(async method => {
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { width: 400, height: 300, scrollX: 1, scrollY: 25 } } }
+      }
+      return { data: 'YQ==' }
+    })
+    const cdp = new BrowserCDP(wc as unknown as Electron.WebContents)
+    await cdp.setLifecycleState('frozen')
+    expect(wc.debugger.detach).toHaveBeenCalledTimes(1)
+    await cdp.setLifecycleState('active')
+    expect(wc.debugger.attach).toHaveBeenCalledTimes(2)
+    expect(await cdp.captureGuest(undefined, 2)).toEqual(Buffer.from('a'))
+    expect(wc.debugger.sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', {
+      format: 'png', quality: undefined, clip: { x: 1, y: 25, width: 400, height: 300, scale: 0.5 },
+    })
+    cdp.detach()
+  })
+
   describe('ensureAttached', () => {
     it('attaches debugger on first call', async () => {
       const wc = createMockWebContents()
