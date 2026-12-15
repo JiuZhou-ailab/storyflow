@@ -98,7 +98,7 @@ async function navigateAndAwaitSessionSwitch(
   targetId: string,
   switchDurations: number[],
   timeoutMs = 5_000,
-): Promise<number | null> {
+): Promise<number> {
   const before = switchDurations.length
   await evalOn(
     live,
@@ -111,7 +111,11 @@ async function navigateAndAwaitSessionSwitch(
     }
     await sleep(10)
   }
-  return null
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for Session switch complete (${targetId})`)
+}
+
+async function isRightSidebarActuallyExpanded(live: LaunchedApp): Promise<boolean> {
+  return evalOn<boolean>(live, `document.querySelector('button[aria-label="收起右侧栏"]') !== null`)
 }
 
 async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchReport['longSessionSwitches']> {
@@ -123,12 +127,12 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
   await waitFor(live, `(async () => (await window.electronAPI.getSessions()).length >= 2)()`, 60_000, 'sessions loaded')
 
   // Keep the right sidebar expanded while switching long sessions so sidebar effects are exercised too.
-  await evalOn(live, `document.querySelector('[aria-label="展开右侧栏"]')?.click()`)
-  await sleep(150)
-  const rightSidebarOpen = await evalOn<boolean>(
-    live,
-    `document.querySelector('[aria-label="收起右侧栏"], [aria-label*="右侧栏"]') !== null`,
-  )
+  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await waitFor(live, `document.querySelector('button[aria-label="收起右侧栏"]') !== null`, 5_000, 'Right sidebar expanded (collapse button visible)')
+  const rightSidebarOpen = await isRightSidebarActuallyExpanded(live)
+  if (!rightSidebarOpen) {
+    throw new Error('Right sidebar failed to expand before long-session switch test')
+  }
 
   const refs = await evalOn<SessionRef[]>(live, `(async () => {
     const list = await window.electronAPI.getSessions()
@@ -145,10 +149,19 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
 
   // Warm the full ring plus two full alternating cycles so transcript working-set slots,
   // virtualizer caches, and markdown/highlight caches reach steady state before baseline.
-  for (const target of [...warmRing, ...buildSwitchRing(topRefs, 41)]) {
+  // 40 (even) alternating steps end on a small session so line 157 cleanly transitions to switchRing[0] (large).
+  const warmSequence = [...warmRing, ...buildSwitchRing(topRefs, 40), switchRing[0]!]
+  let previousTarget: string | null = null
+  for (const target of warmSequence) {
+    if (target === previousTarget) {
+      throw new Error(`Warmup ring contains consecutive duplicate session ${target}`)
+    }
+    previousTarget = target
     await navigateAndAwaitSessionSwitch(live, target, switchDurations)
   }
-  await navigateAndAwaitSessionSwitch(live, switchRing[0]!, switchDurations)
+  if (!(await isRightSidebarActuallyExpanded(live))) {
+    throw new Error('Right sidebar collapsed during warmup')
+  }
   await sleep(400)
   const baseline = await heapUsed(live)
 
@@ -156,30 +169,39 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
   const wallDurations: number[] = []
   for (let i = 0; i < LOOPS; i += 1) {
     const target = switchRing[(i + 1) % switchRing.length]!
+    if (target === previousTarget) {
+      throw new Error(`Switch ring produced consecutive duplicate session ${target} at iteration ${i + 1}`)
+    }
+    previousTarget = target
     const started = performance.now()
     await navigateAndAwaitSessionSwitch(live, target, switchDurations)
     wallDurations.push(performance.now() - started)
+    if (!(await isRightSidebarActuallyExpanded(live))) {
+      throw new Error(`Right sidebar unexpectedly collapsed on switch iteration ${i + 1}`)
+    }
   }
-  if (switchDurations.length === 0) {
-    throw new Error('Long-session switch scenario captured 0 rendererPerf samples')
+  if (switchDurations.length !== LOOPS) {
+    throw new Error(`Expected exact ${LOOPS} rendererPerf switch samples, captured ${switchDurations.length}`)
   }
 
-  // Land on large session parity matching baseline if LOOPS is odd.
-  if (LOOPS % 2 === 1) {
-    await navigateAndAwaitSessionSwitch(live, switchRing[0]!, switchDurations)
-  }
-  await sleep(400)
-  const after = await heapUsed(live)
-  const deltaPct = baseline > 0 ? ((after - baseline) / baseline) * 100 : 0
+  const sampleCount = switchDurations.length
   const p50Ms = percentile(switchDurations, 0.5)
   const p95Ms = percentile(switchDurations, 0.95)
   const maxMs = Math.max(...switchDurations)
   const wallP50Ms = percentile(wallDurations, 0.5)
   const wallP95Ms = percentile(wallDurations, 0.95)
 
+  // Land on large session parity matching baseline if LOOPS is odd, excluded from timing stats above.
+  if (LOOPS % 2 === 1) {
+    await navigateAndAwaitSessionSwitch(live, switchRing[0]!, switchDurations)
+  }
+  await sleep(400)
+  const after = await heapUsed(live)
+  const deltaPct = baseline > 0 ? ((after - baseline) / baseline) * 100 : 0
+
   return {
     rightSidebarOpen,
-    samples: switchDurations.length,
+    samples: sampleCount,
     p50Ms: Number(p50Ms.toFixed(1)),
     p95Ms: Number(p95Ms.toFixed(1)),
     maxMs: Number(maxMs.toFixed(1)),
@@ -283,6 +305,9 @@ async function measureMultiTabSwitches(live: LaunchedApp): Promise<SwitchReport[
   }
 
   await sleep(400)
+  if (uiDurations.length !== LOOPS || docReadyDurations.length !== LOOPS) {
+    throw new Error(`Expected ${LOOPS} tab switch samples, got ui=${uiDurations.length} docReady=${docReadyDurations.length}`)
+  }
   const after = await heapUsed(live)
   const deltaPct = baseline > 0 ? ((after - baseline) / baseline) * 100 : 0
   const tabUiP50Ms = percentile(uiDurations, 0.5)

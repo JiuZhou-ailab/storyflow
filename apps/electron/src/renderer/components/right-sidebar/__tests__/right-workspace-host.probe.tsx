@@ -10,6 +10,7 @@ import { initReactI18next } from 'react-i18next'
 import { TooltipProvider } from '@craft-agent/ui/tooltip'
 import { RightWorkspaceSplitHost } from '../RightWorkspaceSplitHost'
 import { NovelDocumentTabStrip } from '../../writing/NovelDocumentTabStrip'
+import { closeActiveRightWorkspaceTab } from '@/lib/right-workspace-tab-close'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 import '@/index.css'
 
@@ -21,12 +22,52 @@ const SAMPLE_FILES: NovelWorkspaceFile[] = Array.from({ length: 12 }, (_, idx) =
   relativePath: `story/chapters/chapter-${String(idx + 1).padStart(2, '0')}.md`,
 }))
 
+function KeepAliveBodyProbe({ activePath }: { activePath: string | null }) {
+  const [localCounter, setLocalCounter] = React.useState(0)
+
+  React.useEffect(() => {
+    const w = window as unknown as { __rightBodyMountCount?: number }
+    w.__rightBodyMountCount = (w.__rightBodyMountCount ?? 0) + 1
+  }, [])
+
+  return (
+    <div className="flex h-full flex-col p-6">
+      <h1 className="text-base font-semibold">{activePath ?? '未选择文档'}</h1>
+      <p className="mt-3 text-sm leading-6 text-foreground/80">
+        右侧工作台支持一键铺满主区沉浸写作，顶部保留「返回对话」入口与还原按钮，可进可退。
+      </p>
+      <div className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+        <button
+          type="button"
+          data-testid="probe-stateful-inc"
+          onClick={() => setLocalCounter((c) => c + 1)}
+          className="rounded border border-foreground/15 px-2 py-1 text-foreground hover:bg-foreground/[0.05]"
+        >
+          局部状态 +1
+        </button>
+        <span data-testid="probe-stateful-count">{localCounter}</span>
+      </div>
+    </div>
+  )
+}
+
 function ProbeApp() {
   const [files, setFiles] = React.useState<NovelWorkspaceFile[]>(SAMPLE_FILES)
   const [activePath, setActivePath] = React.useState<string | null>(SAMPLE_FILES[9]!.path)
   const [dirtyPaths] = React.useState<ReadonlySet<string>>(
     () => new Set([SAMPLE_FILES[2]!.path, SAMPLE_FILES[9]!.path]),
   )
+
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
+        event.preventDefault()
+        void closeActiveRightWorkspaceTab()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [])
 
   return (
     <div className="h-screen w-screen bg-background text-foreground">
@@ -67,6 +108,7 @@ function ProbeApp() {
             files={files}
             activePath={activePath}
             dirtyPaths={dirtyPaths}
+            visible={ctx.layout.rightPaneVisible}
             onActivate={(file) => setActivePath(file.path)}
             onClose={(path) => {
               setFiles((prev) => {
@@ -94,14 +136,7 @@ function ProbeApp() {
             onReturnToChat={ctx.exitFullView}
           />
         )}
-        rightContent={(
-          <div className="flex h-full flex-col p-6">
-            <h1 className="text-base font-semibold">{activePath ?? '未选择文档'}</h1>
-            <p className="mt-3 text-sm leading-6 text-foreground/80">
-              右侧工作台支持一键铺满主区沉浸写作，顶部保留「返回对话」入口与还原按钮，可进可退。
-            </p>
-          </div>
-        )}
+        rightContent={<KeepAliveBodyProbe activePath={activePath} />}
       />
     </div>
   )

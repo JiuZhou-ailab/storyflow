@@ -110,15 +110,18 @@ describe('novel writing workspace layout', () => {
         activePath={files[10]!.path}
         onActivate={() => {}}
         onClose={() => {}}
+        leadingActions={<button type="button" data-testid="dir-toggle-slot">目录</button>}
         maximized
         onToggleMaximize={() => {}}
         onReturnToChat={() => {}}
+        onRevealInFinder={() => {}}
         forceOverflowMenu
       />
     )
 
     expect(maximizedHtml).toContain('aria-pressed="true"')
     expect(maximizedHtml).toContain('data-testid="right-workspace-return-to-chat"')
+    expect(maximizedHtml).toContain('data-testid="dir-toggle-slot"')
     expect(maximizedHtml).toContain('Return to chat')
   })
 

@@ -39,6 +39,8 @@ export interface WorkspaceTabStripProps {
   onCloseOthers?: (keepId: string) => void | Promise<void>
   onCloseAll?: () => void | Promise<void>
   onRevealItem?: (item: WorkspaceTabItem) => void
+  /** Leading slot aligned with #372 Left-Directory toggle before the tab list. */
+  leadingActions?: React.ReactNode
   createAction?: React.ReactNode
   trailingActions?: React.ReactNode
   maximized?: boolean
@@ -75,6 +77,7 @@ export function WorkspaceTabStrip({
   onCloseOthers,
   onCloseAll,
   onRevealItem,
+  leadingActions,
   createAction,
   trailingActions,
   maximized = false,
@@ -89,6 +92,7 @@ export function WorkspaceTabStrip({
   const stripId = React.useId()
   const stripRef = React.useRef<HTMLDivElement>(null)
   const tablistRef = React.useRef<HTMLDivElement>(null)
+  const overflowSlotRef = React.useRef<HTMLDivElement>(null)
   const tabNodeRefs = React.useRef<Map<string, HTMLDivElement>>(new Map())
 
   const incomingIds = React.useMemo(() => items.map((item) => item.id), [items])
@@ -117,13 +121,25 @@ export function WorkspaceTabStrip({
   const measureOverflow = React.useCallback(() => {
     const list = tablistRef.current
     if (!list) return
+    let contentWidth = 0
+    for (const id of orderedIds) {
+      const node = tabNodeRefs.current.get(id)
+      if (!node) continue
+      const rectWidth = node.getBoundingClientRect().width
+      contentWidth += rectWidth > 0 ? rectWidth : node.offsetWidth
+    }
+    const triggerWidth = overflowSlotRef.current
+      ? (overflowSlotRef.current.getBoundingClientRect().width || overflowSlotRef.current.offsetWidth)
+      : undefined
     setMeasuredOverflowing((previous) => shouldShowTabOverflow({
       scrollWidth: list.scrollWidth,
       clientWidth: list.clientWidth,
+      contentWidth: contentWidth > 0 ? contentWidth : undefined,
+      triggerWidth: triggerWidth && triggerWidth > 0 ? triggerWidth : undefined,
       tabCount: orderedItems.length,
       currentlyOverflowing: previous,
     }))
-  }, [orderedItems.length])
+  }, [orderedIds, orderedItems.length])
 
   React.useLayoutEffect(() => {
     measureOverflow()
@@ -132,7 +148,7 @@ export function WorkspaceTabStrip({
     const observer = new ResizeObserver(() => measureOverflow())
     observer.observe(list)
     return () => observer.disconnect()
-  }, [measureOverflow])
+  }, [measureOverflow, visible])
 
   React.useLayoutEffect(() => {
     if (!activeId) return
@@ -188,6 +204,7 @@ export function WorkspaceTabStrip({
         if (!current.visible || !current.activeId) return false
         const element = stripRef.current
         if (!element) return true
+        if (element.closest('[aria-hidden="true"]')) return false
         return element.getClientRects().length > 0
       },
       closeActiveTab: async () => {
@@ -279,6 +296,12 @@ export function WorkspaceTabStrip({
           <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
           <span>{t('tabStrip.returnToChat', 'Return to chat')}</span>
         </button>
+      ) : null}
+
+      {leadingActions ? (
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-1 border-r border-foreground/[0.08] px-2 [&_.header-icon-btn]:text-foreground/75 [&_.header-icon-btn:hover]:text-foreground [&_.header-icon-btn[data-state=open]]:text-foreground [&_.header-icon-btn[data-state=open]]:bg-foreground/[0.08] [&_.header-icon-btn_svg]:stroke-2">
+          {leadingActions}
+        </div>
       ) : null}
 
       <div
@@ -440,13 +463,15 @@ export function WorkspaceTabStrip({
       </div>
 
       {isOverflowing ? (
-        <TabOverflowSearchPopover
-          items={orderedItems}
-          activeId={activeId}
-          dirtyIds={dirtyIds}
-          onActivate={onActivate}
-          onClose={onClose}
-        />
+        <div ref={overflowSlotRef} className="titlebar-no-drag flex shrink-0 items-stretch">
+          <TabOverflowSearchPopover
+            items={orderedItems}
+            activeId={activeId}
+            dirtyIds={dirtyIds}
+            onActivate={onActivate}
+            onClose={onClose}
+          />
+        </div>
       ) : null}
 
       {createAction}

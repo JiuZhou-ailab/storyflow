@@ -15,8 +15,11 @@ export const RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH = WORKSPACE_DIRECTORY_DEFAU
 export const RIGHT_WORKSPACE_DIRECTORY_MIN_WIDTH = WORKSPACE_DIRECTORY_MIN_WIDTH
 export const RIGHT_WORKSPACE_DIRECTORY_MAX_WIDTH = WORKSPACE_DIRECTORY_MAX_WIDTH
 export const RIGHT_WORKSPACE_SPLIT_MIN_WIDTH = 640
-export const RIGHT_WORKSPACE_CHAT_MIN_WIDTH = 360
+/** Aligned with #372 WRITING_ASSISTANT_MIN_WIDTH (400px). */
+export const RIGHT_WORKSPACE_CHAT_MIN_WIDTH = 400
 export const RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT = 64
+
+export type RightWorkspaceWidthModel = 'split-sum' | 'outer-total'
 
 export type RightWorkspaceYieldStage =
   | 'maximized'
@@ -98,6 +101,11 @@ export interface ResolveResponsiveRightWorkspaceLayoutInput {
   directoryDesiredWidth?: number
   directoryMinWidth?: number
   splitMinWidth?: number
+  /**
+   * 'split-sum': `rightPaneDesiredWidth` is content width + separate `directoryDesiredWidth` (standalone split host).
+   * 'outer-total': `rightPaneDesiredWidth` is total right shell width matching #372 `RightWorkspaceHost`.
+   */
+  widthModel?: RightWorkspaceWidthModel
   userRightPaneVisible: boolean
   userDirectoryVisible: boolean
   isMaximized: boolean
@@ -134,6 +142,7 @@ export function resolveResponsiveRightWorkspaceLayout({
   directoryDesiredWidth = RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
   directoryMinWidth = RIGHT_WORKSPACE_DIRECTORY_MIN_WIDTH,
   splitMinWidth = RIGHT_WORKSPACE_SPLIT_MIN_WIDTH,
+  widthModel = 'split-sum',
   userRightPaneVisible,
   userDirectoryVisible,
   isMaximized,
@@ -181,6 +190,80 @@ export function resolveResponsiveRightWorkspaceLayout({
   }
 
   const rightBudget = Math.max(0, mainAreaWidth - chatMinWidth - panelGap)
+
+  if (widthModel === 'outer-total') {
+    const outerDesired = normalizedRightDesired
+    const canShowTwoColumn = userDirectoryVisible && outerDesired >= splitMinWidth
+    const directoryWidth = canShowTwoColumn
+      ? Math.min(normalizedDirectoryDesired, Math.max(directoryMinWidth, outerDesired - rightPaneMinWidth))
+      : 0
+    const singleColumnWidth = canShowTwoColumn
+      ? Math.max(rightPaneMinWidth, outerDesired - directoryWidth)
+      : outerDesired
+
+    if (canShowTwoColumn && rightBudget >= outerDesired) {
+      return {
+        mainAreaWidth,
+        rightPaneVisible: true,
+        directoryVisible: true,
+        rightPaneWidth: singleColumnWidth,
+        directoryWidth,
+        totalRightWidth: outerDesired,
+        chatVisible: true,
+        chatWidth: Math.max(chatMinWidth, mainAreaWidth - outerDesired - panelGap),
+        yieldStage: 'expanded',
+        directoryAutoCollapsed: false,
+        rightPaneAutoCollapsed: false,
+      }
+    }
+
+    if (rightBudget >= singleColumnWidth) {
+      const autoCollapsedDir = userDirectoryVisible && outerDesired >= splitMinWidth
+      return {
+        mainAreaWidth,
+        rightPaneVisible: true,
+        directoryVisible: false,
+        rightPaneWidth: singleColumnWidth,
+        directoryWidth: 0,
+        totalRightWidth: singleColumnWidth,
+        chatVisible: true,
+        chatWidth: Math.max(chatMinWidth, mainAreaWidth - singleColumnWidth - panelGap),
+        yieldStage: autoCollapsedDir ? 'directory-collapsed' : 'expanded',
+        directoryAutoCollapsed: userDirectoryVisible,
+        rightPaneAutoCollapsed: false,
+      }
+    }
+
+    if (rightBudget >= rightPaneMinWidth) {
+      return {
+        mainAreaWidth,
+        rightPaneVisible: true,
+        directoryVisible: false,
+        rightPaneWidth: rightBudget,
+        directoryWidth: 0,
+        totalRightWidth: rightBudget,
+        chatVisible: true,
+        chatWidth: Math.max(chatMinWidth, mainAreaWidth - rightBudget - panelGap),
+        yieldStage: 'right-pane-shrunk',
+        directoryAutoCollapsed: userDirectoryVisible,
+        rightPaneAutoCollapsed: false,
+      }
+    }
+
+    return {
+      mainAreaWidth,
+      rightPaneVisible: false,
+      directoryVisible: false,
+      rightPaneWidth: 0,
+      directoryWidth: 0,
+      totalRightWidth: 0,
+      chatVisible: true,
+      chatWidth: mainAreaWidth,
+      yieldStage: 'right-pane-collapsed',
+      directoryAutoCollapsed: userDirectoryVisible,
+      rightPaneAutoCollapsed: true,
+    }
+  }
 
   // Stage 0: Full split view (right pane + optional directory) fits comfortably.
   if (userDirectoryVisible) {

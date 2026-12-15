@@ -46,9 +46,36 @@ describe('tab-strip-model', () => {
     expect(filterTabItems(items, '')).toHaveLength(3)
   })
 
-  it('detects overflow with hysteresis to prevent toggle oscillation', () => {
+  it('detects overflow with content-width exit hysteresis and avoids false positives when scrollWidth === clientWidth', () => {
     expect(shouldShowTabOverflow({ scrollWidth: 400, clientWidth: 400, tabCount: 1 })).toBe(false)
-    expect(shouldShowTabOverflow({ scrollWidth: 500, clientWidth: 400, tabCount: 5 })).toBe(true)
+    expect(shouldShowTabOverflow({ scrollWidth: 500, clientWidth: 400, contentWidth: 500, tabCount: 5 })).toBe(true)
+    expect(shouldShowTabOverflow({
+      scrollWidth: 472,
+      clientWidth: 472,
+      contentWidth: 506,
+      triggerWidth: 36,
+      tabCount: 5,
+      currentlyOverflowing: true,
+    })).toBe(true)
+    // Closing down from 12 tabs to 2 tabs (2 * 112 = 224) leaves scrollWidth=clientWidth=472 in Chromium;
+    // contentWidth cleanly exits overflow immediately.
+    expect(shouldShowTabOverflow({
+      scrollWidth: 472,
+      clientWidth: 472,
+      contentWidth: 224,
+      triggerWidth: 36,
+      tabCount: 2,
+      currentlyOverflowing: true,
+    })).toBe(false)
+    // Closing down near boundary (regained = 436 + 36 = 472, buffer = 8 -> threshold 464) exits cleanly without oscillation
+    expect(shouldShowTabOverflow({
+      scrollWidth: 454,
+      clientWidth: 436,
+      contentWidth: 454,
+      triggerWidth: 36,
+      tabCount: 4,
+      currentlyOverflowing: true,
+    })).toBe(false)
     expect(shouldShowTabOverflow({ scrollWidth: 380, clientWidth: 400, tabCount: 5, currentlyOverflowing: true })).toBe(true)
     expect(shouldShowTabOverflow({ scrollWidth: 350, clientWidth: 400, tabCount: 5, currentlyOverflowing: true })).toBe(false)
   })

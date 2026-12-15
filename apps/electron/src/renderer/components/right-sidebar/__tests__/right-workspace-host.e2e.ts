@@ -98,6 +98,14 @@ test('RightWorkspaceSplitHost supports full-view toggle, outward drag-collapse, 
 
     // 1. Initial wide state: split view with left directory + right content + chat
     await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.yieldStage === "expanded"', 5_000, 'Wide state expanded')
+    // Record [data-testid="right-workspace-body"] node reference and increment stateful child twice (P1-1 keepAlive verification)
+    await evalOn(app, `(() => {
+      window.__savedBodyNode = document.querySelector('[data-testid="right-workspace-body"]')
+      document.querySelector('[data-testid="probe-stateful-inc"]').click()
+      document.querySelector('[data-testid="probe-stateful-inc"]').click()
+    })()`)
+    await waitFor(app, 'document.querySelector(\'[data-testid="probe-stateful-count"]\')?.textContent === "2"', 5_000, 'Stateful child counter incremented to 2')
+    expect(await evalOn<number>(app, 'window.__rightBodyMountCount')).toBe(1)
     await captureShot(app, 'after-04-right-workspace-split.png')
 
     // 2. One-click maximize -> fills main area, hides chat, shows "返回对话" entry, reversible
@@ -134,11 +142,31 @@ test('RightWorkspaceSplitHost supports full-view toggle, outward drag-collapse, 
     await app.cdp.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 800, deviceScaleFactor: 2, mobile: false }, app.sid)
     await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.yieldStage === "right-pane-collapsed"', 5_000, 'Stage 3: right-pane-collapsed')
 
-    // Widening back restores expanded split view
+    // P1-1 shortcut guard: Cmd/Ctrl+W while right pane is hidden must NOT close any tab
+    const modifiers = process.platform === 'darwin' ? 4 : 2
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'w', code: 'KeyW', modifiers }, app.sid)
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'w', code: 'KeyW', modifiers }, app.sid)
+    expect(await evalOn<number>(app, 'document.querySelectorAll(\'[role="tab"]\').length')).toBe(12)
+
+    // P1-2 regression: clicking Expand while auto-collapsed at 600px opens full-view instead of flipping user preference to collapsed;
+    // returning to chat restores 600px auto-collapsed, and widening back to 1200px automatically restores split view!
+    await evalOn(app, 'document.querySelector(\'[data-testid="right-workspace-expand-button"]\').click()')
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.yieldStage === "maximized"', 5_000, 'P1-2: 600px expand enters maximized')
+    expect(await evalOn<string | undefined>(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.userRightVisible')).toBe('true')
+    await evalOn(app, 'document.querySelector(\'[data-testid="right-workspace-return-to-chat"]\').click()')
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.yieldStage === "right-pane-collapsed"', 5_000, 'P1-2: return to chat restores 600px collapsed')
+
+    // Widening back restores expanded split view AND exact same right-workspace-body DOM node (===) with intact local state!
     await app.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 2, mobile: false }, app.sid)
     await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.yieldStage === "expanded"', 5_000, 'Restored expanded when widened')
+    const afterNarrowCycle = await evalOn<{ sameNode: boolean; mounts: number; counter: string | null }>(app, `({
+      sameNode: document.querySelector('[data-testid="right-workspace-body"]') === window.__savedBodyNode,
+      mounts: window.__rightBodyMountCount,
+      counter: document.querySelector('[data-testid="probe-stateful-count"]')?.textContent ?? null,
+    })`)
+    expect(afterNarrowCycle).toEqual({ sameNode: true, mounts: 1, counter: '2' })
 
-    // 4. Dragging resize sash outward past minWidth auto-collapses right pane, expand button restores it
+    // 4. Dragging resize sash outward past minWidth auto-collapses right pane, expand button restores it WITH same DOM node & local state!
     const sash = await evalOn<{ x: number; y: number }>(app, `(() => {
       const r = document.querySelector('[data-testid="right-workspace-resize-sash"]').getBoundingClientRect()
       return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
@@ -150,6 +178,17 @@ test('RightWorkspaceSplitHost supports full-view toggle, outward drag-collapse, 
 
     await evalOn(app, 'document.querySelector(\'[data-testid="right-workspace-expand-button"]\').click()')
     await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "true"', 5_000, 'Re-expanded after drag collapse')
+    const afterDragCycle = await evalOn<{ sameNode: boolean; mounts: number; counter: string | null }>(app, `({
+      sameNode: document.querySelector('[data-testid="right-workspace-body"]') === window.__savedBodyNode,
+      mounts: window.__rightBodyMountCount,
+      counter: document.querySelector('[data-testid="probe-stateful-count"]')?.textContent ?? null,
+    })`)
+    expect(afterDragCycle).toEqual({ sameNode: true, mounts: 1, counter: '2' })
+
+    // P1-1 shortcut check when visible again: Cmd/Ctrl+W closes one active tab (12 -> 11)
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'w', code: 'KeyW', modifiers }, app.sid)
+    await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'w', code: 'KeyW', modifiers }, app.sid)
+    await waitFor(app, 'document.querySelectorAll(\'[role="tab"]\').length === 11', 5_000, 'Cmd/Ctrl+W works once right pane is visible')
   } finally {
     await app?.close()
     server.close()

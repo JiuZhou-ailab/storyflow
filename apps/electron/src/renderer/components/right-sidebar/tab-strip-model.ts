@@ -17,6 +17,10 @@ export interface TabOverflowCheckInput {
   scrollWidth: number
   clientWidth: number
   tabCount: number
+  /** Sum of actual tab widths in DOM (unaffected by scrollWidth >= clientWidth floor). */
+  contentWidth?: number
+  /** Width of the overflow trigger when mounted, regained once hidden (default 36px). */
+  triggerWidth?: number
   currentlyOverflowing?: boolean
   hysteresisPx?: number
 }
@@ -92,19 +96,30 @@ export function filterTabItems<T extends Pick<WorkspaceTabItem, 'id' | 'title' |
 
 /**
  * Determines whether the overflow trigger should be visible.
- * Uses hysteresis when already shown so mounting the trigger button does not
- * cause layout-oscillation right on the overflow threshold.
+ * Uses actual tab `contentWidth` (since Chromium clamps `scrollWidth >= clientWidth`)
+ * plus trigger-regain hysteresis so closing tabs cleanly exits overflow without jitter.
  */
 export function shouldShowTabOverflow({
   scrollWidth,
   clientWidth,
   tabCount,
+  contentWidth,
+  triggerWidth = 36,
   currentlyOverflowing = false,
-  hysteresisPx = 36,
+  hysteresisPx,
 }: TabOverflowCheckInput): boolean {
   if (tabCount <= 1 || clientWidth <= 0) return false
+  if (contentWidth !== undefined) {
+    if (!currentlyOverflowing) {
+      return Math.max(scrollWidth, contentWidth) > clientWidth + 1
+    }
+    const regainedWidth = clientWidth + Math.max(0, triggerWidth)
+    const buffer = hysteresisPx ?? 8
+    return contentWidth > Math.max(0, regainedWidth - buffer) + 1
+  }
+  const fallbackHysteresis = hysteresisPx ?? 36
   if (currentlyOverflowing) {
-    return scrollWidth > Math.max(0, clientWidth - hysteresisPx) + 1
+    return scrollWidth > Math.max(0, clientWidth - fallbackHysteresis) + 1
   }
   return scrollWidth > clientWidth + 1
 }

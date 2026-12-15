@@ -16,6 +16,7 @@ import {
   resolveResponsiveRightWorkspaceLayout,
   resolveRightWorkspaceDragResize,
   type ResponsiveRightWorkspaceLayoutResult,
+  type RightWorkspaceWidthModel,
 } from './right-workspace-layout-policy'
 
 export interface UseRightWorkspaceLayoutOptions {
@@ -30,6 +31,7 @@ export interface UseRightWorkspaceLayoutOptions {
   directoryMinWidth?: number
   directoryMaxWidth?: number
   splitMinWidth?: number
+  widthModel?: RightWorkspaceWidthModel
   collapseOvershoot?: number
   defaultRightPaneVisible?: boolean
   defaultDirectoryVisible?: boolean
@@ -54,6 +56,7 @@ export interface UseRightWorkspaceLayoutReturn {
   enterFullView: () => void
   exitFullView: () => void
   toggleFullView: () => void
+  expandRightPane: () => void
   toggleRightPane: () => Promise<void>
   toggleDirectory: () => void
   isResizing: 'right-pane' | 'directory' | null
@@ -73,6 +76,7 @@ export function useRightWorkspaceLayout({
   directoryMinWidth = RIGHT_WORKSPACE_DIRECTORY_MIN_WIDTH,
   directoryMaxWidth = RIGHT_WORKSPACE_DIRECTORY_MAX_WIDTH,
   splitMinWidth = RIGHT_WORKSPACE_SPLIT_MIN_WIDTH,
+  widthModel = 'split-sum',
   collapseOvershoot = RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
   defaultRightPaneVisible = true,
   defaultDirectoryVisible = true,
@@ -124,6 +128,7 @@ export function useRightWorkspaceLayout({
       directoryDesiredWidth,
       directoryMinWidth,
       splitMinWidth,
+      widthModel,
       userRightPaneVisible,
       userDirectoryVisible,
       isMaximized,
@@ -142,6 +147,7 @@ export function useRightWorkspaceLayout({
       splitMinWidth,
       userDirectoryVisible,
       userRightPaneVisible,
+      widthModel,
     ],
   )
 
@@ -200,20 +206,33 @@ export function useRightWorkspaceLayout({
     }
   }, [])
 
-  const toggleRightPane = React.useCallback(async () => {
-    if (userRightPaneVisible) {
-      await collapseRightPaneWithGuard()
+  const expandRightPane = React.useCallback(() => {
+    setUserRightPaneVisible(true)
+    const current = latestRef.current
+    const rightBudget = Math.max(0, current.layout.mainAreaWidth - current.chatMinWidth - current.panelGap)
+    if (rightBudget < current.rightPaneMinWidth) {
+      // Narrow auto-collapsed viewports cannot show split panes without shrinking chat below its floor;
+      // open full-view while keeping userRightPaneVisible=true so widening later restores split view.
+      setIsMaximized(true)
       return
     }
-    setUserRightPaneVisible(true)
-  }, [collapseRightPaneWithGuard, userRightPaneVisible])
+    setIsMaximized(false)
+  }, [])
+
+  const toggleRightPane = React.useCallback(async () => {
+    if (!latestRef.current.layout.rightPaneVisible) {
+      expandRightPane()
+      return
+    }
+    await collapseRightPaneWithGuard()
+  }, [collapseRightPaneWithGuard, expandRightPane])
 
   const toggleDirectory = React.useCallback(() => {
     setUserDirectoryVisible((prev) => !prev)
   }, [])
 
   const beginRightPaneResize = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
-    if (isMaximized) return
+    if (isMaximized || !latestRef.current.layout.rightPaneVisible) return
     event.preventDefault()
     event.stopPropagation()
     stopDragRef.current?.()
@@ -335,6 +354,7 @@ export function useRightWorkspaceLayout({
     enterFullView,
     exitFullView,
     toggleFullView,
+    expandRightPane,
     toggleRightPane,
     toggleDirectory,
     isResizing,

@@ -43,12 +43,12 @@ describe('right-workspace-layout-policy', () => {
     expect(narrow1.rightPaneWidth).toBe(460)
     expect(narrow1.chatWidth).toBe(500)
 
-    // 1000px: main=760, rightBudget=400 (< 460) -> Step 2: shrink right pane while protecting chatMinWidth
+    // 1000px: main=760, rightBudget=360 (< 460) -> Step 2: shrink right pane while protecting chatMinWidth
     const narrow2 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1000 })
     expect(narrow2.yieldStage).toBe('right-pane-shrunk')
     expect(narrow2.directoryVisible).toBe(false)
     expect(narrow2.rightPaneVisible).toBe(true)
-    expect(narrow2.rightPaneWidth).toBe(400)
+    expect(narrow2.rightPaneWidth).toBe(360)
     expect(narrow2.chatWidth).toBe(RIGHT_WORKSPACE_CHAT_MIN_WIDTH)
 
     // 840px: main=600, rightBudget=240 (< 320) -> Step 3: collapse right pane last
@@ -64,6 +64,40 @@ describe('right-workspace-layout-policy', () => {
     expect(restored.yieldStage).toBe('expanded')
     expect(restored.directoryVisible).toBe(true)
     expect(restored.rightPaneVisible).toBe(true)
+  })
+
+  it('supports outer-total width model aligned with #372 RightWorkspaceHost (460 default / 640 two-column / 400 chat floor)', () => {
+    const base = {
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      widthModel: 'outer-total' as const,
+      userRightPaneVisible: true,
+      userDirectoryVisible: true,
+      isMaximized: false,
+    }
+
+    // 1280px shell with #372 default 460px outer width: chat=580 >= 400, single-column (460 < 640)
+    const default1280 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1280, rightPaneDesiredWidth: 460 })
+    expect(default1280.totalRightWidth).toBe(460)
+    expect(default1280.chatWidth).toBe(580)
+    expect(default1280.directoryVisible).toBe(false)
+    expect(default1280.rightPaneVisible).toBe(true)
+
+    // 1440px shell with widened 700px outer width (>= 640): two-column expanded (220 dir + 480 pane)
+    const wide700 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1440, rightPaneDesiredWidth: 700 })
+    expect(wide700.yieldStage).toBe('expanded')
+    expect(wide700.totalRightWidth).toBe(700)
+    expect(wide700.directoryVisible).toBe(true)
+    expect(wide700.directoryWidth).toBe(220)
+    expect(wide700.rightPaneWidth).toBe(480)
+
+    // Shrinking shell to 1200px (rightBudget=560) auto-collapses directory first to 480px total
+    const yieldDir = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1200, rightPaneDesiredWidth: 700 })
+    expect(yieldDir.yieldStage).toBe('directory-collapsed')
+    expect(yieldDir.directoryVisible).toBe(false)
+    expect(yieldDir.totalRightWidth).toBe(480)
   })
 
   it('fills the main area when maximized while keeping chat hidden', () => {

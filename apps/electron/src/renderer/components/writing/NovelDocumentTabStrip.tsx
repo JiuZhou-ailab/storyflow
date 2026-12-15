@@ -19,11 +19,15 @@ export interface NovelDocumentTabStripProps {
   onActivate: (file: NovelWorkspaceFile) => void
   onClose: (path: string) => void | Promise<void>
   onCreateFile?: () => void
+  /** Leading action slot (e.g., #372 left directory toggle). */
+  leadingActions?: React.ReactNode
   trailingActions?: React.ReactNode
   dirtyPaths?: ReadonlySet<string>
   onReorder?: (nextPaths: string[]) => void
   onCloseOthers?: (keepPath: string) => void | Promise<void>
   onCloseAll?: () => void | Promise<void>
+  /** Path-based reveal callback matching #372 interface. */
+  onRevealInFinder?: (path: string) => void
   onRevealInFolder?: (file: NovelWorkspaceFile) => void
   maximized?: boolean
   onToggleMaximize?: () => void
@@ -39,11 +43,13 @@ export function NovelDocumentTabStrip({
   onActivate,
   onClose,
   onCreateFile,
+  leadingActions,
   trailingActions,
   dirtyPaths,
   onReorder,
   onCloseOthers,
   onCloseAll,
+  onRevealInFinder,
   onRevealInFolder,
   maximized,
   onToggleMaximize,
@@ -76,6 +82,10 @@ export function NovelDocumentTabStrip({
   const handleRevealItem = React.useCallback((item: WorkspaceTabItem) => {
     const file = fileByPath.get(item.id)
     if (!file) return
+    if (onRevealInFinder) {
+      onRevealInFinder(file.path)
+      return
+    }
     if (onRevealInFolder) {
       onRevealInFolder(file)
       return
@@ -83,7 +93,7 @@ export function NovelDocumentTabStrip({
     void window.electronAPI?.showInFolder?.(file.path).catch((error) => {
       toast.error(t('toast.failedToReveal', { fileManager: getFileManagerName() }), { description: String(error) })
     })
-  }, [fileByPath, onRevealInFolder, t])
+  }, [fileByPath, onRevealInFinder, onRevealInFolder, t])
 
   const createButton = onCreateFile ? (
     <button
@@ -115,6 +125,7 @@ export function NovelDocumentTabStrip({
       onCloseOthers={onCloseOthers}
       onCloseAll={onCloseAll}
       onRevealItem={handleRevealItem}
+      leadingActions={leadingActions}
       createAction={createButton}
       trailingActions={trailingActions}
       maximized={maximized}

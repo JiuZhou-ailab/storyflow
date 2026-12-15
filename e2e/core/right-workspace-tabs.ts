@@ -224,6 +224,22 @@ try {
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 11`, 5_000, 'Middle-click closes tab (12 -> 11)')
   console.log('PASS: context menu + reveal in Finder + middle-click close')
 
+  // 5b. P2-1 regression: closing tabs one-by-one from overflow down to 2 tabs must cleanly exit overflow state
+  for (let remaining = 10; remaining >= 2; remaining -= 1) {
+    await evalOn(live, `(() => {
+      const closeBtns = document.querySelectorAll('[data-panel-role="writing-file-tabs"] [data-tab-close="true"]')
+      closeBtns[closeBtns.length - 1]?.click()
+    })()`)
+    await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === ${remaining}`, 5_000, `Closed tab down to ${remaining}`)
+  }
+  await waitFor(live, `!document.querySelector('[data-testid="tab-overflow-trigger"]')`, 5_000, 'Overflow trigger disappears when only 2 tabs remain')
+  console.log('PASS: overflow trigger cleanly exits when tabs shrink to 2')
+
+  // Open 2 extra tabs so Close Others operates across multiple tabs (2 -> 4 -> 1)
+  await openChapterInNewTab(live, 6)
+  await openChapterInNewTab(live, 7)
+  await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 4`, 5_000, '4 tabs open before Close Others')
+
   // 6. Context menu Close Others -> leaves 1 tab; open 2 more -> Cmd/Ctrl+W closes active right tab first while keeping window open; Close All clears all
   const reRight = await evalOn<{ x: number; y: number }>(live, `(() => {
     const el = document.querySelector('[data-panel-role="writing-file-tabs"] [role="tab"][aria-selected="true"]')

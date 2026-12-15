@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { useRightWorkspaceLayout, type UseRightWorkspaceLayoutOptions, type UseRightWorkspaceLayoutReturn } from './useRightWorkspaceLayout'
+import { RIGHT_WORKSPACE_CHAT_MIN_WIDTH } from './right-workspace-layout-policy'
 import {
   PANEL_SASH_HIT_WIDTH,
   PANEL_SASH_LINE_WIDTH,
@@ -24,6 +25,8 @@ export interface RightWorkspaceSplitHostProps extends Omit<UseRightWorkspaceLayo
   directoryContent?: React.ReactNode | ((ctx: RightWorkspaceHostRenderContext) => React.ReactNode)
   /** Keep chat subtree mounted (hidden via CSS) while maximized so chat scroll/drafts survive round-trips. */
   keepChatMountedWhenMaximized?: boolean
+  /** Keep right pane subtree mounted across collapses/yields so embedded keepAlive/editor state survives. */
+  keepRightPaneMounted?: boolean
   /** Show a floating expand button when the right pane is collapsed. */
   showCollapsedRestoreButton?: boolean
   className?: string
@@ -36,6 +39,7 @@ export function RightWorkspaceSplitHost({
   rightContent,
   directoryContent,
   keepChatMountedWhenMaximized = true,
+  keepRightPaneMounted = true,
   showCollapsedRestoreButton = true,
   className,
   ...layoutOptions
@@ -66,9 +70,10 @@ export function RightWorkspaceSplitHost({
   })
   const {
     layout,
+    userRightPaneVisible,
     isMaximized,
     exitFullView,
-    toggleRightPane,
+    expandRightPane,
     isResizing,
     previewCollapse,
     beginRightPaneResize,
@@ -78,6 +83,7 @@ export function RightWorkspaceSplitHost({
   const resolvedHeader = typeof rightHeader === 'function' ? rightHeader(controller) : rightHeader
   const resolvedRightContent = typeof rightContent === 'function' ? rightContent(controller) : rightContent
   const resolvedDirectory = typeof directoryContent === 'function' ? directoryContent(controller) : directoryContent
+  const shouldRenderRightPane = layout.rightPaneVisible || keepRightPaneMounted
 
   return (
     <div
@@ -86,6 +92,7 @@ export function RightWorkspaceSplitHost({
       data-yield-stage={layout.yieldStage}
       data-maximized={isMaximized ? 'true' : 'false'}
       data-right-visible={layout.rightPaneVisible ? 'true' : 'false'}
+      data-user-right-visible={userRightPaneVisible ? 'true' : 'false'}
       data-directory-visible={layout.directoryVisible ? 'true' : 'false'}
       className={cn('relative flex h-full w-full min-w-0 overflow-hidden bg-background', className)}
     >
@@ -97,7 +104,7 @@ export function RightWorkspaceSplitHost({
             'relative flex h-full min-w-0 flex-1 flex-col',
             !layout.chatVisible && 'hidden',
           )}
-          style={layout.chatVisible && layout.rightPaneVisible ? { minWidth: layoutOptions.chatMinWidth ?? 360 } : undefined}
+          style={layout.chatVisible && layout.rightPaneVisible ? { minWidth: layoutOptions.chatMinWidth ?? RIGHT_WORKSPACE_CHAT_MIN_WIDTH } : undefined}
         >
           {!layout.rightPaneVisible && showCollapsedRestoreButton ? (
             <div className="absolute right-2.5 top-2 z-20">
@@ -106,7 +113,7 @@ export function RightWorkspaceSplitHost({
                 icon={<PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
                 tooltip={t('tabStrip.expandPanel', 'Expand right panel')}
                 aria-label={t('tabStrip.expandPanel', 'Expand right panel')}
-                onClick={() => { void toggleRightPane() }}
+                onClick={expandRightPane}
                 className="h-[26px] w-[26px] rounded-lg"
               />
             </div>
@@ -115,17 +122,19 @@ export function RightWorkspaceSplitHost({
         </div>
       ) : null}
 
-      {layout.rightPaneVisible ? (
+      {shouldRenderRightPane ? (
         <section
           data-testid="right-workspace-pane"
           aria-label={t('writing.workspace')}
+          aria-hidden={!layout.rightPaneVisible}
           className={cn(
             'relative flex h-full min-w-0 shrink-0 flex-col border-l border-foreground/[0.08] bg-background',
             isMaximized && 'flex-1 border-l-0',
+            !layout.rightPaneVisible && 'hidden',
           )}
-          style={isMaximized ? undefined : { width: layout.totalRightWidth }}
+          style={!layout.rightPaneVisible ? { width: 0 } : isMaximized ? undefined : { width: layout.totalRightWidth }}
         >
-          {!isMaximized ? (
+          {!isMaximized && layout.rightPaneVisible ? (
             <div
               data-testid="right-workspace-resize-sash"
               data-preview-collapse={previewCollapse ? 'true' : 'false'}
@@ -173,22 +182,28 @@ export function RightWorkspaceSplitHost({
           ) : null)}
 
           <div className="flex min-h-0 flex-1">
-            {layout.directoryVisible && resolvedDirectory ? (
+            {resolvedDirectory ? (
               <aside
                 data-testid="right-workspace-directory-pane"
-                className="relative h-full shrink-0 overflow-auto border-r border-foreground/[0.08] bg-background"
-                style={{ width: layout.directoryWidth }}
+                aria-hidden={!layout.directoryVisible}
+                className={cn(
+                  'relative h-full shrink-0 overflow-auto border-r border-foreground/[0.08] bg-background',
+                  !layout.directoryVisible && 'hidden',
+                )}
+                style={layout.directoryVisible ? { width: layout.directoryWidth } : { width: 0 }}
               >
                 {resolvedDirectory}
-                <div
-                  data-testid="right-workspace-directory-sash"
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label={t('writing.directory.title')}
-                  onMouseDown={beginDirectoryResize}
-                  className="absolute inset-y-0 right-0 z-dropdown cursor-col-resize"
-                  style={{ width: PANEL_SASH_HIT_WIDTH, transform: 'translateX(50%)' }}
-                />
+                {layout.directoryVisible ? (
+                  <div
+                    data-testid="right-workspace-directory-sash"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={t('writing.directory.title')}
+                    onMouseDown={beginDirectoryResize}
+                    className="absolute inset-y-0 right-0 z-dropdown cursor-col-resize"
+                    style={{ width: PANEL_SASH_HIT_WIDTH, transform: 'translateX(50%)' }}
+                  />
+                ) : null}
               </aside>
             ) : null}
 
