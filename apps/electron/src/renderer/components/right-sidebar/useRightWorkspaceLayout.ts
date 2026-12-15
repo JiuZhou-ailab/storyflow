@@ -248,6 +248,9 @@ export function useRightWorkspaceLayout({
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
     setIsResizing('right-pane')
+    let pendingCollapseOnRelease = false
+    let lastSettledNextWidth = startWidth
+    let hasMoved = false
 
     const cleanup = () => {
       document.removeEventListener('mousemove', handleMouseMove, true)
@@ -261,6 +264,7 @@ export function useRightWorkspaceLayout({
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       moveEvent.preventDefault()
+      hasMoved = true
       const current = latestRef.current
       const isOuterTotal = current.widthModel === 'outer-total'
       const directoryReserve = !isOuterTotal && current.layout.directoryVisible
@@ -284,6 +288,7 @@ export function useRightWorkspaceLayout({
       })
 
       setPreviewCollapse(result.previewCollapse)
+      pendingCollapseOnRelease = result.previewCollapse
       if (result.shouldCollapse) {
         cleanup()
         void collapseRightPaneWithGuard()
@@ -291,11 +296,20 @@ export function useRightWorkspaceLayout({
       }
 
       lastExpandedWidthRef.current = result.preservableWidth
+      lastSettledNextWidth = result.nextWidth
       setRightPaneDesiredWidthState(result.nextWidth)
     }
 
     const handleMouseUp = () => {
+      const shouldCollapseOnRelease = pendingCollapseOnRelease
       cleanup()
+      if (shouldCollapseOnRelease) {
+        void collapseRightPaneWithGuard()
+        return
+      }
+      if (hasMoved) {
+        lastExpandedWidthRef.current = Math.max(latestRef.current.rightPaneMinWidth, lastSettledNextWidth)
+      }
     }
 
     stopDragRef.current = cleanup

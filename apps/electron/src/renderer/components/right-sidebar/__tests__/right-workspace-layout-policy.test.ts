@@ -98,7 +98,81 @@ describe('right-workspace-layout-policy', () => {
     const yieldDir = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1200, rightPaneDesiredWidth: 700 })
     expect(yieldDir.yieldStage).toBe('directory-collapsed')
     expect(yieldDir.directoryVisible).toBe(false)
+    expect(yieldDir.canDockDirectory).toBe(false)
     expect(yieldDir.totalRightWidth).toBe(480)
+  })
+
+  it('keeps canDockDirectory independent from userDirectoryVisible in wide and maximized states', () => {
+    // 1440px shell with 681px outer width: closing directory must not drop dockable capability.
+    const wideClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: false,
+    })
+    expect(wideClosed.canDockDirectory).toBe(true)
+    expect(wideClosed.directoryVisible).toBe(false)
+    expect(wideClosed.totalRightWidth).toBe(681)
+
+    const wideReopened = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: true,
+      isMaximized: false,
+    })
+    expect(wideReopened.canDockDirectory).toBe(true)
+    expect(wideReopened.directoryVisible).toBe(true)
+    expect(wideReopened.directoryWidth).toBe(220)
+    expect(wideReopened.rightPaneWidth).toBe(461)
+
+    // Narrow budget (< desired wide width) disables docking even when user closed directory.
+    const narrowClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1200,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: false,
+    })
+    expect(narrowClosed.canDockDirectory).toBe(false)
+
+    // Maximized mode follows mainAreaWidth >= 640 regardless of userDirectoryVisible.
+    const maxClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      rightPaneDesiredWidth: 460,
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: true,
+    })
+    expect(maxClosed.canDockDirectory).toBe(true)
+    expect(maxClosed.directoryVisible).toBe(false)
+
+    const maxNarrow = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 780,
+      activityRailWidth: 240,
+      rightPaneDesiredWidth: 460,
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: true,
+    })
+    expect(maxNarrow.canDockDirectory).toBe(false)
   })
 
   it('fills the main area when maximized while keeping chat hidden', () => {
