@@ -725,7 +725,7 @@ describe('model gateway worker', () => {
     ]
     expect(await get('2')).toEqual(v2)
     expect(await get('3')).toEqual([
-      ...v2.slice(0, 2), 'gpt-6.3-astra', ...v2.slice(2, 6), 'gemini-4-hydrogen', ...v2.slice(6),
+      ...v2.slice(0, 1), 'gpt-6.3-astra', ...v2.slice(1, 6), 'gemini-4-hydrogen', ...v2.slice(6),
     ])
   })
 

@@ -108,6 +108,14 @@ describe('buildCustomEndpointModelDef', () => {
     expect(model.contextWindow).toBe(262_144)
   })
 
+  it('registers Astra with the same output limit as GPT-6.1 Sol', () => {
+    const models = cloneManagedModelCatalog('openai-responses')
+    for (const id of ['gpt-6.1-sol', 'gpt-6.3-astra']) {
+      const entry = normalizeCustomEndpointModelEntry(models.find(model => model.id === id)!)
+      expect(buildCustomEndpointModelDef(id, undefined, entry).maxTokens).toBe(115_200)
+    }
+  })
+
   it('carries managed Gemini thinking levels into the Pi runtime model', () => {
     const managedModels = cloneManagedModelCatalog('google-generative-ai')
 
