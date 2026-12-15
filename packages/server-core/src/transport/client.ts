@@ -19,6 +19,7 @@ import {
   SEQUENCE_ACK_INTERVAL_MS,
   type MessageEnvelope,
 } from '@craft-agent/shared/protocol'
+import { LOCAL_ONLY_CLIENT_CAPABILITIES } from './capabilities'
 import type { RpcClient } from './types'
 import { serializeEnvelope, deserializeEnvelope } from './codec'
 
@@ -154,12 +155,12 @@ export class WsRpcClient implements RpcClient {
     this.workspaceId = opts?.workspaceId
     this.webContentsId = opts?.webContentsId
     this.token = opts?.token
-    this.clientCapabilities = opts?.clientCapabilities ?? []
     this.requestTimeout = opts?.requestTimeout ?? REQUEST_TIMEOUT_MS
     this.maxReconnectDelay = opts?.maxReconnectDelay ?? 30_000
     this.autoReconnect = opts?.autoReconnect ?? true
     this.connectTimeout = opts?.connectTimeout ?? 10_000
     this.mode = opts?.mode ?? this.inferMode(url)
+    this.clientCapabilities = (opts?.clientCapabilities ?? []).filter(channel => this.allowsCapability(channel))
     this.webSocketFactory = opts?.webSocketFactory ?? (url => new WebSocket(url))
 
     this.connectionState = {
@@ -628,8 +629,14 @@ export class WsRpcClient implements RpcClient {
     }
   }
 
+  private allowsCapability(channel: string): boolean {
+    return this.mode === 'local' || !LOCAL_ONLY_CLIENT_CAPABILITIES.includes(channel)
+  }
+
   private async onServerRequest(envelope: MessageEnvelope): Promise<void> {
-    const handler = this.capabilityHandlers.get(envelope.channel!)
+    // Enforce locality even if the server ignores the handshake.
+    const channel = envelope.channel!
+    const handler = this.allowsCapability(channel) ? this.capabilityHandlers.get(channel) : undefined
     if (!handler) {
       const response: MessageEnvelope = {
         id: envelope.id,

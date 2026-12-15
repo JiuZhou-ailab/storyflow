@@ -36,6 +36,7 @@ import {
   CLIENT_CONFIRM_DIALOG,
   CLIENT_OPEN_FILE_DIALOG,
   LOCAL_CLIENT_CAPABILITIES,
+  REMOTE_CLIENT_CAPABILITIES,
 } from '@craft-agent/server-core/transport'
 import type { ConfirmDialogSpec, FileDialogSpec } from '@craft-agent/server-core/transport'
 import type { RpcClient } from '@craft-agent/server-core/transport'
@@ -91,7 +92,7 @@ if (isClientOnly) {
     webContentsId,
     autoReconnect: true,
     mode: 'remote',
-    clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+    clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
   })
   wsClient.connect()
   client = wsClient
@@ -117,6 +118,19 @@ if (isClientOnly) {
     clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
   })
 
+  localClient.handleCapability(CLIENT_OPEN_PATH, async (path: string) => {
+    const error = await shell.openPath(path)
+    return { error: error || undefined }
+  })
+
+  localClient.handleCapability(CLIENT_SHOW_IN_FOLDER, (path: string) => {
+    shell.showItemInFolder(path)
+  })
+
+  localClient.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: FileDialogSpec) => {
+    return await ipcRenderer.invoke('__dialog:showOpenDialog', spec)
+  })
+
   // Check if the current workspace is remote (synchronous IPC during preload eval)
   const remoteConfig: RemoteServerConnectionInput | null = ipcRenderer.sendSync('__get-workspace-remote-config')
 
@@ -130,7 +144,7 @@ if (isClientOnly) {
       webContentsId,
       autoReconnect: true,
       mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
     })
     initialWorkspaceClient.connect()
   } else {
@@ -158,7 +172,7 @@ if (isClientOnly) {
       webContentsId,
       autoReconnect: true,
       mode: 'remote',
-      clientCapabilities: [...LOCAL_CLIENT_CAPABILITIES],
+      clientCapabilities: [...REMOTE_CLIENT_CAPABILITIES],
     })
   })
 
@@ -170,23 +184,10 @@ if (isClientOnly) {
 // Register client-side capability handlers (server can invoke these)
 // ---------------------------------------------------------------------------
 
-client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => shell.openExternal(url))
-
-client.handleCapability(CLIENT_OPEN_PATH, async (path: string) => {
-  const error = await shell.openPath(path)
-  return { error: error || undefined }
-})
-
-client.handleCapability(CLIENT_SHOW_IN_FOLDER, (path: string) => {
-  shell.showItemInFolder(path)
-})
+client.handleCapability(CLIENT_OPEN_EXTERNAL, (url: string) => shell.openExternal(requireHttpUrl(url)))
 
 client.handleCapability(CLIENT_CONFIRM_DIALOG, async (spec: ConfirmDialogSpec) => {
   return await ipcRenderer.invoke('__dialog:showMessageBox', spec)
-})
-
-client.handleCapability(CLIENT_OPEN_FILE_DIALOG, async (spec: FileDialogSpec) => {
-  return await ipcRenderer.invoke('__dialog:showOpenDialog', spec)
 })
 
 // ---------------------------------------------------------------------------

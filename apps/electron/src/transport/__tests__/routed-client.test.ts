@@ -194,6 +194,27 @@ describe('RoutedClient', () => {
       expect(newRemote.on).toHaveBeenCalledWith(REMOTE_CHANNEL, cb)
     })
 
+    it('keeps file capabilities local across remote workspace switches', async () => {
+      const local = stubClient({
+        invoke: mock(async () => ({
+          workspaceId: 'ws-2',
+          remoteServer: { url: 'wss://remote:9001', credentialRef: 'remote_server_token::ws-2', remoteWorkspaceId: 'rw-2' },
+        })),
+      })
+      const initial = stubClient()
+      const next = stubClient()
+      const routed = new RoutedClient(local, initial)
+      routed.setClientFactory(() => next)
+      const handler = mock(() => {})
+      for (const channel of ['client:openPath', 'client:showItemInFolder', 'client:openFileDialog']) {
+        routed.handleCapability(channel, handler)
+        expect(local.handleCapability).toHaveBeenCalledWith(channel, handler)
+      }
+      await routed.invoke(SWITCH_CHANNEL)
+      expect(initial.handleCapability).not.toHaveBeenCalled()
+      expect(next.handleCapability).not.toHaveBeenCalled()
+    })
+
     it('re-registers capabilities on swap', async () => {
       const local = stubClient({
         invoke: mock(async () => ({
