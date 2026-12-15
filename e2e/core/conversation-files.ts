@@ -282,16 +282,34 @@ try {
   assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-files"]')`), false, 'Closing the compact drawer does not open the desktop dock')
   console.log('PASS: compact chat link opens the drawer and selects its target')
 
-  // Narrow desktop (900px with activity rail) conversation file link must directly maximize right workspace instead of staying right-pane-collapsed.
+  // Narrow desktop (900px with activity rail) conversation file link must directly maximize right workspace
+  // both immediately after shrink AND once the 900px layout has settled.
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
   await evalOn(live, `document.querySelector('button[aria-label="展开侧边栏"]')?.click()`)
   await waitFor(live, `!!document.querySelector('button[aria-label="收起侧边栏"]') && !!document.querySelector('button[aria-label="展开右侧栏"]')`, 5000, '900px desktop with activity rail ready')
   await evalOn(live, `${link}.click()`)
-  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, '900px conversation file link maximizes right workspace')
-  await waitFor(live, reportVisible, 5000, '900px conversation file link renders file content immediately')
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, 'Immediate 900px conversation file link maximizes right workspace')
+  await waitFor(live, reportVisible, 5000, 'Immediate 900px conversation file link renders file content')
   await evalOn(live, `document.querySelector('[data-testid="right-workspace-return-to-chat"]')?.click()`)
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'right-pane-collapsed'`, 5000, 'Returning from narrow maximized conversation file restores collapsed dock')
-  console.log('PASS: 900px narrow conversation file link opens maximized preview directly')
+
+  // Also test: 1440px collapsed -> shrink to 900px -> immediate click AND settled click
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'expanded' && Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 0) >= 1180`, 5000, 'Widened to 1440px expanded before narrow conversation-file shrink')
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]')`, 5000, '1440px right pane collapsed')
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
+  await evalOn(live, `${link}.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, '1440->900 immediate conversation file click maximizes on first click')
+  await waitFor(live, reportVisible, 5000, '1440->900 immediate click renders report')
+
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]') && Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 9999) <= 665`, 5000, '900px collapsed and main area settled')
+  await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+  await evalOn(live, `${link}.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, 'Settled 900px conversation file link maximizes on first click')
+  await waitFor(live, reportVisible, 5000, 'Settled 900px conversation file link renders report')
+  console.log('PASS: 900px narrow conversation file link opens maximized preview directly (immediate & settled)')
 } catch (error) {
   if (app) console.error(await evalOn(app, `document.body.innerText.slice(-5000)`))
   throw error

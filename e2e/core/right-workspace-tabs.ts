@@ -432,8 +432,8 @@ try {
   // Wait one extra frame so the animated element isn't moving between rect read and mousePressed
   await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
 
-  // Outward drag past minWidth on real AppShell sash:
-  // P2 #3a: drag into previewCollapse zone (~280px) -> hint shows -> drag back (~350px) -> hint clears -> release stays open
+  // Outward drag past minWidth on real AppShell sash with continuous mousemove events:
+  // P2 #3a: drag continuously through valid widths (650..320) into previewCollapse (~280px) -> hint shows -> drag back (~350px) -> hint clears -> release stays open
   const dragWidthStart = await evalOn<{ sashX: number; sashY: number; docWidth: number; hitSash: boolean }>(live, `(() => {
     const sash = document.querySelector('[data-panel-role="document-resize-sash"]')
     const r = sash.getBoundingClientRect()
@@ -444,20 +444,24 @@ try {
     return { sashX, sashY, docWidth: Math.round(d.width), hitSash: !!hit && (hit === sash || sash.contains(hit)) }
   })()`)
   assert.equal(dragWidthStart.hitSash, true, `Sash hitbox must be topmost at (${dragWidthStart.sashX}, ${dragWidthStart.sashY})`)
-  const dragToPreviewX = dragWidthStart.sashX + (dragWidthStart.docWidth - 280)
   const dragBackCancelX = dragWidthStart.sashX + (dragWidthStart.docWidth - 350)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragWidthStart.sashX, y: dragWidthStart.sashY, button: 'left', clickCount: 1 }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragToPreviewX, y: dragWidthStart.sashY, button: 'left' }, live.sid)
+  for (const targetWidth of [650, 560, 440, 320, 300, 280]) {
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragWidthStart.sashX + (dragWidthStart.docWidth - targetWidth), y: dragWidthStart.sashY, button: 'left' }, live.sid)
+  }
   await waitFor(live, `document.querySelector('[data-testid="right-workspace-collapse-hint"]')?.textContent?.includes('松手收起右侧栏')`, 5_000, 'AppShell shows release-to-collapse hint at 280px')
   assert.equal(await evalOn<boolean>(live, `!!document.querySelector('[data-panel-role="document"]')`), true, 'Panel remains visible while in preview-collapse zone before release')
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragBackCancelX, y: dragWidthStart.sashY, button: 'left' }, live.sid)
+  for (const targetWidth of [300, 350]) {
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragWidthStart.sashX + (dragWidthStart.docWidth - targetWidth), y: dragWidthStart.sashY, button: 'left' }, live.sid)
+  }
   await waitFor(live, `!document.querySelector('[data-testid="right-workspace-collapse-hint"]')`, 5_000, 'Collapse hint hides when dragged back above threshold')
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragBackCancelX, y: dragWidthStart.sashY, button: 'left' }, live.sid)
   await sleep(150)
   const cancelledWidth = await evalOn<number>(live, `Math.round(document.querySelector('[data-panel-role="document"]')?.getBoundingClientRect().width || 0)`)
   assert.ok(cancelledWidth >= 340 && cancelledWidth <= 370, `Drag-back cancel should keep right pane open near 350px, got ${cancelledWidth}`)
 
-  // Widen back to >= 680px, then drag to previewCollapse zone (~280px, NOT past 256px) and release -> MUST collapse AND preserve >= 660px width!
+  // Widen back to >= 680px, then continuously drag through 650, 640 ... 320, 310, 300 down to previewCollapse (~280px)
+  // and release -> MUST collapse AND preserve >= 660px pre-drag width (never overwritten to 320px)!
   const reExpandSash = await evalOn<{ x: number; y: number }>(live, `(() => {
     const r = document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect()
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
@@ -475,7 +479,7 @@ try {
     const prev = window.__settledReexpandCheck
     window.__settledReexpandCheck = { w, l }
     return w >= 675 && !!prev && prev.w === w && prev.l === l
-  })()`, 5_000, 'Widened back to >=675px and settled before preview-release collapse')
+  })()`, 5_000, 'Widened back to >=675px and settled before continuous preview-release collapse')
   await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
 
   const previewCollapseSash = await evalOn<{ sashX: number; sashY: number; docWidth: number }>(live, `(() => {
@@ -485,48 +489,67 @@ try {
   })()`)
   const releaseAt280X = previewCollapseSash.sashX + (previewCollapseSash.docWidth - 280)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: previewCollapseSash.sashX, y: previewCollapseSash.sashY, button: 'left', clickCount: 1 }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: releaseAt280X, y: previewCollapseSash.sashY, button: 'left' }, live.sid)
-  await waitFor(live, `!!document.querySelector('[data-testid="right-workspace-collapse-hint"]')`, 5_000, 'Preview collapse hint shown before mouseup at 280px')
+  for (const targetWidth of [650, 640, 560, 480, 400, 320, 310, 300, 280]) {
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: previewCollapseSash.sashX + (previewCollapseSash.docWidth - targetWidth), y: previewCollapseSash.sashY, button: 'left' }, live.sid)
+  }
+  await waitFor(live, `!!document.querySelector('[data-testid="right-workspace-collapse-hint"]')`, 5_000, 'Preview collapse hint shown before mouseup at 280px after continuous drag')
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: releaseAt280X, y: previewCollapseSash.sashY, button: 'left' }, live.sid)
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Releasing in preview-collapse zone collapses right workspace')
   const savedWidthAfterPreviewCollapse = await evalOn<number>(live, `Number(JSON.parse(localStorage.getItem('craft-right-workspace-width') || '0'))`)
-  assert.ok(savedWidthAfterPreviewCollapse >= 660, `Preview-zone release collapse must preserve pre-drag wide width (>=660), got ${savedWidthAfterPreviewCollapse}`)
+  assert.ok(savedWidthAfterPreviewCollapse >= 660, `Continuous drag preview-zone collapse must preserve pre-drag wide width (>=660), got ${savedWidthAfterPreviewCollapse}`)
   await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
   await waitFor(live, `(() => {
     const doc = document.querySelector('[data-panel-role="document"]')
     const dir = document.querySelector('[data-panel-role="directory"]')
     const sash = document.querySelector('[data-panel-role="directory-resize-sash"]')
     return !!doc && !!dir && !!sash && Math.round(doc.getBoundingClientRect().width) >= 660
-  })()`, 5_000, 'Expand after preview-zone collapse restores wide two-column layout')
+  })()`, 5_000, 'Expand after continuous preview-zone collapse restores wide two-column layout')
   await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
 
-  // Outward drag past full collapse threshold (<=256px) on real AppShell sash also auto-collapses right panel; expand restores it cleanly
-  const collapseSash = await evalOn<{ x: number; y: number }>(live, `(() => {
+  // Outward drag past full collapse threshold (<=256px) on real AppShell sash also auto-collapses right panel and preserves >= 660px
+  const collapseSash = await evalOn<{ x: number; y: number; docWidth: number }>(live, `(() => {
     const r = document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect()
-    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    const d = document.querySelector('[data-panel-role="document"]').getBoundingClientRect()
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), docWidth: Math.round(d.width) }
   })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: collapseSash.x, y: collapseSash.y, button: 'left', clickCount: 1 }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: collapseSash.x + 120, y: collapseSash.y, button: 'left' }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1300, y: collapseSash.y, button: 'left' }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1300, y: collapseSash.y, button: 'left' }, live.sid)
+  for (const targetWidth of [600, 480, 320, 290, 250]) {
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: collapseSash.x + (collapseSash.docWidth - targetWidth), y: collapseSash.y, button: 'left' }, live.sid)
+  }
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: collapseSash.x + (collapseSash.docWidth - 250), y: collapseSash.y, button: 'left' }, live.sid)
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell outward drag collapsed right workspace')
+  const savedWidthAfterFullCollapse = await evalOn<number>(live, `Number(JSON.parse(localStorage.getItem('craft-right-workspace-width') || '0'))`)
+  assert.ok(savedWidthAfterFullCollapse >= 660, `Continuous drag full collapse must preserve pre-drag wide width (>=660), got ${savedWidthAfterFullCollapse}`)
   await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
   await waitFor(live, `!!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell expand restored right workspace after drag collapse')
 
-  // P1 #2 regression: clicking project file link in 900px narrow window maximizes right workspace immediately,
-  // and opening another file while already maximized at 1440px preserves maximized state.
+  // P1 #2 regression (both immediate click after shrink AND settled click at 900px):
+  // 1) Collapse at 1440px -> shrink to 900px -> click file link IMMEDIATELY without waiting for ResizeObserver settle
   await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Right workspace collapsed before narrow file-open check')
   await evalOn(live, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', { detail: { route: ${JSON.stringify(`allSessions/session/${novelSessionId}`)} } }))`)
   await waitFor(live, `Array.from(document.querySelectorAll('a')).some(a => a.textContent === '打开第004章')`, 10_000, 'Seeded project file link rendered in chat')
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
-  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]')`, 5_000, '900px narrow window collapsed right pane')
   await evalOn(live, `Array.from(document.querySelectorAll('a')).find(a => a.textContent === '打开第004章').click()`)
-  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, '900px project file click maximizes right workspace')
-  await waitFor(live, writingDocumentReadyExpression(4), 10_000, '第004章 visible immediately in 900px maximized mode')
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'Immediate 900px project file click maximizes right workspace on first click')
+  await waitFor(live, writingDocumentReadyExpression(4), 10_000, '第004章 visible immediately after 900px immediate click')
+
+  // 2) Return -> widen to 1440px -> collapse -> shrink to 900px and wait for layout rect to settle -> click 打开第008章 -> maximizes on first click
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Collapsed before settled 900px check')
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 0) >= 1180`, 5_000, 'Widened back to 1440px before settled shrink check')
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 9999) <= 665`, 5_000, '900px main area geometry settled')
+  await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+  await evalOn(live, `Array.from(document.querySelectorAll('a')).find(a => a.textContent === '打开第008章').click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'Settled 900px project file click maximizes right workspace on first click')
+  await waitFor(live, writingDocumentReadyExpression(8), 10_000, '第008章 visible immediately after settled 900px click')
+
+  // 3) Widening to 1440px and opening another file preserves existing maximized state
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'Maximized preserved after widening to 1440px')
-  await openChapterInNewTab(live, 8)
+  await openChapterInNewTab(live, 3)
   assert.equal(await evalOn<string | null>(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized')`), 'true', 'Opening another file preserves existing maximized state')
   console.log('PASS: AppShell RightWorkspaceHost maximize, narrow yield, drag collapse, wide dir restore, narrow file-open, and capability persistence verified')
 } finally {
