@@ -134,6 +134,7 @@ export const CHANNEL_MAP = {
   onMenuOpenSettings: listener(RPC_CHANNELS.menu.OPEN_SETTINGS),
   onMenuKeyboardShortcuts: listener(RPC_CHANNELS.menu.KEYBOARD_SHORTCUTS),
   onMenuToggleSidebar: listener(RPC_CHANNELS.menu.TOGGLE_SIDEBAR),
+  onMenuToggleRightSidebar: listener(RPC_CHANNELS.menu.TOGGLE_RIGHT_SIDEBAR),
 
   // Deep link
   onDeepLinkNavigate: listener(RPC_CHANNELS.deeplink.NAVIGATE),

@@ -30,6 +30,12 @@ async function saveShot(live: LaunchedApp, filename: string): Promise<void> {
 
 async function openChapterInNewTab(live: LaunchedApp, chapter: number): Promise<void> {
   const label = writingChapterLabel(chapter)
+  await evalOn(
+    live,
+    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+  )
+  await waitFor(live, `!!document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`, 5_000, 'Directory panel visible')
+  await evalOn(live, expandWritingChapterDirectoryExpression())
   await waitFor(live, writingChapterMountedExpression(chapter), 10_000, `${label} mounted`)
   const opened = await evalOn<boolean>(live, `(() => {
     const panel = document.querySelector('[data-panel-role="directory"]')
@@ -213,12 +219,35 @@ try {
   assert.deepEqual(revealed.result.value, [activeTabCenter.path], 'Reveal in Finder sends exact file path')
 
   // 5. Middle-click closes a tab
-  const midTarget = await evalOn<{ x: number; y: number; path: string }>(live, `(() => {
-    const el = document.querySelector('[data-panel-role="writing-file-tabs"] [role="tab"][aria-selected="false"]')
-    const wrap = el.closest('[data-tab-id]')
-    const r = el.getBoundingClientRect()
-    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), path: wrap.getAttribute('data-tab-id') }
+  const midTarget = await evalOn<{ x: number; y: number; path: string } | null>(live, `(() => {
+    const list = document.querySelector('[data-panel-role="writing-file-tabs"] [role="tablist"]')
+    if (!list) return null
+    const candidates = Array.from(list.querySelectorAll('[role="tab"][aria-selected="false"]'))
+    const findHitTarget = () => {
+      const lr = list.getBoundingClientRect()
+      for (const el of candidates) {
+        const r = el.getBoundingClientRect()
+        const left = Math.max(r.left, lr.left)
+        const right = Math.min(r.right, lr.right)
+        if (right - left < 12) continue
+        const x = Math.round((left + right) / 2)
+        const y = Math.round(r.top + r.height / 2)
+        const hit = document.elementFromPoint(x, y)
+        if (hit && (el === hit || el.contains(hit))) {
+          const wrap = el.closest('[data-tab-id]')
+          return { x, y, path: wrap?.getAttribute('data-tab-id') || '' }
+        }
+      }
+      return null
+    }
+    let found = findHitTarget()
+    if (!found && candidates[0]) {
+      candidates[0].scrollIntoView({ block: 'nearest', inline: 'center' })
+      found = findHitTarget()
+    }
+    return found
   })()`)
+  assert.ok(midTarget && midTarget.path, 'Visible inactive tab must exist for middle-click')
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: midTarget.x, y: midTarget.y, button: 'middle', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: midTarget.x, y: midTarget.y, button: 'middle', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 11`, 5_000, 'Middle-click closes tab (12 -> 11)')

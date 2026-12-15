@@ -172,6 +172,17 @@ export const VIEW_MENU: MenuSection = {
       ipcChannel: RPC_CHANNELS.menu.TOGGLE_SIDEBAR,
       icon: 'PanelLeft',
     },
+    {
+      type: 'action',
+      id: 'toggleRightSidebar',
+      actionId: 'view.toggleRightSidebar',
+      labelKey: 'menu.toggleRightSidebar',
+      shortcut: 'CmdOrCtrl+\\',
+      shortcutDisplayMac: '⌘\\',
+      shortcutDisplayOther: 'Ctrl+\\',
+      ipcChannel: RPC_CHANNELS.menu.TOGGLE_RIGHT_SIDEBAR,
+      icon: 'PanelRight',
+    },
   ],
 }
 

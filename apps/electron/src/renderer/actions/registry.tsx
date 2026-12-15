@@ -158,6 +158,7 @@ export function matchesHotkey(e: KeyboardEvent, hotkey: string, platformIsMac = 
   const specialKeys: Record<string, string> = {
     '[': 'BracketLeft',
     ']': 'BracketRight',
+    '\\': 'Backslash',
     ',': 'Comma',
     '.': 'Period',
     'left': 'ArrowLeft',

@@ -31,6 +31,7 @@ try {
   writeFileSync(path, original)
   const clickFile = async (name: string) => {
     const button = `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent===${JSON.stringify(name)})`
+    await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
     await waitFor(live, button)
     await evalOn(live, `${button}.click()`)
   }
@@ -164,8 +165,13 @@ try {
   await waitFor(live, `Array.from(document.querySelectorAll('a')).find(a=>a.textContent==='editor-acceptance.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
-  await waitFor(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('editor-acceptance.txt'))`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('editor-acceptance.txt')).click()`)
+  const clickProjectFile = async (name: string) => {
+    const row = `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes(${JSON.stringify(name)}))`
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+    await waitFor(live, row)
+    await evalOn(live, `${row}.click()`)
+  }
+  await clickProjectFile('editor-acceptance.txt')
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === ${JSON.stringify('# Project 原文\n')}`).catch(async error => { console.log(await evalOn(live, 'document.body.innerText')); throw error })
   await evalOn(live, `(() => { const e=document.querySelector('[data-testid="text-source"]'); e.focus(); e.setSelectionRange(0,e.value.length) })()`)
   await live.cdp.send('Input.insertText', {text:'Project 已保存\n'},live.sid)
@@ -174,7 +180,7 @@ try {
   console.log('PASS: Project tree opens original text and saves through the same editor')
 
   const doc = `document.querySelector('[data-testid="text-document"]')`
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('chapter.md')).click()`)
+  await clickProjectFile('chapter.md')
   await waitFor(live, `${doc}?.dataset.documentView === 'writing' && ${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('开头')`)
   await evalOn(live, `(() => { const e=${doc}.querySelector('[contenteditable="true"]'); e.focus(); const r=document.createRange(); r.selectNodeContents(e); r.collapse(false); const s=getSelection(); s.removeAllRanges(); s.addRange(r) })()`)
   await live.cdp.send('Input.insertText', {text:'写作视图输入'},live.sid)
@@ -210,14 +216,16 @@ try {
     writeFileSync(chapterFile, originalChapter)
     await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
     await waitFor(live, `${writingEditor}?.textContent.includes('清空前有正文')`)
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+    await waitFor(live, projectFileRow('editor-acceptance.txt'))
     await evalOn(live, saveBeforeSwitch ? `${clearChapter}; ${projectFileRow('editor-acceptance.txt')}.click()` : clearChapter)
     if (!saveBeforeSwitch) {
       await waitDisk(chapterFile, '')
-      await evalOn(live, `${projectFileRow('editor-acceptance.txt')}.click()`)
+      await clickProjectFile('editor-acceptance.txt')
     }
     await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === 'Project 已保存\\n'`)
     assert.equal(readFileSync(chapterFile, 'utf8'), '', 'Clearing a chapter must save zero bytes')
-    await evalOn(live, `${projectFileRow('chapter.md')}.click()`)
+    await clickProjectFile('chapter.md')
     await waitFor(live, `${writingEditor}?.textContent === '' && ${doc}.querySelector('[data-editor-synced-path]')?.dataset.editorSyncedPath === ${JSON.stringify(realpathSync(chapterFile))}`)
   }
   console.log('PASS: clearing Markdown persists on immediate switch and autosave, and reopening reads an empty file')
@@ -234,7 +242,7 @@ try {
   await evalOn(live, `${writingEditor}.dispatchEvent(new KeyboardEvent('keydown', {key: 's', metaKey: true, bubbles: true}))`)
   await waitFor(live, `${alertText}?.includes('无法读取编辑器中的最新内容')`)
   assert.equal(await evalOn(live, `window.requestDocumentLeave()`), false)
-  await evalOn(live, `${projectFileRow('editor-acceptance.txt')}.click()`)
+  await clickProjectFile('editor-acceptance.txt')
   await waitFor(live, `${status} === '未保存修改'`)
   assert.equal(await evalOn(live, `${writingEditor}?.textContent`), '序列化失败时的草稿')
   assert.equal(readFileSync(chapterFile, 'utf8'), '')
@@ -249,6 +257,8 @@ try {
   const irregularFile = join(project.rootPath,'irregular.md')
   writeFileSync(irregularFile, irregular)
   await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
+  await waitFor(live, `document.querySelector('[data-panel-role="writing-file-tabs"]')`)
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('irregular.md'))`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('irregular.md')).click()`)
   await waitFor(live, `${doc}?.dataset.documentView === 'writing' && ${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('星号列表')`)

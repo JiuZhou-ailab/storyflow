@@ -22,6 +22,8 @@ interface FileViewerProps {
   sessionId?: string
   refresh?: string | number
   path: string | null
+  /** Safe user-facing label (e.g. group / relative path) shown instead of raw system paths. */
+  displayPath?: string
   searchTarget?: DocumentSearchTarget
   onOpenExternal?: (path: string) => void
   onClose?: () => void
@@ -32,7 +34,7 @@ function getFileName(path: string): string {
   return path.replace(/\\/g, '/').split('/').pop() ?? path
 }
 
-export function FileViewer({ workspaceId, sessionId, refresh, path, searchTarget, onOpenExternal, onClose, externalPreviewHint }: FileViewerProps) {
+export function FileViewer({ workspaceId, sessionId, refresh, path, displayPath, searchTarget, onOpenExternal, onClose, externalPreviewHint }: FileViewerProps) {
   const { t } = useTranslation()
   const { isDark } = useTheme()
   const [content, setContent] = useState<string>('')
@@ -101,6 +103,7 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, searchTarget
   }
 
   const fileName = getFileName(path)
+  const visibleLabel = displayPath ?? fileName
   const previewKind = isVideo
     ? 'video'
     : classification?.canPreview
@@ -140,20 +143,36 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, searchTarget
     )
   }
 
+  const usesManagedTextDocument = Boolean(workspaceId && ['code', 'text', 'markdown', 'json'].includes(previewKind ?? ''))
+
   return (
     <div className="flex h-full min-w-0 flex-col bg-background" data-file-viewer-kind={previewKind}>
-      {/* File path header */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-foreground/[0.06] px-3">
-        <FileText className="size-4 text-muted-foreground shrink-0" />
-        <p className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={path}>
-          {path}
-        </p>
-        {openExternalButton}
-      </div>
+      {/* Non-managed previews render a single relative-path bar; TextDocument owns TextDocumentBar. */}
+      {!usesManagedTextDocument && (
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-foreground/[0.06] px-3">
+          <FileText className="size-4 text-muted-foreground shrink-0" />
+          <p className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={visibleLabel}>
+            {visibleLabel}
+          </p>
+          {openExternalButton}
+        </div>
+      )}
 
       {/* File content */}
-      {workspaceId && ['code', 'text', 'markdown', 'json'].includes(previewKind ?? '') ? (
-        <TextDocument key={JSON.stringify([workspaceId, sessionId, path])} path={path} workspaceId={workspaceId} sessionId={sessionId} refresh={refresh} searchTarget={searchTarget} />
+      {usesManagedTextDocument && workspaceId ? (
+        <TextDocument
+          key={JSON.stringify([workspaceId, sessionId, path])}
+          path={path}
+          workspaceId={workspaceId}
+          sessionId={sessionId}
+          refresh={refresh}
+          searchTarget={searchTarget}
+          leading={(
+            <p className="min-w-0 truncate font-mono text-muted-foreground" title={visibleLabel}>
+              {visibleLabel}
+            </p>
+          )}
+        />
       ) : isLoading ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
           <Spinner className="text-lg" />

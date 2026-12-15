@@ -14,7 +14,6 @@ import type {
   SessionFilter,
   SourceFilter,
   AutomationFilter,
-  RightSidebarPanel,
 } from './types'
 import { isValidSettingsSubpage, type SettingsSubpage } from './settings-registry'
 
@@ -467,25 +466,17 @@ function convertCompoundToViewRoute(compound: ParsedCompoundRoute): ParsedRoute 
  *
  * Supports:
  * - Compound routes: allSessions, allSessions/session/abc, sources, sources/source/github, settings/shortcuts
- * - Right sidebar param: ?sidebar=files or ?sidebar=history
  *
  * Returns null for action routes (they don't map to a navigation state) and invalid routes.
  */
 export function parseRouteToNavigationState(
   route: string,
-  sidebarParam?: string
 ): NavigationState | null {
   // Parse compound routes
   if (isCompoundRoute(route)) {
     const compound = parseCompoundRoute(route)
     if (compound) {
-      const state = convertCompoundToNavigationState(compound)
-      // Add rightSidebar if param provided
-      const rightSidebar = parseRightSidebarParam(sidebarParam)
-      if (rightSidebar) {
-        return { ...state, rightSidebar }
-      }
-      return state
+      return convertCompoundToNavigationState(compound)
     }
   }
 
@@ -497,15 +488,7 @@ export function parseRouteToNavigationState(
   if (parsed.type === 'action') return null
 
   // Convert view routes to NavigationState
-  const state = convertParsedRouteToNavigationState(parsed)
-  if (state) {
-    // Add rightSidebar if param provided
-    const rightSidebar = parseRightSidebarParam(sidebarParam)
-    if (rightSidebar) {
-      return { ...state, rightSidebar }
-    }
-  }
-  return state
+  return convertParsedRouteToNavigationState(parsed)
 }
 
 /**
@@ -770,52 +753,4 @@ function navigationStateToCompoundRoute(state: NavigationState): ParsedCompoundR
  */
 export function buildRouteFromNavigationState(state: NavigationState): string {
   return buildCompoundRoute(navigationStateToCompoundRoute(state))
-}
-
-// =============================================================================
-// Right Sidebar Param Parsing
-// =============================================================================
-
-/**
- * Parse right sidebar param from URL query string
- *
- * Examples:
- *   'history' -> { type: 'history' }
- *   'files' -> { type: 'files' }
- *   'files/src/main.ts' -> { type: 'files', path: 'src/main.ts' }
- *   'none' -> { type: 'none' }
- */
-export function parseRightSidebarParam(sidebarStr?: string): RightSidebarPanel | undefined {
-  if (!sidebarStr) return undefined
-
-  if (sidebarStr === 'history') {
-    return { type: 'history' }
-  }
-  if (sidebarStr.startsWith('files')) {
-    const path = sidebarStr.substring(6) // Remove 'files/' prefix
-    return { type: 'files', path: path || undefined }
-  }
-  if (sidebarStr === 'none') {
-    return { type: 'none' }
-  }
-
-  return undefined
-}
-
-/**
- * Build right sidebar param for URL query string
- *
- * Returns undefined for 'none' type (omit from URL to keep URLs clean)
- */
-export function buildRightSidebarParam(panel?: RightSidebarPanel): string | undefined {
-  if (!panel || panel.type === 'none') return undefined
-
-  switch (panel.type) {
-    case 'history':
-      return 'history'
-    case 'files':
-      return panel.path ? `files/${panel.path}` : 'files'
-    default:
-      return undefined
-  }
 }

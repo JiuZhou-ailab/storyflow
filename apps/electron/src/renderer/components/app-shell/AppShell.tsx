@@ -26,11 +26,14 @@ import {
   Info,
   MailOpen,
   ArrowUpRight,
+  FileText,
   FilePlus,
   FileUp,
   FolderOpen,
   FolderPlus,
-  PanelRightClose,
+  FolderTree,
+  GitCompareArrows,
+  Globe,
   PanelRightOpen,
   Pencil,
 } from "lucide-react"
@@ -66,11 +69,9 @@ import {
 } from "@/components/ui/styled-dropdown"
 import { SessionList, type ChatGroupingMode } from "./SessionList"
 import { PanelStackContainer } from "./PanelStackContainer"
-import { ResizableColumn } from "./ResizableColumn"
 import { WorkspaceDockLayout } from '../workspace/WorkspaceDockLayout'
 import { CompactWorkspaceDialog } from '../workspace/CompactWorkspaceDialog'
 import { WorkspaceFileHeaderActions } from '../workspace/WorkspaceFileHeaderActions'
-import { WORKSPACE_DIRECTORY_MIN_WIDTH, WORKSPACE_DIRECTORY_MAX_WIDTH, WORKSPACE_DIRECTORY_DEFAULT_WIDTH } from './panel-constants'
 import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
@@ -78,7 +79,24 @@ import { FileViewer } from "@/components/files/FileViewer"
 import { TextDocumentBar, TextDocumentSource } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
-import { useConversationWorkspace } from "../right-sidebar/ConversationFilesPanel"
+import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
+import { RightWorkspaceHost } from "../right-sidebar/RightWorkspaceHost"
+import {
+  clampDirectoryWidth,
+  clampRightWorkspaceWidth,
+  getNarrowOverlayDirectoryWidth,
+  getProjectScopeKey,
+  getRightWorkspaceMaxWidth,
+  getScopedTabs,
+  getSessionScopeKey,
+  isRightWorkspaceWide,
+  openScopedTab,
+  resolveWorkspaceDirectoryMode,
+  rightWorkspaceCapabilityByScopeAtom,
+  rightWorkspaceTabsByScopeAtom,
+  type RightWorkspaceCapabilityId,
+  type RightWorkspaceCapabilityModule,
+} from "../right-sidebar/right-workspace-state"
 import { formatNovelWorkspaceFileTitle } from "@/components/writing/novel-file-display"
 import type {
   WorkspaceFileTreeMenuAction,
@@ -164,10 +182,12 @@ import {
   PANEL_SASH_LINE_WIDTH,
   PANEL_MIN_WIDTH,
   PANEL_SPRING,
+  RIGHT_WORKSPACE_DEFAULT_WIDTH,
+  WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+  WRITING_ASSISTANT_MIN_WIDTH,
 } from "./panel-constants"
 import {
   DEFAULT_WORKSPACE_WIDTH,
-  getNavigatorResizeMaxWidth,
   shouldResolveInitialShellLayoutWidths,
 } from "./layout-defaults"
 import { WINDOW_TITLE_BAR_HEIGHT } from "./layout-constants"
@@ -189,7 +209,6 @@ import {
   mapNativeWorkspaceCatalog,
   mapSearchResultsToNovelWorkspaceFiles,
   NOVEL_WORKSPACE_DETECTION_QUERIES,
-  openNovelDocumentTab,
   shouldUseEmptyProjectStarterLayout,
   type NovelDocumentOpenMode,
   type NovelDocumentTabsState,
@@ -263,11 +282,6 @@ type FilterMode = 'include' | 'exclude'
 const altClickTooltipLabel = isMac ? '⌥ click to exclude' : 'Alt click to exclude'
 const SESSION_LIST_MIN_WIDTH = 240
 const SESSION_LIST_MAX_WIDTH = 480
-const NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH = 420
-const NOVEL_WORKSPACE_NAVIGATOR_DEFAULT_WIDTH = DEFAULT_WORKSPACE_WIDTH
-const WRITING_ASSISTANT_MIN_WIDTH = 320
-/** Fraction of the window the manuscript column takes before the user resizes it. */
-const DEFAULT_DOCUMENT_DOCK_WIDTH_RATIO = 0.34
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timeoutId = window.setTimeout(() => {
@@ -732,8 +746,8 @@ function AppShellContent({
   const [sessionListWidth, setSessionListWidth] = React.useState(() => {
     return storage.get(storage.KEYS.sessionListWidth, DEFAULT_WORKSPACE_WIDTH)
   })
-  const [novelWorkspaceNavigatorWidth, setNovelWorkspaceNavigatorWidth] = React.useState(() => {
-    return storage.get(storage.KEYS.novelWorkspaceNavigatorWidth, NOVEL_WORKSPACE_NAVIGATOR_DEFAULT_WIDTH)
+  const [rightWorkspaceWidth, setRightWorkspaceWidth] = React.useState(() => {
+    return storage.get(storage.KEYS.rightWorkspaceWidth, RIGHT_WORKSPACE_DEFAULT_WIDTH)
   })
   const [workspaceDirectoryWidth, setWorkspaceDirectoryWidth] = React.useState(() => {
     return storage.get(storage.KEYS.workspaceDirectoryWidth, WORKSPACE_DIRECTORY_DEFAULT_WIDTH)
@@ -749,7 +763,7 @@ function AppShellContent({
     if (storage.getRaw(storage.KEYS.writingWorkspaceVisible) === null) return true
     return storage.get(storage.KEYS.workspaceDirectoryVisible, true)
   })
-  const writingWorkspaceDockWidth = novelWorkspaceNavigatorWidth + workspaceDirectoryWidth
+  const [narrowProjectDirectoryOverride, setNarrowProjectDirectoryOverride] = React.useState<boolean | null>(null)
   React.useEffect(() => {
     storage.remove(storage.KEYS.focusModeEnabled)
   }, [])
@@ -762,6 +776,8 @@ function AppShellContent({
   const MOBILE_THRESHOLD = 768
   const requestedCompact = shellWidth > 0 && shellWidth < MOBILE_THRESHOLD
   const [isAutoCompact, setIsAutoCompact] = React.useState(false)
+  const isAutoCompactRef = React.useRef(isAutoCompact)
+  isAutoCompactRef.current = isAutoCompact
 
   const effectiveSidebarAndNavigatorHidden = isAutoCompact
   // Foundation layer: activity rail is always available (not tied to sidebar/navigator chrome).
@@ -792,13 +808,13 @@ function AppShellContent({
     }
   }, [whatsNewManifest])
 
-  const [isResizing, setIsResizing] = React.useState<'session-list' | 'novel-workspace-navigator' | 'document-dock' | 'directory-dock' | null>(null)
+  const [isResizing, setIsResizing] = React.useState<'session-list' | 'document-dock' | 'directory-dock' | null>(null)
   const [sessionListHandleY, setSessionListHandleY] = React.useState<number | null>(null)
   const sessionListHandleRef = React.useRef<HTMLDivElement>(null)
   const navigatorPanelRef = React.useRef<HTMLDivElement>(null)
   const sessionListPanelRef = React.useRef<HTMLDivElement>(null)
   const latestSessionListWidthRef = React.useRef(sessionListWidth)
-  const latestNovelWorkspaceNavigatorWidthRef = React.useRef(novelWorkspaceNavigatorWidth)
+  const latestRightWorkspaceWidthRef = React.useRef(rightWorkspaceWidth)
   const latestWorkspaceDirectoryWidthRef = React.useRef(workspaceDirectoryWidth)
   // Delta-based resize baselines: once the directory anchors the window's right
   // edge, the manuscript column no longer touches any edge, so its width is
@@ -1474,8 +1490,8 @@ function AppShellContent({
   }, [sessionListWidth])
 
   React.useEffect(() => {
-    latestNovelWorkspaceNavigatorWidthRef.current = novelWorkspaceNavigatorWidth
-  }, [novelWorkspaceNavigatorWidth])
+    latestRightWorkspaceWidthRef.current = rightWorkspaceWidth
+  }, [rightWorkspaceWidth])
 
   React.useEffect(() => {
     latestWorkspaceDirectoryWidthRef.current = workspaceDirectoryWidth
@@ -1490,20 +1506,17 @@ function AppShellContent({
   }, [workspaceDirectoryVisible])
 
   const beginResize = React.useCallback((
-    mode: 'session-list' | 'novel-workspace-navigator' | 'document-dock' | 'directory-dock',
+    mode: 'session-list' | 'document-dock' | 'directory-dock',
     e: React.MouseEvent<HTMLDivElement>
   ) => {
     e.preventDefault()
     e.stopPropagation()
     setIsResizing(mode)
 
-    // Capture the drag baseline for delta-based columns. Both the manuscript and
-    // the directory carry their resize handle on the left edge and grow as it
-    // moves left, so width = startWidth + (startX - clientX).
     resizeStartXRef.current = e.clientX
     resizeStartWidthRef.current = mode === 'directory-dock'
       ? latestWorkspaceDirectoryWidthRef.current
-      : latestNovelWorkspaceNavigatorWidthRef.current
+      : latestRightWorkspaceWidthRef.current
 
     const previousCursor = document.body.style.cursor
     const previousUserSelect = document.body.style.userSelect
@@ -1518,64 +1531,36 @@ function AppShellContent({
     }
 
     const updateWidth = (clientX: number) => {
-      // Both right-side columns carry their handle on the left edge and grow as
-      // it moves left, so they share one delta rule (width = start + drag). The
-      // math is position-independent, so it works whether the column hugs the
-      // window edge (directory) or floats between chat and directory (manuscript).
-      // Only the bounds and the target state differ, so they live in a per-mode
-      // config rather than a second branch.
-      if (mode === 'directory-dock' || mode === 'document-dock') {
+      if (mode === 'directory-dock') {
+        // The left directory owns the right-edge sash and widens when dragged right.
+        const delta = clientX - resizeStartXRef.current
+        const raw = resizeStartWidthRef.current + delta
+        const nextWidth = clampDirectoryWidth(raw, latestRightWorkspaceWidthRef.current)
+        latestWorkspaceDirectoryWidthRef.current = nextWidth
+        setWorkspaceDirectoryWidth(nextWidth)
+        return
+      }
+      if (mode === 'document-dock') {
+        // The unified right workspace owns the left outer sash and widens when dragged left.
         const delta = resizeStartXRef.current - clientX
         const raw = resizeStartWidthRef.current + delta
-        if (mode === 'directory-dock') {
-          const nextWidth = Math.min(Math.max(raw, WORKSPACE_DIRECTORY_MIN_WIDTH), WORKSPACE_DIRECTORY_MAX_WIDTH)
-          latestWorkspaceDirectoryWidthRef.current = nextWidth
-          setWorkspaceDirectoryWidth(nextWidth)
-          return
-        }
-        const directoryReserve = rightWorkspaceVisible
-          ? workspaceDirectoryWidth + PANEL_GAP
-          : 0
-        const maxDocumentWidth = Math.max(
-          NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH,
-          shellWidth - activityRailOffset - visibleSessionListWidth - WRITING_ASSISTANT_MIN_WIDTH - directoryReserve - (PANEL_GAP * 2) - PANEL_EDGE_INSET,
-        )
-        const nextWidth = Math.min(Math.max(raw, NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH), maxDocumentWidth)
-        latestNovelWorkspaceNavigatorWidthRef.current = nextWidth
-        setNovelWorkspaceNavigatorWidth(nextWidth)
+        const maxWidth = getRightWorkspaceMaxWidth({
+          shellWidth,
+          activityRailWidth: activityRailOffset,
+          navigatorWidth: visibleSessionListWidth,
+        })
+        const nextWidth = clampRightWorkspaceWidth(raw, maxWidth)
+        latestRightWorkspaceWidthRef.current = nextWidth
+        setRightWorkspaceWidth(nextWidth)
         return
       }
 
-      const minWidth = mode === 'novel-workspace-navigator'
-        ? NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH
-        : SESSION_LIST_MIN_WIDTH
-      const maxWidth = mode === 'novel-workspace-navigator'
-        ? Number.POSITIVE_INFINITY
-        : SESSION_LIST_MAX_WIDTH
       const fallbackNavigatorStartX = activityRailOffset + PANEL_EDGE_INSET
       const navigatorStartX = navigatorPanelRef.current?.getBoundingClientRect().left ?? fallbackNavigatorStartX
-      const effectiveMaxWidth = mode === 'novel-workspace-navigator'
-        ? Math.max(
-          minWidth,
-          getNavigatorResizeMaxWidth({
-            shellWidth,
-            navigatorStartX,
-            edgeInset: PANEL_EDGE_INSET,
-            panelGap: PANEL_GAP,
-            assistantMinWidth: PANEL_MIN_WIDTH,
-          })
-        )
-        : maxWidth
       const newWidth = Math.min(
-        Math.max(clientX - navigatorStartX - (PANEL_GAP / 2), minWidth),
-        effectiveMaxWidth
+        Math.max(clientX - navigatorStartX - (PANEL_GAP / 2), SESSION_LIST_MIN_WIDTH),
+        SESSION_LIST_MAX_WIDTH
       )
-      if (mode === 'novel-workspace-navigator') {
-        latestNovelWorkspaceNavigatorWidthRef.current = newWidth
-        setNovelWorkspaceNavigatorWidth(newWidth)
-        return
-      }
-
       latestSessionListWidthRef.current = newWidth
       setSessionListWidth(newWidth)
     }
@@ -1590,8 +1575,8 @@ function AppShellContent({
       if (mode === 'directory-dock') {
         storage.set(storage.KEYS.workspaceDirectoryWidth, latestWorkspaceDirectoryWidthRef.current)
         setSessionListHandleY(null)
-      } else if (mode === 'novel-workspace-navigator' || mode === 'document-dock') {
-        storage.set(storage.KEYS.novelWorkspaceNavigatorWidth, latestNovelWorkspaceNavigatorWidthRef.current)
+      } else if (mode === 'document-dock') {
+        storage.set(storage.KEYS.rightWorkspaceWidth, latestRightWorkspaceWidthRef.current)
         setSessionListHandleY(null)
       } else {
         storage.set(storage.KEYS.sessionListWidth, latestSessionListWidthRef.current)
@@ -1608,7 +1593,7 @@ function AppShellContent({
     updateHandleY(e.clientY)
     document.addEventListener('mousemove', handleMouseMove, true)
     document.addEventListener('mouseup', handleMouseUp, true)
-  }, [activityRailOffset, rightWorkspaceVisible, shellWidth, visibleSessionListWidth, workspaceDirectoryWidth])
+  }, [activityRailOffset, shellWidth, visibleSessionListWidth])
 
   const effectiveSessionAtom = React.useMemo(
     () => sessionAtomFamily(effectiveSessionId ?? '__missing__'),
@@ -1634,10 +1619,17 @@ function AppShellContent({
   const effectiveSessionFolderPath = useAtomValue(effectiveSessionFolderPathAtom)
   const novelFileChangeActivityKey = useAtomValue(effectiveSessionFileChangeKeyAtom)
   const effectiveSessionMessageCount = useAtomValue(effectiveSessionMessageCountAtom)
-  const [conversationDiffReview, setConversationDiffReview] = React.useState<{
-    sessionId: string
+  const [diffReviewBySession, setDiffReviewBySession] = React.useState<Record<string, {
     changes: FileChange[]
-  } | null>(null)
+    consolidated: boolean
+    focusedChangeId?: string
+  }>>({})
+  const [conversationFileRequest, setConversationFileRequest] = React.useState<{
+    sessionId: string
+    path: string
+    requestId?: number
+  } | undefined>(undefined)
+  const conversationFileRequestIdRef = React.useRef(1)
 
   // The working directory anchors file changes and Pi project Skill discovery.
   const activeSessionWorkingDirectory = effectiveSessionId
@@ -2030,9 +2022,24 @@ function AppShellContent({
   const novelWorkspaceRootMatchesCandidates = !!novelWorkspaceRoot && novelWorkspaceCandidateRootSet.has(novelWorkspaceRoot)
   const hasStaleNovelWorkspaceRoot = !!novelWorkspaceRoot && novelWorkspaceCandidateRoots.length > 0 && !novelWorkspaceRootMatchesCandidates
   const hasUnsettledNovelWorkspaceCandidates = novelWorkspaceCandidateRoots.length > 0 && novelWorkspaceDetectionSettledKey !== novelWorkspaceCandidateKey
+  const [rightWorkspaceTabsByScope, setRightWorkspaceTabsByScope] = useAtom(rightWorkspaceTabsByScopeAtom)
+  const [rightWorkspaceCapabilityByScope, setRightWorkspaceCapabilityByScope] = useAtom(rightWorkspaceCapabilityByScopeAtom)
+  const isFreeConversationRuntime = activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID
+  const isWorkspaceContentRoute = isWritingNavigation(navState) || isSessionsNavigation(navState)
+
+  const maxRightWorkspaceWidth = getRightWorkspaceMaxWidth({
+    shellWidth,
+    activityRailWidth: activityRailOffset,
+    navigatorWidth: visibleSessionListWidth,
+  })
+  const rightWorkspaceEffectiveWidth = clampRightWorkspaceWidth(rightWorkspaceWidth, maxRightWorkspaceWidth)
+  const isWideRightWorkspace = isRightWorkspaceWide(rightWorkspaceEffectiveWidth)
+  const clampedDirectoryWidth = clampDirectoryWidth(workspaceDirectoryWidth, rightWorkspaceEffectiveWidth)
+  const overlayDirectoryWidth = getNarrowOverlayDirectoryWidth(clampedDirectoryWidth, rightWorkspaceEffectiveWidth)
+
   // Project chats retain the project navigator; Free Conversations never mount project chrome.
   const showWritingWorkspaceShell = isProjectRuntime
-    && (isWritingNavigation(navState) || isSessionsNavigation(navState))
+    && isWorkspaceContentRoute
   // The manuscript is a column of its own, not a surface the navigator lends out.
   // Gating it on the writing route made opening a new conversation replace the
   // document with the conversation list — the one thing a writing session cannot
@@ -2048,8 +2055,10 @@ function AppShellContent({
     lastFinalMessageId: rawEffectiveSessionMeta?.lastFinalMessageId,
   })
   // Optional callbacks are capability contracts: only claim the embedded review
-  // when this shell can actually render it. ChatDisplay owns the fullscreen fallback.
-  const canPresentConversationDiffInWorkspace = showWritingDocumentSurface && !isAutoCompact && !showEmptyProjectSession
+  // when the desktop right workspace can actually render it. ChatDisplay owns the compact fallback.
+  const canPresentConversationDiffInWorkspace = !isAutoCompact
+    && isWorkspaceContentRoute
+    && ((showWritingDocumentSurface && !showEmptyProjectSession) || (isFreeConversationRuntime && Boolean(effectiveSessionId)))
   const showNovelWorkspaceSidebar = novelWorkspaceRootMatchesCandidates
   const showNovelDocumentNavigator = showWritingDocumentSurface && showNovelWorkspaceSidebar
   const showNovelWorkspacePending = showWritingDocumentSurface && (
@@ -2069,12 +2078,30 @@ function AppShellContent({
     () => new Map(novelWorkspaceFiles.map(file => [file.path, file])),
     [novelWorkspaceFiles]
   )
-  const [novelDocumentTabs, setNovelDocumentTabs] = React.useState<NovelDocumentTabsState>({
-    workspaceRoot: null,
-    paths: [],
-    activePath: null,
-  })
+  const projectScopeKey = novelWorkspaceRoot ? getProjectScopeKey(novelWorkspaceRoot) : null
+  const novelDocumentTabs = React.useMemo<NovelDocumentTabsState>(
+    () => getScopedTabs(rightWorkspaceTabsByScope, projectScopeKey, novelWorkspaceRoot),
+    [novelWorkspaceRoot, projectScopeKey, rightWorkspaceTabsByScope],
+  )
+  const setNovelDocumentTabs = React.useCallback<React.Dispatch<React.SetStateAction<NovelDocumentTabsState>>>(
+    (update) => {
+      const root = novelWorkspaceRootRef.current
+      if (!root) return
+      const scopeKey = getProjectScopeKey(root)
+      setRightWorkspaceTabsByScope((previous) => {
+        const current = getScopedTabs(previous, scopeKey, root)
+        const next = typeof update === 'function' ? update(current) : update
+        if (next === current) return previous
+        return { ...previous, [scopeKey]: next }
+      })
+    },
+    [setRightWorkspaceTabsByScope],
+  )
   const selectedNovelFilePath = novelDocumentTabs.activePath
+
+  React.useEffect(() => {
+    setNarrowProjectDirectoryOverride(null)
+  }, [isWideRightWorkspace, novelWorkspaceRoot])
 
   React.useEffect(() => {
     if (!novelWorkspaceRoot) return
@@ -2114,27 +2141,8 @@ function AppShellContent({
     return undefined
   }, [novelWorkspaceFileByPath, novelWorkspaceRoot, selectedNovelFilePath, showNovelWorkspacePending, showNovelWorkspaceSidebar])
 
-  React.useEffect(() => {
-    if (!showNovelWorkspaceSidebar) {
-      if (novelWorkspaceCandidateRoots.length === 0) {
-        setNovelDocumentTabs({ workspaceRoot: null, paths: [], activePath: null })
-      }
-      return
-    }
-
-    if (!novelWorkspaceRoot || novelDocumentTabs.workspaceRoot === novelWorkspaceRoot) return
-    // Project entry is metadata-only; content loading starts from an explicit file selection.
-    setNovelDocumentTabs({
-      workspaceRoot: novelWorkspaceRoot,
-      paths: [],
-      activePath: null,
-    })
-  }, [
-    novelWorkspaceCandidateRoots.length,
-    novelWorkspaceRoot,
-    novelDocumentTabs.workspaceRoot,
-    showNovelWorkspaceSidebar,
-  ])
+  // Preserve opened tabs across project switches, session switches, and Skills/Sources/Automations routes.
+  // Project tabs are keyed by root in rightWorkspaceTabsByScopeAtom.
 
   const openNovelFiles = React.useMemo(
     () => novelDocumentTabs.paths.flatMap((path): NovelWorkspaceFile[] => {
@@ -2218,6 +2226,7 @@ function AppShellContent({
     if (!flushSelectedNovelDocument()) return
     // A desktop-width rail would leave the compact conversation only a few characters wide.
     if (requestedCompact) setIsActivityRailVisible(false)
+    setConversationFileRequest(undefined)
     setIsAutoCompact(requestedCompact)
   }, [requestedCompact, isAutoCompact, flushSelectedNovelDocument, selectedNovelDocumentState?.snapshotError])
 
@@ -2254,10 +2263,18 @@ function AppShellContent({
     file: NovelWorkspaceFile,
     openMode: NovelDocumentOpenMode = 'append',
   ): Promise<boolean> => {
-    if (isAutoCompact) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
+    if (isAutoCompactRef.current) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
+    const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (file.path === selectedNovelFilePath) {
       setNovelSearchTarget(null)
-      setRightWorkspaceVisible(true)
+      setNarrowProjectDirectoryOverride(null)
+      if (root) {
+        const scopeKey = getProjectScopeKey(root)
+        setRightWorkspaceCapabilityByScope(previous => (
+          previous[scopeKey] === 'files' ? previous : { ...previous, [scopeKey]: 'files' }
+        ))
+      }
+      if (!isAutoCompactRef.current) setRightWorkspaceVisible(true)
       return true
     }
 
@@ -2271,28 +2288,40 @@ function AppShellContent({
     })
     if (!saved) return false
     setNovelSearchTarget(null)
+    setNarrowProjectDirectoryOverride(null)
 
     novelDocumentSwitchStartRef.current = {
       filePath: file.path,
       startedAt: switchStartedAt,
     }
-    setRightWorkspaceVisible(true)
-    const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (root) {
-      setNovelDocumentTabs(current => openNovelDocumentTab(
-        current,
+      const scopeKey = getProjectScopeKey(root)
+      setRightWorkspaceCapabilityByScope(previous => (
+        previous[scopeKey] === 'files' ? previous : { ...previous, [scopeKey]: 'files' }
+      ))
+      setRightWorkspaceTabsByScope(previous => openScopedTab(
+        previous,
+        scopeKey,
         root,
         file.path,
         openMode,
       ))
     }
+    if (!isAutoCompactRef.current) setRightWorkspaceVisible(true)
     rendererPerf.recordNovelDocumentEvent({
       filePath: file.path,
       phase: 'select',
       durationMs: performance.now() - switchStartedAt,
     })
     return true
-  }, [activeWritingWorkspaceRoot, ensureNovelDocumentSaved, isAutoCompact, novelWorkspaceRoot, selectedNovelFilePath])
+  }, [
+    activeWritingWorkspaceRoot,
+    ensureNovelDocumentSaved,
+    novelWorkspaceRoot,
+    selectedNovelFilePath,
+    setRightWorkspaceCapabilityByScope,
+    setRightWorkspaceTabsByScope,
+  ])
 
   const handleSelectNovelFileByPath = React.useCallback(async (filePath: string | null, target?: DocumentSearchTarget) => {
     if (!filePath) return
@@ -2333,7 +2362,7 @@ function AppShellContent({
       }
     }
     setNovelDocumentTabs(nextTabs)
-  }, [ensureNovelDocumentSaved, novelDocumentTabs, selectedNovelFilePath])
+  }, [ensureNovelDocumentSaved, novelDocumentTabs, selectedNovelFilePath, setNovelDocumentTabs])
 
   React.useEffect(() => {
     if (!effectiveSessionId || !novelWorkspaceRoot) return
@@ -2440,93 +2469,137 @@ function AppShellContent({
   // so its width no longer flips meaning with the route.
   const navigatorPanelWidth = sessionListWidth
   const isNovelWorkspaceNavigatorActive = showNovelDocumentNavigator || showNovelWorkspacePending || showNovelWorkspaceUnavailable
+  const canToggleDesktopRightWorkspace = !isAutoCompact
+    && isWorkspaceContentRoute
+    && (isProjectRuntime
+      ? (isNovelWorkspaceNavigatorActive && !showEmptyProjectSession)
+      : isFreeConversationRuntime)
+
+  const handleToggleRightWorkspace = React.useCallback(() => {
+    if (!canToggleDesktopRightWorkspace) return
+    void (async () => {
+      if (rightWorkspaceVisible) {
+        const saved = isProjectRuntime ? await ensureNovelDocumentSaved() : await requestDocumentLeave()
+        if (!saved) return
+        setConversationFileRequest(undefined)
+        setRightWorkspaceVisible(false)
+        return
+      }
+      if (activeWritingWorkspaceRoot && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
+        void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
+      }
+      setRightWorkspaceVisible(true)
+    })()
+  }, [
+    activeWritingWorkspaceRoot,
+    canToggleDesktopRightWorkspace,
+    ensureNovelDocumentSaved,
+    isProjectRuntime,
+    loadNovelWorkspaceFiles,
+    rightWorkspaceVisible,
+  ])
+
+  useAction('view.toggleRightSidebar', handleToggleRightWorkspace, {
+    enabled: () => canToggleDesktopRightWorkspace,
+  })
+
+  React.useEffect(() => {
+    return window.electronAPI.onMenuToggleRightSidebar?.(() => {
+      handleToggleRightWorkspace()
+    })
+  }, [handleToggleRightWorkspace])
+
   const rightWorkspaceToggleButton = React.useMemo(() => {
-    if (!isNovelWorkspaceNavigatorActive) return null
+    if (isAutoCompact) {
+      if (!isNovelWorkspaceNavigatorActive) return null
+      return (
+        <HeaderIconButton
+          icon={<FolderOpen className="h-4 w-4" />}
+          tooltip="打开项目文件"
+          aria-label="打开项目文件"
+          onClick={() => setCompactWorkspaceRoot(novelWorkspaceRoot)}
+          className="h-[26px] w-[26px] rounded-lg"
+        />
+      )
+    }
 
-    if (isAutoCompact) return <HeaderIconButton
-      icon={<FolderOpen className="h-4 w-4" />}
-      tooltip="打开项目文件"
-      aria-label="打开项目文件"
-      onClick={() => setCompactWorkspaceRoot(novelWorkspaceRoot)}
-      className="h-[26px] w-[26px] rounded-lg"
-    />
+    if (!canToggleDesktopRightWorkspace || rightWorkspaceVisible) return null
 
-    const label = rightWorkspaceVisible ? '收起右侧栏' : '展开右侧栏'
+    const label = t('rightWorkspace.expand', '展开右侧栏')
     return (
       <HeaderIconButton
-        icon={rightWorkspaceVisible
-          ? <PanelRightClose className="h-4 w-4" strokeWidth={1.7} />
-          : <PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
+        icon={<PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={label}
         aria-label={label}
-        aria-expanded={rightWorkspaceVisible}
-        onClick={() => { void requestDocumentLeave().then(ok => {
-          if (!ok) return
-          // Start IO before the visibility commit; the loader already publishes failures.
-          if (!rightWorkspaceVisible && activeWritingWorkspaceRoot
-            && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
-            void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
-          }
-          setRightWorkspaceVisible(visible => !visible)
-        }) }}
+        aria-expanded={false}
+        onClick={handleToggleRightWorkspace}
         className="h-[26px] w-[26px] rounded-lg"
       />
     )
-  }, [activeWritingWorkspaceRoot, isAutoCompact, isNovelWorkspaceNavigatorActive, loadNovelWorkspaceFiles, novelWorkspaceRoot, rightWorkspaceVisible])
-  const directoryToggleLabel = workspaceDirectoryVisible
+  }, [
+    canToggleDesktopRightWorkspace,
+    handleToggleRightWorkspace,
+    isAutoCompact,
+    isNovelWorkspaceNavigatorActive,
+    novelWorkspaceRoot,
+    rightWorkspaceVisible,
+    t,
+  ])
+
+  const hasProjectFiles = novelWorkspaceFiles.length > 0 || novelWorkspaceDirectories.length > 0
+  const projectDirectoryMode = resolveWorkspaceDirectoryMode({
+    isWide: isWideRightWorkspace,
+    hasFiles: hasProjectFiles,
+    hasOpenFile: Boolean(selectedNovelFile),
+    wideDirectoryVisible: workspaceDirectoryVisible,
+    narrowDirectoryOverride: narrowProjectDirectoryOverride,
+  })
+  const projectDirectoryVisible = projectDirectoryMode !== 'hidden'
+  const effectiveProjectDirectoryVisible = isAutoCompact ? workspaceDirectoryVisible : projectDirectoryVisible
+  const directoryToggleLabel = effectiveProjectDirectoryVisible
     ? t('writing.directory.collapse', '收起目录')
     : t('writing.directory.expand', '展开目录')
+  const handleToggleProjectDirectory = React.useCallback(() => {
+    if (isAutoCompact || isWideRightWorkspace) {
+      setWorkspaceDirectoryVisible((visible) => !visible)
+      return
+    }
+    setNarrowProjectDirectoryOverride((previous) => {
+      const currentlyVisible = previous !== null ? previous : (!selectedNovelFile && hasProjectFiles)
+      return !currentlyVisible
+    })
+  }, [hasProjectFiles, isAutoCompact, isWideRightWorkspace, selectedNovelFile])
+
   const directoryToggleButton = showNovelWorkspaceSidebar
     ? (
       <HeaderIconButton
-        icon={<FolderOpen className="h-4 w-4" strokeWidth={1.7} />}
+        icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={directoryToggleLabel}
         aria-label={directoryToggleLabel}
-        aria-expanded={workspaceDirectoryVisible}
-        data-state={workspaceDirectoryVisible ? 'open' : 'closed'}
-        onClick={() => setWorkspaceDirectoryVisible((visible) => !visible)}
+        aria-expanded={effectiveProjectDirectoryVisible}
+        data-state={effectiveProjectDirectoryVisible ? 'open' : 'closed'}
+        onClick={handleToggleProjectDirectory}
         className="h-[26px] w-[26px] rounded-lg"
       />
     )
     : null
 
-  // The document dock is anchored to the right edge at a width the user owns.
-  // Window resizing must therefore leave it alone and let the conversation absorb
-  // the difference; only the clamp applies, so the dock can never squeeze the
-  // conversation below its minimum. The previous pair of effects grew the column
-  // with the window, which is correct for a middle column and wrong for this one.
+  // Keep the right workspace within window bounds so chat never shrinks below WRITING_ASSISTANT_MIN_WIDTH.
   React.useEffect(() => {
     if (!shouldResolveInitialShellLayoutWidths(shellWidth, MOBILE_THRESHOLD)) return
-    if (!isNovelWorkspaceNavigatorActive) return
-
-    const directoryReserve = rightWorkspaceVisible
-      ? workspaceDirectoryWidth + PANEL_GAP
-      : 0
-    const available = shellWidth
-      - activityRailOffset
-      - visibleSessionListWidth
-      - WRITING_ASSISTANT_MIN_WIDTH
-      - directoryReserve
-      - (PANEL_GAP * 2)
-      - PANEL_EDGE_INSET
-    const maxWidth = Math.max(NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH, available)
-
-    const persisted = storage.getRaw(storage.KEYS.novelWorkspaceNavigatorWidth) !== null
-    const desired = persisted
-      ? latestNovelWorkspaceNavigatorWidthRef.current
-      : Math.round(shellWidth * DEFAULT_DOCUMENT_DOCK_WIDTH_RATIO)
-
-    const nextWidth = Math.min(Math.max(desired, NOVEL_WORKSPACE_NAVIGATOR_MIN_WIDTH), maxWidth)
-    if (nextWidth === latestNovelWorkspaceNavigatorWidthRef.current) return
-    latestNovelWorkspaceNavigatorWidthRef.current = nextWidth
-    setNovelWorkspaceNavigatorWidth(nextWidth)
+    const maxWidth = getRightWorkspaceMaxWidth({
+      shellWidth,
+      activityRailWidth: activityRailOffset,
+      navigatorWidth: visibleSessionListWidth,
+    })
+    const nextWidth = clampRightWorkspaceWidth(latestRightWorkspaceWidthRef.current, maxWidth)
+    if (nextWidth === latestRightWorkspaceWidthRef.current) return
+    latestRightWorkspaceWidthRef.current = nextWidth
+    setRightWorkspaceWidth(nextWidth)
   }, [
     activityRailOffset,
-    isNovelWorkspaceNavigatorActive,
-    rightWorkspaceVisible,
     shellWidth,
     visibleSessionListWidth,
-    workspaceDirectoryWidth,
   ])
 
   React.useEffect(() => {
@@ -2681,32 +2754,117 @@ function AppShellContent({
     storage.set(storage.KEYS.viewFilters, viewFiltersMap, activeWorkspaceId)
   }, [viewFiltersMap, activeWorkspaceId])
 
+  const activeRightWorkspaceScopeKey = isFreeConversationRuntime
+    ? (effectiveSessionId ? getSessionScopeKey(effectiveSessionId) : null)
+    : (novelWorkspaceRoot
+        ? getProjectScopeKey(novelWorkspaceRoot)
+        : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
+
+  const activeRightCapability: RightWorkspaceCapabilityId = activeRightWorkspaceScopeKey
+    ? (rightWorkspaceCapabilityByScope[activeRightWorkspaceScopeKey] ?? 'files')
+    : 'files'
+
+  const handleSelectRightCapability = React.useCallback((nextCapability: RightWorkspaceCapabilityId) => {
+    if (nextCapability === 'browser') return
+    if (activeRightCapability === 'files' && nextCapability !== 'files') {
+      flushSelectedNovelDocument()
+    }
+    if (!activeRightWorkspaceScopeKey) return
+    setRightWorkspaceCapabilityByScope(previous => (
+      previous[activeRightWorkspaceScopeKey] === nextCapability
+        ? previous
+        : { ...previous, [activeRightWorkspaceScopeKey]: nextCapability }
+    ))
+  }, [activeRightCapability, activeRightWorkspaceScopeKey, flushSelectedNovelDocument, setRightWorkspaceCapabilityByScope])
+
   const handleOpenConversationFileChanges = React.useCallback<NonNullable<AppShellContextType['onOpenFileChanges']>>(
-    (sessionId, changes) => {
+    (sessionId, changes, options) => {
       if (sessionId !== effectiveSessionId) return
       const reviewableChanges = changes.filter(change => !change.error)
       if (reviewableChanges.length === 0) return
-      setConversationDiffReview({ sessionId, changes: reviewableChanges })
+      if (activeRightCapability === 'files') {
+        flushSelectedNovelDocument()
+      }
+      setDiffReviewBySession(previous => ({
+        ...previous,
+        [sessionId]: {
+          changes: reviewableChanges,
+          consolidated: options?.consolidated ?? true,
+          focusedChangeId: options?.focusedChangeId,
+        },
+      }))
+      if (activeRightWorkspaceScopeKey) {
+        setRightWorkspaceCapabilityByScope(previous => (
+          previous[activeRightWorkspaceScopeKey] === 'diff'
+            ? previous
+            : { ...previous, [activeRightWorkspaceScopeKey]: 'diff' }
+        ))
+      }
       setRightWorkspaceVisible(true)
     },
-    [effectiveSessionId]
+    [
+      activeRightCapability,
+      activeRightWorkspaceScopeKey,
+      effectiveSessionId,
+      flushSelectedNovelDocument,
+      setRightWorkspaceCapabilityByScope,
+    ]
   )
-  const conversationWorkspace = useConversationWorkspace({
-    sessionId: effectiveSessionId ?? undefined,
-    active: activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID && isSessionsNavigation(navState),
-    compact: isAutoCompact,
-    availableWidth: shellWidth - activityRailOffset - visibleSessionListWidth,
-    onOpenFile: handleSelectNovelFileByPath,
-  })
+
+  const handleOpenWorkspaceFile = React.useCallback((path: string) => {
+    if (!isFreeConversationRuntime) {
+      void handleSelectNovelFileByPath(path)
+      return
+    }
+    if (!effectiveSessionId) {
+      onOpenFile(path)
+      return
+    }
+    const scopeKey = getSessionScopeKey(effectiveSessionId)
+    setRightWorkspaceCapabilityByScope(previous => (
+      previous[scopeKey] === 'files' ? previous : { ...previous, [scopeKey]: 'files' }
+    ))
+    const nextRequestId = ++conversationFileRequestIdRef.current
+    setConversationFileRequest({ sessionId: effectiveSessionId, path, requestId: nextRequestId })
+    if (!isAutoCompactRef.current) {
+      setRightWorkspaceVisible(true)
+    }
+  }, [
+    effectiveSessionId,
+    handleSelectNovelFileByPath,
+    isFreeConversationRuntime,
+    onOpenFile,
+    setRightWorkspaceCapabilityByScope,
+  ])
+
+  const handleConsumeConversationFileRequest = React.useCallback((request: {
+    sessionId?: string
+    path: string
+    requestId?: number
+  }) => {
+    setConversationFileRequest(current => {
+      if (!current) return current
+      if (request.requestId !== undefined) {
+        return current.requestId === request.requestId ? undefined : current
+      }
+      if (request.sessionId !== undefined && current.sessionId !== request.sessionId) {
+        return current
+      }
+      return current.path === request.path ? undefined : current
+    })
+  }, [])
+
   const appShellContextValueWithWorkspace = React.useMemo<AppShellContextType>(() => ({
     ...appShellContextValue,
-    onOpenFile: conversationWorkspace.openFile,
-    conversationFileRequest: conversationWorkspace.drawerRequest,
+    onOpenFile: handleOpenWorkspaceFile,
+    conversationFileRequest,
+    onConsumeConversationFileRequest: handleConsumeConversationFileRequest,
     onOpenFileChanges: canPresentConversationDiffInWorkspace ? handleOpenConversationFileChanges : undefined,
   }), [
     appShellContextValue,
-    conversationWorkspace.openFile,
-    conversationWorkspace.drawerRequest,
+    handleOpenWorkspaceFile,
+    conversationFileRequest,
+    handleConsumeConversationFileRequest,
     canPresentConversationDiffInWorkspace,
     handleOpenConversationFileChanges,
   ])
@@ -3094,7 +3252,6 @@ function AppShellContent({
 
   const activityWorkspaceDirectory = showPrimarySidebar
     && showNovelWorkspaceSidebar
-    && workspaceDirectoryVisible
     && novelWorkspaceRoot
     && activeWorkspaceId
     ? (
@@ -3216,30 +3373,12 @@ function AppShellContent({
               )
             ) : showNovelWorkspacePending ? (
               <div className="flex h-full flex-col">
-                <PanelHeader
-                  title={isSidebarVisible ? t('writing.workspace') : undefined}
-                  compensateForStoplight={!isSidebarVisible}
-                  actions={(
-                    <>
-                      {rightWorkspaceToggleButton}
-                    </>
-                  )}
-                />
                 <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
                   {t('writing.loadingWorkspace', '正在加载项目目录...')}
                 </div>
               </div>
             ) : showNovelWorkspaceUnavailable ? (
               <div className="flex h-full flex-col">
-                <PanelHeader
-                  title={isSidebarVisible ? t('writing.workspace') : undefined}
-                  compensateForStoplight={!isSidebarVisible}
-                  actions={(
-                    <>
-                      {rightWorkspaceToggleButton}
-                    </>
-                  )}
-                />
                 <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
                   {catalogError ?? t('writing.workspaceUnavailable', '未检测到项目目录')}
                 </div>
@@ -3251,48 +3390,120 @@ function AppShellContent({
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
       onActivate={(file) => { void handleSelectNovelFile(file) }}
-      onClose={(filePath) => { void handleCloseNovelFileTab(filePath) }}
+      onClose={handleCloseNovelFileTab}
       onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
-      trailingActions={(
-        <>
-          {selectedNovelFile && <WorkspaceFileHeaderActions
-            path={selectedNovelFile.path}
-            busy={!!selectedNovelDocumentState && (selectedNovelDocumentState.loading || selectedNovelDocumentState.saving)}
-            beforeOpen={ensureNovelDocumentSaved}
-            onRefresh={async () => {
-              if (!await ensureNovelDocumentSaved()) return
-              // A delayed save must not reload a different document or newer edits.
-              if (latestNovelDocumentPathRef.current !== selectedNovelDocumentPath || isCurrentNovelDocumentDirty()) return
-              setNovelDocumentReloadVersion(version => version + 1)
-            }}
-          />}
-          {directoryToggleButton}
-          {!isAutoCompact && rightWorkspaceToggleButton}
-        </>
-      )}
+      leadingActions={directoryToggleButton}
+      trailingActions={selectedNovelFile ? (
+        <WorkspaceFileHeaderActions
+          path={selectedNovelFile.path}
+          busy={!!selectedNovelDocumentState && (selectedNovelDocumentState.loading || selectedNovelDocumentState.saving)}
+          beforeOpen={ensureNovelDocumentSaved}
+          onRefresh={async () => {
+            if (!await ensureNovelDocumentSaved()) return
+            // A delayed save must not reload a different document or newer edits.
+            if (latestNovelDocumentPathRef.current !== selectedNovelDocumentPath || isCurrentNovelDocumentDirty()) return
+            setNovelDocumentReloadVersion(version => version + 1)
+          }}
+        />
+      ) : null}
     />
   ) : null
 
-  const conversationDiffSurface = conversationDiffReview?.sessionId === effectiveSessionId ? (
-    <MultiDiffPreviewOverlay
-      isOpen
-      embedded
-      consolidated
-      changes={conversationDiffReview.changes}
-      onClose={() => setConversationDiffReview(null)}
-    />
-  ) : null
-  const activeWritingDocumentSurface = conversationDiffSurface ?? writingDocumentSurface
-  const activeWritingWorkspaceHeader = conversationDiffSurface ? null : writingWorkspaceHeader
+  const fallbackReviewableChanges = React.useMemo(
+    () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
+    [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
+  )
+  const activeSessionDiffReview = effectiveSessionId ? diffReviewBySession[effectiveSessionId] : undefined
+  const diffChanges = activeSessionDiffReview?.changes ?? fallbackReviewableChanges
+
+  const canShowProjectWorkspace = isProjectRuntime && hasPrimarySidebar && !showEmptyProjectSession
+  const canShowConversationWorkspace = isFreeConversationRuntime
+  const canMountRightWorkspace = !isAutoCompact && (canShowProjectWorkspace || canShowConversationWorkspace)
   const showWritingDocumentColumn = Boolean(
-    activeWritingDocumentSurface && rightWorkspaceVisible && canPresentConversationDiffInWorkspace,
+    canMountRightWorkspace && rightWorkspaceVisible && isWorkspaceContentRoute,
   )
-  const showWorkspaceDirectoryColumn = Boolean(
-    activityWorkspaceDirectory
-      && rightWorkspaceVisible
-      && !isAutoCompact
-      && !showEmptyProjectSession,
-  )
+
+  const rightWorkspaceCapabilities: readonly RightWorkspaceCapabilityModule[] = [
+    {
+      id: 'files',
+      label: t('rightWorkspace.capabilities.files', '文件'),
+      icon: <FileText className="h-3.5 w-3.5" strokeWidth={1.7} />,
+      render: () => isFreeConversationRuntime ? (
+        <ConversationFilesPanel
+          sessionId={effectiveSessionId ?? undefined}
+          requestedFile={conversationFileRequest?.sessionId === effectiveSessionId ? conversationFileRequest : undefined}
+          onConsumeRequestedFile={handleConsumeConversationFileRequest}
+          isWide={isWideRightWorkspace}
+          directoryWidth={clampedDirectoryWidth}
+          overlayDirectoryWidth={overlayDirectoryWidth}
+          wideDirectoryVisible={workspaceDirectoryVisible}
+          onToggleWideDirectory={() => setWorkspaceDirectoryVisible(visible => !visible)}
+          onDirectoryResize={beginResize}
+          resizingDirectory={isResizing === 'directory-dock'}
+        />
+      ) : (
+        <WorkspaceDockLayout
+          header={writingWorkspaceHeader}
+          directory={projectDirectoryVisible ? activityWorkspaceDirectory : undefined}
+          directoryMode={projectDirectoryMode}
+          directoryWidth={clampedDirectoryWidth}
+          overlayWidth={overlayDirectoryWidth}
+          directoryLabel={t('writing.directory.title', '目录')}
+          onDirectoryResize={beginResize}
+          onDismissDirectoryOverlay={() => setNarrowProjectDirectoryOverride(false)}
+          resizingDirectory={isResizing === 'directory-dock'}
+        >
+          {writingDocumentSurface}
+        </WorkspaceDockLayout>
+      ),
+    },
+    {
+      id: 'browser',
+      label: t('rightWorkspace.capabilities.browser', '浏览器'),
+      icon: <Globe className="h-3.5 w-3.5" strokeWidth={1.7} />,
+      disabled: true,
+      disabledReason: t('rightWorkspace.browserComingSoon', '内置浏览器即将接入'),
+      render: () => null,
+    },
+    {
+      id: 'diff',
+      label: t('rightWorkspace.capabilities.diff', '改动对比'),
+      icon: <GitCompareArrows className="h-3.5 w-3.5" strokeWidth={1.7} />,
+      badge: diffChanges.length > 0 ? diffChanges.length : undefined,
+      render: () => diffChanges.length > 0 ? (
+        <MultiDiffPreviewOverlay
+          isOpen
+          embedded
+          consolidated={activeSessionDiffReview?.consolidated ?? true}
+          focusedChangeId={activeSessionDiffReview?.focusedChangeId}
+          changes={diffChanges}
+          onClose={() => {
+            if (effectiveSessionId) {
+              setDiffReviewBySession(previous => {
+                if (!(effectiveSessionId in previous)) return previous
+                const next = { ...previous }
+                delete next[effectiveSessionId]
+                return next
+              })
+            }
+            if (activeRightWorkspaceScopeKey) {
+              setRightWorkspaceCapabilityByScope(previous => ({
+                ...previous,
+                [activeRightWorkspaceScopeKey]: 'files',
+              }))
+            }
+          }}
+        />
+      ) : (
+        <div
+          data-testid="right-workspace-diff-empty"
+          className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground"
+        >
+          {t('rightWorkspace.diffEmpty', '暂无文件改动对比，点击对话中的文件改动卡片即可在此查看。')}
+        </div>
+      ),
+    },
+  ]
   return (
     <AppShellProvider value={appShellContextValueWithWorkspace}>
       {/* === OUTER LAYOUT: Unified Panel Stack | Right Sidebar === */}
@@ -4064,7 +4275,7 @@ function AppShellContent({
                 }
               }}
               onMouseLeave={() => {
-                if (isResizing !== 'session-list' && isResizing !== 'novel-workspace-navigator') {
+                if (isResizing !== 'session-list') {
                   setSessionListHandleY(null)
                 }
               }}
@@ -4090,38 +4301,25 @@ function AppShellContent({
           isCompact={isAutoCompact}
           isResizing={!!isResizing}
           hidePanelCloseButton={showPrimarySidebar}
-          rightSidebarButton={conversationWorkspace.button ?? (isAutoCompact || !rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)}
+          rightSidebarButton={isAutoCompact
+            ? (isNovelWorkspaceNavigatorActive ? rightWorkspaceToggleButton : undefined)
+            : (!rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)}
           contentPanelMinWidth={showWritingDocumentColumn ? WRITING_ASSISTANT_MIN_WIDTH : PANEL_MIN_WIDTH}
         />
-        {conversationWorkspace.panel}
-        {/* A breakpoint moves the single editor; do not retain its old ref in an exit animation. */}
-        <AnimatePresence key={isAutoCompact ? 'compact-workspace' : 'wide-workspace'} initial={false}>
-          {/* Tabs and the directory toggle belong to one stable workspace header.
-              Folding the directory only reallocates the body below that header. */}
-          {showWritingDocumentColumn ? (
-            <ResizableColumn
-              key="writing-workspace"
-              mode="document-dock"
-              role="document"
-              sashLabel={t('writing.workspace')}
-              onResizeStart={beginResize}
-              width={writingWorkspaceDockWidth}
-              panelRef={navigatorPanelRef}
-              disableAnimation={isResizing === 'document-dock'}
-            >
-              <WorkspaceDockLayout
-                header={activeWritingWorkspaceHeader}
-                directory={showWorkspaceDirectoryColumn ? activityWorkspaceDirectory : undefined}
-                directoryWidth={workspaceDirectoryWidth}
-                directoryLabel={t('writing.directory.title', '目录')}
-                onDirectoryResize={beginResize}
-                resizingDirectory={isResizing === 'directory-dock'}
-              >
-                {activeWritingDocumentSurface}
-              </WorkspaceDockLayout>
-            </ResizableColumn>
-          ) : null}
-        </AnimatePresence>
+        {canMountRightWorkspace ? (
+          <RightWorkspaceHost
+            visible={rightWorkspaceVisible}
+            suspendedByRoute={!isWorkspaceContentRoute}
+            width={rightWorkspaceEffectiveWidth}
+            isResizing={isResizing === 'document-dock'}
+            onResizeStart={beginResize}
+            onClose={handleToggleRightWorkspace}
+            panelRef={navigatorPanelRef}
+            capabilities={rightWorkspaceCapabilities}
+            activeCapability={activeRightCapability}
+            onSelectCapability={handleSelectRightCapability}
+          />
+        ) : null}
         </div>
 
         {showActivityRail ? activityRailControls : null}

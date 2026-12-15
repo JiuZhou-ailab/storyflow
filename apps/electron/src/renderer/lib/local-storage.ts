@@ -21,7 +21,9 @@ export const KEYS = {
   sidebarWidth: 'sidebar-width',
   sessionListWidth: 'session-list-width',
   novelWorkspaceNavigatorWidth: 'novel-workspace-navigator-width',
-  // Manuscript directory column (right-anchored, outermost content navigator).
+  // Unified right workspace dock (shared by project writing and free conversation).
+  rightWorkspaceWidth: 'right-workspace-width',
+  // Workspace directory column (left of the document surface inside the right workspace).
   workspaceDirectoryWidth: 'workspace-directory-width',
   writingWorkspaceVisible: 'writing-workspace-visible',
   workspaceDirectoryVisible: 'workspace-directory-visible',

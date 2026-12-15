@@ -28,7 +28,6 @@ import {
   parseRoute,
   parseRouteToNavigationState,
   buildRouteFromNavigationState,
-  buildRightSidebarParam,
   type ParsedRoute,
 } from '../../shared/route-parser'
 import { routes, WINDOW_STARTUP_SOURCE_PARAM, type Route, type ViewRoute } from '../../shared/routes'
@@ -46,7 +45,6 @@ import type {
   Session,
   NavigationState,
   SessionFilter,
-  RightSidebarPanel,
   ContentBadge,
 } from '../../shared/types'
 import {
@@ -96,10 +94,6 @@ interface NavigationActionsContextValue {
   goBack: () => void
   /** Go forward in history */
   goForward: () => void
-  /** Update right sidebar panel */
-  updateRightSidebar: (panel: RightSidebarPanel | undefined) => void
-  /** Toggle right sidebar (with optional panel) */
-  toggleRightSidebar: (panel?: RightSidebarPanel) => void
   /** Navigate to a source (or source list if no slug), preserving the current filter type */
   navigateToSource: (sourceSlug?: string) => void
   /** Navigate to a session, preserving the current filter type */
@@ -108,17 +102,6 @@ interface NavigationActionsContextValue {
 
 const NavigationActionsContext = createContext<NavigationActionsContextValue | null>(null)
 const NavigationStateContext = createContext<NavigationState | null>(null)
-
-function areRightSidebarPanelsEqual(
-  a: RightSidebarPanel | undefined,
-  b: RightSidebarPanel | undefined
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  if (a.type !== b.type) return false
-  if (a.type !== 'files' || b.type !== 'files') return true
-  return a.path === b.path
-}
 
 interface NavigationProviderProps {
   children: ReactNode
@@ -191,26 +174,17 @@ export function NavigationProvider({
   }, [])
 
   // =========================================================================
-  // DERIVED NAVIGATION STATE (from focused panel + right sidebar)
+  // DERIVED NAVIGATION STATE (from focused panel)
   // =========================================================================
 
   const focusedRoute = useAtomValue(focusedPanelRouteAtom)
 
-  // Right sidebar is independent of panels (not per-panel state)
-  const [rightSidebar, setRightSidebar] = useState<RightSidebarPanel | undefined>()
-  const rightSidebarRef = useRef<RightSidebarPanel | undefined>(rightSidebar)
-  useEffect(() => { rightSidebarRef.current = rightSidebar }, [rightSidebar])
-  const setRightSidebarIfChanged = useCallback((panel: RightSidebarPanel | undefined) => {
-    setRightSidebar(previous => areRightSidebarPanelsEqual(previous, panel) ? previous : panel)
-  }, [])
-
   // NavigationState derived from the focused panel's route
   const navigationState: NavigationState = useMemo(() => {
-    const base = focusedRoute
+    return focusedRoute
       ? parseRouteToNavigationState(focusedRoute) ?? DEFAULT_NAVIGATION_STATE
       : DEFAULT_NAVIGATION_STATE
-    return rightSidebar ? { ...base, rightSidebar } : base
-  }, [focusedRoute, rightSidebar])
+  }, [focusedRoute])
   const navigationStateRef = useRef<NavigationState>(navigationState)
   navigationStateRef.current = navigationState
 
@@ -257,12 +231,10 @@ export function NavigationProvider({
   const getSemanticHistoryKey = useCallback(() => {
     const panels = store.get(panelStackAtom)
     const focusedIdx = store.get(focusedPanelIndexAtom)
-    const sidebarKey = buildRightSidebarParam(rightSidebarRef.current) ?? ''
     return buildSemanticHistoryKey({
       workspaceSlug: workspaceRouteKey,
       panelRoutes: panels.map(p => p.route),
       focusedPanelIndex: focusedIdx,
-      sidebarParam: sidebarKey,
     })
   }, [store, workspaceRouteKey])
 
@@ -309,13 +281,8 @@ export function NavigationProvider({
       url.searchParams.delete('fi')
     }
 
-    // ?sidebar=
-    const sidebarParam = buildRightSidebarParam(rightSidebarRef.current)
-    if (sidebarParam) {
-      url.searchParams.set('sidebar', sidebarParam)
-    } else {
-      url.searchParams.delete('sidebar')
-    }
+    // Legacy ?sidebar= param is no longer used by the unified right workspace host.
+    url.searchParams.delete('sidebar')
 
     // Utility overlays keep their own URL state instead of becoming panel routes.
     if (settingsSubpageRef.current) {
@@ -354,13 +321,13 @@ export function NavigationProvider({
     lastSemanticHistoryKeyRef.current = currentSemanticKey
   }, [getSemanticHistoryKey])
 
-  // replaceState sync when panel stack, focus, or sidebar changes (catches resize, etc.)
+  // replaceState sync when panel stack or focus changes (catches resize, etc.)
   const panelStack = useAtomValue(panelStackAtom)
   const focusedPanelId = useAtomValue(focusedPanelIdAtom)
   useEffect(() => {
     if (!initialRouteRestoredRef.current) return
     syncUrlRef.current(false)
-  }, [panelStack, focusedPanelId, rightSidebar])
+  }, [panelStack, focusedPanelId])
 
   // =========================================================================
   // ATOM SUBSCRIPTIONS FOR pushState (meaningful navigation)
@@ -400,28 +367,17 @@ export function NavigationProvider({
     return unsub
   }, [store, maybePushHistoryForSemanticChange])
 
-  // Right sidebar changes: push history
-  const prevSidebarTypeRef = useRef(rightSidebar?.type)
-  useEffect(() => {
-    if (rightSidebar?.type === prevSidebarTypeRef.current) return
-    prevSidebarTypeRef.current = rightSidebar?.type
-    if (suppressPushRef.current) return
-    if (!initialRouteRestoredRef.current) return
-    maybePushHistoryForSemanticChange()
-  }, [rightSidebar, maybePushHistoryForSemanticChange])
-
   // =========================================================================
   // RECONCILE PANELS FROM URL PARAMS
   // =========================================================================
 
   /**
-   * Parse URL search params and reconcile the panel stack + sidebar.
+   * Parse URL search params and reconcile the panel stack.
    * Uses reconcilePanelStackAtom for smart matching (preserves React keys).
    */
   const reconcileFromUrlParams = useCallback(
     (params: URLSearchParams) => {
       const initialRoute = params.get('route')
-      const sidebarParam = params.get('sidebar') || undefined
       const panelsParam = params.get('panels')
       const focusedIndexParam = params.get('fi')
       const settingsParam = params.get('settings')
@@ -441,18 +397,6 @@ export function NavigationProvider({
           rawRoute,
           resolveAutoSelectionRef.current,
         )
-      }
-
-      // Restore right sidebar
-      if (sidebarParam) {
-        const parsed = parseRouteToNavigationState('allSessions', sidebarParam)
-        if (parsed?.rightSidebar) {
-          setRightSidebarIfChanged(parsed.rightSidebar)
-        } else {
-          setRightSidebarIfChanged(undefined)
-        }
-      } else {
-        setRightSidebarIfChanged(undefined)
       }
 
       // Parse panel entries from URL
@@ -501,7 +445,7 @@ export function NavigationProvider({
         store.set(reconcilePanelStackAtom, { entries, focusedIndex })
       }
     },
-    [defaultViewRoute, setSettingsOverlay, setRightSidebarIfChanged, store]
+    [defaultViewRoute, setSettingsOverlay, store]
   )
 
   // Keep ref fresh for use in event handlers / effects that capture stale closures
@@ -1214,23 +1158,6 @@ export function NavigationProvider({
   }, [navigate])
 
   // =========================================================================
-  // SIDEBAR HELPERS
-  // =========================================================================
-
-  const updateRightSidebar = useCallback((panel: RightSidebarPanel | undefined) => {
-    setRightSidebarIfChanged(panel)
-    // pushState handled by the rightSidebar change effect
-  }, [setRightSidebarIfChanged])
-
-  const toggleRightSidebar = useCallback((panel?: RightSidebarPanel) => {
-    const currentSidebar = rightSidebarRef.current
-    const newPanel = panel || (currentSidebar && currentSidebar.type !== 'none'
-      ? { type: 'none' as const }
-      : { type: 'none' as const })
-    updateRightSidebar(newPanel)
-  }, [updateRightSidebar])
-
-  // =========================================================================
   // PRESERVE-FILTER NAVIGATION HELPERS
   // =========================================================================
 
@@ -1365,8 +1292,6 @@ export function NavigationProvider({
     closeSettings,
     goBack,
     goForward,
-    updateRightSidebar,
-    toggleRightSidebar,
     navigateToSource,
     navigateToSession,
   }), [
@@ -1375,8 +1300,6 @@ export function NavigationProvider({
     closeSettings,
     goBack,
     goForward,
-    updateRightSidebar,
-    toggleRightSidebar,
     navigateToSource,
     navigateToSession,
   ])

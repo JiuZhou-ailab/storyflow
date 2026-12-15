@@ -26,11 +26,13 @@ export interface ResizableColumnProps {
   onResizeStart: (mode: ResizableColumnMode, e: React.MouseEvent<HTMLDivElement>) => void
   /** Current column width in px. */
   width: number
+  /** Which edge hosts the resize sash and border. Defaults to 'left'. */
+  sashSide?: 'left' | 'right'
   /** Ref attached to the panel body (used by neighbouring resize math). */
   panelRef?: React.Ref<HTMLDivElement>
   /** Keeps direct resize updates attached to the pointer instead of springing. */
   disableAnimation?: boolean
-  /** Whether the left resize sash is interactive. */
+  /** Whether the resize sash is interactive. */
   resizable?: boolean
   /** Optional header rendered above the scrolling body. */
   header?: React.ReactNode
@@ -43,6 +45,7 @@ export function ResizableColumn({
   sashLabel,
   onResizeStart,
   width,
+  sashSide = 'left',
   panelRef,
   disableAnimation = false,
   resizable = true,
@@ -52,19 +55,21 @@ export function ResizableColumn({
   const { ref: sashRef, handlers, gradientStyle } = useResizeGradient()
   const shouldReduceMotion = useReducedMotion()
   const transition = disableAnimation || shouldReduceMotion ? { duration: 0 } : PANEL_SPRING
+  const slideOffset = sashSide === 'right' ? -PANEL_SLIDE_OFFSET : PANEL_SLIDE_OFFSET
 
   return (
     <motion.div
       ref={panelRef}
       data-panel-role={role}
-      initial={{ width: 0, x: PANEL_SLIDE_OFFSET, opacity: 0 }}
+      initial={{ width: 0, x: slideOffset, opacity: 0 }}
       animate={{ width, x: 0, opacity: 1 }}
-      exit={{ width: 0, x: PANEL_SLIDE_OFFSET, opacity: 0 }}
+      exit={{ width: 0, x: slideOffset, opacity: 0 }}
       transition={transition}
       className="relative h-full min-w-0 shrink-0 bg-background z-panel"
     >
       {resizable ? (
         <div
+          key="resize-sash"
           ref={sashRef}
           data-panel-role={`${role}-resize-sash`}
           role="separator"
@@ -77,11 +82,11 @@ export function ResizableColumn({
           onMouseMove={handlers.onMouseMove}
           onMouseLeave={handlers.onMouseLeave}
           className="absolute inset-y-0 cursor-col-resize z-dropdown"
-          style={{
-            left: 0,
-            width: PANEL_SASH_HIT_WIDTH,
-            transform: 'translateX(-50%)',
-          }}
+          style={
+            sashSide === 'right'
+              ? { right: 0, width: PANEL_SASH_HIT_WIDTH, transform: 'translateX(50%)' }
+              : { left: 0, width: PANEL_SASH_HIT_WIDTH, transform: 'translateX(-50%)' }
+          }
         >
           <div
             className="absolute inset-0 flex justify-center cursor-col-resize"
@@ -96,13 +101,17 @@ export function ResizableColumn({
           </div>
         </div>
       ) : (
-        <div className="absolute inset-y-0 left-0 w-px bg-foreground/[0.06]" />
+        <div
+          key="resize-hairline"
+          className={`absolute inset-y-0 ${sashSide === 'right' ? 'right-0' : 'left-0'} w-px bg-foreground/[0.06]`}
+        />
       )}
       <div
+        key="column-viewport"
         className="absolute inset-0 overflow-hidden"
       >
         <div
-          className="absolute inset-y-0 right-0 flex flex-col"
+          className={`absolute inset-y-0 ${sashSide === 'right' ? 'left-0' : 'right-0'} flex flex-col`}
           style={{ width }}
         >
           {header}

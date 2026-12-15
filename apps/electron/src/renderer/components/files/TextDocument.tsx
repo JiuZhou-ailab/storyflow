@@ -71,8 +71,8 @@ export function TextDocumentSource({ model, state, searchTarget }: { model: Docu
     : <TextSource label={model.target.path} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />
 }
 
-export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarget }: {
-  path: string; workspaceId: string; sessionId?: string; refresh?: string | number; searchTarget?: DocumentSearchTarget
+export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarget, leading }: {
+  path: string; workspaceId: string; sessionId?: string; refresh?: string | number; searchTarget?: DocumentSearchTarget; leading?: ReactNode
 }) {
   const model = useMemo(() => documentModel(workspaceId, { path, sessionId }), [workspaceId, path, sessionId])
   const state = useDocumentState(model)
@@ -83,7 +83,7 @@ export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarg
   return <div className="flex h-full min-h-0 flex-col" data-testid="text-document" onKeyDown={event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void save() }
   }}>
-    <TextDocumentBar model={model} state={state} save={save} />
+    <TextDocumentBar model={model} state={state} save={save} leading={leading} />
     <TextDocumentSource model={model} state={state} searchTarget={searchTarget} />
   </div>
 }

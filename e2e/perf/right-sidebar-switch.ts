@@ -221,6 +221,12 @@ async function measureMultiTabSwitches(live: LaunchedApp): Promise<SwitchReport[
 
   for (let ch = 1; ch <= TAB_COUNT; ch += 1) {
     const label = writingChapterLabel(ch)
+    await evalOn(
+      live,
+      `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+    )
+    await waitFor(live, `!!document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`, 5_000, 'Directory panel visible')
+    await evalOn(live, expandWritingChapterDirectoryExpression())
     await waitFor(live, writingChapterMountedExpression(ch), 10_000, `${label} mounted`)
     await evalOn(live, `(() => {
       const panel = document.querySelector('[data-panel-role="directory"]')
