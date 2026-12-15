@@ -75,7 +75,7 @@ export function resolveRightWorkspaceDragResize({
   if (rawWidth < minWidth) {
     return {
       nextWidth: minWidth,
-      preservableWidth: minWidth,
+      preservableWidth: fallbackExpanded,
       shouldCollapse: false,
       previewCollapse: rawWidth <= minWidth - Math.round(collapseOvershoot * 0.5),
     }

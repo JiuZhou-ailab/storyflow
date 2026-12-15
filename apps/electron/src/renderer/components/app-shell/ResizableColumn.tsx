@@ -34,6 +34,9 @@ export interface ResizableColumnProps {
   disableAnimation?: boolean
   /** Whether the resize sash is interactive. */
   resizable?: boolean
+  /** Optional visual cue when outward drag crosses collapse warning zone. */
+  previewCollapse?: boolean
+  collapseHint?: React.ReactNode
   /** Optional header rendered above the scrolling body. */
   header?: React.ReactNode
   children: React.ReactNode
@@ -49,6 +52,8 @@ export function ResizableColumn({
   panelRef,
   disableAnimation = false,
   resizable = true,
+  previewCollapse = false,
+  collapseHint,
   header,
   children,
 }: ResizableColumnProps) {
@@ -92,13 +97,14 @@ export function ResizableColumn({
             className="absolute inset-0 flex justify-center cursor-col-resize"
           >
             <div
-              className="absolute inset-y-0 left-1/2 -translate-x-1/2"
+              className="absolute inset-y-0 left-1/2 -translate-x-1/2 transition-colors"
               style={{
-                ...gradientStyle,
-                width: PANEL_SASH_LINE_WIDTH,
+                ...(previewCollapse ? { backgroundColor: 'color-mix(in oklab, var(--destructive) 75%, transparent)' } : gradientStyle),
+                width: previewCollapse ? 2 : PANEL_SASH_LINE_WIDTH,
               }}
             />
           </div>
+          {previewCollapse ? collapseHint : null}
         </div>
       ) : (
         <div

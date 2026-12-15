@@ -19,9 +19,12 @@ import { NovelDocumentTabStrip } from '../writing/NovelDocumentTabStrip'
 import { Button } from '../ui/button'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 import {
+  closeAllScopedTabs,
+  closeOtherScopedTabs,
   closeScopedTab,
   getSessionScopeKey,
   openScopedTab,
+  reorderScopedTabs,
   resolveWorkspaceDirectoryMode,
   rightWorkspaceTabsByScopeAtom,
 } from './right-workspace-state'
@@ -83,6 +86,7 @@ export interface ConversationFilesPanelProps {
   onToggleWideDirectory?: () => void
   onDirectoryResize?: (mode: ResizableColumnMode, event: React.MouseEvent<HTMLDivElement>) => void
   resizingDirectory?: boolean
+  visible?: boolean
 }
 
 // Reset asynchronous file-list queries synchronously when session ownership changes,
@@ -103,6 +107,7 @@ function ConversationFilesContent({
   onToggleWideDirectory,
   onDirectoryResize,
   resizingDirectory,
+  visible = true,
 }: ConversationFilesPanelProps) {
   const { t } = useTranslation()
   const [tabsByScope, setTabsByScope] = useAtom(rightWorkspaceTabsByScopeAtom)
@@ -297,6 +302,22 @@ function ConversationFilesContent({
         if (!scopeKey) return
         setTabsByScope(previous => closeScopedTab(previous, scopeKey, path))
       }}
+      onReorder={(nextPaths) => {
+        if (!scopeKey) return
+        setTabsByScope(previous => reorderScopedTabs(previous, scopeKey, nextPaths))
+      }}
+      onCloseOthers={async (keepPath) => {
+        if (keepPath !== selectedPath && !await requestDocumentLeave()) return
+        if (!scopeKey) return
+        setTabsByScope(previous => closeOtherScopedTabs(previous, scopeKey, keepPath))
+      }}
+      onCloseAll={async () => {
+        if (selectedPath && !await requestDocumentLeave()) return
+        if (!scopeKey) return
+        setTabsByScope(previous => closeAllScopedTabs(previous, scopeKey))
+      }}
+      onRevealInFinder={reveal}
+      visible={visible}
       leadingActions={(
         <HeaderIconButton
           icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}

@@ -305,6 +305,107 @@ try {
   await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => /关闭全部|Close all/.test(el.textContent || '')).click()`)
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 0`, 5_000, 'Close all removes all tabs')
   console.log('PASS: Close others, Cmd/Ctrl+W tab-first close, and Close all verified')
+
+  // 7. Unified RightWorkspaceHost integration in AppShell: maximize/return, capability persistence,
+  // narrow-maximized directory policy, outward drag collapse, and narrow-window yield order
+  await openChapterInNewTab(live, 1)
+  await openChapterInNewTab(live, 2)
+  await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 2`, 5_000, '2 tabs opened for host integration')
+
+  // Drag sash left so panel widens to ~680px (two-column wide state at 1440px)
+  const expandSash = await evalOn<{ x: number; y: number }>(live, `(() => {
+    const r = document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect()
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+  })()`)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: expandSash.x, y: expandSash.y, button: 'left', clickCount: 1 }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: expandSash.x - 220, y: expandSash.y, button: 'left' }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: expandSash.x - 220, y: expandSash.y, button: 'left' }, live.sid)
+  await waitFor(live, `(() => {
+    const dir = document.querySelector('[data-panel-role="directory"]')
+    const doc = document.querySelector('[data-panel-role="document"]')
+    return !!dir && !!doc && Math.round(doc.getBoundingClientRect().width) >= 660
+  })()`, 5_000, 'Wide >=640px shows settled docked directory in AppShell')
+  await saveShot(live, 'after-04-right-workspace-split.png')
+
+  // Capability switch roundtrip retains open tabs & order
+  await evalOn(live, `document.querySelector('[data-capability="diff"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-capability-panel="diff"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched to diff capability')
+  await evalOn(live, `document.querySelector('[data-capability="files"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-capability-panel="files"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched back to files capability')
+  assert.equal(await evalOn<number>(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length`), 2)
+
+  // One-click maximize in RightWorkspaceHost headerTrailingSlot -> fills main area, hides panel-stack-host, shows Return to chat
+  await evalOn(live, `document.querySelector('[data-testid="right-workspace-maximize-toggle"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'AppShell RightWorkspaceHost maximized')
+  const appMaxState = await evalOn<{ chatHidden: boolean; hasReturn: boolean; rightWidth: number; dirDocked: boolean }>(live, `(() => {
+    const stackHost = document.querySelector('[data-testid="panel-stack-host"]')
+    const docCol = document.querySelector('[data-panel-role="document"]')
+    const ret = document.querySelector('[data-testid="right-workspace-return-to-chat"]')
+    const dir = document.querySelector('[data-panel-role="directory"]')
+    return {
+      chatHidden: stackHost ? getComputedStyle(stackHost).display === 'none' : false,
+      hasReturn: !!ret,
+      rightWidth: docCol ? Math.round(docCol.getBoundingClientRect().width) : 0,
+      dirDocked: !!dir,
+    }
+  })()`)
+  assert.equal(appMaxState.chatHidden, true, 'Chat host hidden while maximized')
+  assert.equal(appMaxState.hasReturn, true, 'Return to chat button visible while maximized')
+  assert.ok(appMaxState.rightWidth >= 1180, `Maximized right pane should fill main area (>=1180px), got ${appMaxState.rightWidth}`)
+  assert.equal(appMaxState.dirDocked, true, 'Wide maximized viewport shows docked directory')
+  await saveShot(live, 'after-05-right-workspace-maximized.png')
+
+  // Narrow maximized (780px shell -> ~540px main < 640px) keeps single-column overlay directory instead of crushing editor
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 780, height: 800, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `!document.querySelector('[data-panel-role="directory"]')`, 5_000, 'Narrow maximized (<640px main) collapses docked directory')
+
+  // Return to wide 1440px and click Return to chat -> restores split view with docked directory
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await evalOn(live, `document.querySelector('[data-testid="right-workspace-return-to-chat"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'false'`, 5_000, 'Returned from maximized to split view')
+  assert.equal(await evalOn<boolean>(live, `getComputedStyle(document.querySelector('[data-testid="panel-stack-host"]')).display !== 'none'`), true)
+
+  // Narrow window yield chain on AppShell (with 680px wide dock + 240px rail):
+  // 1440 expanded -> 1200 directory-collapsed -> 1040 right-pane-shrunk -> 900 right-pane-collapsed
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'directory-collapsed'`, 5_000, 'AppShell Stage 1: directory-collapsed')
+
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1040, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'right-pane-shrunk'`, 5_000, 'AppShell Stage 2: right-pane-shrunk')
+
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'right-pane-collapsed'`, 5_000, 'AppShell Stage 3: right-pane-collapsed')
+
+  // Clicking expand while auto-collapsed at 900px opens maximized, returning keeps preference, widening to 1440px restores expanded!
+  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'Auto-collapsed expand enters maximized')
+  await evalOn(live, `document.querySelector('[data-testid="right-workspace-return-to-chat"]')?.click()`)
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'expanded'`, 5_000, 'Widening restores AppShell expanded split view')
+
+  // Wait for spring animation to settle so the sash hitbox is stationary before dragging outward
+  await waitFor(live, `(() => {
+    const doc = document.querySelector('[data-panel-role="document"]')
+    const sash = document.querySelector('[data-panel-role="document-resize-sash"]')
+    if (!doc || !sash) return false
+    return doc.getBoundingClientRect().width >= 600 && sash.getBoundingClientRect().left < 900
+  })()`, 5_000, 'Right pane spring animation settled before outward drag')
+  // Wait one extra frame so the animated element isn't moving between rect read and mousePressed
+  await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+
+  // Outward drag past minWidth on real AppShell sash auto-collapses right panel; expand restores it cleanly
+  const collapseSash = await evalOn<{ x: number; y: number }>(live, `(() => {
+    const r = document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect()
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+  })()`)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: collapseSash.x, y: collapseSash.y, button: 'left', clickCount: 1 }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: collapseSash.x + 120, y: collapseSash.y, button: 'left' }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1300, y: collapseSash.y, button: 'left' }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1300, y: collapseSash.y, button: 'left' }, live.sid)
+  await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell outward drag collapsed right workspace')
+  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell expand restored right workspace after drag collapse')
+  console.log('PASS: AppShell RightWorkspaceHost maximize, narrow yield, drag collapse, and capability persistence verified')
 } finally {
   await app?.close()
   rmSync(fixture, { recursive: true, force: true })

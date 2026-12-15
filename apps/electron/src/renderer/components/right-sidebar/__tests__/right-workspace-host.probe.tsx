@@ -52,6 +52,10 @@ function KeepAliveBodyProbe({ activePath }: { activePath: string | null }) {
 }
 
 function ProbeApp() {
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
+  const widthModel = params?.get('widthModel') === 'outer-total' ? 'outer-total' : 'split-sum'
+  const parsedWidth = Number(params?.get('defaultWidth') || '')
+  const defaultRightPaneWidth = Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : 460
   const [files, setFiles] = React.useState<NovelWorkspaceFile[]>(SAMPLE_FILES)
   const [activePath, setActivePath] = React.useState<string | null>(SAMPLE_FILES[9]!.path)
   const [dirtyPaths] = React.useState<ReadonlySet<string>>(
@@ -72,7 +76,8 @@ function ProbeApp() {
   return (
     <div className="h-screen w-screen bg-background text-foreground">
       <RightWorkspaceSplitHost
-        defaultRightPaneWidth={460}
+        widthModel={widthModel}
+        defaultRightPaneWidth={defaultRightPaneWidth}
         defaultDirectoryWidth={220}
         chatSlot={(
           <div className="flex h-full flex-col justify-between p-6">

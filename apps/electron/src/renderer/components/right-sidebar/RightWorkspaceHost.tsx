@@ -5,7 +5,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence } from 'motion/react'
-import { PanelRightClose } from 'lucide-react'
+import { ArrowLeft, PanelRightClose } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui/tooltip'
 import { HeaderIconButton } from '../ui/HeaderIconButton'
@@ -27,6 +27,11 @@ export interface RightWorkspaceHostProps {
   width: number
   /** Disable spring animation while dragging the outer resize sash. */
   isResizing?: boolean
+  /** Full-view maximized mode filling main workspace area. */
+  maximized?: boolean
+  onReturnToChat?: () => void
+  previewCollapse?: boolean
+  stoplightLeadingInset?: number
   onResizeStart: (mode: ResizableColumnMode, event: React.MouseEvent<HTMLDivElement>) => void
   onClose: () => void
   panelRef?: React.Ref<HTMLDivElement>
@@ -46,6 +51,10 @@ export function RightWorkspaceHost({
   suspendedByRoute = false,
   width,
   isResizing = false,
+  maximized = false,
+  onReturnToChat,
+  previewCollapse = false,
+  stoplightLeadingInset,
   onResizeStart,
   onClose,
   panelRef,
@@ -62,54 +71,68 @@ export function RightWorkspaceHost({
     <header
       data-panel-role="right-workspace-header"
       className="titlebar-drag-region relative z-panel flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-foreground/[0.06] bg-background px-2.5"
+      style={stoplightLeadingInset ? { paddingLeft: stoplightLeadingInset } : undefined}
     >
-      <div
-        role="tablist"
-        aria-label={t('rightWorkspace.title', '右侧栏')}
-        className="titlebar-no-drag inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-foreground/[0.04] p-0.5"
-      >
-        {capabilities.map((capability) => {
-          const active = capability.id === activeCapability
-          const button = (
-            <button
-              key={capability.id}
-              type="button"
-              role="tab"
-              data-capability={capability.id}
-              aria-selected={active}
-              disabled={capability.disabled}
-              onClick={() => {
-                if (!capability.disabled) onSelectCapability(capability.id)
-              }}
-              className={cn(
-                'inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-xs font-medium transition-colors select-none',
-                'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                active
-                  ? 'bg-background text-foreground shadow-minimal'
-                  : 'text-muted-foreground hover:text-foreground',
-                capability.disabled && 'cursor-not-allowed opacity-45 hover:text-muted-foreground',
-              )}
-            >
-              <span className="shrink-0">{capability.icon}</span>
-              <span className="truncate">{capability.label}</span>
-              {capability.badge !== undefined ? (
-                <span className="rounded bg-foreground/[0.08] px-1 py-0.2 text-[10px] font-mono leading-4 text-foreground/80">
-                  {capability.badge}
-                </span>
-              ) : null}
-            </button>
-          )
+      <div className="flex min-w-0 items-center gap-2">
+        {maximized && onReturnToChat ? (
+          <button
+            type="button"
+            data-testid="right-workspace-return-to-chat"
+            onClick={onReturnToChat}
+            className="titlebar-no-drag inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] border border-foreground/[0.10] px-2.5 text-xs font-medium text-foreground/85 transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>{t('tabStrip.returnToChat', '返回对话')}</span>
+          </button>
+        ) : null}
+        <div
+          role="tablist"
+          aria-label={t('rightWorkspace.title', '右侧栏')}
+          className="titlebar-no-drag inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-foreground/[0.04] p-0.5"
+        >
+          {capabilities.map((capability) => {
+            const active = capability.id === activeCapability
+            const button = (
+              <button
+                key={capability.id}
+                type="button"
+                role="tab"
+                data-capability={capability.id}
+                aria-selected={active}
+                disabled={capability.disabled}
+                onClick={() => {
+                  if (!capability.disabled) onSelectCapability(capability.id)
+                }}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-xs font-medium transition-colors select-none',
+                  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                  active
+                    ? 'bg-background text-foreground shadow-minimal'
+                    : 'text-muted-foreground hover:text-foreground',
+                  capability.disabled && 'cursor-not-allowed opacity-45 hover:text-muted-foreground',
+                )}
+              >
+                <span className="shrink-0">{capability.icon}</span>
+                <span className="truncate">{capability.label}</span>
+                {capability.badge !== undefined ? (
+                  <span className="rounded bg-foreground/[0.08] px-1 py-0.2 text-[10px] font-mono leading-4 text-foreground/80">
+                    {capability.badge}
+                  </span>
+                ) : null}
+              </button>
+            )
 
-          if (!capability.disabled || !capability.disabledReason) return button
-          return (
-            <Tooltip key={capability.id}>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{button}</span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{capability.disabledReason}</TooltipContent>
-            </Tooltip>
-          )
-        })}
+            if (!capability.disabled || !capability.disabledReason) return button
+            return (
+              <Tooltip key={capability.id}>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">{button}</span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{capability.disabledReason}</TooltipContent>
+              </Tooltip>
+            )
+          })}
+        </div>
       </div>
 
       <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
@@ -130,10 +153,20 @@ export function RightWorkspaceHost({
   // visibility lets a guest briefly paint its fixed surface for a background screenshot.
   const hiddenKeepAlive = 'invisible pointer-events-none fixed inset-0'
 
+  const collapseHint = previewCollapse ? (
+    <div
+      data-testid="right-workspace-collapse-hint"
+      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium text-foreground shadow-xs"
+    >
+      {t('tabStrip.releaseToCollapse', '松手收起右侧栏')}
+    </div>
+  ) : null
+
   const body = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {capabilities.map((capability) => {
         const isActive = capability.id === activeCapability
+        const panelVisible = isActive && isShown
         // Non-keepAlive capabilities only mount while the shell is open.
         // Keep 'files' mounted (via CSS hidden) while open so switching to diff/browser retains editor buffers.
         if (!isShown && !capability.keepAlive) return null
@@ -146,12 +179,12 @@ export function RightWorkspaceHost({
           <div
             key={capability.id}
             data-capability-panel={capability.id}
-            aria-hidden={!isActive || !isShown}
-            className={isActive && isShown
+            aria-hidden={!panelVisible}
+            className={panelVisible
               ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
               : capability.keepAlive ? hiddenKeepAlive : 'hidden'}
           >
-            {capability.render()}
+            {capability.render({ visible: panelVisible })}
           </div>
         )
       })}
@@ -164,17 +197,20 @@ export function RightWorkspaceHost({
     return (
       <div
         aria-hidden={!isShown}
-        className={isShown ? 'flex h-full shrink-0' : hiddenKeepAlive}
+        data-maximized={maximized ? 'true' : 'false'}
+        className={isShown ? cn('flex h-full shrink-0', maximized && 'flex-1 min-w-0') : hiddenKeepAlive}
       >
         <ResizableColumn
           mode="document-dock"
           role={isShown ? 'document' : 'document-hidden'}
           sashLabel={t('rightWorkspace.title', '右侧栏')}
           onResizeStart={onResizeStart}
-          resizable={isShown}
+          resizable={isShown && !maximized}
+          previewCollapse={previewCollapse}
+          collapseHint={collapseHint}
           width={width}
           panelRef={panelRef}
-          disableAnimation={isResizing || !isShown}
+          disableAnimation={isResizing || !isShown || maximized}
         >
           <div className="flex h-full min-h-0 flex-col bg-background">
             <div aria-hidden={!isShown} className={isShown ? 'shrink-0' : 'hidden'}>
@@ -196,11 +232,14 @@ export function RightWorkspaceHost({
           role="document"
           sashLabel={t('rightWorkspace.title', '右侧栏')}
           onResizeStart={onResizeStart}
+          resizable={!maximized}
+          previewCollapse={previewCollapse}
+          collapseHint={collapseHint}
           width={width}
           panelRef={panelRef}
-          disableAnimation={isResizing}
+          disableAnimation={isResizing || maximized}
         >
-          <div className="flex h-full min-h-0 flex-col bg-background">
+          <div className="flex h-full min-h-0 flex-col bg-background" data-maximized={maximized ? 'true' : 'false'}>
             {header}
             {body}
           </div>

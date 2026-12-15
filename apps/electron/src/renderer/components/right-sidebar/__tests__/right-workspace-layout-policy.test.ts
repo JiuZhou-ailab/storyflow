@@ -10,6 +10,7 @@ import {
   resolveResponsiveRightWorkspaceLayout,
   resolveRightWorkspaceDragResize,
 } from '../right-workspace-layout-policy'
+import { hasVisibleExpandedRightSidebarButton } from '../right-workspace-state'
 
 describe('right-workspace-layout-policy', () => {
   it('follows the narrow-window yield chain: collapse directory -> shrink right pane -> collapse right pane', () => {
@@ -129,6 +130,7 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(clamped.shouldCollapse).toBe(false)
     expect(clamped.nextWidth).toBe(320)
+    expect(clamped.preservableWidth).toBe(420)
 
     const preview = resolveRightWorkspaceDragResize({
       startWidth: 420,
@@ -140,6 +142,7 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(preview.shouldCollapse).toBe(false)
     expect(preview.previewCollapse).toBe(true)
+    expect(preview.preservableWidth).toBe(420)
 
     const collapsed = resolveRightWorkspaceDragResize({
       startWidth: 420,
@@ -151,5 +154,31 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(collapsed.shouldCollapse).toBe(true)
     expect(collapsed.preservableWidth).toBe(420)
+  })
+
+  it('rejects hidden keepAlive collapse buttons when checking right-sidebar expansion', () => {
+    const hiddenButton = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'false' : null),
+      closest: (selector: string) => (selector === '[aria-hidden="true"]' ? {} : null),
+      getClientRects: () => [],
+    }
+    const mountedVisibleButAriaCollapsed = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'false' : null),
+      closest: () => null,
+      getClientRects: () => [{ width: 26, height: 26 }],
+    }
+    const visibleExpandedButton = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'true' : null),
+      closest: () => null,
+      getClientRects: () => [{ width: 26, height: 26 }],
+    }
+
+    expect(hasVisibleExpandedRightSidebarButton({
+      querySelectorAll: () => [hiddenButton, mountedVisibleButAriaCollapsed],
+    } as unknown as Document)).toBe(false)
+
+    expect(hasVisibleExpandedRightSidebarButton({
+      querySelectorAll: () => [hiddenButton, visibleExpandedButton],
+    } as unknown as Document)).toBe(true)
   })
 })
