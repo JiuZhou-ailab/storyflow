@@ -126,6 +126,10 @@ export function RightWorkspaceHost({
     </header>
   )
 
+  // Keep hidden guests out of layout and focus order. Unlike display:none,
+  // visibility lets a guest briefly paint its fixed surface for a background screenshot.
+  const hiddenKeepAlive = 'invisible pointer-events-none fixed inset-0'
+
   const body = (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {capabilities.map((capability) => {
@@ -143,7 +147,9 @@ export function RightWorkspaceHost({
             key={capability.id}
             data-capability-panel={capability.id}
             aria-hidden={!isActive || !isShown}
-            className={isActive && isShown ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+            className={isActive && isShown
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+              : capability.keepAlive ? hiddenKeepAlive : 'hidden'}
           >
             {capability.render()}
           </div>
@@ -158,7 +164,7 @@ export function RightWorkspaceHost({
     return (
       <div
         aria-hidden={!isShown}
-        className={isShown ? 'flex h-full shrink-0' : 'hidden'}
+        className={isShown ? 'flex h-full shrink-0' : hiddenKeepAlive}
       >
         <ResizableColumn
           mode="document-dock"
