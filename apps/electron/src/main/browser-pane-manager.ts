@@ -16,6 +16,7 @@ import { validateFilePathInDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type WebContents, type Session as ElectronSession } from 'electron'
 import { GuestLifecycle, allowSidebarURL, prepareSidebarGuest } from './sidebar-browser'
 import { SIDEBAR_BROWSER_PARTITION, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent } from '../shared/sidebar-browser'
+import { installBrowserPermissions } from './browser-permissions'
 import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
@@ -3146,39 +3147,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (this.partitionPermissionsInitialized) return
     this.partitionPermissionsInitialized = true
 
-    const allow = new Set([
-      'fullscreen',
-      'pointerLock',
-      'window-management',
-      'notifications',
-      'geolocation',
-      'media',
-      'clipboard-read',
-      'clipboard-sanitized-write',
-      'idle-detection',
-    ])
-
-    if (typeof ses.setPermissionCheckHandler === 'function') {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      ses.setPermissionCheckHandler((_webContents, permission: string, requestingOrigin: string, _details: any) => {
-        const allowed = allow.has(permission)
-        if (!allowed) {
-          this.logPermissionDecision('check', permission, requestingOrigin)
-        }
-        return allowed
-      })
-    }
-
-    if (typeof ses.setPermissionRequestHandler === 'function') {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      ses.setPermissionRequestHandler((_webContents, permission: string, callback: (allow: boolean) => void, details: any) => {
-        const allowed = allow.has(permission)
-        if (!allowed) {
-          this.logPermissionDecision('request', permission, details?.requestingOrigin ?? 'unknown')
-        }
-        callback(allowed)
-      })
-    }
+    installBrowserPermissions(ses, this.logPermissionDecision.bind(this))
   }
 
   private isToolbarUiDocumentUrl(url: string): boolean {
