@@ -141,6 +141,7 @@ export interface IBrowserPaneManager {
   // -- Session lifecycle ---------------------------------------------------
 
   /** Register a callback that resolves session IDs to file paths */
+  setUploadDirsResolver(fn: (sessionId: string) => string[]): void
   setSessionPathResolver(fn: (sessionId: string) => string | null): void
 
   /** Destroy all browser instances bound to a session */
