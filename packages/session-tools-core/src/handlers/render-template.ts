@@ -8,10 +8,10 @@
 import type { SessionToolContext } from '../context.ts';
 import type { ToolResult } from '../types.ts';
 import { successResponse, errorResponse } from '../response.ts';
-import { loadTemplate, validateTemplateData } from '../templates/loader.ts';
+import { isTemplateName, loadTemplate, validateTemplateData } from '../templates/loader.ts';
 import { renderMustache } from '../templates/mustache.ts';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 
 export interface RenderTemplateArgs {
   source: string;
@@ -36,10 +36,15 @@ export async function handleRenderTemplate(
     return errorResponse('render_template requires dataPath in context.');
   }
 
-  const sourcePath = join(ctx.workspacePath, 'sources', args.source);
+  if (!isTemplateName(args.source) || !isTemplateName(args.template)) {
+    return errorResponse('Source and template must be single names without path separators or "..".');
+  }
+
+  const sourcesDir = join(ctx.workspacePath, 'sources');
+  const sourcePath = join(sourcesDir, args.source);
 
   // Validate source exists
-  if (!existsSync(sourcePath)) {
+  if (!lstatSync(sourcesDir, { throwIfNoEntry: false })?.isDirectory() || !existsSync(sourcePath)) {
     return errorResponse(
       `Source "${args.source}" not found at ${sourcePath}`
     );
@@ -67,13 +72,18 @@ export async function handleRenderTemplate(
 
   // Write output to session data folder
   const dataDir = ctx.dataPath;
-  if (!existsSync(dataDir)) {
-    mkdirSync(dataDir, { recursive: true });
-  }
-
-  const outputFileName = `${args.source}-${args.template}-${Date.now()}.html`;
+  const outputFileName = `${args.source}-${args.template}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.html`;
   const outputPath = join(dataDir, outputFileName);
-  writeFileSync(outputPath, rendered, 'utf-8');
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    if (!lstatSync(dataDir).isDirectory()) {
+      return errorResponse('Expected a session data directory.');
+    }
+    // A single filename plus exclusive creation also rejects dangling symlinks.
+    writeFileSync(outputPath, rendered, { encoding: 'utf-8', flag: 'wx' });
+  } catch (error) {
+    return errorResponse(`Failed to write rendered template: ${String(error)}`);
+  }
 
   // Build response
   const lines: string[] = [];

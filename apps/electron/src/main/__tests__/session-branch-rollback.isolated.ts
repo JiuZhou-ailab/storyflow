@@ -320,6 +320,7 @@ mock.module('@craft-agent/shared/sessions', () => ({
   getPendingPlanExecution: async () => null,
   getSessionAttachmentsPath: () => '/tmp/attachments',
   getSessionPath: (_root: string, id: string) => `${workspaceRootPath}/sessions/${id}`,
+  getSessionPlansPath: (_root: string, id: string) => `${workspaceRootPath}/sessions/${id}/plans`,
   getSessionFilePath: (_root: string, id: string) => `${workspaceRootPath}/sessions/${id}/session.jsonl`,
   readSessionHeader: () => null,
   generateSessionId: () => 'generated-session',

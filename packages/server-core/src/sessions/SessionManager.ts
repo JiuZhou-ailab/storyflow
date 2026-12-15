@@ -9,6 +9,7 @@ import { join } from 'path'
 import { readFile, mkdir, rm } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { type AgentEvent, setPermissionMode, hydratePreviousPermissionMode, type PermissionMode, unregisterSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult } from '@craft-agent/shared/agent'
+import { resolveContainedFile } from '@craft-agent/session-tools-core/path-security'
 import type { UserQuestionRequest, UserQuestionResponse } from '@craft-agent/session-tools-core'
 import {
   resolveSessionConnection,
@@ -66,6 +67,7 @@ import {
   sessionPersistenceQueue,
   getHeaderMetadataSignature,
   getSessionFilePath,
+  getSessionPlansPath,
   readSessionHeader,
   type SessionBundle,
   type DispatchMode,
@@ -1229,6 +1231,7 @@ export class SessionManager implements ISessionManager {
     const generation = managed.processingGeneration
     getSessionLog().info(`Plan submitted for session ${managed.id}:`, planPath)
     try {
+      planPath = resolveContainedFile(planPath, getSessionPlansPath(managed.workspace.rootPath, managed.id))
       const planContent = await readFile(planPath, 'utf-8')
       if (managed.processingGeneration !== generation) return
 
@@ -4520,48 +4523,32 @@ export class SessionManager implements ISessionManager {
     const command = managed.backgroundShellCommands.get(shellId)
     if (command) {
       try {
-        // Use pkill to find and kill processes matching the command
-        // The -f flag matches against the full command line
-        const { exec } = await import('child_process')
-        const { promisify } = await import('util')
-        const execAsync = promisify(exec)
+        const { execFile } = await import('node:child_process')
+        const { promisify } = await import('node:util')
+        const run = promisify(execFile)
 
-        // Escape the command for use in pkill pattern
-        // We search for the unique command string in process args
+        // pgrep interprets its pattern as an extended regular expression.
         const escapedCommand = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
         getSessionLog().info(`Attempting to kill process with command: ${command.slice(0, 100)}...`)
 
-        // Use pgrep first to find the PID, then kill it
-        // This is safer than pkill -f which can match too broadly
-        try {
-          const { stdout } = await execAsync(`pgrep -f "${escapedCommand}"`)
-          const pids = stdout.trim().split('\n').filter(Boolean)
-
-          if (pids.length > 0) {
-            getSessionLog().info(`Found ${pids.length} process(es) to kill: ${pids.join(', ')}`)
-            // Kill each process
-            for (const pid of pids) {
-              try {
-                await execAsync(`kill -TERM ${pid}`)
-                getSessionLog().info(`Sent SIGTERM to process ${pid}`)
-              } catch (killErr) {
-                // Process may have already exited
-                getSessionLog().warn(`Failed to kill process ${pid}: ${killErr}`)
-              }
-            }
-          } else {
-            getSessionLog().info(`No processes found matching command`)
+        const { stdout } = await run('pgrep', ['-f', '--', escapedCommand]).catch(error => {
+          if (error.code === 1) return { stdout: '' } // No matches
+          throw error
+        })
+        for (const line of stdout.split('\n')) {
+          const pid = Number(line)
+          if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue
+          try {
+            process.kill(pid, 'SIGTERM')
+          } catch (error) {
+            getSessionLog().warn(`Failed to kill process ${pid}: ${error}`)
           }
-        } catch (pgrepErr) {
-          // pgrep returns exit code 1 when no processes found, which is fine
-          getSessionLog().info(`No matching processes found (pgrep returned no results)`)
         }
-
-        // Clean up the stored command
-        managed.backgroundShellCommands.delete(shellId)
       } catch (err) {
         getSessionLog().error(`Error killing shell process: ${err}`)
+      } finally {
+        managed.backgroundShellCommands.delete(shellId)
       }
     } else {
       getSessionLog().warn(`No command stored for shell ${shellId}, cannot kill process`)

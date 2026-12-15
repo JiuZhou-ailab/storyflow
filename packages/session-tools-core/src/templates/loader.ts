@@ -15,7 +15,13 @@
  */
 
 import { join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
+import { resolveContainedFile } from '../runtime/path-security.ts';
+
+export function isTemplateName(name: string): boolean {
+  return typeof name === 'string' && name !== '' && name.trim() === name && name !== '.' &&
+    !name.includes('..') && !/[/\\:\0]/.test(name);
+}
 
 // ============================================================
 // Types
@@ -99,15 +105,12 @@ export function parseTemplateHeader(content: string): TemplateMeta | null {
  * @returns The loaded template, or null if not found
  */
 export function loadTemplate(sourcePath: string, templateId: string): LoadedTemplate | null {
-  const templatesDir = join(sourcePath, 'templates');
-
-  // Try exact filename match: {templateId}.html
-  const filePath = join(templatesDir, `${templateId}.html`);
-  if (!existsSync(filePath)) {
-    return null;
-  }
+  if (!isTemplateName(templateId)) return null;
 
   try {
+    if (!lstatSync(sourcePath).isDirectory()) return null;
+    const templatesDir = join(sourcePath, 'templates');
+    const filePath = resolveContainedFile(join(templatesDir, `${templateId}.html`), templatesDir);
     const content = readFileSync(filePath, 'utf-8');
     const meta = parseTemplateHeader(content);
 
