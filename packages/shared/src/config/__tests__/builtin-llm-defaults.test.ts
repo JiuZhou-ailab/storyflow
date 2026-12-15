@@ -8,6 +8,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { applyBuiltinLlmConnectionDefaults, type StoredConfig } from '../storage.ts'
 import type { BuiltinLlmConnectionDefaults, ConfigDefaults } from '../config-defaults-schema.ts'
+import { getMiniModel, getSummarizationModel } from '../llm-connections.ts'
 import { MANAGED_MODEL_CATALOG, cloneManagedModelCatalog, mergeManagedModelCatalog, isManagedModelAllowed } from '../managed-model-catalog.ts'
 
 const STORAGE_MODULE_PATH = pathToFileURL(join(import.meta.dir, '..', 'storage.ts')).href
@@ -166,7 +167,7 @@ describe('builtin LLM connection defaults', () => {
       connection.models?.map(model => typeof model === 'string' ? model : model.id),
     ])).toEqual([
       ['storyflow-managed-deepseek', ['deepseek-v4-pro', 'deepseek-v4-flash']],
-      ['storyflow-managed', ['gpt-6.1-sol', 'gpt-5.6-sol']],
+      ['storyflow-managed', ['gpt-6.1-sol', 'gpt-6.3-astra', 'gpt-5.6-sol']],
       ['storyflow-managed-gemini', [
         'gemini-3.8-flash',
         'gemini-4-argon',
@@ -175,6 +176,15 @@ describe('builtin LLM connection defaults', () => {
       ['storyflow-managed-anthropic', ['claude-sonnet-5', 'claude-opus-5-5']],
     ])
     expect(config.defaultLlmConnection).toBe('storyflow-managed')
+  })
+
+  it('keeps quick tasks and summaries on GPT-5.6 Sol for the default managed connection', () => {
+    const defaults = JSON.parse(readFileSync(BUNDLED_DEFAULTS_PATH, 'utf-8')) as ConfigDefaults
+    const config = makeConfig()
+    applyBuiltinLlmConnectionDefaults(config, defaults)
+    const gpt = config.llmConnections!.find(connection => connection.slug === 'storyflow-managed')!
+    expect(getMiniModel(gpt)).toBe('gpt-5.6-sol')
+    expect(getSummarizationModel(gpt)).toBe('gpt-5.6-sol')
   })
 
   it('upgrades persisted managed model IDs to the canonical bundled catalog', () => {
@@ -198,9 +208,9 @@ describe('builtin LLM connection defaults', () => {
     expect(models).toEqual(cloneManagedModelCatalog('openai-responses'))
     expect(models?.every(model => typeof model !== 'string')).toBe(true)
     expect(models?.map(model => typeof model === 'string' ? model : model.name))
-      .toEqual(['GPT-6.1 Sol', 'GPT-5.6 Sol'])
+      .toEqual(['GPT-6.1 Sol', 'GPT-6.3 Astra', 'GPT-5.6 Sol'])
     expect(models?.map(model => typeof model === 'string' ? model : model.shortName))
-      .toEqual(['GPT', 'GPT'])
+      .toEqual(['GPT', 'GPT', 'GPT'])
   })
 
   it('preserves the previously selected DeepSeek family when splitting the managed connection', () => {

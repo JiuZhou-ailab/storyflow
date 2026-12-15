@@ -694,9 +694,9 @@ try {
     feishuOpenId = 'test-author'
     unionId = 'on_author'
     const { modelAccessToken, appSessionToken } = await loginNative()
-    const call = (host = 'model.test', token = modelAccessToken) => native.dispatchFetch(`https://${host}${modelPath}`, {
+    const call = (host = 'model.test', token = modelAccessToken, model = 'gpt-5.6-sol') => native.dispatchFetch(`https://${host}${modelPath}`, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'test' }),
+      body: JSON.stringify({ model, input: 'test' }),
     })
     const nativeEntries = async (token: string) => {
       const ledger = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', { headers: { authorization: `Bearer ${token}` } })
@@ -707,7 +707,7 @@ try {
       const response = await native.dispatchFetch(`https://${host}/cdn-cgi/handler/scheduled`)
       assert.equal(response.status, 200, await response.text())
     }
-    assert.equal((await call()).status, 200)
+    assert.equal((await call('model.test', modelAccessToken, 'gpt-6.3-astra')).status, 200)
     redirectedPath = modelPath
     const rejected = await call()
     assert.equal(rejected.status, 502)
@@ -730,7 +730,7 @@ try {
       status: 'settled', cost_units: 2_000_000_000, charge_user: 1, receipt: JSON.stringify(usage('native-1', '2')), due_points: 1,
     })
     await cron('auth.test')
-    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '-1', 0.5]])
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-6.3-astra', '-1', 0.5]])
     assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0', undefined]])
     assert.equal(balance, 9)
     assert.equal((await call()).status, 200)
@@ -750,7 +750,7 @@ try {
       status: 'settled', cost_units: 999_999_999, charge_user: 1, receipt: JSON.stringify(usage('native-4', '0.999999999')), due_points: null,
     })
     await cron('auth.test')
-    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0', 0.5], ['gpt-5.6-sol', null, 0.5], ['gpt-5.6-sol', '-1', 0.5]])
+    assert.deepEqual(await nativeEntries(appSessionToken), [['gpt-5.6-sol', '0', 0.5], ['gpt-5.6-sol', null, 0.5], ['gpt-6.3-astra', '-1', 0.5]])
     assert.deepEqual(await nativeEntries(unbound.appSessionToken), [['deepseek-v4-flash', '0', undefined]])
     assert.equal(balance, 9)
     assert.equal(followed, 0)
