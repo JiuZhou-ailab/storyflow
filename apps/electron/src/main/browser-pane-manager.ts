@@ -3147,7 +3147,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (this.partitionPermissionsInitialized) return
     this.partitionPermissionsInitialized = true
 
-    installBrowserPermissions(ses, this.logPermissionDecision.bind(this))
+    installBrowserPermissions(ses, contents => {
+      const instance = this.getInstanceByWebContentsId(contents.id)
+      // Sidebar sync sets isVisible only for the selected tab in an open panel.
+      return instance?.isVisible ? instance.window : undefined
+    }, this.logPermissionDecision.bind(this))
   }
 
   private isToolbarUiDocumentUrl(url: string): boolean {

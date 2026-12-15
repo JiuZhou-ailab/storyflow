@@ -1,5 +1,5 @@
 // Session policy shared by browser windows and sidebar webview guests.
-import { BrowserWindow, dialog, type Session, type WebContents } from 'electron'
+import { type BrowserWindow, dialog, type Session, type WebContents } from 'electron'
 import { i18n } from '@craft-agent/shared/i18n'
 
 const silent = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write'])
@@ -17,10 +17,7 @@ function requestedCapabilities(permission: string, details: Electron.MediaAccess
   return [...new Set(details.mediaTypes)]
 }
 
-async function ask(contents: WebContents, origin: string, capabilities: Capability[]): Promise<boolean> {
-  const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
-  if (!owner || owner.isDestroyed()) return false
-
+async function ask(owner: BrowserWindow, origin: string, capabilities: Capability[]): Promise<boolean> {
   const message = capabilities.length === 2 ? i18n.t('browser.permissionBoth')
     : capabilities[0] === 'audio' ? i18n.t('browser.permissionMicrophone')
     : capabilities[0] === 'video' ? i18n.t('browser.permissionCamera')
@@ -38,32 +35,41 @@ async function ask(contents: WebContents, origin: string, capabilities: Capabili
 
 export function installBrowserPermissions(
   session: Session,
+  visibleOwner: (contents: WebContents) => BrowserWindow | undefined,
   logDenied: (kind: 'check' | 'request', permission: string, origin: string) => void,
 ): void {
   // Keep decisions only until restart. A pending dialog is never a synchronous grant.
-  const decisions = new Map<string, boolean | Promise<boolean>>()
+  const decisions = new Map<string, boolean>()
+  let active: { origin: string; items: Capability[]; result: Promise<boolean> } | undefined
 
   async function decide(contents: WebContents, origin: string, requested: Capability[]): Promise<boolean> {
     const key = (item: Capability) => origin + '/' + item
-    const known = requested.map(item => decisions.get(key(item)))
-    if (known.includes(false)) return false
-    // A camera+mic request can overlap an outstanding single-device prompt.
-    if (known.some(value => value instanceof Promise)) {
-      await Promise.all(known)
+    if (requested.some(item => decisions.get(key(item)) === false)) return false
+    const missing = requested.filter(item => !decisions.has(key(item)))
+    if (!missing.length) return true
+
+    // Share overlapping requests, but never queue unrelated dialogs or cache a busy refusal.
+    if (active) {
+      if (active.origin !== origin || !active.items.some(item => missing.includes(item))) return false
+      await active.result
       return decide(contents, origin, requested)
     }
 
-    const missing = requested.filter(item => !decisions.has(key(item)))
-    if (!missing.length) return true
-    const pending = ask(contents, origin, missing).catch(() => false)
-    for (const item of missing) decisions.set(key(item), pending)
-    const allowed = await pending
+    if (contents.isDestroyed()) return false
+    const owner = visibleOwner(contents)
+    if (!owner || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized()) return false
+
+    const result = ask(owner, origin, missing).catch(() => false)
+    active = { origin, items: missing, result }
+    const allowed = await result
+    active = undefined
     for (const item of missing) decisions.set(key(item), allowed)
     return allowed
   }
 
   session.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
     if (silent.has(permission)) return true
+    if (details.isMainFrame !== true) return false
     const origin = website(details.securityOrigin ?? requestingOrigin)
     if (origin && permission === 'notifications') return decisions.get(origin + '/notifications') === true
     if (origin && permission === 'media' && (details.mediaType === 'audio' || details.mediaType === 'video')) {
@@ -78,7 +84,7 @@ export function installBrowserPermissions(
     const url = 'securityOrigin' in details ? details.securityOrigin ?? details.requestingUrl : details.requestingUrl
     const origin = website(url)
     const requested = requestedCapabilities(permission, details)
-    if (!origin || !requested.length) {
+    if (details.isMainFrame !== true || !origin || !requested.length) {
       logDenied('request', permission, origin ?? 'unknown')
       return callback(false)
     }

@@ -16,7 +16,6 @@ import { GuestLifecycle } from '../sidebar-browser'
 
 const createdWindows: any[] = []
 const promptPermission = mock(async () => ({ response: 0 }))
-const findOwner = mock((_contents: unknown) => createdWindows[0])
 let toolbarLoadFailuresRemaining = 0
 const mockShellOpenExternal = mock(async () => {})
 const mockIpcMainHandle = mock(() => {})
@@ -120,6 +119,7 @@ function createMockWindow(opts?: { width?: number; height?: number; minWidth?: n
       for (const cb of listeners[event] || []) cb(...args)
     },
     isDestroyed: mock(() => false),
+    isVisible: mock(() => true),
     isMinimized: mock(() => false),
     restore: mock(() => {}),
     show: mock(() => {}),
@@ -163,7 +163,6 @@ mock.module('electron', () => ({
     getPath: mock((name: string) => name === 'downloads' ? '/tmp/mock-downloads' : `/tmp/mock-${name}`),
   },
   BrowserWindow: class MockBrowserWindow {
-    static fromWebContents = findOwner
     webContents: any
     constructor(opts?: any) {
       const win = createMockWindow(opts)
@@ -636,13 +635,16 @@ describe('BrowserPaneManager', () => {
     expect(states.length).toBe(countAfterDestroy)
   })
 
-  function permissions() {
+  async function permissions() {
     mockPartition.setPermissionCheckHandler.mockClear()
     mockPartition.setPermissionRequestHandler.mockClear()
-    const { host, attach } = setupSidebar()
+    const { host, attach, command } = setupSidebar()
     host.webContents._emit('will-attach-webview', {}, { src: 'about:blank', partition: 'persist:browser-pane' })
     expect(mockPartition.setPermissionRequestHandler).toHaveBeenCalledTimes(1)
-    const guest = Object.assign(attach(42), { hostWebContents: host.webContents })
+    const guest = attach(42)
+    const sync = (selected: boolean, visible: boolean) => command({ senderFrame: host.webContents.mainFrame },
+      42, { type: 'sync', sessionId: 'a', selected, visible })
+    await sync(true, true)
     manager.createInstance('permissions')
     expect(mockPartition.setPermissionRequestHandler).toHaveBeenCalledTimes(1)
     expect(mockPartition.setPermissionCheckHandler).toHaveBeenCalledTimes(1)
@@ -651,16 +653,20 @@ describe('BrowserPaneManager', () => {
     const url = 'https://meet.example/room?private=1'
     promptPermission.mockClear()
     return {
-      host,
-      check: (permission: string, mediaType?: string, origin = url) =>
-        check(guest, permission, origin, { mediaType }),
-      request: (permission: string, mediaTypes?: string[], requestingUrl = url, contents: ReturnType<typeof createMockWebContents> = guest) =>
-        new Promise<boolean>(resolve => request(contents, permission, resolve, { requestingUrl, mediaTypes })),
+      host, sync,
+      standaloneRequest: () => new Promise<boolean>(resolve => {
+        const page = manager.getInstance('permissions')!.pageView.webContents
+        request(page, 'notifications', resolve, { requestingUrl: url, isMainFrame: true })
+      }),
+      check: (permission: string, mediaType?: string, origin = url, isMainFrame = true) =>
+        check(guest, permission, origin, { mediaType, isMainFrame }),
+      request: (permission: string, mediaTypes?: string[], requestingUrl = url, isMainFrame = true) =>
+        new Promise<boolean>(resolve => request(guest, permission, resolve, { requestingUrl, mediaTypes, isMainFrame })),
     }
   }
 
   it('denies sensitive and unknown permissions on both paths without a prompt', async () => {
-    const { check, request } = permissions()
+    const { check, request } = await permissions()
     for (const name of ['clipboard-read', 'geolocation', 'idle-detection', 'window-management', 'unknown']) {
       expect(check(name)).toBe(false)
       expect(await request(name)).toBe(false)
@@ -672,15 +678,14 @@ describe('BrowserPaneManager', () => {
     expect(promptPermission).not.toHaveBeenCalled()
   })
 
-  it('shares a single notification decision across guests by origin and remembers refusal', async () => {
-    const { check, request, host } = permissions()
+  it('shares a single notification decision by origin and remembers refusal', async () => {
+    const { check, request, host } = await permissions()
     expect(check('notifications')).toBe(false)
     const first = request('notifications', undefined, 'https://meet.example/guest')
-    expect(findOwner).toHaveBeenLastCalledWith(host.webContents)
-    expect(promptPermission).toHaveBeenCalledWith(createdWindows[0], expect.objectContaining({
+    expect(promptPermission).toHaveBeenCalledWith(host, expect.objectContaining({
       detail: 'https://meet.example', cancelId: 0, defaultId: 0,
     }))
-    expect(await Promise.all([first, request('notifications', undefined, undefined, createMockWebContents())])).toEqual([false, false])
+    expect(await Promise.all([first, request('notifications')])).toEqual([false, false])
     expect(await request('notifications')).toBe(false)
     expect(promptPermission).toHaveBeenCalledTimes(1)
     promptPermission.mockResolvedValueOnce({ response: 1 })
@@ -690,8 +695,63 @@ describe('BrowserPaneManager', () => {
     expect(promptPermission).toHaveBeenCalledTimes(2)
   })
 
+  it('requires a visible standalone page for prompts and shares its decision with the sidebar', async () => {
+    const { standaloneRequest, request } = await permissions()
+    expect(await standaloneRequest()).toBe(false)
+    expect(promptPermission).not.toHaveBeenCalled()
+    const owner = manager.getInstance('permissions')!.window
+    createdWindows[1]._emit('show')
+    promptPermission.mockResolvedValueOnce({ response: 1 })
+    expect(await Promise.all([standaloneRequest(), request('notifications')])).toEqual([true, true])
+    expect(promptPermission).toHaveBeenCalledWith(owner, expect.anything())
+    expect(promptPermission).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies subframes before and after a top-level grant on both paths', async () => {
+    const { check, request } = await permissions()
+    for (const permission of ['notifications', 'media']) {
+      const devices = permission === 'media' ? ['audio'] : undefined
+      expect(await request(permission, devices, undefined, false)).toBe(false)
+      promptPermission.mockResolvedValueOnce({ response: 1 })
+      expect(await request(permission, devices)).toBe(true)
+      expect(check(permission, devices?.[0])).toBe(true)
+      expect(check(permission, devices?.[0], undefined, false)).toBe(false)
+      expect(await request(permission, devices, undefined, false)).toBe(false)
+    }
+    expect(promptPermission).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops unrelated prompts while busy without remembering a refusal', async () => {
+    const { request } = await permissions()
+    const other = 'https://other.example'
+    const first = request('notifications')
+    const competing = request('notifications', undefined, other)
+    const camera = request('media', ['video'])
+    expect(await Promise.all([first, competing, camera])).toEqual([false, false, false])
+    expect(promptPermission).toHaveBeenCalledTimes(1)
+    promptPermission.mockResolvedValueOnce({ response: 1 })
+    expect(await request('notifications', undefined, other)).toBe(true)
+    expect(promptPermission).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows retry after a hidden owner, collapsed sidebar or unselected tab becomes visible', async () => {
+    const { host, request, sync } = await permissions()
+    host.isVisible.mockReturnValueOnce(false)
+    expect(await request('notifications')).toBe(false)
+    host.isMinimized.mockReturnValueOnce(true)
+    expect(await request('notifications')).toBe(false)
+    await sync(false, true)
+    expect(await request('notifications')).toBe(false)
+    await sync(true, false)
+    expect(await request('notifications')).toBe(false)
+    expect(promptPermission).not.toHaveBeenCalled()
+    await sync(true, true)
+    promptPermission.mockResolvedValueOnce({ response: 1 })
+    expect(await request('notifications')).toBe(true)
+  })
+
   it('keeps device choices separate and never upgrades a refusal with a combined request', async () => {
-    const { check, request } = permissions()
+    const { check, request } = await permissions()
     promptPermission.mockResolvedValueOnce({ response: 1 })
     const audio = request('media', ['audio'])
     expect(check('media', 'audio')).toBe(false)
@@ -708,7 +768,7 @@ describe('BrowserPaneManager', () => {
   })
 
   it('asks once for both devices and reuses the answer for either device', async () => {
-    const { request } = permissions()
+    const { request } = await permissions()
     promptPermission.mockResolvedValueOnce({ response: 1 })
     expect(await request('media', ['audio', 'video'])).toBe(true)
     expect(await request('media', ['video'])).toBe(true)
@@ -717,7 +777,7 @@ describe('BrowserPaneManager', () => {
   })
 
   it('fails closed on invalid origins, ambiguous media and dialog errors', async () => {
-    const { request } = permissions()
+    const { request } = await permissions()
     for (const url of ['invalid', 'file:///tmp/test', 'data:text/plain,hello']) {
       expect(await request('notifications', undefined, url)).toBe(false)
     }
