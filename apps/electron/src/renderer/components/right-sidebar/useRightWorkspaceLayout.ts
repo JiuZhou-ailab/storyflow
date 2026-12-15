@@ -153,6 +153,7 @@ export function useRightWorkspaceLayout({
 
   const latestRef = React.useRef({
     layout,
+    widthModel,
     rightPaneMinWidth,
     rightPaneMaxWidth,
     directoryMinWidth,
@@ -164,6 +165,7 @@ export function useRightWorkspaceLayout({
   })
   latestRef.current = {
     layout,
+    widthModel,
     rightPaneMinWidth,
     rightPaneMaxWidth,
     directoryMinWidth,
@@ -197,8 +199,8 @@ export function useRightWorkspaceLayout({
       const ok = latestRef.current.beforeCollapse
         ? await latestRef.current.beforeCollapse()
         : true
-      if (!ok) return
       setRightPaneDesiredWidthState(lastExpandedWidthRef.current)
+      if (!ok) return
       setIsMaximized(false)
       setUserRightPaneVisible(false)
     } finally {
@@ -238,12 +240,21 @@ export function useRightWorkspaceLayout({
     stopDragRef.current?.()
 
     const startX = event.clientX
-    const startWidth = latestRef.current.layout.rightPaneWidth || lastExpandedWidthRef.current
+    const startWidth = latestRef.current.widthModel === 'outer-total'
+      ? (latestRef.current.layout.totalRightWidth || lastExpandedWidthRef.current)
+      : (latestRef.current.layout.rightPaneWidth || lastExpandedWidthRef.current)
+    // Snapshot the pre-drag expanded width on mousedown so intermediate moves through
+    // valid widths (>= minWidth) never overwrite the restore target if this drag collapses.
+    const preDragExpandedWidth = Math.max(latestRef.current.rightPaneMinWidth, startWidth)
+    lastExpandedWidthRef.current = preDragExpandedWidth
     const previousCursor = document.body.style.cursor
     const previousUserSelect = document.body.style.userSelect
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
     setIsResizing('right-pane')
+    let pendingCollapse: { preservableWidth: number } | null = null
+    let lastSettledNextWidth = startWidth
+    let hasMoved = false
 
     const cleanup = () => {
       document.removeEventListener('mousemove', handleMouseMove, true)
@@ -257,8 +268,10 @@ export function useRightWorkspaceLayout({
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       moveEvent.preventDefault()
+      hasMoved = true
       const current = latestRef.current
-      const directoryReserve = current.layout.directoryVisible
+      const isOuterTotal = current.widthModel === 'outer-total'
+      const directoryReserve = !isOuterTotal && current.layout.directoryVisible
         ? current.layout.directoryWidth
         : 0
       const maxAvailable = Math.min(
@@ -275,22 +288,35 @@ export function useRightWorkspaceLayout({
         minWidth: current.rightPaneMinWidth,
         maxWidth: maxAvailable,
         collapseOvershoot: current.collapseOvershoot,
-        lastExpandedWidth: lastExpandedWidthRef.current,
+        lastExpandedWidth: preDragExpandedWidth,
       })
 
       setPreviewCollapse(result.previewCollapse)
+      pendingCollapse = result.previewCollapse
+        ? { preservableWidth: result.preservableWidth }
+        : null
       if (result.shouldCollapse) {
+        lastExpandedWidthRef.current = result.preservableWidth
         cleanup()
         void collapseRightPaneWithGuard()
         return
       }
 
-      lastExpandedWidthRef.current = result.preservableWidth
+      lastSettledNextWidth = result.nextWidth
       setRightPaneDesiredWidthState(result.nextWidth)
     }
 
     const handleMouseUp = () => {
+      const collapseToCommit = pendingCollapse
       cleanup()
+      if (collapseToCommit) {
+        lastExpandedWidthRef.current = collapseToCommit.preservableWidth
+        void collapseRightPaneWithGuard()
+        return
+      }
+      if (hasMoved) {
+        lastExpandedWidthRef.current = Math.max(latestRef.current.rightPaneMinWidth, lastSettledNextWidth)
+      }
     }
 
     stopDragRef.current = cleanup

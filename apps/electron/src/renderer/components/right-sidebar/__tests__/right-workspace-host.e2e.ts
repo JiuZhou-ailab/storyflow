@@ -189,6 +189,83 @@ test('RightWorkspaceSplitHost supports full-view toggle, outward drag-collapse, 
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'w', code: 'KeyW', modifiers }, app.sid)
     await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'w', code: 'KeyW', modifiers }, app.sid)
     await waitFor(app, 'document.querySelectorAll(\'[role="tab"]\').length === 11', 5_000, 'Cmd/Ctrl+W works once right pane is visible')
+
+    // 5. P2 outer-total first-step drag regression: [total=680, dir=220] -> left 1,2,3px must yield [681,220], [682,220], [683,220] (never jumping to [461,0])
+    await app.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 2, mobile: false }, app.sid)
+    await app.cdp.send('Page.navigate', { url: `http://127.0.0.1:${address.port}/index.html?widthModel=outer-total&defaultWidth=680` }, app.sid)
+    await waitFor(app, '!!window.__rightHostReady && Math.round(document.querySelector(\'[data-testid="right-workspace-pane"]\')?.getBoundingClientRect().width || 0) === 680', 10_000, 'outer-total mounted at 680')
+
+    const readOuterAndDirWidths = () => evalOn<{ pane: number; dir: number }>(app!, `({
+      pane: Math.round(document.querySelector('[data-testid="right-workspace-pane"]').getBoundingClientRect().width),
+      dir: Math.round(document.querySelector('[data-testid="right-workspace-directory-pane"]').getBoundingClientRect().width),
+    })`)
+
+    expect(await readOuterAndDirWidths()).toEqual({ pane: 680, dir: 220 })
+    const outerSash = await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-testid="right-workspace-resize-sash"]').getBoundingClientRect()
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    })()`)
+
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: outerSash.x, y: outerSash.y, button: 'left', clickCount: 1 }, app.sid)
+    for (const step of [1, 2, 3]) {
+      await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: outerSash.x - step, y: outerSash.y, button: 'left' }, app.sid)
+      expect(await readOuterAndDirWidths()).toEqual({ pane: 680 + step, dir: 220 })
+    }
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: outerSash.x - 3, y: outerSash.y, button: 'left' }, app.sid)
+    expect(await readOuterAndDirWidths()).toEqual({ pane: 683, dir: 220 })
+
+    // P2 regression: continuous mousemove passing through valid widths (650..320) into previewCollapse (280)
+    // must still restore the pre-drag 683px two-column width on release & reopen.
+    const sashBeforeContinuousCollapse = await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-testid="right-workspace-resize-sash"]').getBoundingClientRect()
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    })()`)
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sashBeforeContinuousCollapse.x, y: sashBeforeContinuousCollapse.y, button: 'left', clickCount: 1 }, app.sid)
+    for (const targetWidth of [650, 640, 560, 480, 400, 320, 310, 300, 280]) {
+      const moveX = sashBeforeContinuousCollapse.x + (683 - targetWidth)
+      await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: moveX, y: sashBeforeContinuousCollapse.y, button: 'left' }, app.sid)
+    }
+    await waitFor(app, '!!document.querySelector(\'[data-testid="right-workspace-collapse-hint"]\')', 5_000, 'outer-total shows release-to-collapse hint at 280px after continuous moves')
+    expect(await evalOn<string | undefined>(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible')).toBe('true')
+    const previewReleaseX = sashBeforeContinuousCollapse.x + (683 - 280)
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: previewReleaseX, y: sashBeforeContinuousCollapse.y, button: 'left' }, app.sid)
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "false"', 5_000, 'outer-total preview-zone release collapsed right pane')
+    await evalOn(app, 'document.querySelector(\'[data-testid="right-workspace-expand-button"]\').click()')
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "true"', 5_000, 'outer-total restored after preview-zone release collapse')
+    expect(await readOuterAndDirWidths()).toEqual({ pane: 683, dir: 220 })
+
+    // Drag continuously into previewCollapse zone (~280px), then drag back left (~350px) -> hint clears and mouseup stays open at 350px!
+    const sashAt683 = await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-testid="right-workspace-resize-sash"]').getBoundingClientRect()
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    })()`)
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sashAt683.x, y: sashAt683.y, button: 'left', clickCount: 1 }, app.sid)
+    for (const targetWidth of [650, 560, 440, 320, 280]) {
+      await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sashAt683.x + (683 - targetWidth), y: sashAt683.y, button: 'left' }, app.sid)
+    }
+    await waitFor(app, '!!document.querySelector(\'[data-testid="right-workspace-collapse-hint"]\')', 5_000, 'Collapse hint visible in preview zone')
+    for (const targetWidth of [300, 350]) {
+      await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sashAt683.x + (683 - targetWidth), y: sashAt683.y, button: 'left' }, app.sid)
+    }
+    await waitFor(app, '!document.querySelector(\'[data-testid="right-workspace-collapse-hint"]\')', 5_000, 'Collapse hint cleared when dragging back above preview threshold')
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: sashAt683.x + (683 - 350), y: sashAt683.y, button: 'left' }, app.sid)
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "true"', 5_000, 'Drag-back cancel keeps right pane open')
+    expect(await evalOn<number>(app, 'Math.round(document.querySelector(\'[data-testid="right-workspace-pane"]\').getBoundingClientRect().width)')).toBe(350)
+
+    // Drag outward continuously past collapse threshold (320 - 64 = 256) and verify expand restores 350px
+    const sashAt350 = await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-testid="right-workspace-resize-sash"]').getBoundingClientRect()
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+    })()`)
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sashAt350.x, y: sashAt350.y, button: 'left', clickCount: 1 }, app.sid)
+    for (const targetWidth of [330, 310, 290, 250]) {
+      await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sashAt350.x + (350 - targetWidth), y: sashAt350.y, button: 'left' }, app.sid)
+    }
+    await app.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: sashAt350.x + (350 - 250), y: sashAt350.y, button: 'left' }, app.sid)
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "false"', 5_000, 'outer-total outward drag collapsed right pane')
+    await evalOn(app, 'document.querySelector(\'[data-testid="right-workspace-expand-button"]\').click()')
+    await waitFor(app, 'document.querySelector(\'[data-testid="right-workspace-split-host"]\')?.dataset.rightVisible === "true"', 5_000, 'outer-total restored after drag collapse')
+    expect(await evalOn<number>(app, 'Math.round(document.querySelector(\'[data-testid="right-workspace-pane"]\').getBoundingClientRect().width)')).toBe(350)
   } finally {
     await app?.close()
     server.close()

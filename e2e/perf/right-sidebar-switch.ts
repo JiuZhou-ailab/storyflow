@@ -29,6 +29,7 @@ import {
   writingDocumentReadyExpression,
 } from './navigation.ts'
 import { enterFirstWritingWorkspace, openExpandedProjectSession } from './run.ts'
+import { hasVisibleExpandedRightSidebarButton } from '../../apps/electron/src/renderer/components/right-sidebar/right-workspace-state.ts'
 
 const FIXTURE = process.env.PERF_FIXTURE || DEFAULT_FIXTURE
 const LOOPS = Number.parseInt(process.env.PERF_RIGHT_SWITCH_LOOPS || '100', 10)
@@ -115,7 +116,7 @@ async function navigateAndAwaitSessionSwitch(
 }
 
 async function isRightSidebarActuallyExpanded(live: LaunchedApp): Promise<boolean> {
-  return evalOn<boolean>(live, `document.querySelector('button[aria-label="收起右侧栏"]') !== null`)
+  return evalOn<boolean>(live, `(${hasVisibleExpandedRightSidebarButton.toString()})(document)`)
 }
 
 async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchReport['longSessionSwitches']> {
@@ -128,7 +129,7 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
 
   // Keep the right sidebar expanded while switching long sessions so sidebar effects are exercised too.
   await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
-  await waitFor(live, `document.querySelector('button[aria-label="收起右侧栏"]') !== null`, 5_000, 'Right sidebar expanded (collapse button visible)')
+  await waitFor(live, `Array.from(document.querySelectorAll('button[aria-label="收起右侧栏"]')).some((btn) => btn.getAttribute('aria-expanded') === 'true' && !btn.closest('[aria-hidden="true"]') && btn.getClientRects().length > 0)`, 5_000, 'Right sidebar expanded (collapse button visible & aria-expanded=true)')
   const rightSidebarOpen = await isRightSidebarActuallyExpanded(live)
   if (!rightSidebarOpen) {
     throw new Error('Right sidebar failed to expand before long-session switch test')

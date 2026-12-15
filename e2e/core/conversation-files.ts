@@ -70,13 +70,15 @@ try {
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dirSashRect.x + 60, y: dirSashRect.y }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dirSashRect.x + 60, y: dirSashRect.y, button: 'left', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().width > ${dirWidthBefore + 20}`, 5000, 'Left directory in conversation files is resizable')
-  // Collapse and restore directory toggle in wide mode.
+  // Collapse and restore directory toggle in wide mode (must restore docked column with resize sash, not overlay).
   const directoryToggle = `document.querySelector('[data-testid="conversation-files"] button[aria-label="收起目录"]')`
   const previewWidth = await evalOn<number>(live, `document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().width`)
   await evalOn(live, `${directoryToggle}.click()`)
   await waitFor(live, `!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().width > ${previewWidth}`), true)
   await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]').click()`)
+  await waitFor(live, `!!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory-resize-sash"]')`, 5000, 'Reopening wide conversation directory restores docked resize sash')
+  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().right <= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().left + 1`), true, 'Reopened wide conversation directory remains docked beside preview')
   await waitFor(live, fileButton)
   // Shrink back below 640px so subsequent checks also exercise narrow mode.
   const wideOuterSash = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
@@ -279,6 +281,35 @@ try {
   await waitFor(live, toggle)
   assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-files"]')`), false, 'Closing the compact drawer does not open the desktop dock')
   console.log('PASS: compact chat link opens the drawer and selects its target')
+
+  // Narrow desktop (900px with activity rail) conversation file link must directly maximize right workspace
+  // both immediately after shrink AND once the 900px layout has settled.
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
+  await evalOn(live, `document.querySelector('button[aria-label="展开侧边栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[aria-label="收起侧边栏"]') && !!document.querySelector('button[aria-label="展开右侧栏"]')`, 5000, '900px desktop with activity rail ready')
+  await evalOn(live, `${link}.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, 'Immediate 900px conversation file link maximizes right workspace')
+  await waitFor(live, reportVisible, 5000, 'Immediate 900px conversation file link renders file content')
+  await evalOn(live, `document.querySelector('[data-testid="right-workspace-return-to-chat"]')?.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'right-pane-collapsed'`, 5000, 'Returning from narrow maximized conversation file restores collapsed dock')
+
+  // Also test: 1440px collapsed -> shrink to 900px -> immediate click AND settled click
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'expanded' && Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 0) >= 1180`, 5000, 'Widened to 1440px expanded before narrow conversation-file shrink')
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]')`, 5000, '1440px right pane collapsed')
+  await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
+  await evalOn(live, `${link}.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, '1440->900 immediate conversation file click maximizes on first click')
+  await waitFor(live, reportVisible, 5000, '1440->900 immediate click renders report')
+
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]') && Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 9999) <= 665`, 5000, '900px collapsed and main area settled')
+  await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+  await evalOn(live, `${link}.click()`)
+  await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, 'Settled 900px conversation file link maximizes on first click')
+  await waitFor(live, reportVisible, 5000, 'Settled 900px conversation file link renders report')
+  console.log('PASS: 900px narrow conversation file link opens maximized preview directly (immediate & settled)')
 } catch (error) {
   if (app) console.error(await evalOn(app, `document.body.innerText.slice(-5000)`))
   throw error

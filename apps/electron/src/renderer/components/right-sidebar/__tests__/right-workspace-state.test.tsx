@@ -168,6 +168,8 @@ describe('right-workspace geometry and directory modes', () => {
     expect(isRightWorkspaceWide(639)).toBe(false)
     expect(isRightWorkspaceWide(640)).toBe(true)
     expect(isRightWorkspaceWide(460, true)).toBe(true)
+    expect(isRightWorkspaceWide(460, true, 560)).toBe(false)
+    expect(isRightWorkspaceWide(460, true, 640)).toBe(true)
 
     expect(resolveWorkspaceDirectoryMode({
       isWide: false,
@@ -307,8 +309,14 @@ void i18nInstance.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 })
 
+window.__sidebarSyncHistory = []
 window.sidebarBrowser = {
-  command: async () => undefined,
+  command: async (_id, command) => {
+    if (command && command.type === 'sync') {
+      window.__sidebarSyncHistory.push({ sessionId: command.sessionId, visible: Boolean(command.visible) })
+    }
+    return undefined
+  },
   subscribe: () => () => {},
 }
 
@@ -332,7 +340,7 @@ function StatefulBrowserProbe() {
   )
 }
 
-function makeCapabilities(next) {
+function makeCapabilities() {
   return [
     {
       id: 'files',
@@ -345,12 +353,12 @@ function makeCapabilities(next) {
       label: '浏览器',
       icon: <span>B</span>,
       keepAlive: true,
-      render: () => (
+      render: (context) => (
         <div className="flex h-full min-h-0 flex-col">
           <StatefulBrowserProbe />
           <SidebarBrowser
             sessionId="sess-keepalive"
-            visible={next.visible && !next.suspendedByRoute && next.activeCapability === 'browser'}
+            visible={context?.visible ?? false}
           />
         </div>
       ),
@@ -377,7 +385,7 @@ function renderState(next) {
               width={460}
               onResizeStart={() => {}}
               onClose={() => {}}
-              capabilities={makeCapabilities(next)}
+              capabilities={makeCapabilities()}
               activeCapability={next.activeCapability}
               onSelectCapability={() => {}}
             />
@@ -388,10 +396,12 @@ function renderState(next) {
   })
 }
 
-window.__runKeepAliveChecks = () => {
+window.__runKeepAliveChecks = async () => {
   try {
+    const flushEffects = () => new Promise(resolve => setTimeout(resolve, 0))
     const results = []
     renderState({ visible: true, suspendedByRoute: false, activeCapability: 'browser' })
+    await flushEffects()
     const initialNode = document.querySelector('[data-testid="keepalive-probe"]')
     const incBtn = document.querySelector('[data-testid="probe-inc"]')
     const input = document.querySelector('[data-testid="probe-input"]')
@@ -404,11 +414,23 @@ window.__runKeepAliveChecks = () => {
       incBtn.click()
       newBrowserTabBtn.click()
     })
+    await flushEffects()
     input.value = 'session-state'
     const initialWebviews = Array.from(document.querySelectorAll('[data-capability-panel="browser"] webview'))
     if (initialWebviews.length !== 2) {
       throw new Error('Expected 2 SidebarBrowser webviews after opening a tab, got ' + initialWebviews.length)
     }
+    initialWebviews.forEach((webview, index) => {
+      webview.getWebContentsId = () => 100 + index
+      webview.getURL = () => 'about:blank'
+      webview.isLoading = () => false
+      webview.canGoBack = () => false
+      webview.canGoForward = () => false
+      flushSync(() => {
+        webview.dispatchEvent(new Event('dom-ready'))
+      })
+    })
+    await flushEffects()
 
     const steps = [
       { step: 'initial', visible: true, suspendedByRoute: false, activeCapability: 'browser' },
@@ -424,6 +446,7 @@ window.__runKeepAliveChecks = () => {
 
     for (const s of steps) {
       renderState(s)
+      await flushEffects()
       const currentNode = document.querySelector('[data-testid="keepalive-probe"]')
       const currentCount = document.querySelector('[data-testid="probe-inc"]')?.textContent
       const currentInput = document.querySelector('[data-testid="probe-input"]')?.value
@@ -441,7 +464,7 @@ window.__runKeepAliveChecks = () => {
         sameWebviewNodes: currentWebviews[0] === initialWebviews[0] && currentWebviews[1] === initialWebviews[1],
       })
     }
-    return { ok: true, results }
+    return { ok: true, results, syncHistory: window.__sidebarSyncHistory }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? (error.stack || error.message) : String(error) }
   }
@@ -517,6 +540,7 @@ app.whenReady().then(async () => {
       const payload = JSON.parse(stdout.split('RESULT:')[1]!.trim()) as {
         ok: boolean
         error?: string
+        syncHistory?: Array<{ sessionId: string; visible: boolean }>
         results?: Array<{
           step: string
           mounts: number
@@ -545,6 +569,10 @@ app.whenReady().then(async () => {
           sameWebviewNodes: true,
         })
       }
+      // Verify RightWorkspaceHost capability render forwards exact live visibility to SidebarBrowser
+      expect(payload.syncHistory).toContainEqual({ sessionId: 'sess-keepalive', visible: true })
+      expect(payload.syncHistory).toContainEqual({ sessionId: 'sess-keepalive', visible: false })
+      expect(payload.syncHistory?.at(-1)).toEqual({ sessionId: 'sess-keepalive', visible: true })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

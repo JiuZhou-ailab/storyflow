@@ -34,6 +34,8 @@ import {
   FolderTree,
   GitCompareArrows,
   Globe,
+  Maximize2,
+  Minimize2,
   PanelRightOpen,
   Pencil,
 } from "lucide-react"
@@ -85,19 +87,26 @@ import { RightWorkspaceHost } from "../right-sidebar/RightWorkspaceHost"
 import {
   clampDirectoryWidth,
   clampRightWorkspaceWidth,
+  closeAllScopedTabs,
+  closeOtherScopedTabs,
   getNarrowOverlayDirectoryWidth,
   getProjectScopeKey,
   getRightWorkspaceMaxWidth,
   getScopedTabs,
   getSessionScopeKey,
-  isRightWorkspaceWide,
   openScopedTab,
+  reorderScopedTabs,
   resolveWorkspaceDirectoryMode,
   rightWorkspaceCapabilityByScopeAtom,
   rightWorkspaceTabsByScopeAtom,
   type RightWorkspaceCapabilityId,
   type RightWorkspaceCapabilityModule,
 } from "../right-sidebar/right-workspace-state"
+import {
+  RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
+  resolveResponsiveRightWorkspaceLayout,
+  resolveRightWorkspaceDragResize,
+} from "../right-sidebar/right-workspace-layout-policy"
 import { formatNovelWorkspaceFileTitle } from "@/components/writing/novel-file-display"
 import type {
   WorkspaceFileTreeMenuAction,
@@ -144,7 +153,7 @@ import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuse
 import { useStatuses } from "@/hooks/useStatuses"
 import { useLabels } from "@/hooks/useLabels"
 import { useViews } from "@/hooks/useViews"
-import { useContainerWidth } from "@/hooks/useContainerWidth"
+import { useSyncContainerWidth } from "@/hooks/useContainerWidth"
 import { invalidateWorkspaceSkillsCache, loadSkillsForWorkspace } from "@/hooks/useWorkspaceSkills"
 import { PERMISSION_MODE_ORDER } from "@craft-agent/shared/agent/modes"
 import { LabelIcon } from "@/components/ui/label-icon"
@@ -184,7 +193,10 @@ import {
   PANEL_MIN_WIDTH,
   PANEL_SPRING,
   RIGHT_WORKSPACE_DEFAULT_WIDTH,
+  RIGHT_WORKSPACE_MIN_WIDTH,
+  RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH,
   WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+  WORKSPACE_DIRECTORY_MIN_WIDTH,
   WRITING_ASSISTANT_MIN_WIDTH,
 } from "./panel-constants"
 import {
@@ -753,9 +765,11 @@ function AppShellContent({
   const [workspaceDirectoryWidth, setWorkspaceDirectoryWidth] = React.useState(() => {
     return storage.get(storage.KEYS.workspaceDirectoryWidth, WORKSPACE_DIRECTORY_DEFAULT_WIDTH)
   })
-  const [rightWorkspaceVisible, setRightWorkspaceVisible] = React.useState(() => {
+  const [userRightWorkspaceVisible, setUserRightWorkspaceVisible] = React.useState(() => {
     return storage.get(storage.KEYS.writingWorkspaceVisible, false)
   })
+  const [rightWorkspaceMaximized, setRightWorkspaceMaximized] = React.useState(false)
+  const [rightDragPreviewCollapse, setRightDragPreviewCollapse] = React.useState(false)
   const [compactWorkspaceRoot, setCompactWorkspaceRoot] = React.useState<string | null>(null)
   const [workspaceDirectoryVisible, setWorkspaceDirectoryVisible] = React.useState(() => {
     // Before independent directory folding existed, workspaceDirectoryVisible
@@ -773,7 +787,7 @@ function AppShellContent({
   // and switches to single-panel mode. Works in both webui (narrow viewport) and
   // desktop (narrow window or small screen).
   const shellRef = useRef<HTMLDivElement>(null)
-  const shellWidth = useContainerWidth(shellRef)
+  const [shellWidth, syncShellWidth] = useSyncContainerWidth(shellRef)
   const MOBILE_THRESHOLD = 768
   const requestedCompact = shellWidth > 0 && shellWidth < MOBILE_THRESHOLD
   const [isAutoCompact, setIsAutoCompact] = React.useState(false)
@@ -816,12 +830,26 @@ function AppShellContent({
   const sessionListPanelRef = React.useRef<HTMLDivElement>(null)
   const latestSessionListWidthRef = React.useRef(sessionListWidth)
   const latestRightWorkspaceWidthRef = React.useRef(rightWorkspaceWidth)
+  const latestEffectiveRightWorkspaceWidthRef = React.useRef(rightWorkspaceWidth)
+  const lastExpandedRightWorkspaceWidthRef = React.useRef(Math.max(RIGHT_WORKSPACE_MIN_WIDTH, rightWorkspaceWidth))
+  const latestRightWorkspaceVisibleRef = React.useRef(userRightWorkspaceVisible)
+  const pendingRightWorkspaceRevealRef = React.useRef(false)
+  const latestActivityRailOffsetRef = React.useRef(activityRailOffset)
+  latestActivityRailOffsetRef.current = activityRailOffset
+  const latestVisibleSessionListWidthRef = React.useRef(0)
+  const latestConversationFileRequestTargetRef = React.useRef<'desktop' | 'compact' | null>(null)
   const latestWorkspaceDirectoryWidthRef = React.useRef(workspaceDirectoryWidth)
   // Delta-based resize baselines: once the directory anchors the window's right
   // edge, the manuscript column no longer touches any edge, so its width is
   // tracked as an offset from where the drag started rather than from a wall.
   const resizeStartXRef = React.useRef(0)
   const resizeStartWidthRef = React.useRef(0)
+
+  React.useEffect(() => {
+    if (isAutoCompact && rightWorkspaceMaximized) {
+      setRightWorkspaceMaximized(false)
+    }
+  }, [isAutoCompact, rightWorkspaceMaximized])
 
   const [session, setSession] = useSession()
   const { resolvedMode, isDark, setMode } = useTheme()
@@ -1103,6 +1131,7 @@ function AppShellContent({
     ? activityRailControlsWidth
     : !isActivityRailVisible && hideSessionListNavigator ? activityRailWidth + 16 : null
   const visibleSessionListWidth = hideSessionListNavigator ? 0 : sessionListWidth
+  latestVisibleSessionListWidthRef.current = visibleSessionListWidth
 
   const enabledModes = PERMISSION_MODE_ORDER
 
@@ -1499,12 +1528,22 @@ function AppShellContent({
   }, [workspaceDirectoryWidth])
 
   React.useEffect(() => {
-    storage.set(storage.KEYS.writingWorkspaceVisible, rightWorkspaceVisible)
-  }, [rightWorkspaceVisible])
+    storage.set(storage.KEYS.writingWorkspaceVisible, userRightWorkspaceVisible)
+  }, [userRightWorkspaceVisible])
 
   React.useEffect(() => {
     storage.set(storage.KEYS.workspaceDirectoryVisible, workspaceDirectoryVisible)
   }, [workspaceDirectoryVisible])
+
+  const collapseRightWorkspaceFromShell = React.useCallback(async (): Promise<boolean> => {
+    pendingRightWorkspaceRevealRef.current = false
+    const saved = isProjectRuntime ? await ensureNovelDocumentSavedRef.current() : await requestDocumentLeave()
+    if (!saved) return false
+    setConversationFileRequest(undefined)
+    setRightWorkspaceMaximized(false)
+    setUserRightWorkspaceVisible(false)
+    return true
+  }, [isProjectRuntime])
 
   const beginResize = React.useCallback((
     mode: 'session-list' | 'document-dock' | 'directory-dock',
@@ -1517,7 +1556,15 @@ function AppShellContent({
     resizeStartXRef.current = e.clientX
     resizeStartWidthRef.current = mode === 'directory-dock'
       ? latestWorkspaceDirectoryWidthRef.current
-      : latestRightWorkspaceWidthRef.current
+      : mode === 'document-dock'
+        ? latestEffectiveRightWorkspaceWidthRef.current
+        : latestSessionListWidthRef.current
+    // Capture the expanded width before this drag starts so intermediate mousemoves
+    // passing through valid widths (>= 320px) never clobber the pre-drag restore target.
+    const preDragExpandedWidth = Math.max(RIGHT_WORKSPACE_MIN_WIDTH, resizeStartWidthRef.current)
+    if (mode === 'document-dock') {
+      lastExpandedRightWorkspaceWidthRef.current = preDragExpandedWidth
+    }
 
     const previousCursor = document.body.style.cursor
     const previousUserSelect = document.body.style.userSelect
@@ -1531,12 +1578,36 @@ function AppShellContent({
       setSessionListHandleY(clientY - rect.top)
     }
 
+    let hasMoved = false
+    let pendingRightCollapse: { preservableWidth: number; maxWidth: number } | null = null
+
+    const stopDrag = () => {
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+      setIsResizing(null)
+      setRightDragPreviewCollapse(false)
+      setSessionListHandleY(null)
+      document.removeEventListener('mousemove', handleMouseMove, true)
+      document.removeEventListener('mouseup', handleMouseUp, true)
+    }
+
+    const commitRightWorkspaceDragCollapse = (preservableWidth: number, maxWidth: number) => {
+      const restoredWidth = clampRightWorkspaceWidth(preservableWidth, maxWidth)
+      lastExpandedRightWorkspaceWidthRef.current = restoredWidth
+      latestRightWorkspaceWidthRef.current = restoredWidth
+      setRightWorkspaceWidth(restoredWidth)
+      storage.set(storage.KEYS.rightWorkspaceWidth, restoredWidth)
+      stopDrag()
+      void collapseRightWorkspaceFromShell()
+    }
+
     const updateWidth = (clientX: number) => {
+      hasMoved = true
       if (mode === 'directory-dock') {
         // The left directory owns the right-edge sash and widens when dragged right.
         const delta = clientX - resizeStartXRef.current
         const raw = resizeStartWidthRef.current + delta
-        const nextWidth = clampDirectoryWidth(raw, latestRightWorkspaceWidthRef.current)
+        const nextWidth = clampDirectoryWidth(raw, latestEffectiveRightWorkspaceWidthRef.current)
         latestWorkspaceDirectoryWidthRef.current = nextWidth
         setWorkspaceDirectoryWidth(nextWidth)
         return
@@ -1544,13 +1615,29 @@ function AppShellContent({
       if (mode === 'document-dock') {
         // The unified right workspace owns the left outer sash and widens when dragged left.
         const delta = resizeStartXRef.current - clientX
-        const raw = resizeStartWidthRef.current + delta
         const maxWidth = getRightWorkspaceMaxWidth({
           shellWidth,
           activityRailWidth: activityRailOffset,
           navigatorWidth: visibleSessionListWidth,
         })
-        const nextWidth = clampRightWorkspaceWidth(raw, maxWidth)
+        const dragResult = resolveRightWorkspaceDragResize({
+          startWidth: resizeStartWidthRef.current,
+          dragDeltaX: delta,
+          minWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+          maxWidth,
+          collapseOvershoot: RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
+          lastExpandedWidth: preDragExpandedWidth,
+        })
+        setRightDragPreviewCollapse(dragResult.previewCollapse)
+        if (dragResult.shouldCollapse) {
+          pendingRightCollapse = null
+          commitRightWorkspaceDragCollapse(dragResult.preservableWidth, maxWidth)
+          return
+        }
+        pendingRightCollapse = dragResult.previewCollapse
+          ? { preservableWidth: dragResult.preservableWidth, maxWidth }
+          : null
+        const nextWidth = clampRightWorkspaceWidth(dragResult.nextWidth, maxWidth)
         latestRightWorkspaceWidthRef.current = nextWidth
         setRightWorkspaceWidth(nextWidth)
         return
@@ -1575,26 +1662,30 @@ function AppShellContent({
     const handleMouseUp = () => {
       if (mode === 'directory-dock') {
         storage.set(storage.KEYS.workspaceDirectoryWidth, latestWorkspaceDirectoryWidthRef.current)
-        setSessionListHandleY(null)
       } else if (mode === 'document-dock') {
-        storage.set(storage.KEYS.rightWorkspaceWidth, latestRightWorkspaceWidthRef.current)
-        setSessionListHandleY(null)
+        if (pendingRightCollapse) {
+          const { preservableWidth, maxWidth } = pendingRightCollapse
+          pendingRightCollapse = null
+          commitRightWorkspaceDragCollapse(preservableWidth, maxWidth)
+          return
+        }
+        if (hasMoved) {
+          lastExpandedRightWorkspaceWidthRef.current = Math.max(
+            RIGHT_WORKSPACE_MIN_WIDTH,
+            latestRightWorkspaceWidthRef.current,
+          )
+          storage.set(storage.KEYS.rightWorkspaceWidth, latestRightWorkspaceWidthRef.current)
+        }
       } else {
         storage.set(storage.KEYS.sessionListWidth, latestSessionListWidthRef.current)
-        setSessionListHandleY(null)
       }
-
-      document.body.style.cursor = previousCursor
-      document.body.style.userSelect = previousUserSelect
-      setIsResizing(null)
-      document.removeEventListener('mousemove', handleMouseMove, true)
-      document.removeEventListener('mouseup', handleMouseUp, true)
+      stopDrag()
     }
 
     updateHandleY(e.clientY)
     document.addEventListener('mousemove', handleMouseMove, true)
     document.addEventListener('mouseup', handleMouseUp, true)
-  }, [activityRailOffset, shellWidth, visibleSessionListWidth])
+  }, [activityRailOffset, collapseRightWorkspaceFromShell, shellWidth, visibleSessionListWidth])
 
   const effectiveSessionAtom = React.useMemo(
     () => sessionAtomFamily(effectiveSessionId ?? '__missing__'),
@@ -1863,6 +1954,66 @@ function AppShellContent({
     void onRenameProject(activeProjectId, nextName)
   }, [activeProjectId, novelProjectRenameValue, onRenameProject])
 
+  const isDesktopViewportForRightWorkspace = shouldResolveInitialShellLayoutWidths(shellWidth, MOBILE_THRESHOLD)
+  const measuredRightWorkspaceShellWidth = isDesktopViewportForRightWorkspace
+    ? shellWidth
+    : Math.max(typeof window !== 'undefined' ? window.innerWidth : 1440, 1280)
+  const rightWorkspaceLayout = resolveResponsiveRightWorkspaceLayout({
+    shellWidth: measuredRightWorkspaceShellWidth,
+    activityRailWidth: activityRailOffset,
+    sessionListWidth: rightWorkspaceMaximized ? 0 : visibleSessionListWidth,
+    panelGap: showActivityRail ? 0 : PANEL_GAP,
+    chatMinWidth: WRITING_ASSISTANT_MIN_WIDTH,
+    rightPaneDesiredWidth: rightWorkspaceWidth,
+    rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+    directoryDesiredWidth: workspaceDirectoryWidth,
+    directoryMinWidth: WORKSPACE_DIRECTORY_MIN_WIDTH,
+    splitMinWidth: RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH,
+    widthModel: 'outer-total',
+    userRightPaneVisible: userRightWorkspaceVisible,
+    userDirectoryVisible: workspaceDirectoryVisible,
+    isMaximized: rightWorkspaceMaximized,
+  })
+  const rightWorkspaceVisible = rightWorkspaceLayout.rightPaneVisible
+  const rightWorkspaceEffectiveWidth = rightWorkspaceLayout.totalRightWidth
+  latestEffectiveRightWorkspaceWidthRef.current = rightWorkspaceVisible ? rightWorkspaceEffectiveWidth : rightWorkspaceWidth
+  latestRightWorkspaceVisibleRef.current = rightWorkspaceVisible
+
+  React.useLayoutEffect(() => {
+    if (!pendingRightWorkspaceRevealRef.current) return
+    if (!userRightWorkspaceVisible) {
+      pendingRightWorkspaceRevealRef.current = false
+      return
+    }
+    if (isAutoCompact) return
+    if (rightWorkspaceLayout.rightPaneAutoCollapsed) {
+      pendingRightWorkspaceRevealRef.current = false
+      setRightWorkspaceMaximized(true)
+      return
+    }
+    // Keep the one-shot reveal guard across the current frame's ResizeObserver + paint
+    // step (rAF runs before ResizeObserver in the rendering loop) so an immediate
+    // viewport shrink completes the open request without hijacking later narrowing.
+    let cancelled = false
+    let innerRafId = 0
+    const outerRafId = window.requestAnimationFrame(() => {
+      if (cancelled) return
+      innerRafId = window.requestAnimationFrame(() => {
+        if (!cancelled) pendingRightWorkspaceRevealRef.current = false
+      })
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(outerRafId)
+      window.cancelAnimationFrame(innerRafId)
+    }
+  }, [
+    isAutoCompact,
+    rightWorkspaceLayout.rightPaneAutoCollapsed,
+    rightWorkspaceLayout.yieldStage,
+    userRightWorkspaceVisible,
+  ])
+
   // Reuse a warm snapshot before paint rather than leaving a loading frame for
   // the passive effect. Fresh enumeration stays asynchronous and revision guarded.
   React.useLayoutEffect(() => {
@@ -2028,15 +2179,22 @@ function AppShellContent({
   const isFreeConversationRuntime = activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID
   const isWorkspaceContentRoute = isWritingNavigation(navState) || isSessionsNavigation(navState)
 
-  const maxRightWorkspaceWidth = getRightWorkspaceMaxWidth({
-    shellWidth,
-    activityRailWidth: activityRailOffset,
-    navigatorWidth: visibleSessionListWidth,
-  })
-  const rightWorkspaceEffectiveWidth = clampRightWorkspaceWidth(rightWorkspaceWidth, maxRightWorkspaceWidth)
-  const isWideRightWorkspace = isRightWorkspaceWide(rightWorkspaceEffectiveWidth)
-  const clampedDirectoryWidth = clampDirectoryWidth(workspaceDirectoryWidth, rightWorkspaceEffectiveWidth)
-  const overlayDirectoryWidth = getNarrowOverlayDirectoryWidth(clampedDirectoryWidth, rightWorkspaceEffectiveWidth)
+  const isRightWorkspaceMaximized = Boolean(
+    rightWorkspaceMaximized
+      && !isAutoCompact
+      && isWorkspaceContentRoute
+      && rightWorkspaceVisible
+      && (isProjectRuntime || isFreeConversationRuntime),
+  )
+  const isWideRightWorkspace = rightWorkspaceLayout.canDockDirectory
+  const clampedDirectoryWidth = clampDirectoryWidth(
+    workspaceDirectoryWidth,
+    Math.max(RIGHT_WORKSPACE_MIN_WIDTH, rightWorkspaceEffectiveWidth),
+  )
+  const overlayDirectoryWidth = getNarrowOverlayDirectoryWidth(
+    clampedDirectoryWidth,
+    Math.max(RIGHT_WORKSPACE_MIN_WIDTH, rightWorkspaceEffectiveWidth),
+  )
 
   // Project chats retain the project navigator; Free Conversations never mount project chrome.
   const showWritingWorkspaceShell = isProjectRuntime
@@ -2227,7 +2385,9 @@ function AppShellContent({
     if (!flushSelectedNovelDocument()) return
     // A desktop-width rail would leave the compact conversation only a few characters wide.
     if (requestedCompact) setIsActivityRailVisible(false)
-    setConversationFileRequest(undefined)
+    if (requestedCompact || latestConversationFileRequestTargetRef.current !== 'desktop') {
+      setConversationFileRequest(undefined)
+    }
     setIsAutoCompact(requestedCompact)
   }, [requestedCompact, isAutoCompact, flushSelectedNovelDocument, selectedNovelDocumentState?.snapshotError])
 
@@ -2260,11 +2420,49 @@ function AppShellContent({
   }, [saveSelectedNovelDocument, selectedNovelDocumentModel, t])
   ensureNovelDocumentSavedRef.current = ensureNovelDocumentSaved
 
+  const revealRightWorkspace = React.useCallback((options?: { preserveMaximized?: boolean }) => {
+    // Read live DOM geometry first so an immediate open right after a window resize
+    // never relies on an older ResizeObserver-driven React state snapshot.
+    const liveShellWidth = syncShellWidth()
+    const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
+    if (liveCompact) return
+    if (activeWritingWorkspaceRoot && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
+      void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
+    }
+    const isLiveDesktopViewport = shouldResolveInitialShellLayoutWidths(liveShellWidth, MOBILE_THRESHOLD)
+    const measuredLiveShellWidth = isLiveDesktopViewport
+      ? liveShellWidth
+      : Math.max(typeof window !== 'undefined' ? window.innerWidth : 1440, 1280)
+    const livePanelGap = showActivityRail ? 0 : PANEL_GAP
+    const liveMainAreaWidth = Math.max(
+      0,
+      measuredLiveShellWidth
+        - latestActivityRailOffsetRef.current
+        - latestVisibleSessionListWidthRef.current
+        - livePanelGap,
+    )
+    const availableRightBudget = liveMainAreaWidth
+      - WRITING_ASSISTANT_MIN_WIDTH
+      - livePanelGap
+    setUserRightWorkspaceVisible(true)
+    if (availableRightBudget < RIGHT_WORKSPACE_MIN_WIDTH) {
+      pendingRightWorkspaceRevealRef.current = false
+      setRightWorkspaceMaximized(true)
+    } else if (!options?.preserveMaximized || !latestRightWorkspaceVisibleRef.current) {
+      pendingRightWorkspaceRevealRef.current = true
+      setRightWorkspaceMaximized(false)
+    } else {
+      pendingRightWorkspaceRevealRef.current = false
+    }
+  }, [activeWritingWorkspaceRoot, loadNovelWorkspaceFiles, showActivityRail, syncShellWidth])
+
   const handleSelectNovelFile = React.useCallback(async (
     file: NovelWorkspaceFile,
     openMode: NovelDocumentOpenMode = 'append',
   ): Promise<boolean> => {
-    if (isAutoCompactRef.current) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
+    const liveShellWidth = syncShellWidth()
+    const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
+    if (liveCompact) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
     const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (file.path === selectedNovelFilePath) {
       setNovelSearchTarget(null)
@@ -2275,7 +2473,7 @@ function AppShellContent({
           previous[scopeKey] === 'files' ? previous : { ...previous, [scopeKey]: 'files' }
         ))
       }
-      if (!isAutoCompactRef.current) setRightWorkspaceVisible(true)
+      revealRightWorkspace({ preserveMaximized: true })
       return true
     }
 
@@ -2308,7 +2506,7 @@ function AppShellContent({
         openMode,
       ))
     }
-    if (!isAutoCompactRef.current) setRightWorkspaceVisible(true)
+    revealRightWorkspace({ preserveMaximized: true })
     rendererPerf.recordNovelDocumentEvent({
       filePath: file.path,
       phase: 'select',
@@ -2319,9 +2517,11 @@ function AppShellContent({
     activeWritingWorkspaceRoot,
     ensureNovelDocumentSaved,
     novelWorkspaceRoot,
+    revealRightWorkspace,
     selectedNovelFilePath,
     setRightWorkspaceCapabilityByScope,
     setRightWorkspaceTabsByScope,
+    syncShellWidth,
   ])
 
   const handleSelectNovelFileByPath = React.useCallback(async (filePath: string | null, target?: DocumentSearchTarget) => {
@@ -2476,29 +2676,31 @@ function AppShellContent({
       ? (isNovelWorkspaceNavigatorActive && !showEmptyProjectSession)
       : isFreeConversationRuntime)
 
+  const handleExpandRightWorkspace = React.useCallback(() => {
+    if (!canToggleDesktopRightWorkspace) return
+    revealRightWorkspace()
+  }, [canToggleDesktopRightWorkspace, revealRightWorkspace])
+
   const handleToggleRightWorkspace = React.useCallback(() => {
     if (!canToggleDesktopRightWorkspace) return
-    void (async () => {
-      if (rightWorkspaceVisible) {
-        const saved = isProjectRuntime ? await ensureNovelDocumentSaved() : await requestDocumentLeave()
-        if (!saved) return
-        setConversationFileRequest(undefined)
-        setRightWorkspaceVisible(false)
-        return
-      }
-      if (activeWritingWorkspaceRoot && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
-        void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
-      }
-      setRightWorkspaceVisible(true)
-    })()
+    if (rightWorkspaceVisible) {
+      void collapseRightWorkspaceFromShell()
+      return
+    }
+    handleExpandRightWorkspace()
   }, [
-    activeWritingWorkspaceRoot,
     canToggleDesktopRightWorkspace,
-    ensureNovelDocumentSaved,
-    isProjectRuntime,
-    loadNovelWorkspaceFiles,
+    collapseRightWorkspaceFromShell,
+    handleExpandRightWorkspace,
     rightWorkspaceVisible,
   ])
+
+  const handleToggleRightWorkspaceMaximize = React.useCallback(() => {
+    if (!canToggleDesktopRightWorkspace) return
+    pendingRightWorkspaceRevealRef.current = false
+    if (!userRightWorkspaceVisible) setUserRightWorkspaceVisible(true)
+    setRightWorkspaceMaximized(previous => !previous)
+  }, [canToggleDesktopRightWorkspace, userRightWorkspaceVisible])
 
   useAction('view.toggleRightSidebar', handleToggleRightWorkspace, {
     enabled: () => canToggleDesktopRightWorkspace,
@@ -2533,13 +2735,13 @@ function AppShellContent({
         tooltip={label}
         aria-label={label}
         aria-expanded={false}
-        onClick={handleToggleRightWorkspace}
+        onClick={handleExpandRightWorkspace}
         className="h-[26px] w-[26px] rounded-lg"
       />
     )
   }, [
     canToggleDesktopRightWorkspace,
-    handleToggleRightWorkspace,
+    handleExpandRightWorkspace,
     isAutoCompact,
     isNovelWorkspaceNavigatorActive,
     novelWorkspaceRoot,
@@ -2585,23 +2787,14 @@ function AppShellContent({
     )
     : null
 
-  // Keep the right workspace within window bounds so chat never shrinks below WRITING_ASSISTANT_MIN_WIDTH.
+  // Keep right-pane min-width bounds non-destructively in sync without erasing user desired width when temporarily narrowed.
   React.useEffect(() => {
     if (!shouldResolveInitialShellLayoutWidths(shellWidth, MOBILE_THRESHOLD)) return
-    const maxWidth = getRightWorkspaceMaxWidth({
-      shellWidth,
-      activityRailWidth: activityRailOffset,
-      navigatorWidth: visibleSessionListWidth,
-    })
-    const nextWidth = clampRightWorkspaceWidth(latestRightWorkspaceWidthRef.current, maxWidth)
-    if (nextWidth === latestRightWorkspaceWidthRef.current) return
-    latestRightWorkspaceWidthRef.current = nextWidth
-    setRightWorkspaceWidth(nextWidth)
-  }, [
-    activityRailOffset,
-    shellWidth,
-    visibleSessionListWidth,
-  ])
+    if (latestRightWorkspaceWidthRef.current < RIGHT_WORKSPACE_MIN_WIDTH) {
+      latestRightWorkspaceWidthRef.current = RIGHT_WORKSPACE_MIN_WIDTH
+      setRightWorkspaceWidth(RIGHT_WORKSPACE_MIN_WIDTH)
+    }
+  }, [shellWidth])
 
   React.useEffect(() => {
     if (!activeWorkspaceId) return
@@ -2803,13 +2996,14 @@ function AppShellContent({
             : { ...previous, [activeRightWorkspaceScopeKey]: 'diff' }
         ))
       }
-      setRightWorkspaceVisible(true)
+      revealRightWorkspace({ preserveMaximized: true })
     },
     [
       activeRightCapability,
       activeRightWorkspaceScopeKey,
       effectiveSessionId,
       flushSelectedNovelDocument,
+      revealRightWorkspace,
       setRightWorkspaceCapabilityByScope,
     ]
   )
@@ -2828,16 +3022,19 @@ function AppShellContent({
       previous[scopeKey] === 'files' ? previous : { ...previous, [scopeKey]: 'files' }
     ))
     const nextRequestId = ++conversationFileRequestIdRef.current
+    const liveShellWidth = syncShellWidth()
+    const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
+    latestConversationFileRequestTargetRef.current = liveCompact ? 'compact' : 'desktop'
     setConversationFileRequest({ sessionId: effectiveSessionId, path, requestId: nextRequestId })
-    if (!isAutoCompactRef.current) {
-      setRightWorkspaceVisible(true)
-    }
+    revealRightWorkspace({ preserveMaximized: true })
   }, [
     effectiveSessionId,
     handleSelectNovelFileByPath,
     isFreeConversationRuntime,
     onOpenFile,
+    revealRightWorkspace,
     setRightWorkspaceCapabilityByScope,
+    syncShellWidth,
   ])
 
   const handleConsumeConversationFileRequest = React.useCallback((request: {
@@ -3388,14 +3585,46 @@ function AppShellContent({
               </div>
             ) : null
 
+  const canShowProjectWorkspace = isProjectRuntime && hasPrimarySidebar && !showEmptyProjectSession
+  const canShowConversationWorkspace = isFreeConversationRuntime
+  const canMountRightWorkspace = !isAutoCompact && (canShowProjectWorkspace || canShowConversationWorkspace)
+  const isRightWorkspaceMaximizedForHost = isRightWorkspaceMaximized && canMountRightWorkspace
+  const showWritingDocumentColumn = Boolean(
+    canMountRightWorkspace && rightWorkspaceVisible && isWorkspaceContentRoute,
+  )
+
   const writingWorkspaceHeader = showNovelDocumentNavigator && novelWorkspaceRoot ? (
     <NovelDocumentTabStrip
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
       onActivate={(file) => { void handleSelectNovelFile(file) }}
       onClose={handleCloseNovelFileTab}
+      onReorder={(nextPaths) => {
+        const root = novelWorkspaceRootRef.current
+        if (!root) return
+        const scopeKey = getProjectScopeKey(root)
+        setRightWorkspaceTabsByScope(previous => reorderScopedTabs(previous, scopeKey, nextPaths))
+      }}
+      onCloseOthers={async (keepPath) => {
+        if (keepPath !== selectedNovelFilePath && !await ensureNovelDocumentSaved()) return
+        const root = novelWorkspaceRootRef.current
+        if (!root) return
+        const scopeKey = getProjectScopeKey(root)
+        setRightWorkspaceTabsByScope(previous => closeOtherScopedTabs(previous, scopeKey, keepPath))
+      }}
+      onCloseAll={async () => {
+        if (selectedNovelFilePath && !await ensureNovelDocumentSaved()) return
+        const root = novelWorkspaceRootRef.current
+        if (!root) return
+        const scopeKey = getProjectScopeKey(root)
+        setRightWorkspaceTabsByScope(previous => closeAllScopedTabs(previous, scopeKey))
+      }}
+      onRevealInFinder={(path) => {
+        void window.electronAPI?.showInFolder?.(path)
+      }}
       onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
       leadingActions={directoryToggleButton}
+      visible={isAutoCompact ? (compactWorkspaceRoot === novelWorkspaceRoot) : (showWritingDocumentColumn && activeRightCapability === 'files')}
       trailingActions={selectedNovelFile ? (
         <WorkspaceFileHeaderActions
           path={selectedNovelFile.path}
@@ -3419,19 +3648,12 @@ function AppShellContent({
   const activeSessionDiffReview = effectiveSessionId ? diffReviewBySession[effectiveSessionId] : undefined
   const diffChanges = activeSessionDiffReview?.changes ?? fallbackReviewableChanges
 
-  const canShowProjectWorkspace = isProjectRuntime && hasPrimarySidebar && !showEmptyProjectSession
-  const canShowConversationWorkspace = isFreeConversationRuntime
-  const canMountRightWorkspace = !isAutoCompact && (canShowProjectWorkspace || canShowConversationWorkspace)
-  const showWritingDocumentColumn = Boolean(
-    canMountRightWorkspace && rightWorkspaceVisible && isWorkspaceContentRoute,
-  )
-
   const rightWorkspaceCapabilities: readonly RightWorkspaceCapabilityModule[] = [
     {
       id: 'files',
       label: t('rightWorkspace.capabilities.files', '文件'),
       icon: <FileText className="h-3.5 w-3.5" strokeWidth={1.7} />,
-      render: () => isFreeConversationRuntime ? (
+      render: (context) => isFreeConversationRuntime ? (
         <ConversationFilesPanel
           sessionId={effectiveSessionId ?? undefined}
           requestedFile={conversationFileRequest?.sessionId === effectiveSessionId ? conversationFileRequest : undefined}
@@ -3443,6 +3665,7 @@ function AppShellContent({
           onToggleWideDirectory={() => setWorkspaceDirectoryVisible(visible => !visible)}
           onDirectoryResize={beginResize}
           resizingDirectory={isResizing === 'directory-dock'}
+          visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'files')}
         />
       ) : (
         <WorkspaceDockLayout
@@ -3466,15 +3689,15 @@ function AppShellContent({
       icon: <Globe className="h-3.5 w-3.5" strokeWidth={1.7} />,
       disabled: !browserAvailable,
       keepAlive: true,
-      render: () => (
+      render: (context) => (
         <SidebarBrowser
           sessionId={effectiveSessionId ?? null}
-          visible={showWritingDocumentColumn && activeRightCapability === 'browser'}
+          visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'browser')}
           onVisibilityChange={(sessionId, visible) => {
             if (sessionId !== effectiveSessionId || !canMountRightWorkspace || !isWorkspaceContentRoute) return
             if (visible) {
               handleSelectRightCapability('browser')
-              setRightWorkspaceVisible(true)
+              revealRightWorkspace({ preserveMaximized: true })
             } else if (showWritingDocumentColumn && activeRightCapability === 'browser') {
               handleToggleRightWorkspace()
             }
@@ -3592,9 +3815,16 @@ function AppShellContent({
 
         <div
           data-testid="panel-stack-inset"
+          data-right-yield-stage={rightWorkspaceLayout.yieldStage}
+          data-right-maximized={isRightWorkspaceMaximizedForHost ? 'true' : 'false'}
           className="flex min-w-0 flex-1"
           style={{ paddingBottom: PANEL_EDGE_INSET, gap: PANEL_GAP }}
         >
+          <div
+            data-testid="panel-stack-host"
+            aria-hidden={isRightWorkspaceMaximizedForHost}
+            className={isRightWorkspaceMaximizedForHost ? 'hidden' : 'flex min-w-0 flex-1'}
+          >
           <PanelStackContainer
           sidebarSlot={null}
           sidebarWidth={0}
@@ -4323,11 +4553,30 @@ function AppShellContent({
             : (!rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)}
           contentPanelMinWidth={showWritingDocumentColumn ? WRITING_ASSISTANT_MIN_WIDTH : PANEL_MIN_WIDTH}
         />
+          </div>
         <RightWorkspaceHost
           visible={canMountRightWorkspace && rightWorkspaceVisible}
           suspendedByRoute={!isWorkspaceContentRoute}
           width={rightWorkspaceEffectiveWidth}
           isResizing={isResizing === 'document-dock'}
+          maximized={isRightWorkspaceMaximizedForHost}
+          onReturnToChat={() => {
+            pendingRightWorkspaceRevealRef.current = false
+            setRightWorkspaceMaximized(false)
+          }}
+          previewCollapse={rightDragPreviewCollapse}
+          stoplightLeadingInset={!isActivityRailVisible && isRightWorkspaceMaximizedForHost ? activityRailWidth + 16 : undefined}
+          headerTrailingSlot={(
+            <HeaderIconButton
+              data-testid="right-workspace-maximize-toggle"
+              icon={isRightWorkspaceMaximizedForHost ? <Minimize2 className="h-4 w-4" strokeWidth={1.7} /> : <Maximize2 className="h-4 w-4" strokeWidth={1.7} />}
+              tooltip={isRightWorkspaceMaximizedForHost ? t('tabStrip.restore', '还原分栏视图') : t('tabStrip.maximize', '铺满主区')}
+              aria-label={isRightWorkspaceMaximizedForHost ? t('tabStrip.restore', '还原分栏视图') : t('tabStrip.maximize', '铺满主区')}
+              aria-pressed={isRightWorkspaceMaximizedForHost}
+              onClick={handleToggleRightWorkspaceMaximize}
+              className="h-[26px] w-[26px] rounded-lg"
+            />
+          )}
           onResizeStart={beginResize}
           onClose={handleToggleRightWorkspace}
           panelRef={navigatorPanelRef}

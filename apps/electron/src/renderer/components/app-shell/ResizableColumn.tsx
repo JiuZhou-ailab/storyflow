@@ -3,7 +3,7 @@
 // pos: Shared shape for the manuscript and directory columns in AppShell
 
 import * as React from 'react'
-import { motion, useReducedMotion } from 'motion/react'
+import { animate, motion, useMotionValue, usePresence, useReducedMotion } from 'motion/react'
 import { useResizeGradient } from '@/hooks/useResizeGradient'
 import {
   PANEL_SASH_HIT_WIDTH,
@@ -34,6 +34,9 @@ export interface ResizableColumnProps {
   disableAnimation?: boolean
   /** Whether the resize sash is interactive. */
   resizable?: boolean
+  /** Optional visual cue when outward drag crosses collapse warning zone. */
+  previewCollapse?: boolean
+  collapseHint?: React.ReactNode
   /** Optional header rendered above the scrolling body. */
   header?: React.ReactNode
   children: React.ReactNode
@@ -49,22 +52,62 @@ export function ResizableColumn({
   panelRef,
   disableAnimation = false,
   resizable = true,
+  previewCollapse = false,
+  collapseHint,
   header,
   children,
 }: ResizableColumnProps) {
   const { ref: sashRef, handlers, gradientStyle } = useResizeGradient()
   const shouldReduceMotion = useReducedMotion()
-  const transition = disableAnimation || shouldReduceMotion ? { duration: 0 } : PANEL_SPRING
+  const instant = Boolean(disableAnimation || shouldReduceMotion)
+  const transition = instant ? { duration: 0 } : PANEL_SPRING
   const slideOffset = sashSide === 'right' ? -PANEL_SLIDE_OFFSET : PANEL_SLIDE_OFFSET
+  const [isPresent, safeToRemove] = usePresence()
+  const localPanelRef = React.useRef<HTMLDivElement | null>(null)
+  const motionWidth = useMotionValue(instant ? width : 0)
+
+  const assignPanelRef = React.useCallback((node: HTMLDivElement | null) => {
+    localPanelRef.current = node
+    if (!panelRef) return
+    if (typeof panelRef === 'function') {
+      panelRef(node)
+    } else {
+      ;(panelRef as React.MutableRefObject<HTMLDivElement | null>).current = node
+    }
+  }, [panelRef])
+
+  React.useLayoutEffect(() => {
+    if (!isPresent) {
+      if (instant) {
+        motionWidth.jump(0)
+        if (localPanelRef.current) localPanelRef.current.style.width = '0px'
+        safeToRemove()
+        return
+      }
+      const controls = animate(motionWidth, 0, {
+        ...PANEL_SPRING,
+        onComplete: safeToRemove,
+      })
+      return () => controls.stop()
+    }
+    if (instant) {
+      motionWidth.jump(width)
+      if (localPanelRef.current) localPanelRef.current.style.width = `${width}px`
+      return
+    }
+    const controls = animate(motionWidth, width, PANEL_SPRING)
+    return () => controls.stop()
+  }, [instant, isPresent, motionWidth, safeToRemove, width])
 
   return (
     <motion.div
-      ref={panelRef}
+      ref={assignPanelRef}
       data-panel-role={role}
-      initial={{ width: 0, x: slideOffset, opacity: 0 }}
-      animate={{ width, x: 0, opacity: 1 }}
-      exit={{ width: 0, x: slideOffset, opacity: 0 }}
+      initial={{ x: slideOffset, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      exit={{ x: slideOffset, opacity: 0 }}
       transition={transition}
+      style={{ width: motionWidth }}
       className="relative h-full min-w-0 shrink-0 bg-background z-panel"
     >
       {resizable ? (
@@ -92,13 +135,14 @@ export function ResizableColumn({
             className="absolute inset-0 flex justify-center cursor-col-resize"
           >
             <div
-              className="absolute inset-y-0 left-1/2 -translate-x-1/2"
+              className="absolute inset-y-0 left-1/2 -translate-x-1/2 transition-colors"
               style={{
-                ...gradientStyle,
-                width: PANEL_SASH_LINE_WIDTH,
+                ...(previewCollapse ? { backgroundColor: 'color-mix(in oklab, var(--destructive) 75%, transparent)' } : gradientStyle),
+                width: previewCollapse ? 2 : PANEL_SASH_LINE_WIDTH,
               }}
             />
           </div>
+          {previewCollapse ? collapseHint : null}
         </div>
       ) : (
         <div

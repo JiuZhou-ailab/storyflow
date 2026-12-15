@@ -10,6 +10,7 @@ import {
   resolveResponsiveRightWorkspaceLayout,
   resolveRightWorkspaceDragResize,
 } from '../right-workspace-layout-policy'
+import { hasVisibleExpandedRightSidebarButton } from '../right-workspace-state'
 
 describe('right-workspace-layout-policy', () => {
   it('follows the narrow-window yield chain: collapse directory -> shrink right pane -> collapse right pane', () => {
@@ -97,7 +98,81 @@ describe('right-workspace-layout-policy', () => {
     const yieldDir = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1200, rightPaneDesiredWidth: 700 })
     expect(yieldDir.yieldStage).toBe('directory-collapsed')
     expect(yieldDir.directoryVisible).toBe(false)
+    expect(yieldDir.canDockDirectory).toBe(false)
     expect(yieldDir.totalRightWidth).toBe(480)
+  })
+
+  it('keeps canDockDirectory independent from userDirectoryVisible in wide and maximized states', () => {
+    // 1440px shell with 681px outer width: closing directory must not drop dockable capability.
+    const wideClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: false,
+    })
+    expect(wideClosed.canDockDirectory).toBe(true)
+    expect(wideClosed.directoryVisible).toBe(false)
+    expect(wideClosed.totalRightWidth).toBe(681)
+
+    const wideReopened = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: true,
+      isMaximized: false,
+    })
+    expect(wideReopened.canDockDirectory).toBe(true)
+    expect(wideReopened.directoryVisible).toBe(true)
+    expect(wideReopened.directoryWidth).toBe(220)
+    expect(wideReopened.rightPaneWidth).toBe(461)
+
+    // Narrow budget (< desired wide width) disables docking even when user closed directory.
+    const narrowClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1200,
+      activityRailWidth: 240,
+      chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
+      rightPaneDesiredWidth: 681,
+      rightPaneMinWidth: RIGHT_WORKSPACE_MIN_WIDTH,
+      directoryDesiredWidth: RIGHT_WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
+      widthModel: 'outer-total',
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: false,
+    })
+    expect(narrowClosed.canDockDirectory).toBe(false)
+
+    // Maximized mode follows mainAreaWidth >= 640 regardless of userDirectoryVisible.
+    const maxClosed = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 1440,
+      activityRailWidth: 240,
+      rightPaneDesiredWidth: 460,
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: true,
+    })
+    expect(maxClosed.canDockDirectory).toBe(true)
+    expect(maxClosed.directoryVisible).toBe(false)
+
+    const maxNarrow = resolveResponsiveRightWorkspaceLayout({
+      shellWidth: 780,
+      activityRailWidth: 240,
+      rightPaneDesiredWidth: 460,
+      userRightPaneVisible: true,
+      userDirectoryVisible: false,
+      isMaximized: true,
+    })
+    expect(maxNarrow.canDockDirectory).toBe(false)
   })
 
   it('fills the main area when maximized while keeping chat hidden', () => {
@@ -129,6 +204,7 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(clamped.shouldCollapse).toBe(false)
     expect(clamped.nextWidth).toBe(320)
+    expect(clamped.preservableWidth).toBe(420)
 
     const preview = resolveRightWorkspaceDragResize({
       startWidth: 420,
@@ -140,6 +216,7 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(preview.shouldCollapse).toBe(false)
     expect(preview.previewCollapse).toBe(true)
+    expect(preview.preservableWidth).toBe(420)
 
     const collapsed = resolveRightWorkspaceDragResize({
       startWidth: 420,
@@ -151,5 +228,31 @@ describe('right-workspace-layout-policy', () => {
     })
     expect(collapsed.shouldCollapse).toBe(true)
     expect(collapsed.preservableWidth).toBe(420)
+  })
+
+  it('rejects hidden keepAlive collapse buttons when checking right-sidebar expansion', () => {
+    const hiddenButton = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'false' : null),
+      closest: (selector: string) => (selector === '[aria-hidden="true"]' ? {} : null),
+      getClientRects: () => [],
+    }
+    const mountedVisibleButAriaCollapsed = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'false' : null),
+      closest: () => null,
+      getClientRects: () => [{ width: 26, height: 26 }],
+    }
+    const visibleExpandedButton = {
+      getAttribute: (name: string) => (name === 'aria-expanded' ? 'true' : null),
+      closest: () => null,
+      getClientRects: () => [{ width: 26, height: 26 }],
+    }
+
+    expect(hasVisibleExpandedRightSidebarButton({
+      querySelectorAll: () => [hiddenButton, mountedVisibleButAriaCollapsed],
+    } as unknown as Document)).toBe(false)
+
+    expect(hasVisibleExpandedRightSidebarButton({
+      querySelectorAll: () => [hiddenButton, visibleExpandedButton],
+    } as unknown as Document)).toBe(true)
   })
 })

@@ -75,7 +75,7 @@ export function resolveRightWorkspaceDragResize({
   if (rawWidth < minWidth) {
     return {
       nextWidth: minWidth,
-      preservableWidth: minWidth,
+      preservableWidth: fallbackExpanded,
       shouldCollapse: false,
       previewCollapse: rawWidth <= minWidth - Math.round(collapseOvershoot * 0.5),
     }
@@ -115,6 +115,8 @@ export interface ResponsiveRightWorkspaceLayoutResult {
   mainAreaWidth: number
   rightPaneVisible: boolean
   directoryVisible: boolean
+  /** Whether the current layout geometry supports a docked two-column directory regardless of user toggle state. */
+  canDockDirectory: boolean
   rightPaneWidth: number
   directoryWidth: number
   totalRightWidth: number
@@ -154,6 +156,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: false,
       directoryVisible: false,
+      canDockDirectory: false,
       rightPaneWidth: 0,
       directoryWidth: 0,
       totalRightWidth: 0,
@@ -169,7 +172,8 @@ export function resolveResponsiveRightWorkspaceLayout({
   const normalizedDirectoryDesired = Math.max(directoryMinWidth, directoryDesiredWidth)
 
   if (isMaximized) {
-    const canSplitInFullView = userDirectoryVisible && mainAreaWidth >= splitMinWidth
+    const canDockDirectory = mainAreaWidth >= splitMinWidth
+    const canSplitInFullView = userDirectoryVisible && canDockDirectory
     const directoryWidth = canSplitInFullView
       ? Math.min(normalizedDirectoryDesired, Math.max(directoryMinWidth, mainAreaWidth - rightPaneMinWidth))
       : 0
@@ -178,6 +182,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: true,
       directoryVisible: canSplitInFullView,
+      canDockDirectory,
       rightPaneWidth,
       directoryWidth,
       totalRightWidth: mainAreaWidth,
@@ -193,6 +198,7 @@ export function resolveResponsiveRightWorkspaceLayout({
 
   if (widthModel === 'outer-total') {
     const outerDesired = normalizedRightDesired
+    const canDockDirectory = outerDesired >= splitMinWidth && rightBudget >= outerDesired
     const canShowTwoColumn = userDirectoryVisible && outerDesired >= splitMinWidth
     const directoryWidth = canShowTwoColumn
       ? Math.min(normalizedDirectoryDesired, Math.max(directoryMinWidth, outerDesired - rightPaneMinWidth))
@@ -206,6 +212,7 @@ export function resolveResponsiveRightWorkspaceLayout({
         mainAreaWidth,
         rightPaneVisible: true,
         directoryVisible: true,
+        canDockDirectory,
         rightPaneWidth: singleColumnWidth,
         directoryWidth,
         totalRightWidth: outerDesired,
@@ -223,6 +230,7 @@ export function resolveResponsiveRightWorkspaceLayout({
         mainAreaWidth,
         rightPaneVisible: true,
         directoryVisible: false,
+        canDockDirectory,
         rightPaneWidth: singleColumnWidth,
         directoryWidth: 0,
         totalRightWidth: singleColumnWidth,
@@ -239,6 +247,7 @@ export function resolveResponsiveRightWorkspaceLayout({
         mainAreaWidth,
         rightPaneVisible: true,
         directoryVisible: false,
+        canDockDirectory: false,
         rightPaneWidth: rightBudget,
         directoryWidth: 0,
         totalRightWidth: rightBudget,
@@ -254,6 +263,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: false,
       directoryVisible: false,
+      canDockDirectory: false,
       rightPaneWidth: 0,
       directoryWidth: 0,
       totalRightWidth: 0,
@@ -265,6 +275,8 @@ export function resolveResponsiveRightWorkspaceLayout({
     }
   }
 
+  const canDockSplitSum = rightBudget >= normalizedRightDesired + normalizedDirectoryDesired
+
   // Stage 0: Full split view (right pane + optional directory) fits comfortably.
   if (userDirectoryVisible) {
     const combinedDesired = normalizedRightDesired + normalizedDirectoryDesired
@@ -273,6 +285,7 @@ export function resolveResponsiveRightWorkspaceLayout({
         mainAreaWidth,
         rightPaneVisible: true,
         directoryVisible: true,
+        canDockDirectory: true,
         rightPaneWidth: normalizedRightDesired,
         directoryWidth: normalizedDirectoryDesired,
         totalRightWidth: combinedDesired,
@@ -288,6 +301,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: true,
       directoryVisible: false,
+      canDockDirectory: canDockSplitSum,
       rightPaneWidth: normalizedRightDesired,
       directoryWidth: 0,
       totalRightWidth: normalizedRightDesired,
@@ -305,6 +319,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: true,
       directoryVisible: false,
+      canDockDirectory: false,
       rightPaneWidth: normalizedRightDesired,
       directoryWidth: 0,
       totalRightWidth: normalizedRightDesired,
@@ -322,6 +337,7 @@ export function resolveResponsiveRightWorkspaceLayout({
       mainAreaWidth,
       rightPaneVisible: true,
       directoryVisible: false,
+      canDockDirectory: false,
       rightPaneWidth: rightBudget,
       directoryWidth: 0,
       totalRightWidth: rightBudget,
@@ -338,6 +354,7 @@ export function resolveResponsiveRightWorkspaceLayout({
     mainAreaWidth,
     rightPaneVisible: false,
     directoryVisible: false,
+    canDockDirectory: false,
     rightPaneWidth: 0,
     directoryWidth: 0,
     totalRightWidth: 0,

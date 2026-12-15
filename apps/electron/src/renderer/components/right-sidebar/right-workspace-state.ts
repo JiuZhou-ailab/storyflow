@@ -42,7 +42,7 @@ export interface RightWorkspaceCapabilityModule {
   disabledReason?: string
   /** Keep DOM mounted across capability switches, panel collapse, and non-workspace routes (e.g., <webview>). */
   keepAlive?: boolean
-  render: () => React.ReactNode
+  render: (context?: { visible: boolean }) => React.ReactNode
 }
 
 export type ScopedWorkspaceTabsMap = Record<string, NovelDocumentTabsState>
@@ -220,8 +220,15 @@ export function getNarrowOverlayDirectoryWidth(directoryWidth: number, rightWork
   return Math.min(Math.max(directoryWidth, 200), maxOverlay)
 }
 
-export function isRightWorkspaceWide(width: number, isMaximized = false): boolean {
-  return isMaximized || width >= RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH
+export function isRightWorkspaceWide(
+  width: number,
+  isMaximized = false,
+  availableWidth?: number,
+): boolean {
+  if (isMaximized) {
+    return (availableWidth ?? RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH) >= RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH
+  }
+  return width >= RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH
 }
 
 export interface ResolveDirectoryModeInput {
@@ -250,4 +257,21 @@ export function resolveWorkspaceDirectoryMode({
     return 'hidden'
   }
   return !hasOpenFile && hasFiles ? 'docked' : 'hidden'
+}
+
+/**
+ * Checks whether a rendered collapse button belongs to an actively visible,
+ * expanded right workspace (rejecting hidden keepAlive mounts with `aria-expanded="false"`).
+ */
+export function hasVisibleExpandedRightSidebarButton(root: Pick<Document, 'querySelectorAll'>): boolean {
+  const buttons = Array.from(root.querySelectorAll('button[aria-label="收起右侧栏"]'))
+  return buttons.some((btn) => {
+    if (btn.getAttribute('aria-expanded') !== 'true') return false
+    if (btn.closest('[aria-hidden="true"]')) return false
+    if (btn.getClientRects().length === 0) return false
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && btn instanceof HTMLElement) {
+      if (window.getComputedStyle(btn).visibility === 'hidden') return false
+    }
+    return true
+  })
 }
