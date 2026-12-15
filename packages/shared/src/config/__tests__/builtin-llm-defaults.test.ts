@@ -166,7 +166,7 @@ describe('builtin LLM connection defaults', () => {
       connection.models?.map(model => typeof model === 'string' ? model : model.id),
     ])).toEqual([
       ['storyflow-managed-deepseek', ['deepseek-v4-pro', 'deepseek-v4-flash']],
-      ['storyflow-managed', ['gpt-6.1-sol', 'gpt-5.6-sol']],
+      ['storyflow-managed', ['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.3-astra']],
       ['storyflow-managed-gemini', [
         'gemini-3.8-flash',
         'gemini-4-argon',
@@ -198,9 +198,9 @@ describe('builtin LLM connection defaults', () => {
     expect(models).toEqual(cloneManagedModelCatalog('openai-responses'))
     expect(models?.every(model => typeof model !== 'string')).toBe(true)
     expect(models?.map(model => typeof model === 'string' ? model : model.name))
-      .toEqual(['GPT-6.1 Sol', 'GPT-5.6 Sol'])
+      .toEqual(['GPT-6.1 Sol', 'GPT-5.6 Sol', 'GPT-6.3 Astra'])
     expect(models?.map(model => typeof model === 'string' ? model : model.shortName))
-      .toEqual(['GPT', 'GPT'])
+      .toEqual(['GPT', 'GPT', 'GPT'])
   })
 
   it('preserves the previously selected DeepSeek family when splitting the managed connection', () => {

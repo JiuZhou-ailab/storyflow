@@ -73,6 +73,7 @@ test('deployment gate calls every catalog model using the desktop native protoco
     expect(catalogVersions).toEqual(['3', null, '2'])
     expect(calls.map(call => call.id)).toEqual(MANAGED_MODEL_CATALOG.map(model => model.id))
     expect(calls.find(call => call.id === 'gpt-6.1-sol')?.path).toBe('/v1/responses')
+    expect(calls.find(call => call.id === 'gpt-6.3-astra')?.path).toBe('/v1/responses')
     expect(calls.find(call => call.id === opus)?.path).toBe('/v1/messages')
     const argonCall = calls.find(call => call.id === 'gemini-4-argon')
     expect(argonCall?.path).toContain('gemini-4-argon:')

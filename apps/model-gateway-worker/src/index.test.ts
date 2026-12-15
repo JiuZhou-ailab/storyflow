@@ -706,7 +706,7 @@ describe('model gateway worker', () => {
     }))
   }, 10_000)
 
-  it('advertises Hydrogen in v3 and preserves the legacy and v2 catalogs', async () => {
+  it('advertises Astra and Hydrogen in v3 and preserves the legacy and v2 catalogs', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)
     const get = async (version?: string) => {
       const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
@@ -725,7 +725,7 @@ describe('model gateway worker', () => {
     ]
     expect(await get('2')).toEqual(v2)
     expect(await get('3')).toEqual([
-      ...v2.slice(0, 6), 'gemini-4-hydrogen', ...v2.slice(6),
+      ...v2.slice(0, 2), 'gpt-6.3-astra', ...v2.slice(2, 6), 'gemini-4-hydrogen', ...v2.slice(6),
     ])
   })
 

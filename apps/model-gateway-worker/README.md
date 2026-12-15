@@ -4,7 +4,9 @@ Cloudflare Worker proxy for managed Storyflow model connections and the read-onl
 multi-source short-drama catalog across OpenAI Responses, Chat Completions, Anthropic Messages, and Google GenAI routes.
 The gateway enforces model-to-protocol ownership and merges approved dynamic
 families with NewAPI's live model inventory before exposing `/v1/models`.
-Catalog v3 includes Gemini 4 Hydrogen with native Gemini thinking levels. The
+Catalog v3 includes GPT-6.3 Astra (Responses) and Gemini 4 Hydrogen with native
+Gemini thinking levels. Before rollout, verify the gateway's NewAPI group can
+serve `gpt-6.3-astra` via `/v1/responses` (currently `genai` or `vip`). The
 gateway also serves the published legacy and v2 catalogs to older clients.
 Deploy catalog changes to the production worker before tagging a release that
 depends on them. The release canary reads the live catalog.
