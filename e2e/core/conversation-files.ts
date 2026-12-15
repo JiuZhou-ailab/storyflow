@@ -226,6 +226,18 @@ try {
   await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="打开文件位置"]').click()`)
   const actions = await live.cdp.send('Runtime.evaluate', { contextId: preload.id, expression: 'globalThis.__fileActions', returnByValue: true }, live.sid)
   assert.deepEqual(actions.result.value, [{channel:'shell:openFile',args:[sibling]}, {channel:'shell:showInFolder',args:[sibling]}])
+  // Closing a link-opened tab and switching sessions back must not replay the old request or steal active selection.
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label^="关闭 验收报告"]')?.click()`)
+  await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 1 && document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('旁边内容')`)
+  const peerSession = (await evalOn<Array<{ id: string }>>(live, `window.electronAPI.getSessions()`)).find(s => s.id !== session.id)
+  assert.ok(peerSession, 'A sibling conversation exists for round-trip switch verification')
+  await navigate(peerSession.id)
+  await navigate(session.id)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('旁边内容')`)
+  assert.equal(await evalOn(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length`), 1, 'Closed chat-link tab stays closed across conversation switches')
+  assert.equal(await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] [role="tab"][aria-selected="true"]')?.textContent.includes('旁边文件')`), true, 'Existing active tab retains focus across conversation switches')
+  assert.equal(await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"]')?.textContent.includes('验收报告')`), false)
+  // Clicking the same message link again still opens and focuses the target file.
   await evalOn(live, `${link}.click()`)
   await waitFor(live, reportVisible, 5000, 'Repeated chat link reselects the original file')
 

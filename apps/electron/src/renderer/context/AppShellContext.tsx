@@ -135,6 +135,7 @@ export interface AppShellContextType {
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: (path: string) => void
   conversationFileRequest?: { sessionId: string; path: string; requestId?: number }
+  onConsumeConversationFileRequest?: (request: { sessionId?: string; path: string; requestId?: number }) => void
   onOpenUrl: (url: string) => void
   /** Presents file changes from the active conversation inside the workspace, when the shell can. */
   onOpenFileChanges?: (
@@ -214,6 +215,7 @@ export interface AppShellContextType {
 
 interface SessionInteractionActionsContextType {
   conversationFileRequest?: AppShellContextType['conversationFileRequest']
+  onConsumeConversationFileRequest?: AppShellContextType['onConsumeConversationFileRequest']
   onOpenFile: AppShellContextType['onOpenFile']
   onCreateSession: AppShellContextType['onCreateSession']
   onSendMessage: AppShellContextType['onSendMessage']
@@ -330,6 +332,7 @@ export function AppShellProvider({
 }) {
   const sessionInteractionActions = React.useMemo<SessionInteractionActionsContextType>(() => ({
     conversationFileRequest: value.conversationFileRequest,
+    onConsumeConversationFileRequest: value.onConsumeConversationFileRequest,
     onOpenFile: value.onOpenFile,
     onCreateSession: value.onCreateSession,
     onSendMessage: value.onSendMessage,
@@ -339,6 +342,7 @@ export function AppShellProvider({
     onOpenFileChanges: value.onOpenFileChanges,
   }), [
     value.conversationFileRequest,
+    value.onConsumeConversationFileRequest,
     value.onOpenFile,
     value.onCreateSession,
     value.onSendMessage,

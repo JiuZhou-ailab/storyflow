@@ -2837,15 +2837,34 @@ function AppShellContent({
     setRightWorkspaceCapabilityByScope,
   ])
 
+  const handleConsumeConversationFileRequest = React.useCallback((request: {
+    sessionId?: string
+    path: string
+    requestId?: number
+  }) => {
+    setConversationFileRequest(current => {
+      if (!current) return current
+      if (request.requestId !== undefined) {
+        return current.requestId === request.requestId ? undefined : current
+      }
+      if (request.sessionId !== undefined && current.sessionId !== request.sessionId) {
+        return current
+      }
+      return current.path === request.path ? undefined : current
+    })
+  }, [])
+
   const appShellContextValueWithWorkspace = React.useMemo<AppShellContextType>(() => ({
     ...appShellContextValue,
     onOpenFile: handleOpenWorkspaceFile,
     conversationFileRequest,
+    onConsumeConversationFileRequest: handleConsumeConversationFileRequest,
     onOpenFileChanges: canPresentConversationDiffInWorkspace ? handleOpenConversationFileChanges : undefined,
   }), [
     appShellContextValue,
     handleOpenWorkspaceFile,
     conversationFileRequest,
+    handleConsumeConversationFileRequest,
     canPresentConversationDiffInWorkspace,
     handleOpenConversationFileChanges,
   ])
@@ -3413,6 +3432,7 @@ function AppShellContent({
         <ConversationFilesPanel
           sessionId={effectiveSessionId ?? undefined}
           requestedFile={conversationFileRequest?.sessionId === effectiveSessionId ? conversationFileRequest : undefined}
+          onConsumeRequestedFile={handleConsumeConversationFileRequest}
           isWide={isWideRightWorkspace}
           directoryWidth={clampedDirectoryWidth}
           overlayDirectoryWidth={overlayDirectoryWidth}

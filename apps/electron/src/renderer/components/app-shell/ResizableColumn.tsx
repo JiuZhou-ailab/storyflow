@@ -69,6 +69,7 @@ export function ResizableColumn({
     >
       {resizable ? (
         <div
+          key="resize-sash"
           ref={sashRef}
           data-panel-role={`${role}-resize-sash`}
           role="separator"
@@ -101,10 +102,12 @@ export function ResizableColumn({
         </div>
       ) : (
         <div
+          key="resize-hairline"
           className={`absolute inset-y-0 ${sashSide === 'right' ? 'right-0' : 'left-0'} w-px bg-foreground/[0.06]`}
         />
       )}
       <div
+        key="column-viewport"
         className="absolute inset-0 overflow-hidden"
       >
         <div

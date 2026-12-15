@@ -74,6 +74,7 @@ function findConversationFileDisplayPath(
 export interface ConversationFilesPanelProps {
   sessionId?: string
   requestedFile?: { path: string; requestId?: number }
+  onConsumeRequestedFile?: (request: { path: string; requestId?: number }) => void
   compact?: boolean
   isWide?: boolean
   directoryWidth?: number
@@ -93,6 +94,7 @@ export function ConversationFilesPanel(props: ConversationFilesPanelProps) {
 function ConversationFilesContent({
   sessionId,
   requestedFile,
+  onConsumeRequestedFile,
   compact,
   isWide = false,
   directoryWidth = WORKSPACE_DIRECTORY_DEFAULT_WIDTH,
@@ -137,8 +139,9 @@ function ConversationFilesContent({
     const key = `${requestedFile.requestId ?? ''}:${requestedFile.path}`
     if (handledRequestRef.current === key) return
     handledRequestRef.current = key
+    onConsumeRequestedFile?.(requestedFile)
     void select(requestedFile.path)
-  }, [requestedFile, select])
+  }, [onConsumeRequestedFile, requestedFile, select])
 
   React.useEffect(() => {
     setNarrowDirectoryOverride(null)

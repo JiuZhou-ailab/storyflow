@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { AnimatePresence } from 'motion/react'
 import { PanelRightClose } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui/tooltip'
 import { HeaderIconButton } from '../ui/HeaderIconButton'
 import { ResizableColumn, type ResizableColumnMode } from '../app-shell/ResizableColumn'
 import type {
@@ -152,8 +152,8 @@ export function RightWorkspaceHost({
     </div>
   )
 
-  // When a capability requires keepAlive (e.g. #368 <webview>), keep the React subtree
-  // mounted at zero width while hidden so webviews are never recreated on toggle/route switch.
+  // When a capability requires keepAlive (e.g. #368 <webview>), keep the container hierarchy
+  // identical while toggled/suspended so keepAlive children never remount across visibility changes.
   if (hasKeepAliveCapabilities) {
     return (
       <div
@@ -166,12 +166,16 @@ export function RightWorkspaceHost({
           sashLabel={t('rightWorkspace.title', '右侧栏')}
           onResizeStart={onResizeStart}
           resizable={isShown}
-          width={isShown ? width : 0}
+          width={width}
           panelRef={panelRef}
           disableAnimation={isResizing || !isShown}
-          header={isShown ? header : undefined}
         >
-          {body}
+          <div className="flex h-full min-h-0 flex-col bg-background">
+            <div aria-hidden={!isShown} className={isShown ? 'shrink-0' : 'hidden'}>
+              {header}
+            </div>
+            {body}
+          </div>
         </ResizableColumn>
       </div>
     )

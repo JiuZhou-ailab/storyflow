@@ -82,6 +82,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   const {
     onOpenFile,
     conversationFileRequest,
+    onConsumeConversationFileRequest,
     onCreateSession,
     onSendMessage,
     onRespondToPermission,
@@ -476,6 +477,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
       <SessionInfoPopover
         conversationFiles={activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID}
         requestedFile={conversationFileRequest?.sessionId === sessionId ? conversationFileRequest : undefined}
+        onConsumeRequestedFile={onConsumeConversationFileRequest}
         sessionId={sessionId}
         sessionFolderPath={session?.sessionFolderPath}
         presentation="drawer"
@@ -489,7 +491,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
         )}
       />
     )
-  }, [activeWorkspaceId, conversationFileRequest, handleOpenFile, isCompactMode, onRenameSession, sessionId, session?.sessionFolderPath, sessionMeta, t])
+  }, [activeWorkspaceId, conversationFileRequest, handleOpenFile, isCompactMode, onConsumeConversationFileRequest, onRenameSession, sessionId, session?.sessionFolderPath, sessionMeta, t])
 
   const headerLeadingAction = React.useMemo(() => leadingAction, [leadingAction])
   const headerActions = isCompactMode ? compactInfoButton : undefined

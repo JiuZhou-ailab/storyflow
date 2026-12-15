@@ -22,6 +22,7 @@ interface SessionInfoPopoverProps {
   onOpenFile: (path: string) => void
   conversationFiles?: boolean
   requestedFile?: { path: string; requestId?: number }
+  onConsumeRequestedFile?: (request: { path: string; requestId?: number }) => void
 }
 
 const DEFAULT_POPOVER_CONTENT_CLASS = 'w-[360px] h-[460px] min-w-[200px] max-w-[420px] overflow-hidden rounded-[8px] bg-background text-foreground shadow-modal-small p-0'
@@ -46,6 +47,7 @@ export function SessionInfoPopover({
   onOpenFile,
   conversationFiles = false,
   requestedFile,
+  onConsumeRequestedFile,
 }: SessionInfoPopoverProps) {
   const { t } = useTranslation()
   const [open, setOpen] = React.useState(false)
@@ -79,7 +81,7 @@ export function SessionInfoPopover({
             <DrawerTitle className="text-sm font-medium">{t('chat.sessionInfo')}</DrawerTitle>
           </DrawerHeader>
           <div className="flex-1 min-h-0 overflow-hidden">
-            {conversationFiles ? <ConversationFilesPanel sessionId={sessionId} requestedFile={requestedFile} compact /> : <SessionInfoPopoverContent
+            {conversationFiles ? <ConversationFilesPanel sessionId={sessionId} requestedFile={requestedFile} onConsumeRequestedFile={onConsumeRequestedFile} compact /> : <SessionInfoPopoverContent
               sessionId={sessionId}
               sessionFolderPath={sessionFolderPath}
               onRenameSession={onRenameSession}
