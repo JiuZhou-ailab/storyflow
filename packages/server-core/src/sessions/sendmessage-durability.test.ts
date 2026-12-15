@@ -90,6 +90,14 @@ describe('sendMessage durability', () => {
     return managed
   }
 
+  it('clears the stored command when process lookup fails', async () => {
+    const managed = buildSession('shell-lookup-error')
+    // An embedded NUL forces execFile to reject the argument before spawning pgrep.
+    managed.backgroundShellCommands.set('job', 'invalid\0command')
+    await sm.killShell(managed.id, 'job')
+    expect(managed.backgroundShellCommands.has('job')).toBe(false)
+  })
+
   it.skipIf(process.platform === 'win32')('kills a shell with literal quotes and backticks in its command', async () => {
     const managed = buildSession('shell-literal')
     const marker = join(tmpRoot, 'unexpected')

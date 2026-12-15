@@ -72,7 +72,7 @@ export async function handleRenderTemplate(
 
   // Write output to session data folder
   const dataDir = ctx.dataPath;
-  const outputFileName = `${args.source}-${args.template}-${Date.now()}.html`;
+  const outputFileName = `${args.source}-${args.template}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.html`;
   const outputPath = join(dataDir, outputFileName);
   try {
     mkdirSync(dataDir, { recursive: true });

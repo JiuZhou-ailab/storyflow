@@ -17,7 +17,7 @@ export interface SubmitPlanArgs {
 /**
  * Handle the SubmitPlan tool call.
  *
- * 1. Verifies the plan file exists
+ * 1. Resolves an existing file inside the session plans directory
  * 2. Reads the file to verify it's valid
  * 3. Calls the onPlanSubmitted callback
  * 4. Returns success (agent execution will be paused by callback)
@@ -28,16 +28,14 @@ export async function handleSubmitPlan(
 ): Promise<ToolResult> {
   let planPath: string;
 
-  // Verify the file exists
-  if (!ctx.fs.exists(args.planPath)) {
-    return errorResponse(
-      `Plan file not found at ${args.planPath}. Please write the plan file first using the Write tool.`
-    );
-  }
-
-  // Read the plan content to verify it's valid
+  // Do not reveal whether a path outside the plans directory exists.
   try {
     planPath = resolveContainedFile(args.planPath, ctx.plansFolderPath);
+  } catch {
+    return errorResponse(`Please write a plan file inside ${ctx.plansFolderPath} before submitting it.`);
+  }
+
+  try {
     ctx.fs.readFile(planPath);
   } catch (error) {
     return errorResponse(

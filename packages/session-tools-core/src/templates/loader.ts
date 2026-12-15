@@ -19,7 +19,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { resolveContainedFile } from '../runtime/path-security.ts';
 
 export function isTemplateName(name: string): boolean {
-  return typeof name === 'string' && name.trim() !== '' && name !== '.' &&
+  return typeof name === 'string' && name !== '' && name.trim() === name && name !== '.' &&
     !name.includes('..') && !/[/\\:\0]/.test(name);
 }
 

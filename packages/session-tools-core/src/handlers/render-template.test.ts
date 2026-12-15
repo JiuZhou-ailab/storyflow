@@ -9,8 +9,8 @@ describe('render_template paths', () => {
   let workspacePath: string;
   let sourcePath: string;
   let dataPath: string;
-  const render = (source = 'demo', template = 'card') => handleRenderTemplate(
-    { workspacePath, dataPath } as never, { source, template, data: { title: 'Hello' } }
+  const render = (source = 'demo', template = 'card', title = 'Hello') => handleRenderTemplate(
+    { workspacePath, dataPath } as never, { source, template, data: { title } }
   );
 
   beforeEach(() => {
@@ -28,8 +28,20 @@ describe('render_template paths', () => {
     expect(readFileSync(join(dataPath, file!), 'utf8')).toBe('<p>Hello</p>');
   });
 
+  it('keeps both renders of the same template in one millisecond', async () => {
+    const clock = spyOn(Date, 'now').mockReturnValue(356);
+    try {
+      const results = await Promise.all([render(), render('demo', 'card', 'Second')]);
+      expect(results.map(result => result.isError)).toEqual([false, false]);
+      const contents = readdirSync(dataPath).map(file => readFileSync(join(dataPath, file), 'utf8'));
+      expect(contents.sort()).toEqual(['<p>Hello</p>', '<p>Second</p>']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('requires single names in both arguments and the loader', async () => {
-    for (const name of ['', '.', 'x/y', 'x\\y', 'a..b']) {
+    for (const name of ['', '.', 'x/y', 'x\\y', 'a..b', ' demo', 'card ', ' . ']) {
       expect((await render(name)).content[0]?.text).toContain('single names');
       expect((await render('demo', name)).content[0]?.text).toContain('single names');
     }
@@ -52,12 +64,14 @@ describe('render_template paths', () => {
     mkdirSync(dataPath);
     const outside = join(workspacePath, 'outside.html');
     writeFileSync(outside, 'original');
-    symlinkSync(outside, join(dataPath, 'demo-card-356.html'));
+    symlinkSync(outside, join(dataPath, 'demo-card-356-12345678.html'));
+    const uuid = spyOn(crypto, 'randomUUID').mockReturnValue('12345678-0000-4000-8000-000000000000');
     const clock = spyOn(Date, 'now').mockReturnValue(356);
     try {
       expect((await render()).isError).toBe(true);
       expect(readFileSync(outside, 'utf8')).toBe('original');
     } finally {
+      uuid.mockRestore();
       clock.mockRestore();
     }
   });

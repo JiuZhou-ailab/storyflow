@@ -2,7 +2,7 @@
 // output: Regression coverage for completing the handoff before returning tool success
 // pos: Guards ordering between plan persistence, runtime interruption, and Pi continuation
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
@@ -34,6 +34,15 @@ describe('handleSubmitPlan', () => {
     }
     expect(readFile).not.toHaveBeenCalled();
     expect(onPlanSubmitted).not.toHaveBeenCalled();
+  });
+
+  it('returns the same error whether an outside file exists or not', async () => {
+    const planPath = join(root, 'outside.md');
+    const ctx = { plansFolderPath, fs: { exists: existsSync } } as never;
+    const missing = await handleSubmitPlan(ctx, { planPath });
+    writeFileSync(planPath, 'outside');
+    expect(missing.isError).toBe(true);
+    expect(await handleSubmitPlan(ctx, { planPath })).toEqual(missing);
   });
 
   it('waits for the host handoff before returning success', async () => {

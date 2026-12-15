@@ -4545,11 +4545,10 @@ export class SessionManager implements ISessionManager {
             getSessionLog().warn(`Failed to kill process ${pid}: ${error}`)
           }
         }
-
-        // Clean up the stored command
-        managed.backgroundShellCommands.delete(shellId)
       } catch (err) {
         getSessionLog().error(`Error killing shell process: ${err}`)
+      } finally {
+        managed.backgroundShellCommands.delete(shellId)
       }
     } else {
       getSessionLog().warn(`No command stored for shell ${shellId}, cannot kill process`)
