@@ -91,6 +91,66 @@ export function closeNovelDocumentTab(
   }
 }
 
+export function reorderTabPaths(
+  paths: readonly string[],
+  sourcePath: string,
+  targetPath: string,
+  position: 'before' | 'after' = 'before',
+): string[] {
+  if (sourcePath === targetPath) return [...paths]
+  const sourceIndex = paths.indexOf(sourcePath)
+  const targetIndex = paths.indexOf(targetPath)
+  if (sourceIndex === -1 || targetIndex === -1) return [...paths]
+
+  const withoutSource = paths.filter(path => path !== sourcePath)
+  const adjustedTargetIndex = withoutSource.indexOf(targetPath)
+  if (adjustedTargetIndex === -1) return [...paths]
+
+  const insertIndex = position === 'after' ? adjustedTargetIndex + 1 : adjustedTargetIndex
+  return [
+    ...withoutSource.slice(0, insertIndex),
+    sourcePath,
+    ...withoutSource.slice(insertIndex),
+  ]
+}
+
+export function reorderNovelDocumentTabs(
+  state: NovelDocumentTabsState,
+  sourcePath: string,
+  targetPath: string,
+  position: 'before' | 'after' = 'before',
+): NovelDocumentTabsState {
+  const paths = reorderTabPaths(state.paths, sourcePath, targetPath, position)
+  if (paths.length === state.paths.length && paths.every((path, index) => path === state.paths[index])) {
+    return state
+  }
+  return { ...state, paths }
+}
+
+export function closeOtherNovelDocumentTabs(
+  state: NovelDocumentTabsState,
+  keepPath: string,
+): NovelDocumentTabsState {
+  if (!state.paths.includes(keepPath)) return state
+  if (state.paths.length === 1 && state.activePath === keepPath) return state
+  return {
+    ...state,
+    paths: [keepPath],
+    activePath: keepPath,
+  }
+}
+
+export function closeAllNovelDocumentTabs(
+  state: NovelDocumentTabsState,
+): NovelDocumentTabsState {
+  if (state.paths.length === 0 && state.activePath === null) return state
+  return {
+    ...state,
+    paths: [],
+    activePath: null,
+  }
+}
+
 export function mapNovelDocumentTabs(
   state: NovelDocumentTabsState,
   mapPath: (path: string) => string,

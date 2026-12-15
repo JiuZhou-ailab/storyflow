@@ -19,6 +19,10 @@ import {
   mapNativeWorkspaceCatalog,
   openNovelDocumentTab,
   closeNovelDocumentTab,
+  closeOtherNovelDocumentTabs,
+  closeAllNovelDocumentTabs,
+  reorderNovelDocumentTabs,
+  reorderTabPaths,
   filterNovelDocumentTabs,
   mapNovelDocumentTabs,
   groupNovelFileChanges,
@@ -593,6 +597,33 @@ describe('writing workspace helpers', () => {
       ...freshProject,
       directoryCount: 1,
     })).toBe(false)
+  })
+
+  it('reorders and batch-closes novel document tabs deterministically', () => {
+    const initial = {
+      workspaceRoot: '/book',
+      paths: ['/book/a.md', '/book/b.md', '/book/c.md'],
+      activePath: '/book/b.md',
+    }
+    expect(reorderTabPaths(initial.paths, '/book/c.md', '/book/a.md', 'before')).toEqual([
+      '/book/c.md',
+      '/book/a.md',
+      '/book/b.md',
+    ])
+    const reordered = reorderNovelDocumentTabs(initial, '/book/a.md', '/book/c.md', 'after')
+    expect(reordered.paths).toEqual(['/book/b.md', '/book/c.md', '/book/a.md'])
+    expect(reordered.activePath).toBe('/book/b.md')
+
+    expect(closeOtherNovelDocumentTabs(reordered, '/book/c.md')).toEqual({
+      workspaceRoot: '/book',
+      paths: ['/book/c.md'],
+      activePath: '/book/c.md',
+    })
+    expect(closeAllNovelDocumentTabs(reordered)).toEqual({
+      workspaceRoot: '/book',
+      paths: [],
+      activePath: null,
+    })
   })
 })
 

@@ -8,6 +8,7 @@ import {
   dirtyDocument,
   documentModel,
   flushDocument,
+  notifyDocumentListeners,
   releaseDocument,
   reloadDocument,
   retainDocument,
@@ -114,9 +115,12 @@ export function useWritingDocument({
       current.flush = undefined
       if (snapshot !== current.state.content || current.state.snapshotError) {
         updateDocument(current, { content: snapshot, snapshotError: undefined })
+      } else {
+        notifyDocumentListeners()
       }
       return true
     }
+    notifyDocumentListeners()
     clearFlushTimer()
     flushTimerRef.current = window.setTimeout(() => {
       flushTimerRef.current = null

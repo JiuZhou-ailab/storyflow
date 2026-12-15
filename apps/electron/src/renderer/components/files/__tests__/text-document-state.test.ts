@@ -3,6 +3,7 @@ import {
   answerLeavePrompt,
   documentModel,
   dirtyDocument,
+  getDirtyDocumentPaths,
   getLeavePrompt,
   hasDirtyDocuments,
   keepDraft,
@@ -10,6 +11,7 @@ import {
   reloadDocument,
   requestDocumentLeave,
   saveDocument,
+  subscribeDocumentStore,
   updateDocument,
 } from '../text-document-state'
 
@@ -226,6 +228,34 @@ describe('text document lifecycle', () => {
       expect(saveTextDocument).not.toHaveBeenCalled()
     } finally {
       model.flush = undefined
+      releaseDocument(model)
+    }
+  })
+
+  it('notifies dirty-path subscribers with referentially stable snapshots when unsaved state changes', async () => {
+    disk = { content: 'clean', version: 'v0' }
+    installApi()
+    const model = await loadedModel('/p/dirty-indicator.md')
+    const notifications = mock(() => {})
+    const unsubscribe = subscribeDocumentStore(notifications)
+
+    try {
+      const cleanSnapshot = getDirtyDocumentPaths()
+      expect(cleanSnapshot.has('/p/dirty-indicator.md')).toBe(false)
+      expect(getDirtyDocumentPaths()).toBe(cleanSnapshot)
+
+      updateDocument(model, { content: 'edited' })
+      expect(notifications).toHaveBeenCalledTimes(1)
+      const dirtySnapshot = getDirtyDocumentPaths()
+      expect(dirtySnapshot.has('/p/dirty-indicator.md')).toBe(true)
+      expect(getDirtyDocumentPaths()).toBe(dirtySnapshot)
+
+      expect(await saveDocument(model)).toBe(true)
+      const savedSnapshot = getDirtyDocumentPaths()
+      expect(savedSnapshot.has('/p/dirty-indicator.md')).toBe(false)
+      expect(notifications).toHaveBeenCalledTimes(2)
+    } finally {
+      unsubscribe()
       releaseDocument(model)
     }
   })

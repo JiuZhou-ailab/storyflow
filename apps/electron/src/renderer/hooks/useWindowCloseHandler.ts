@@ -4,6 +4,13 @@ import { useSetAtom, useStore } from 'jotai'
 import { useModalRegistry } from '@/context/ModalContext'
 import { useDismissibleLayerRegistry } from '@/context/DismissibleLayerContext'
 import { panelStackAtom, closePanelAtom, focusedPanelIdAtom } from '@/atoms/panel-stack'
+import { isMac } from '@/lib/platform'
+import {
+  closeActiveRightWorkspaceTab,
+  hasActiveRightWorkspaceTab,
+  markRightWorkspaceShortcutHandled,
+  wasRightWorkspaceShortcutRecentlyHandled,
+} from '@/lib/right-workspace-tab-close'
 import type { WindowCloseRequest } from '../../shared/types'
 
 /**
@@ -11,9 +18,10 @@ import type { WindowCloseRequest } from '../../shared/types'
  *
  * - `window-button` closes the window directly.
  * - `keyboard-shortcut` (Cmd/Ctrl+W) uses layered dismissal:
- *   1. Close top modal
- *   2. Else close focused panel
- *   3. Else close window
+ *   1. Close top dismissible layer / modal
+ *   2. Else close active right-workspace tab (when visible)
+ *   3. Else close focused panel
+ *   4. Else close window
  * - `unknown` follows layered dismissal as a safe fallback.
  *
  * The main process starts a fallback timeout on each close request.
@@ -31,9 +39,14 @@ export function useWindowCloseHandler() {
   useEffect(() => {
     const cleanup = window.electronAPI.onCloseRequested(async (request: WindowCloseRequest) => {
       await window.electronAPI.cancelCloseWindow()
-      if (!await requestDocumentLeave()) return
       if (request.source === 'window-button') {
+        if (!await requestDocumentLeave()) return
         window.electronAPI.confirmCloseWindow()
+        return
+      }
+
+      if (request.source === 'keyboard-shortcut' && wasRightWorkspaceShortcutRecentlyHandled()) {
+        window.electronAPI.cancelCloseWindow()
         return
       }
 
@@ -50,6 +63,13 @@ export function useWindowCloseHandler() {
         return
       }
 
+      if (await closeActiveRightWorkspaceTab()) {
+        window.electronAPI.cancelCloseWindow()
+        return
+      }
+
+      if (!await requestDocumentLeave()) return
+
       // Close the focused panel (or last if no focus tracked)
       const panelStack = store.get(panelStackAtom)
       const focusedPanelId = store.get(focusedPanelIdAtom)
@@ -65,6 +85,26 @@ export function useWindowCloseHandler() {
       }
     })
 
-    return cleanup
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (event.key?.toLowerCase?.() !== 'w') return
+      const matchesShortcut = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey
+      if (!matchesShortcut || event.altKey || event.shiftKey) return
+      if (hasOpenLayers() || hasOpenModals()) return
+      if (!hasActiveRightWorkspaceTab()) return
+
+      event.preventDefault()
+      event.stopPropagation()
+      markRightWorkspaceShortcutHandled()
+      void closeActiveRightWorkspaceTab()
+    }
+
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      cleanup()
+      window.removeEventListener('keydown', handleKeyDown, true)
+    }
   }, [hasOpenLayers, closeTop, hasOpenModals, closeTopModal, store, closePanel])
 }
