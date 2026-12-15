@@ -178,7 +178,7 @@ function GuestPage(props: PageProps) {
       {/* Chromium needs a composited surface for Page.captureScreenshot. */}
       <div className="relative min-h-0 flex-1" ref={element => { if (element) element.inert = !shown || controlled }}
         style={shown ? undefined : capturing
-          ? { ...size, position: 'fixed', top: 0, left: 0, opacity: 0.001, pointerEvents: 'none' }
+          ? { ...size, position: 'fixed', visibility: 'visible', top: 0, left: 0, opacity: 0.001, pointerEvents: 'none' }
           : { display: 'none' }}>
         <webview ref={view} {...guestAttributes} partition={SIDEBAR_BROWSER_PARTITION} src="about:blank" style={{ width: '100%', height: '100%' }} />
         {controlled && <div className="absolute inset-0 border-2 border-accent" />}

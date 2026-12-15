@@ -80,6 +80,7 @@ import { TextDocumentBar, TextDocumentSource } from "@/components/files/TextDocu
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
+import { SidebarBrowser } from "../browser/SidebarBrowser"
 import { RightWorkspaceHost } from "../right-sidebar/RightWorkspaceHost"
 import {
   clampDirectoryWidth,
@@ -2760,12 +2761,14 @@ function AppShellContent({
         ? getProjectScopeKey(novelWorkspaceRoot)
         : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
 
-  const activeRightCapability: RightWorkspaceCapabilityId = activeRightWorkspaceScopeKey
+  const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
+  const scopedCapability = activeRightWorkspaceScopeKey
     ? (rightWorkspaceCapabilityByScope[activeRightWorkspaceScopeKey] ?? 'files')
     : 'files'
 
+  const activeRightCapability = scopedCapability === 'browser' && !browserAvailable ? 'files' : scopedCapability
+
   const handleSelectRightCapability = React.useCallback((nextCapability: RightWorkspaceCapabilityId) => {
-    if (nextCapability === 'browser') return
     if (activeRightCapability === 'files' && nextCapability !== 'files') {
       flushSelectedNovelDocument()
     }
@@ -3461,9 +3464,23 @@ function AppShellContent({
       id: 'browser',
       label: t('rightWorkspace.capabilities.browser', '浏览器'),
       icon: <Globe className="h-3.5 w-3.5" strokeWidth={1.7} />,
-      disabled: true,
-      disabledReason: t('rightWorkspace.browserComingSoon', '内置浏览器即将接入'),
-      render: () => null,
+      disabled: !browserAvailable,
+      keepAlive: true,
+      render: () => (
+        <SidebarBrowser
+          sessionId={effectiveSessionId ?? null}
+          visible={showWritingDocumentColumn && activeRightCapability === 'browser'}
+          onVisibilityChange={(sessionId, visible) => {
+            if (sessionId !== effectiveSessionId || !canMountRightWorkspace || !isWorkspaceContentRoute) return
+            if (visible) {
+              handleSelectRightCapability('browser')
+              setRightWorkspaceVisible(true)
+            } else if (showWritingDocumentColumn && activeRightCapability === 'browser') {
+              handleToggleRightWorkspace()
+            }
+          }}
+        />
+      ),
     },
     {
       id: 'diff',
@@ -4306,20 +4323,18 @@ function AppShellContent({
             : (!rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)}
           contentPanelMinWidth={showWritingDocumentColumn ? WRITING_ASSISTANT_MIN_WIDTH : PANEL_MIN_WIDTH}
         />
-        {canMountRightWorkspace ? (
-          <RightWorkspaceHost
-            visible={rightWorkspaceVisible}
-            suspendedByRoute={!isWorkspaceContentRoute}
-            width={rightWorkspaceEffectiveWidth}
-            isResizing={isResizing === 'document-dock'}
-            onResizeStart={beginResize}
-            onClose={handleToggleRightWorkspace}
-            panelRef={navigatorPanelRef}
-            capabilities={rightWorkspaceCapabilities}
-            activeCapability={activeRightCapability}
-            onSelectCapability={handleSelectRightCapability}
-          />
-        ) : null}
+        <RightWorkspaceHost
+          visible={canMountRightWorkspace && rightWorkspaceVisible}
+          suspendedByRoute={!isWorkspaceContentRoute}
+          width={rightWorkspaceEffectiveWidth}
+          isResizing={isResizing === 'document-dock'}
+          onResizeStart={beginResize}
+          onClose={handleToggleRightWorkspace}
+          panelRef={navigatorPanelRef}
+          capabilities={rightWorkspaceCapabilities}
+          activeCapability={activeRightCapability}
+          onSelectCapability={handleSelectRightCapability}
+        />
         </div>
 
         {showActivityRail ? activityRailControls : null}
