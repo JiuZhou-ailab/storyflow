@@ -484,6 +484,7 @@ app.whenReady().then(async () => {
     // Initialize browser pane manager (always — even in headless, for deps wiring)
     browserPaneManager = new BrowserPaneManager()
     browserPaneManager.setWindowManager(windowManager)
+    windowManager.installSidebarBrowser = window => browserPaneManager!.installSidebarBrowser(window)
     browserPaneManager.registerToolbarIpc()
 
     // Build real PlatformServices from Electron APIs

@@ -124,6 +124,7 @@
   "automations.webhookResponse": "Antwort",
   "automations.webhookStatus": "Status",
   "automations.webhookUrl": "URL",
+  "browser.newTab": "Neuer Tab",
   "browser.newWindow": "Neues Browserfenster",
   "browser.readyDescription": "Jede Sitzung kann diesen Browser nutzen (oder einen weiteren öffnen), um Aufgaben wie Recherche, Formularausfüllung, QA-Prüfungen oder Datenextraktion durchzuführen.",
   "browser.readyTitle": "Dieser Browser ist bereit für Ihre Agents – und für Sie ;)",

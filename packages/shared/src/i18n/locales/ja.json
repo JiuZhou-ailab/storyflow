@@ -124,6 +124,7 @@
   "automations.webhookResponse": "レスポンス",
   "automations.webhookStatus": "ステータス",
   "automations.webhookUrl": "URL",
+  "browser.newTab": "新しいタブ",
   "browser.newWindow": "新しいブラウザウィンドウ",
   "browser.readyDescription": "任意のセッションにこのブラウザ（または別のブラウザ）を使用させて、リサーチ、フォーム入力、QA チェック、データ抽出などのタスクを実行できます。",
   "browser.readyTitle": "このブラウザはエージェントにも、あなたにも準備万端です ;)",

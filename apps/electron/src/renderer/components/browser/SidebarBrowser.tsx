@@ -1,0 +1,188 @@
+// Keep this component mounted above session-specific routes. The shell controls
+// visibility and can respond to browser_open / browser_hide via onVisibilityChange.
+import { useEffect, useRef, useState } from 'react'
+import { ExternalLink, Globe, Plus, X } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { BrowserControls } from '@craft-agent/ui'
+import { SIDEBAR_BROWSER_PARTITION, type SidebarCommand } from '../../../shared/sidebar-browser'
+import { getHostname } from './utils'
+
+export interface SidebarBrowserProps {
+  sessionId: string | null
+  visible: boolean
+  onVisibilityChange?: (sessionId: string, visible: boolean) => void
+}
+
+export function SidebarBrowser({ sessionId, visible, onVisibilityChange }: SidebarBrowserProps) {
+  const [sessions, setSessions] = useState<string[]>([])
+  if (visible && sessionId && !sessions.includes(sessionId)) {
+    setSessions([...sessions, sessionId])
+  }
+
+  return sessions.map(id => (
+    <SessionTabs key={id} sessionId={id} visible={visible && sessionId === id} onVisibilityChange={onVisibilityChange} />
+  ))
+}
+
+function newTab(url = 'about:blank') {
+  return { key: crypto.randomUUID(), url, title: '' }
+}
+
+type Tab = ReturnType<typeof newTab>
+type SessionProps = SidebarBrowserProps & { sessionId: string }
+
+function SessionTabs({ sessionId, visible, onVisibilityChange }: SessionProps) {
+  const { t } = useTranslation()
+  const [tabs, setTabs] = useState(() => [newTab()])
+  const [current, select] = useState(tabs[0]!.key)
+  function open(url?: string) {
+    const tab = newTab(url)
+    setTabs(prev => [...prev, tab])
+    select(tab.key)
+  }
+  function close(tab: Tab) {
+    const remaining = tabs.filter(item => item !== tab)
+    if (!remaining.length) remaining.push(newTab())
+    setTabs(remaining)
+    if (current === tab.key) select(remaining[Math.min(tabs.indexOf(tab), remaining.length - 1)]!.key)
+  }
+
+  return (
+    <section className="h-full min-w-0 flex-col bg-background" style={{ display: visible ? 'flex' : 'contents' }}>
+      <div style={{ display: visible ? 'flex' : 'none' }} className="flex items-center border-b border-foreground/10 bg-foreground/[0.03] px-1 pt-1">
+        <div className="flex min-w-0 overflow-x-auto">
+          {tabs.map(tab => (
+            <div key={tab.key} className={`flex h-8 min-w-24 max-w-44 items-center gap-1 rounded-t-lg px-2 text-xs ${current === tab.key ? 'bg-background' : 'text-muted-foreground'}`}>
+              <button type="button" aria-pressed={current === tab.key} onClick={() => select(tab.key)} className="flex min-w-0 flex-1 items-center gap-1.5">
+                <Globe size={13} className="shrink-0" />
+                <span className="truncate">{tab.title || t('browser.newTab')}</span>
+              </button>
+              <button type="button" aria-label={t('common.close')} onClick={() => close(tab)} className="rounded p-1 hover:bg-foreground/10"><X size={12} /></button>
+            </div>
+          ))}
+        </div>
+        <button type="button" title={t('browser.newTab')} className="m-1 rounded p-1 hover:bg-foreground/10" onClick={() => open()}><Plus size={15} /></button>
+      </div>
+      {tabs.map(tab => (
+        <GuestPage key={tab.key} sessionId={sessionId} visible={visible} selected={current === tab.key}
+          initialUrl={tab.url} onTitle={title => setTabs(items => items.map(item => item.key === tab.key ? { ...item, title } : item))}
+          onPopup={open} onClose={() => close(tab)} onVisibility={show => {
+            if (show) select(tab.key)
+            if (show || current === tab.key) onVisibilityChange?.(sessionId, show)
+          }} />
+      ))}
+    </section>
+  )
+}
+
+// React 18 drops boolean custom attributes. Electron requires this attribute to
+// route target=_blank through the main process, which denies all native popups.
+const guestAttributes: Record<string, string> = { allowpopups: 'true' }
+
+interface PageProps {
+  sessionId: string
+  visible: boolean
+  selected: boolean
+  initialUrl: string
+  onTitle: (title: string) => void
+  onPopup: (url: string) => void
+  onClose: () => void
+  onVisibility: (visible: boolean) => void
+}
+
+function GuestPage(props: PageProps) {
+  const { t } = useTranslation()
+  const view = useRef<HTMLWebViewElement>(null)
+  const [id, setId] = useState<number>()
+  const [state, setState] = useState({ url: '', loading: false, canGoBack: false, canGoForward: false })
+  const [capturing, setCapturing] = useState(false)
+  const [size, setSize] = useState({ width: 640, height: 480 })
+  const [controlled, setControlled] = useState(false)
+  const [error, setError] = useState(false)
+  const { sessionId, selected, visible, initialUrl } = props
+  const shown = selected && visible
+  const latest = useRef(props)
+  latest.current = props
+  const guest = () => view.current as Electron.WebviewTag
+
+  useEffect(() => {
+    const wc = guest()
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return
+      const { width, height } = entry.contentRect
+      if (width && height) setSize({ width, height })
+    })
+    observer.observe(wc)
+    let attached = false
+    const ready = () => {
+      attached = true
+      setId(wc.getWebContentsId())
+      update()
+    }
+    const update = () => {
+      if (!attached) return
+      const url = wc.getURL() === 'about:blank' ? '' : wc.getURL()
+      latest.current.onTitle(url ? wc.getTitle() || getHostname(url) : '')
+      setState({ url, loading: wc.isLoading(), canGoBack: wc.canGoBack(), canGoForward: wc.canGoForward() })
+    }
+    const events = ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']
+    wc.addEventListener('dom-ready', ready)
+    events.forEach(name => wc.addEventListener(name, update))
+    return () => {
+      observer.disconnect()
+      wc.removeEventListener('dom-ready', ready)
+      events.forEach(name => wc.removeEventListener(name, update))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!id) return
+    void window.sidebarBrowser.command(id, { type: 'sync', sessionId, selected, visible: shown }).catch(() => setError(true))
+  }, [id, sessionId, selected, shown])
+
+  useEffect(() => {
+    if (!id) return
+    if (initialUrl !== 'about:blank') {
+      void window.sidebarBrowser.command(id, { type: 'navigate', url: initialUrl }).catch(() => setError(true))
+    }
+    return window.sidebarBrowser.subscribe((target, event) => {
+      if (target !== id) return
+      switch (event.type) {
+        case 'popup': return latest.current.onPopup(event.url)
+        case 'close': return latest.current.onClose()
+        case 'capture': return setCapturing(event.active)
+        case 'control': return setControlled(event.active)
+        default: latest.current.onVisibility(event.type === 'focus')
+      }
+    })
+  }, [id, initialUrl])
+
+  function command(action: SidebarCommand) {
+    if (!id) return
+    setError(false)
+    void window.sidebarBrowser.command(id, action).catch(() => setError(true))
+  }
+
+  return (
+    <div className="min-h-0 flex-1 flex-col" style={{ display: shown ? 'flex' : 'contents' }}>
+      <fieldset hidden={!shown} disabled={controlled || !id} className="min-w-0">
+        <BrowserControls compact {...state} onNavigate={url => command({ type: 'navigate', url })}
+          onReload={() => guest().reload()} onStop={() => guest().stop()}
+          onGoBack={() => guest().goBack()} onGoForward={() => guest().goForward()}
+          trailingContent={
+            <button type="button" title={t('sessionMenu.openInNewWindow')} onClick={() => command({ type: 'detach' })}
+              className="ml-1 rounded p-1.5 hover:bg-foreground/10"><ExternalLink size={15} /></button>
+          } />
+      </fieldset>
+      {shown && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{t('common.error')}</div>}
+      {/* Chromium needs a composited surface for Page.captureScreenshot. */}
+      <div className="relative min-h-0 flex-1" ref={element => { if (element) element.inert = !shown || controlled }}
+        style={shown ? undefined : capturing
+          ? { ...size, position: 'fixed', top: 0, left: 0, opacity: 0.001, pointerEvents: 'none' }
+          : { display: 'none' }}>
+        <webview ref={view} {...guestAttributes} partition={SIDEBAR_BROWSER_PARTITION} src="about:blank" style={{ width: '100%', height: '100%' }} />
+        {controlled && <div className="absolute inset-0 border-2 border-accent" />}
+      </div>
+    </div>
+  )
+}

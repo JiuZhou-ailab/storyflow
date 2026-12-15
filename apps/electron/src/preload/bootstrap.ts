@@ -20,6 +20,7 @@
  * connection is established.
  */
 
+import './sidebar-browser'
 import NodeWebSocket from 'ws'
 import { getUserAttachmentPath } from './user-attachment'
 import { contextBridge, ipcRenderer, shell } from 'electron'

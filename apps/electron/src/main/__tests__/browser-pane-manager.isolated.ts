@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { describe, it, expect, beforeEach, mock } from 'bun:test'
+import { GuestLifecycle } from '../sidebar-browser'
 
 const createdWindows: any[] = []
 let toolbarLoadFailuresRemaining = 0
@@ -143,6 +144,17 @@ function createMockWindow(opts?: { width?: number; height?: number; minWidth?: n
   return win
 }
 
+const mockPartition = {
+  setPermissionCheckHandler: mock(() => {}),
+  setPermissionRequestHandler: mock(() => {}),
+  webRequest: {
+    onBeforeRequest: mock((_cb: any) => {}),
+    onCompleted: mock((_cb: any) => {}),
+    onErrorOccurred: mock((_cb: any) => {}),
+  },
+  on: mock((_event: string, _cb: any) => {}),
+}
+
 mock.module('electron', () => ({
   app: {
     getPath: mock((name: string) => name === 'downloads' ? '/tmp/mock-downloads' : `/tmp/mock-${name}`),
@@ -178,16 +190,7 @@ mock.module('electron', () => ({
     openExternal: mockShellOpenExternal,
   },
   session: {
-    fromPartition: mock(() => ({
-      setPermissionCheckHandler: mock(() => {}),
-      setPermissionRequestHandler: mock(() => {}),
-      webRequest: {
-        onBeforeRequest: mock((_cb: any) => {}),
-        onCompleted: mock((_cb: any) => {}),
-        onErrorOccurred: mock((_cb: any) => {}),
-      },
-      on: mock((_event: string, _cb: any) => {}),
-    })),
+    fromPartition: mock(() => mockPartition),
   },
 }))
 
@@ -207,6 +210,7 @@ mock.module('../logger', () => {
 mock.module('../browser-cdp', () => ({
   BrowserCDP: class MockBrowserCDP {
     detach = mock(() => {})
+    captureGuest = mock(async () => Buffer.from('guest-png'))
     getAccessibilitySnapshot = mock(async () => ({
       url: 'https://example.com',
       title: 'Example',
@@ -255,6 +259,125 @@ describe('BrowserPaneManager', () => {
     mockIpcMainHandle.mockClear()
     mockMainLogWarn.mockClear()
     manager = new BrowserPaneManager()
+  })
+
+  function setupSidebar() {
+    const host = createMockWindow()
+    let command!: (event: object, id: number, args: object) => Promise<void>
+    const frame = {}
+    Object.assign(host.webContents, {
+      mainFrame: frame,
+      ipc: { handle: (_channel: string, fn: typeof command) => { command = fn } },
+    })
+    manager.installSidebarBrowser(host as unknown as Electron.BrowserWindow)
+    const attach = (id: number) => {
+      const page = createMockWebContents()
+      Object.assign(page, { id, session: mockPartition, once: page.on, close: () => page._emit('destroyed') })
+      host.webContents._emit('did-attach-webview', page)
+      return page
+    }
+    const sync = (id: number, selected: boolean, sessionId = 'a') =>
+      command({ senderFrame: frame }, id, { type: 'sync', selected, visible: false, sessionId })
+    return { host, attach, sync, command }
+  }
+
+  it('guards guest subframes and redirects without blocking embedded web content', () => {
+    const { attach } = setupSidebar()
+    const page = attach(11)
+    const blocked = ['file:///tmp/page', 'CraftAgents://settings', 'mailto:test@example.org', 'custom://external']
+    if (process.env.CRAFT_DEEPLINK_SCHEME) blocked.push(process.env.CRAFT_DEEPLINK_SCHEME + '://settings')
+    const embedded = ['about:srcdoc', 'blob:https://example.org/id', 'data:text/html,hello']
+    for (const name of ['will-frame-navigate', 'will-redirect']) {
+      const guard = page._listeners[name]![0]!
+      for (const url of blocked) {
+        const preventDefault = mock(() => {})
+        guard({ url, isMainFrame: false, preventDefault })
+        expect(preventDefault).toHaveBeenCalled()
+      }
+      for (const url of [...embedded, 'about:blank', 'https://example.org', 'http://localhost/']) {
+        const preventDefault = mock(() => {})
+        guard({ url, isMainFrame: false, preventDefault })
+        expect(preventDefault).not.toHaveBeenCalled()
+      }
+      for (const url of embedded) {
+        const preventDefault = mock(() => {})
+        guard({ url, isMainFrame: true, preventDefault })
+        expect(preventDefault).toHaveBeenCalled()
+      }
+    }
+  })
+
+  it('waits for a frozen guest to resume before dispatching a click', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(11)
+    await sync(11, true)
+    const instance = manager.getInstance('sidebar-11')!
+    const guest = instance.guest!
+    guest.lifecycle.dispose()
+    const frozen = Promise.withResolvers<void>()
+    const events: string[] = []
+    guest.lifecycle = new GuestLifecycle(async state => {
+      await Bun.sleep(1)
+      events.push(state)
+      if (state === 'frozen') frozen.resolve()
+    }, error => { throw error }, 10)
+    const click = instance.cdp.clickElement.bind(instance.cdp)
+    instance.cdp.clickElement = async ref => {
+      events.push('click')
+      return click(ref)
+    }
+    try {
+      await guest.lifecycle.touch(false)
+      await frozen.promise
+      await manager.clickElement(instance.id, '@e1')
+      expect(events).toEqual(['frozen', 'active', 'click'])
+    } finally {
+      manager.destroyAll()
+    }
+  })
+
+  it('routes tools to the selected guest, keeps other sessions separate and never closes the host', async () => {
+    const { host, attach, sync, command } = setupSidebar()
+    const first = attach(11)
+    const second = attach(12)
+    await sync(11, true)
+    await sync(12, false)
+    expect(manager.createForSession('a')).toBe('sidebar-11')
+    await sync(11, false)
+    await sync(12, true)
+    await manager.navigate(manager.createForSession('a'), 'example.com')
+    expect(second.loadURL).toHaveBeenCalledWith('https://example.com')
+    expect(first.loadURL).not.toHaveBeenCalled()
+
+    const popup = second.setWindowOpenHandler.mock.calls[0]![0]
+    expect(popup({ url: 'https://example.com/details' })).toEqual({ action: 'deny' })
+    expect(host.webContents.send).toHaveBeenCalledWith('sidebar-browser:event', 12,
+      { type: 'popup', url: 'https://example.com/details' })
+    host.webContents.send.mockClear()
+    for (const url of ['file:///tmp/page', 'about:blank', 'javascript:void(0)', 'craftagents://settings']) {
+      expect(popup({ url })).toEqual({ action: 'deny' })
+    }
+    expect(host.webContents.send).not.toHaveBeenCalled()
+
+    second.executeJavaScript.mockResolvedValueOnce(true)
+    expect((await manager.screenshot('sidebar-12')).imageBuffer.toString()).toBe('guest-png')
+    expect(second.capturePage).not.toHaveBeenCalled()
+    expect(host.webContents.send).toHaveBeenLastCalledWith('sidebar-browser:event', 12, { type: 'capture', active: false })
+
+    expect(() => manager.bindSession('sidebar-11', 'b')).toThrow('different session')
+    await expect(sync(12, true, 'b')).rejects.toThrow('Invalid sidebar session')
+    await expect(sync(99, true)).rejects.toThrow('Unknown sidebar tab')
+    await expect(command({}, 12, { type: 'detach' })).rejects.toThrow('Unknown sidebar tab')
+    await expect(manager.navigate('sidebar-12', 'file:///tmp/page')).rejects.toThrow('Unsupported')
+    manager.unbindAllForSession('a')
+    expect(manager.getBoundForSession('b')).toBeNull()
+    expect(manager.createForSession('a')).toBe('sidebar-12')
+    expect(manager.getBrowserWindows()).toEqual([])
+    manager.hide('sidebar-12')
+    manager.destroyAll()
+    expect(host.hide).not.toHaveBeenCalled()
+    expect(host.destroy).not.toHaveBeenCalled()
+    expect(manager.listInstances()).toEqual([])
   })
 
   it('creates and lists instances', () => {
@@ -469,6 +592,12 @@ describe('BrowserPaneManager', () => {
     const sender = toolbar.webContents
     await destroyHandler({ sender: instance.pageView.webContents, senderFrame: sender.mainFrame }, instance.id)
     await destroyHandler({ sender, senderFrame: {} }, instance.id)
+    const { attach, sync } = setupSidebar()
+    const guest = attach(11)
+    await sync(11, true)
+    await destroyHandler({ sender, senderFrame: sender.mainFrame }, 'sidebar-11')
+    expect(manager.getInstance('sidebar-11')).toBeDefined()
+    guest._emit('destroyed')
     expect(manager.listInstances()).toHaveLength(1)
     await destroyHandler({ sender, senderFrame: sender.mainFrame }, instance.id)
 

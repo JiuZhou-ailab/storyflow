@@ -124,6 +124,7 @@
   "automations.webhookResponse": "Válasz",
   "automations.webhookStatus": "Állapot",
   "automations.webhookUrl": "URL",
+  "browser.newTab": "Új lap",
   "browser.newWindow": "Új böngészőablak",
   "browser.readyDescription": "Kérj meg bármely munkamenetet, hogy használja ezt a böngészőt (vagy nyiss egy másikat) feladatokhoz, például kutatáshoz, űrlapkitöltéshez, minőségellenőrzéshez vagy adatkinyeréshez.",
   "browser.readyTitle": "Ez a böngésző készen áll az agentjeidre – és rád is ;)",

@@ -124,6 +124,7 @@
   "automations.webhookResponse": "Odpowiedź",
   "automations.webhookStatus": "Status",
   "automations.webhookUrl": "URL",
+  "browser.newTab": "Nowa karta",
   "browser.newWindow": "Nowe okno przeglądarki",
   "browser.readyDescription": "Poproś dowolną sesję, aby użyła tej przeglądarki (lub otwórz kolejną), by wykonywać zadania takie jak badania, wypełnianie formularzy, sprawdzanie QA czy ekstrakcja danych.",
   "browser.readyTitle": "Ta przeglądarka jest gotowa dla Craft Agents – i dla ciebie ;)",
