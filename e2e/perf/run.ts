@@ -791,6 +791,11 @@ export async function openWritingChapter(live: LaunchedApp, chapter: number): Pr
 }
 
 async function ensureWritingChapterDirectory(live: LaunchedApp): Promise<void> {
+  await evalOn(
+    live,
+    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+  )
+  await waitFor(live, `!!document.querySelector('[data-panel-role="directory"]')`, 5_000, 'writing directory visible')
   const expanded = await evalOn<'expanded' | 'already-expanded' | null>(
     live,
     expandWritingChapterDirectoryExpression(),

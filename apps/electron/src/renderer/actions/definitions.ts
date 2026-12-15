@@ -157,6 +157,12 @@ export const actions = {
     defaultHotkey: 'mod+b',
     category: 'View',
   },
+  'view.toggleRightSidebar': {
+    id: 'view.toggleRightSidebar',
+    label: 'Toggle Right Sidebar',
+    defaultHotkey: 'mod+\\',
+    category: 'View',
+  },
 
   // ═══════════════════════════════════════════
   // Navigator (scoped — active entity list in middle panel)

@@ -110,6 +110,7 @@ export const CHANNEL_ROUTING = {
   'menu:openSettings': 'LOCAL_ONLY',
   'menu:keyboardShortcuts': 'LOCAL_ONLY',
   'menu:toggleSidebar': 'LOCAL_ONLY',
+  'menu:toggleRightSidebar': 'LOCAL_ONLY',
   'menu:quit': 'LOCAL_ONLY',
   'menu:minimize': 'LOCAL_ONLY',
   'menu:maximize': 'LOCAL_ONLY',

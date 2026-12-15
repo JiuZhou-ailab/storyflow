@@ -1,5 +1,5 @@
 // input: Controlled catalog, selection/expansion state, renderer host kind, and file-open/mutation capabilities
-// output: File tree with truncation feedback, native Tab traversal, single-click replacement and double-click tab opening
+// output: File tree with truncation feedback, native Tab traversal, and single-click tab opening
 // pos: Workspace file navigation boundary and React Arborist state adapter
 
 import * as React from 'react'
@@ -30,10 +30,6 @@ import {
 
 const ROW_HEIGHT = 30
 const TREE_OVERSCAN_ROWS = 8
-// ponytail: the DOM exposes no OS double-click interval, so single-click open waits 250ms;
-// consider preview-tab state when a reproduced file-open interaction exceeds its agreed
-// responsiveness budget, preserving double-click behavior without duplicate opens.
-const FILE_OPEN_DOUBLE_CLICK_DELAY_MS = 250
 
 export type { WorkspaceFileTreeMenuAction, WorkspaceFileTreeNode }
 
@@ -123,7 +119,6 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
     const treeRef = React.useRef<TreeApi<WorkspaceFileTreeNode> | null>(null)
     const syncingExpandedStateRef = React.useRef(false)
     const appliedExpandedIdsRef = React.useRef<Set<string>>(new Set())
-    const pendingFileOpenRef = React.useRef<number | null>(null)
     const measuredHeight = useElementHeight(containerRef)
 
     const root = React.useMemo(() => buildWorkspaceFileTree({
@@ -177,14 +172,6 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
       }
     }, [onError, onRenameEntry])
 
-    const clearPendingFileOpen = React.useCallback(() => {
-      if (pendingFileOpenRef.current === null) return
-      window.clearTimeout(pendingFileOpenRef.current)
-      pendingFileOpenRef.current = null
-    }, [])
-
-    React.useEffect(() => clearPendingFileOpen, [clearPendingFileOpen])
-
     const openFile = React.useCallback((
       node: { data: WorkspaceFileTreeNode },
       mode: NovelDocumentOpenMode,
@@ -197,12 +184,11 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
 
     const handleActivate = React.useCallback((node: { data: WorkspaceFileTreeNode; toggle(): void }) => {
       if (node.data.type === 'file') {
-        clearPendingFileOpen()
-        openFile(node, 'replace')
+        openFile(node, 'append')
       } else {
         node.toggle()
       }
-    }, [clearPendingFileOpen, openFile])
+    }, [openFile])
 
     const renderRow = React.useCallback(({
       node,
@@ -216,24 +202,10 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
         onFocus={event => event.stopPropagation()}
         onClick={(event) => {
           if (node.data.type !== 'file') {
-            clearPendingFileOpen()
             node.handleClick(event)
             return
           }
 
-          node.select()
-          node.focus()
-          clearPendingFileOpen()
-          pendingFileOpenRef.current = window.setTimeout(() => {
-            pendingFileOpenRef.current = null
-            openFile(node, 'replace')
-          }, FILE_OPEN_DOUBLE_CLICK_DELAY_MS)
-        }}
-        onDoubleClick={(event) => {
-          if (node.data.type !== 'file') return
-          if (event.target instanceof Element && event.target.closest('button, input')) return
-          event.preventDefault()
-          clearPendingFileOpen()
           node.select()
           node.focus()
           openFile(node, 'append')
@@ -241,7 +213,7 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
       >
         {children}
       </div>
-    ), [clearPendingFileOpen, openFile])
+    ), [openFile])
 
     const handleToggle = React.useCallback((id: string) => {
       if (syncingExpandedStateRef.current) return

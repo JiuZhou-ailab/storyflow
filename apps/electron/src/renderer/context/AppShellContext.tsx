@@ -134,10 +134,14 @@ export interface AppShellContextType {
 
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: (path: string) => void
-  conversationFileRequest?: { sessionId: string; path: string }
+  conversationFileRequest?: { sessionId: string; path: string; requestId?: number }
   onOpenUrl: (url: string) => void
   /** Presents file changes from the active conversation inside the workspace, when the shell can. */
-  onOpenFileChanges?: (sessionId: string, changes: FileChange[]) => void
+  onOpenFileChanges?: (
+    sessionId: string,
+    changes: FileChange[],
+    options?: { consolidated?: boolean; focusedChangeId?: string },
+  ) => void
 
   // Workspace
   onSelectWorkspace: (id: string, openInNewWindow?: boolean) => void | Promise<void>

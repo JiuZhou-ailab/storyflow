@@ -166,6 +166,7 @@ export const RPC_CHANNELS = {
     OPEN_SETTINGS: 'menu:openSettings',
     KEYBOARD_SHORTCUTS: 'menu:keyboardShortcuts',
     TOGGLE_SIDEBAR: 'menu:toggleSidebar',
+    TOGGLE_RIGHT_SIDEBAR: 'menu:toggleRightSidebar',
     QUIT: 'menu:quit',
     MINIMIZE: 'menu:minimize',
     MAXIMIZE: 'menu:maximize',

@@ -1,0 +1,201 @@
+// input: Capability modules (files, browser, diff), shell width, visibility, and collapse/header slots
+// output: Unified right-side workbench shell shared across projects and free conversations
+// pos: Single structural right-sidebar host replacing parallel project and conversation sidebars
+
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { AnimatePresence } from 'motion/react'
+import { PanelRightClose } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
+import { HeaderIconButton } from '../ui/HeaderIconButton'
+import { ResizableColumn, type ResizableColumnMode } from '../app-shell/ResizableColumn'
+import type {
+  RightWorkspaceCapabilityId,
+  RightWorkspaceCapabilityModule,
+} from './right-workspace-state'
+
+export interface RightWorkspaceHostProps {
+  /** Whether the user has expanded the right workspace. */
+  visible: boolean
+  /**
+   * Temporarily hide the dock on non-workspace routes (Skills / Sources / Automations)
+   * without discarding open tabs or unmounting keepAlive modules (e.g. #368 browser webviews).
+   */
+  suspendedByRoute?: boolean
+  /** Unified outer width in px. */
+  width: number
+  /** Disable spring animation while dragging the outer resize sash. */
+  isResizing?: boolean
+  onResizeStart: (mode: ResizableColumnMode, event: React.MouseEvent<HTMLDivElement>) => void
+  onClose: () => void
+  panelRef?: React.Ref<HTMLDivElement>
+  /** Registered top-level capabilities in display order (files / browser / diff). */
+  capabilities: readonly RightWorkspaceCapabilityModule[]
+  activeCapability: RightWorkspaceCapabilityId
+  onSelectCapability: (capability: RightWorkspaceCapabilityId) => void
+  /**
+   * Reserved right-aligned header slot immediately before the Collapse button.
+   * #369 mounts the Maximize / Restore toggle here.
+   */
+  headerTrailingSlot?: React.ReactNode
+}
+
+export function RightWorkspaceHost({
+  visible,
+  suspendedByRoute = false,
+  width,
+  isResizing = false,
+  onResizeStart,
+  onClose,
+  panelRef,
+  capabilities,
+  activeCapability,
+  onSelectCapability,
+  headerTrailingSlot,
+}: RightWorkspaceHostProps) {
+  const { t } = useTranslation()
+  const isShown = visible && !suspendedByRoute
+  const hasKeepAliveCapabilities = capabilities.some(capability => capability.keepAlive)
+
+  const header = (
+    <header
+      data-panel-role="right-workspace-header"
+      className="titlebar-drag-region relative z-panel flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-foreground/[0.06] bg-background px-2.5"
+    >
+      <div
+        role="tablist"
+        aria-label={t('rightWorkspace.title', '右侧栏')}
+        className="titlebar-no-drag inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-foreground/[0.04] p-0.5"
+      >
+        {capabilities.map((capability) => {
+          const active = capability.id === activeCapability
+          const button = (
+            <button
+              key={capability.id}
+              type="button"
+              role="tab"
+              data-capability={capability.id}
+              aria-selected={active}
+              disabled={capability.disabled}
+              onClick={() => {
+                if (!capability.disabled) onSelectCapability(capability.id)
+              }}
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-xs font-medium transition-colors select-none',
+                'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                active
+                  ? 'bg-background text-foreground shadow-minimal'
+                  : 'text-muted-foreground hover:text-foreground',
+                capability.disabled && 'cursor-not-allowed opacity-45 hover:text-muted-foreground',
+              )}
+            >
+              <span className="shrink-0">{capability.icon}</span>
+              <span className="truncate">{capability.label}</span>
+              {capability.badge !== undefined ? (
+                <span className="rounded bg-foreground/[0.08] px-1 py-0.2 text-[10px] font-mono leading-4 text-foreground/80">
+                  {capability.badge}
+                </span>
+              ) : null}
+            </button>
+          )
+
+          if (!capability.disabled || !capability.disabledReason) return button
+          return (
+            <Tooltip key={capability.id}>
+              <TooltipTrigger asChild>
+                <span className="inline-flex">{button}</span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{capability.disabledReason}</TooltipContent>
+            </Tooltip>
+          )
+        })}
+      </div>
+
+      <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
+        {headerTrailingSlot}
+        <HeaderIconButton
+          icon={<PanelRightClose className="h-4 w-4" strokeWidth={1.7} />}
+          tooltip={t('rightWorkspace.collapse', '收起右侧栏')}
+          aria-label={t('rightWorkspace.collapse', '收起右侧栏')}
+          aria-expanded={isShown}
+          onClick={onClose}
+          className="h-[26px] w-[26px] rounded-lg"
+        />
+      </div>
+    </header>
+  )
+
+  const body = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {capabilities.map((capability) => {
+        const isActive = capability.id === activeCapability
+        // Non-keepAlive capabilities only mount while the shell is open.
+        // Keep 'files' mounted (via CSS hidden) while open so switching to diff/browser retains editor buffers.
+        if (!isShown && !capability.keepAlive) return null
+        if (capability.disabled && !capability.keepAlive) return null
+
+        const shouldStayMountedWhenInactive = capability.id === 'files' || capability.keepAlive
+        if (!isActive && !shouldStayMountedWhenInactive) return null
+
+        return (
+          <div
+            key={capability.id}
+            data-capability-panel={capability.id}
+            aria-hidden={!isActive || !isShown}
+            className={isActive && isShown ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+          >
+            {capability.render()}
+          </div>
+        )
+      })}
+    </div>
+  )
+
+  // When a capability requires keepAlive (e.g. #368 <webview>), keep the React subtree
+  // mounted at zero width while hidden so webviews are never recreated on toggle/route switch.
+  if (hasKeepAliveCapabilities) {
+    return (
+      <div
+        aria-hidden={!isShown}
+        className={isShown ? 'flex h-full shrink-0' : 'hidden'}
+      >
+        <ResizableColumn
+          mode="document-dock"
+          role={isShown ? 'document' : 'document-hidden'}
+          sashLabel={t('rightWorkspace.title', '右侧栏')}
+          onResizeStart={onResizeStart}
+          resizable={isShown}
+          width={isShown ? width : 0}
+          panelRef={panelRef}
+          disableAnimation={isResizing || !isShown}
+          header={isShown ? header : undefined}
+        >
+          {body}
+        </ResizableColumn>
+      </div>
+    )
+  }
+
+  return (
+    <AnimatePresence initial={false}>
+      {isShown ? (
+        <ResizableColumn
+          key="unified-right-workspace"
+          mode="document-dock"
+          role="document"
+          sashLabel={t('rightWorkspace.title', '右侧栏')}
+          onResizeStart={onResizeStart}
+          width={width}
+          panelRef={panelRef}
+          disableAnimation={isResizing}
+        >
+          <div className="flex h-full min-h-0 flex-col bg-background">
+            {header}
+            {body}
+          </div>
+        </ResizableColumn>
+      ) : null}
+    </AnimatePresence>
+  )
+}

@@ -8,16 +8,18 @@ import { describe, expect, it } from 'bun:test'
 import * as layoutDefaults from '../layout-defaults'
 import {
   DEFAULT_WRITING_WORKSPACE_LAYOUT_RATIO,
-  getNavigatorResizeMaxWidth,
   getDefaultWritingWorkspaceLayoutWidths,
   isUserConfiguredShellLayoutWidth,
   resolveInitialShellLayoutWidths,
   shouldResolveInitialShellLayoutWidths,
 } from '../layout-defaults'
+import { getNavigatorResizeMaxWidth } from '../layout-defaults'
 import {
   PANEL_EDGE_INSET,
   PANEL_GAP,
   PANEL_SASH_LINE_WIDTH,
+  RIGHT_WORKSPACE_DEFAULT_WIDTH,
+  WRITING_ASSISTANT_MIN_WIDTH,
 } from '../panel-constants'
 
 const appShellSource = readFileSync(new URL('../AppShell.tsx', import.meta.url), 'utf8')
@@ -47,6 +49,10 @@ const novelDocumentTabStripSource = readFileSync(
 )
 const workspaceProjectSidebarSource = readFileSync(
   new URL('../../workspace/WorkspaceProjectSidebar.tsx', import.meta.url),
+  'utf8',
+)
+const rightWorkspaceHostSource = readFileSync(
+  new URL('../../right-sidebar/RightWorkspaceHost.tsx', import.meta.url),
   'utf8',
 )
 const tiptapEditorStyles = readFileSync(
@@ -190,22 +196,18 @@ describe('app shell layout defaults', () => {
     )
     expect(appShellSource).toContain('loadedMessageCount: effectiveSessionMessageCount')
     expect(appShellSource).toContain('persistedMessageCount: rawEffectiveSessionMeta?.messageCount')
-    expect(appShellSource).toContain(
-      'activeWritingDocumentSurface && rightWorkspaceVisible && canPresentConversationDiffInWorkspace',
-    )
     expect(appShellSource).toContain('&& !showEmptyProjectSession')
+    expect(appShellSource).toContain('const showWritingDocumentColumn = Boolean(')
+    expect(appShellSource).toContain('canMountRightWorkspace && rightWorkspaceVisible && isWorkspaceContentRoute')
   })
 
   it('only delegates diff review when the workspace can render it', () => {
-    expect(appShellSource).toContain(
-      'const canPresentConversationDiffInWorkspace = showWritingDocumentSurface && !isAutoCompact && !showEmptyProjectSession',
-    )
+    expect(appShellSource).toContain('const canPresentConversationDiffInWorkspace = !isAutoCompact')
+    expect(appShellSource).toContain('showWritingDocumentSurface && !showEmptyProjectSession')
     expect(appShellSource).toContain(
       'onOpenFileChanges: canPresentConversationDiffInWorkspace ? handleOpenConversationFileChanges : undefined',
     )
-    expect(appShellSource).toContain(
-      'activeWritingDocumentSurface && rightWorkspaceVisible && canPresentConversationDiffInWorkspace',
-    )
+    expect(appShellSource).toContain('rightWorkspaceCapabilities')
   })
 
   it('defers first-run desktop proportions while the shell is still compact', () => {
@@ -224,26 +226,25 @@ describe('app shell layout defaults', () => {
     expect(appShellSource).toContain('const navigatorPanelWidth = sessionListWidth')
   })
 
-  it('leaves the manuscript width to the user when the window resizes', () => {
-    // The dock is anchored to the right edge, so a wider window must widen the
-    // conversation, not the manuscript. Only the clamp may move it.
+  it('clamps right workspace width on resize so chat keeps at least WRITING_ASSISTANT_MIN_WIDTH', () => {
     expect(appShellSource).toContain('shouldResolveInitialShellLayoutWidths(shellWidth, MOBILE_THRESHOLD)')
-    expect(appShellSource).toContain('DEFAULT_DOCUMENT_DOCK_WIDTH_RATIO')
+    expect(appShellSource).toContain('clampRightWorkspaceWidth')
+    expect(appShellSource).toContain('getRightWorkspaceMaxWidth')
     expect(appShellSource).not.toContain('preserveAssistantWidthOnShellResize')
     expect(appShellSource).not.toContain('preservingNovelWorkspaceAssistant')
   })
 
-  it('resizes both right-side columns by one shared handle-delta rule', () => {
-    // The directory owns the right edge; the manuscript is now a middle column.
-    // Neither can measure from a wall, so both share the position-independent
-    // delta rule (width = dragStartWidth + handleDelta) in a single branch.
-    expect(appShellSource).toContain("if (mode === 'directory-dock' || mode === 'document-dock')")
-    expect(appShellSource).toContain('resizeStartXRef.current - clientX')
+  it('resizes the unified right panel from its left sash and left directory from its right sash', () => {
+    expect(appShellSource).toContain("if (mode === 'directory-dock')")
+    expect(appShellSource).toContain('const delta = clientX - resizeStartXRef.current')
+    expect(appShellSource).toContain("if (mode === 'document-dock')")
+    expect(appShellSource).toContain('const delta = resizeStartXRef.current - clientX')
   })
 
-  it('bounds the directory column by its own min width as the outermost navigator', () => {
+  it('bounds the directory column cleanly beside the document area', () => {
     expect(appShellSource).toContain("if (mode === 'directory-dock')")
-    expect(appShellSource).toContain('WORKSPACE_DIRECTORY_MIN_WIDTH')
+    expect(appShellSource).toContain('clampDirectoryWidth')
+    expect(panelConstantsSource).toContain('WORKSPACE_DIRECTORY_MIN_WIDTH')
   })
 
   it('keeps the writing columns on one panel chrome contract', () => {
@@ -269,7 +270,8 @@ describe('app shell layout defaults', () => {
     expect(panelHeaderSource).toContain('titlebar-drag-region')
     expect(activityRailSource).toContain('style={{ height: WINDOW_TITLE_BAR_HEIGHT }}')
     expect(tiptapEditorStyles).toContain('-webkit-app-region: drag')
-    expect(appShellSource).toContain('rightSidebarButton={conversationWorkspace.button ?? (isAutoCompact || !rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)}')
+    expect(appShellSource).toContain('? (isNovelWorkspaceNavigatorActive ? rightWorkspaceToggleButton : undefined)')
+    expect(appShellSource).toContain(': (!rightWorkspaceVisible ? rightWorkspaceToggleButton : undefined)')
     expect(panelStackSource).toContain('index === visiblePanels.length - 1 ? rightSidebarButton : undefined')
   })
 
@@ -374,68 +376,63 @@ describe('app shell layout defaults', () => {
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 
-  it('folds the directory inside a stable shared writing workspace header', () => {
-    const workspaceColumnStart = appShellSource.indexOf('key="writing-workspace"')
+  it('hosts project files and left directory inside the unified RightWorkspaceHost', () => {
+    const hostStart = appShellSource.indexOf('<RightWorkspaceHost')
     const directoryColumnStart = workspaceDockSource.indexOf('<ResizableColumn')
     const directoryColumnEnd = workspaceDockSource.indexOf('</ResizableColumn>', directoryColumnStart)
-    expect(workspaceColumnStart).toBeGreaterThan(-1)
+    expect(hostStart).toBeGreaterThan(-1)
     expect(directoryColumnStart).toBeGreaterThan(-1)
-    expect(appShellSource.indexOf('<WorkspaceDockLayout', workspaceColumnStart)).toBeGreaterThan(workspaceColumnStart)
+    expect(appShellSource).toContain('<WorkspaceDockLayout')
     expect(directoryColumnEnd).toBeGreaterThan(directoryColumnStart)
     const directoryColumnSource = workspaceDockSource.slice(directoryColumnStart, directoryColumnEnd)
 
+    expect(directoryColumnSource).toContain('sashSide="right"')
+    expect(workspaceDockSource.indexOf('<ResizableColumn')).toBeLessThan(workspaceDockSource.indexOf('{children}'))
     expect(localStorageSource).toContain("writingWorkspaceVisible: 'writing-workspace-visible'")
     expect(localStorageSource).toContain("workspaceDirectoryVisible: 'workspace-directory-visible'")
+    expect(localStorageSource).toContain("rightWorkspaceWidth: 'right-workspace-width'")
     expect(appShellSource).toContain('const [workspaceDirectoryVisible, setWorkspaceDirectoryVisible]')
-    const directoryVisibilityStart = appShellSource.indexOf('const showWorkspaceDirectoryColumn = Boolean(')
-    const directoryVisibilityEnd = appShellSource.indexOf('\n  return (', directoryVisibilityStart)
-    const directoryVisibilitySource = appShellSource.slice(directoryVisibilityStart, directoryVisibilityEnd)
-    expect(directoryVisibilitySource).toContain('activityWorkspaceDirectory')
-    expect(directoryVisibilitySource).not.toContain('conversationDiffSurface')
-    const directoryContentStart = appShellSource.indexOf('const activityWorkspaceDirectory =')
-    const directoryContentEnd = appShellSource.indexOf('\n\n  // The document and the conversation list', directoryContentStart)
-    const directoryContentSource = appShellSource.slice(directoryContentStart, directoryContentEnd)
-    expect(directoryContentSource).not.toContain('isSidebarVisible')
-    expect(appShellSource).not.toContain('WORKSPACE_DIRECTORY_COLLAPSED_WIDTH')
-    expect(appShellSource).toContain('const writingWorkspaceDockWidth = novelWorkspaceNavigatorWidth + workspaceDirectoryWidth')
-    expect(appShellSource).toContain('width={writingWorkspaceDockWidth}')
-    expect(appShellSource).toContain('directoryWidth={workspaceDirectoryWidth}')
+    expect(appShellSource).toContain('rightWorkspaceEffectiveWidth')
+    expect(appShellSource).toContain('directoryWidth={clampedDirectoryWidth}')
     expect(directoryColumnSource).toContain('width={directoryWidth}')
     expect(appShellSource).not.toContain('resizable={workspaceDirectoryVisible}')
     expect(appShellSource).toContain('const directoryToggleButton')
+    expect(appShellSource).toContain('<FolderTree')
     expect(appShellSource).toContain('<NovelDocumentTabStrip')
     expect(appShellSource).toContain("onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}")
     expect(novelDocumentTabStripSource).toContain("t('writing.createFile.menu'")
     expect(novelDocumentTabStripSource).not.toContain('chatOpening.project.emptyTitle')
-    expect(appShellSource).toContain('trailingActions={(')
+    expect(appShellSource).toContain('leadingActions={directoryToggleButton}')
     expect(appShellSource).not.toContain('absolute right-2 top-[46px] z-panel')
     expect(directoryColumnSource).not.toContain('header={(')
     expect(directoryColumnSource).not.toContain('data-panel-role="directory-header"')
     expect(appShellSource).toContain("t('writing.directory.collapse', '收起目录')")
     expect(appShellSource).toContain("t('writing.directory.expand', '展开目录')")
-    expect(appShellSource).toContain('onClick={() => setWorkspaceDirectoryVisible((visible) => !visible)}')
+    expect(appShellSource).toContain('view.toggleRightSidebar')
+    expect(appShellSource).toContain('onMenuToggleRightSidebar')
     expect(workspaceProjectSidebarSource).not.toContain('HeaderIconButton')
     expect(workspaceProjectSidebarSource).not.toContain('<FolderOpen')
     expect(workspaceProjectSidebarSource).not.toContain('h-[42px]')
-    expect(appShellSource).toContain('<AnimatePresence initial={false}>')
+    expect(rightWorkspaceHostSource).toContain('<PanelRightClose')
+    expect(rightWorkspaceHostSource).toContain('data-panel-role="right-workspace-header"')
     expect(resizableColumnSource).toContain('useReducedMotion')
     expect(resizableColumnSource).toContain('resizable = true')
-    expect(resizableColumnSource).toContain('initial={{ width: 0, x: PANEL_SLIDE_OFFSET, opacity: 0 }}')
-    expect(resizableColumnSource).toContain('exit={{ width: 0, x: PANEL_SLIDE_OFFSET, opacity: 0 }}')
+    expect(resizableColumnSource).toContain('sashSide === \'right\' ? -PANEL_SLIDE_OFFSET : PANEL_SLIDE_OFFSET')
     expect(resizableColumnSource).toContain('disableAnimation')
   })
 
-  it('keeps the shared desktop panel minimum as the default while writing can reserve less space', () => {
+  it('keeps the shared desktop panel minimum as the default while reserving 400px for chat beside right workspace', () => {
     expect(panelSlotSource).toContain('minWidth = PANEL_MIN_WIDTH')
     expect(panelSlotSource).toContain('? { flexGrow: 1, minWidth: isCompact ? 0 : minWidth }')
     expect(panelSlotSource).toContain(': { flexGrow: proportion, flexShrink: 1, flexBasis: 0, minWidth }')
-    expect(appShellSource).toContain('const WRITING_ASSISTANT_MIN_WIDTH = 320')
+    expect(WRITING_ASSISTANT_MIN_WIDTH).toBe(400)
+    expect(RIGHT_WORKSPACE_DEFAULT_WIDTH).toBe(460)
     expect(appShellSource).toContain('contentPanelMinWidth={showWritingDocumentColumn ? WRITING_ASSISTANT_MIN_WIDTH : PANEL_MIN_WIDTH}')
     expect(panelStackSource).toContain('minWidth={contentPanelMinWidth}')
   })
 
-  it('uses shared default layout constants for both navigator widths before measurement', () => {
+  it('uses shared default layout constants for session list and unified right workspace', () => {
     expect(appShellSource).toContain('storage.get(storage.KEYS.sessionListWidth, DEFAULT_WORKSPACE_WIDTH)')
-    expect(appShellSource).toContain('const NOVEL_WORKSPACE_NAVIGATOR_DEFAULT_WIDTH = DEFAULT_WORKSPACE_WIDTH')
+    expect(appShellSource).toContain('storage.get(storage.KEYS.rightWorkspaceWidth, RIGHT_WORKSPACE_DEFAULT_WIDTH)')
   })
 })

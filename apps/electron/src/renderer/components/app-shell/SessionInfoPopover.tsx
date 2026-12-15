@@ -21,7 +21,7 @@ interface SessionInfoPopoverProps {
   onRenameSession: (sessionId: string, name: string) => void
   onOpenFile: (path: string) => void
   conversationFiles?: boolean
-  requestedFile?: { path: string }
+  requestedFile?: { path: string; requestId?: number }
 }
 
 const DEFAULT_POPOVER_CONTENT_CLASS = 'w-[360px] h-[460px] min-w-[200px] max-w-[420px] overflow-hidden rounded-[8px] bg-background text-foreground shadow-modal-small p-0'

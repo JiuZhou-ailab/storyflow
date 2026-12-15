@@ -651,7 +651,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             onOpenFile={handleOpenFile}
             onOpenUrl={handleOpenUrl}
             onOpenFileChanges={onOpenFileChanges
-              ? changes => onOpenFileChanges(sessionId, changes)
+              ? (changes, options) => onOpenFileChanges(sessionId, changes, options)
               : undefined}
             currentModel={effectiveModel}
             onModelChange={handleModelChange}

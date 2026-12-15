@@ -101,9 +101,10 @@ try {
   })()` }, live.sid)
   assert.equal(captured.exceptionDetails, undefined)
   const headerButton = (label: string) => `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="${label}"]')`
-  for (const label of ['重试', '打开', '打开文件位置', '收起目录', '收起右侧栏']) {
+  for (const label of ['重试', '打开', '打开文件位置', '展开目录']) {
     assert.ok(await evalOn(live, `!!${headerButton(label)}`), `Project header includes ${label}`)
   }
+  assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')`), 'Unified shell header includes 收起右侧栏')
   writeFileSync(filePath, '# 刷新后的节拍表\n')
   await evalOn(live, `${headerButton('重试')}.click()`)
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('刷新后的节拍表')`)

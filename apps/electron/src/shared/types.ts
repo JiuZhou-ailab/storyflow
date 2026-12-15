@@ -535,6 +535,7 @@ export interface ElectronAPI {
   onMenuOpenSettings(callback: () => void): () => void
   onMenuKeyboardShortcuts(callback: () => void): () => void
   onMenuToggleSidebar(callback: () => void): () => void
+  onMenuToggleRightSidebar(callback: () => void): () => void
 
   // Deep link navigation listener (for external craftagents:// URLs)
   onDeepLinkNavigate(callback: (nav: DeepLinkNavigation) => void): () => void
@@ -935,14 +936,6 @@ export type WhatsAppUiEvent =
 // =============================================================================
 
 /**
- * Right sidebar panel types
- */
-export type RightSidebarPanel =
-  | { type: 'files'; path?: string }
-  | { type: 'history' }
-  | { type: 'none' }
-
-/**
  * Session filter options
  */
 export type SessionFilter =
@@ -966,13 +959,11 @@ export interface SessionsNavigationState {
   navigator: 'sessions'
   filter: SessionFilter
   details: { type: 'session'; sessionId: string } | null
-  rightSidebar?: RightSidebarPanel
 }
 
 /** Primary project file tree and document editor surface. */
 export interface WritingNavigationState {
   navigator: 'writing'
-  rightSidebar?: RightSidebarPanel
 }
 
 /**
@@ -998,7 +989,6 @@ export interface SourcesNavigationState {
   navigator: 'sources'
   filter?: SourceFilter
   details: { type: 'source'; sourceSlug: string } | { type: 'mcp-market' } | null
-  rightSidebar?: RightSidebarPanel
 }
 
 /**
@@ -1007,7 +997,6 @@ export interface SourcesNavigationState {
 export interface SettingsNavigationState {
   navigator: 'settings'
   subpage: SettingsSubpage
-  rightSidebar?: RightSidebarPanel
 }
 
 /**
@@ -1016,7 +1005,6 @@ export interface SettingsNavigationState {
 export interface SkillsNavigationState {
   navigator: 'skills'
   details: { type: 'skill'; skillSlug: string } | null
-  rightSidebar?: RightSidebarPanel
 }
 
 /**
@@ -1026,7 +1014,6 @@ export interface AutomationsNavigationState {
   navigator: 'automations'
   filter?: AutomationFilter
   details: { type: 'automation'; automationId: string } | null
-  rightSidebar?: RightSidebarPanel
 }
 
 /**

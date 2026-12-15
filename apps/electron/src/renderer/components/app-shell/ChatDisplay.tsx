@@ -137,7 +137,10 @@ interface ChatDisplayProps {
   onOpenFile: (path: string) => void
   onOpenUrl: (url: string) => void
   /** Presents this conversation's file changes in the host workspace instead of the fullscreen overlay. */
-  onOpenFileChanges?: (changes: FileChange[]) => void
+  onOpenFileChanges?: (
+    changes: FileChange[],
+    options?: { consolidated?: boolean; focusedChangeId?: string },
+  ) => void
   // Model selection
   currentModel: string
   onModelChange: (model: string, connection?: string) => void
@@ -2372,15 +2375,20 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         }}
                         onOpenDetails={() => openTurnDetails(turn)}
                         onOpenActivityDetails={(activity) => {
-                          // Edit/Write tool → Multi-file diff overlay (ungrouped, focused on this change)
+                          // Edit/Write tool → Multi-file diff (ungrouped, focused on this change)
                           if (activity.toolName === 'Edit' || activity.toolName === 'Write') {
                             const changes = collectTurnFileChanges(turn.activities)
                             if (changes.length > 0) {
+                              const focusedChangeId = getFirstFileChangeIdForActivity(activity.id, changes)
+                              if (onOpenFileChanges) {
+                                onOpenFileChanges(changes, { consolidated: false, focusedChangeId })
+                                return
+                              }
                               setOverlayState({
                                 type: 'multi-diff',
                                 changes,
                                 consolidated: false, // Ungrouped mode - show individual changes
-                                focusedChangeId: getFirstFileChangeIdForActivity(activity.id, changes),
+                                focusedChangeId,
                               })
                             }
                           } else {
@@ -2391,6 +2399,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         onOpenMultiFileDiff={() => {
                           const changes = collectTurnFileChanges(turn.activities)
                           if (changes.length > 0) {
+                            if (onOpenFileChanges) {
+                              onOpenFileChanges(changes, { consolidated: true })
+                              return
+                            }
                             setOverlayState({
                               type: 'multi-diff',
                               changes,
@@ -2403,7 +2415,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             changes={turnFileChanges}
                             onOpen={() => {
                               if (onOpenFileChanges) {
-                                onOpenFileChanges(turnFileChanges)
+                                onOpenFileChanges(turnFileChanges, { consolidated: true })
                                 return
                               }
                               setOverlayState({
