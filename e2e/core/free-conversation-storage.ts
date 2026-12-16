@@ -12,11 +12,19 @@ const base = realpathSync(mkdtempSync(join(tmpdir(), 'storyflow-free-storage-e2e
 const fixture = join(base, 'config'), parent = join(base, 'chosen')
 const userDataDir = join(base, 'electron-profile')
 mkdirSync(parent)
+async function captureStorage(app: LaunchedApp, state: string) {
+  if (!process.env.CRAFT_E2E_SCREENSHOTS) return
+  await evalOn(app, `Array.from(document.querySelectorAll('button')).find(b => /选择文件夹|重启并重新连接/.test(b.textContent))?.scrollIntoView({block:'center'})`)
+  await Bun.sleep(350)
+  const { data } = await app.cdp.send('Page.captureScreenshot', { format: 'png' }, app.sid)
+  writeFileSync(join(process.env.CRAFT_E2E_SCREENSHOTS, state + '.png'), Buffer.from(data, 'base64'))
+}
 let app: LaunchedApp | undefined
 try {
   execFileSync(process.execPath, ['run', 'scripts/perf/generate-fixture.ts', '--out', fixture, '--scale', '0.01'], { cwd: resolve(import.meta.dirname, '../..'), stdio: 'pipe' })
   const configPath = join(fixture, 'config.json')
   const config = JSON.parse(readFileSync(configPath, 'utf8'))
+  const project = config.workspaces[0]
   config.workspaces = []; delete config.activeWorkspaceId
   writeFileSync(configPath, JSON.stringify(config))
   app = await launchApp(fixture, { userDataDir })
@@ -31,6 +39,7 @@ try {
   await evalOn(app, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', {detail:{route:'settings/app'}}))`)
   await waitFor(app, `Array.from(document.querySelectorAll('button')).some(b => b.textContent === '选择文件夹' && !b.disabled)`)
   await evalOn(app, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
+  await captureStorage(app, 'connected')
   // Substitute only the native picker; use the actual settings button, transport and Host handler.
   const contexts: Array<{ id: number; name: string }> = []
   app.cdp.on('Runtime.executionContextCreated', event => contexts.push(event.context))
@@ -85,7 +94,41 @@ try {
   assert.equal(readFileSync(file, 'utf8'), '持久化成果\n')
   assert.equal((await evalOn<any>(app, `window.electronAPI.getFreeConversationStorage()`)).path, second.path)
   assert.ok((await evalOn<any[]>(app, `window.electronAPI.getSessions()`)).some(s => s.id === session.id))
-  console.log('PASS: settings, RPC, two moves, previous disk offline, retained content and restored session')
+  await app.close(); app = undefined
+
+  // Disconnect the current disk. The failed workspace must still expose recovery settings.
+  const disconnected = join(base, 'second-disk-offline')
+  renameSync(secondParent, disconnected)
+  const offlineConfig = JSON.parse(readFileSync(configPath, 'utf8'))
+  offlineConfig.workspaces = [project]
+  writeFileSync(configPath, JSON.stringify(offlineConfig))
+  app = await launchApp(fixture, { userDataDir })
+  await waitFor(app, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`)
+  const unavailable = await evalOn<any>(app, `window.electronAPI.getFreeConversationStorage()`)
+  assert.equal(unavailable.unavailable, true)
+  assert.equal(unavailable.path, second.path)
+  await assert.rejects(evalOn(app, `window.electronAPI.listSessionsByWorkspace('__storyflow_free__')`))
+  const projectId = JSON.stringify(project.id)
+  const created = await evalOn<{ id: string }>(app, `window.electronAPI.createSession(${projectId})`)
+  assert.ok((await evalOn<any[]>(app, `window.electronAPI.listSessionsByWorkspace(${projectId})`)).some(s => s.id === created.id))
+  const recovery = `Array.from(document.querySelectorAll('button')).find(b => b.textContent === '自由对话存储')`
+  await waitFor(app, `!!(${recovery})`)
+  await evalOn(app, `${recovery}.click()`)
+  await waitFor(app, `Array.from(document.querySelectorAll('button')).some(b => b.textContent === '重启并重新连接' && !b.disabled)`)
+  await captureStorage(app, 'disconnected')
+  const receipts = readFileSync(join(userDataDir, 'logs', 'startup.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const receipt = receipts.find(entry => entry.stage === 'free-conversation-storage')
+  assert.ok(receipt)
+  assert.ok(['mkdir', 'stat'].includes(receipt.syscall))
+  assert.ok(['ENOENT', 'EEXIST'].includes(receipt.code))
+  assert.ok(!JSON.stringify(receipt).includes('storyflow-free-conversations'))
+  await app.close(); app = undefined
+  renameSync(disconnected, secondParent)
+  app = await launchApp(fixture, { userDataDir })
+  await waitFor(app, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`)
+  assert.ok((await evalOn<any[]>(app, `window.electronAPI.listSessionsByWorkspace('__storyflow_free__')`)).some(s => s.id === session.id))
+  assert.equal(readFileSync(file, 'utf8'), '持久化成果\n')
+  console.log('PASS: settings, two moves, disconnected storage, diagnostic receipt and restored session')
 } catch (error) {
   if (app) console.error(await evalOn(app, `document.body.innerText.slice(0,4000)`))
   throw error

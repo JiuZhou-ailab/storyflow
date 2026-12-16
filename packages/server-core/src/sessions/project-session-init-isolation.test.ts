@@ -425,6 +425,61 @@ describe('Project Session initialization isolation', () => {
     }
   })
 
+  it('isolates a dangling Free junction during deferred startup and allows Project history and creation', () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'storyflow-free-offline-')))
+    const configDir = join(parent, 'host')
+    const project = join(parent, 'project')
+    const root = join(configDir, 'runtime', 'free')
+    const target = join(parent, 'offline')
+    try {
+      writeProjectConfig(project, 'directory-project')
+      const history = join(project, '.craft-agent', 'sessions', 'history')
+      mkdirSync(history, { recursive: true })
+      writeFileSync(join(history, 'session.jsonl'), JSON.stringify({
+        id: 'history', createdAt: 1, lastUsedAt: 1, messageCount: 0, workspaceRootPath: project,
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+      }) + '\n')
+      mkdirSync(join(configDir, 'runtime'), { recursive: true })
+      mkdirSync(target)
+      symlinkSync(target, root, process.platform === 'win32' ? 'junction' : 'dir')
+      rmSync(target, { recursive: true })
+      writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+        workspaces: [{ id: 'project', name: 'Project', slug: 'project', rootPath: project, createdAt: 1, directoryConfigId: 'directory-project' }],
+        activeWorkspaceId: 'project', activeSessionId: null,
+      }))
+      const run = Bun.spawnSync([process.execPath, '--eval', `
+        import assert from 'node:assert/strict'
+        import { randomBytes } from 'node:crypto'
+        import { FREE_CONVERSATION_WORKSPACE_ID as free } from '@craft-agent/shared/protocol'
+        import { bootstrapServer } from '${SERVER_BOOTSTRAP_MODULE_PATH}'
+        import { SessionManager } from '${SESSION_MANAGER_MODULE_PATH}'
+        const manager = new SessionManager()
+        manager.reinitializeAuth = async () => {}
+        const instance = await bootstrapServer({
+          serverToken: randomBytes(32).toString('hex'), rpcHost: '127.0.0.1', rpcPort: 0,
+          deferRuntimeInitialization: true, createSessionManager: () => manager,
+          createHandlerDeps: () => ({}), registerAllRpcHandlers() {},
+          initializeSessionManager: current => current.initialize(), setSessionEventSink() {},
+          initModelRefreshService: () => ({ startAll() {}, stopAll() {} }),
+          cleanupSessionManager: current => current.cleanup(),
+        })
+        const failed = assert.rejects(manager.waitForInit(free))
+        await instance.startRuntime()
+        await failed
+        await manager.waitForInit()
+        await manager.waitForInit('project')
+        await assert.rejects(manager.waitForInit(free))
+        assert.deepEqual(manager.getSessions('project').map(s => s.id), ['history'])
+        assert.ok((await manager.createSession('project')).id)
+        await instance.stop()
+      `], { env: { ...process.env, CRAFT_CONFIG_DIR: configDir }, stdout: 'pipe', stderr: 'pipe' })
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+      expect(existsSync(target)).toBeFalse()
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+
   it('still loads history and broadcasts sessions:indexReady when boot auth fails during deferred startup', () => {
     const parent = mkdtempSync(join(tmpdir(), 'storyflow-session-boot-auth-fail-'))
     const configDir = join(parent, 'host')

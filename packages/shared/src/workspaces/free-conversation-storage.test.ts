@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { applyPendingFreeConversationStorage, getFreeConversationStorage, scheduleFreeConversationStorage } from './free-conversation-storage'
+import { applyPendingFreeConversationStorage, ensureFreeConversationRoot, getFreeConversationStorage, scheduleFreeConversationStorage } from './free-conversation-storage'
 import { resolveProjectOwnedFilePath } from './paths'
 
 const fixtures: string[] = []
@@ -166,4 +166,37 @@ test('restores an unactivated source backup when the destination goes offline', 
   expect(readFileSync(join(root, 'result.md'), 'utf8')).toBe('原始作品\n')
   expect(getFreeConversationStorage(config).pendingPath).toBeUndefined()
   expect(getFreeConversationStorage(config).error).toBeDefined()
+})
+
+test('reports the disconnected target and preserves the link, backup and journal through reconnection', async () => {
+  const { base, config, root, parent } = fixture()
+  const target = scheduleFreeConversationStorage(parent, config).pendingPath!
+  await applyPendingFreeConversationStorage(config)
+  const record = join(config, 'free-conversation-storage.json')
+  const original = readFileSync(record, 'utf8')
+  const offline = join(base, 'disconnected')
+  renameSync(parent, offline)
+  expect(getFreeConversationStorage(config)).toMatchObject({ path: target, unavailable: true })
+  expect(() => ensureFreeConversationRoot(config)).toThrow()
+  expect(() => scheduleFreeConversationStorage(base, config)).toThrow('Reconnect')
+  expect(readFileSync(record, 'utf8')).toBe(original)
+  renameSync(offline, parent)
+  ensureFreeConversationRoot(config)
+  expect(getFreeConversationStorage(config).unavailable).toBeUndefined()
+  expect(readFileSync(join(root, 'result.md'), 'utf8')).toBe('原始作品\n')
+  expect(readFileSync(join(JSON.parse(original).backupPath, 'result.md'), 'utf8')).toBe('原始作品\n')
+})
+
+test('does not create an empty root when an interrupted switch cannot resume', async () => {
+  const { config, root, parent } = fixture()
+  const target = scheduleFreeConversationStorage(parent, config).pendingPath!
+  const backup = root + '.backup-offline'
+  renameSync(root, root + '.retained')
+  writeFileSync(join(config, 'free-conversation-storage.json'), JSON.stringify({
+    phase: 'switching', pendingPath: target, sourcePath: root, backupPath: backup,
+  }))
+  await expect(applyPendingFreeConversationStorage(config)).rejects.toThrow()
+  expect(() => ensureFreeConversationRoot(config)).toThrow()
+  expect(getFreeConversationStorage(config).unavailable).toBeTrue()
+  expect(readFileSync(join(root + '.retained', 'result.md'), 'utf8')).toBe('原始作品\n')
 })

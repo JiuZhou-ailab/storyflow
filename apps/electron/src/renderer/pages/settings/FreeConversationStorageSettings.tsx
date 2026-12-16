@@ -15,6 +15,16 @@ export function FreeConversationStorageSettings() {
   useEffect(() => {
     window.electronAPI.getFreeConversationStorage().then(setStorage).catch(error => setError(String(error)))
   }, [])
+  const reconnect = storage?.unavailable || (!storage && !!error)
+  async function restart() {
+    setBusy(true)
+    try {
+      await window.electronAPI.relaunchApp()
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error))
+      setBusy(false)
+    }
+  }
   async function change(cancel = false) {
     setBusy(true)
     setError('')
@@ -28,15 +38,20 @@ export function FreeConversationStorageSettings() {
   }
   return <SettingsSection title={t('settings.freeStorage.title')}>
     <SettingsCard>
-      <SettingsRow label={t('settings.freeStorage.location')} description={storage?.path}>
-        <Button variant="outline" size="sm" disabled={busy || !storage} onClick={() => void change()}>{t('settings.freeStorage.choose')}</Button>
+      <SettingsRow label={t('settings.freeStorage.location')} description={reconnect ? undefined : storage?.path}>
+        {reconnect
+          ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void restart()}>{t('settings.freeStorage.reconnect')}</Button>
+          : <Button variant="outline" size="sm" disabled={busy || !storage} onClick={() => void change()}>{t('settings.freeStorage.choose')}</Button>}
       </SettingsRow>
-      <p className="px-4 pb-3 text-xs text-muted-foreground">{t('settings.freeStorage.description')}</p>
-      {storage?.pendingPath && <SettingsRow label={t('settings.freeStorage.pending')} description={storage.pendingPath}>
+      {reconnect ? <div role="alert" className="px-4 pb-3 text-sm">
+        {storage?.path && <p className="mb-2 break-all text-muted-foreground">{storage.path}</p>}
+        <p>{t('settings.freeStorage.unavailable')}</p>
+      </div> : <p className="px-4 pb-3 text-xs text-muted-foreground">{t('settings.freeStorage.description')}</p>}
+      {!reconnect && storage?.pendingPath && <SettingsRow label={t('settings.freeStorage.pending')} description={storage.pendingPath}>
         <Button variant="outline" size="sm" disabled={busy} onClick={() => void change(true)}>{t('settings.freeStorage.cancel')}</Button>
       </SettingsRow>}
       {storage?.backupPath && <p className="px-4 pb-3 text-xs text-muted-foreground break-all">{t('settings.freeStorage.backup')}: {storage.backupPath}</p>}
-      {(error || storage?.error) && <p role="alert" className="px-4 pb-3 text-sm text-destructive">{error || storage?.error}</p>}
+      {(error || storage?.error) && <p role="alert" className="px-4 pb-3 text-sm text-destructive break-all">{error || storage?.error}</p>}
     </SettingsCard>
   </SettingsSection>
 }

@@ -142,6 +142,10 @@ describe('createInitGatedRpcServer', () => {
 
     gated.handle(RPC_CHANNELS.sessions.LIST_BY_WORKSPACE, (_ctx, workspaceId: string) => `listed:${workspaceId}`)
     gated.handle(RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY, () => 'summary')
+    for (const channel of [RPC_CHANNELS.settings.GET_FREE_STORAGE, RPC_CHANNELS.settings.SET_FREE_STORAGE]) {
+      gated.handle(channel, () => 'storage')
+      await expect(handlers.get(channel)?.(context)).resolves.toBe('storage')
+    }
     gated.handle(RPC_CHANNELS.sessions.GET, () => 'active')
 
     // On project-hub (no window workspace) or inside a failed project, listing Free Conversations
@@ -161,6 +165,7 @@ describe('createInitGatedRpcServer', () => {
     ).rejects.toThrow('project-failed init failed')
 
     expect(awaitedScopes).toEqual([
+      null, null,
       FREE_CONVERSATION_WORKSPACE_ID,
       'project-healthy',
       null,

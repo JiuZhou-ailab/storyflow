@@ -47,7 +47,9 @@ export function resolveRuntimeGateScope(
   args: unknown[],
   deps: HandlerDeps,
 ): string | null | undefined {
-  if (channel === RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY) return null
+  if (channel === RPC_CHANNELS.sessions.GET_UNREAD_SUMMARY
+    || channel === RPC_CHANNELS.settings.GET_FREE_STORAGE
+    || channel === RPC_CHANNELS.settings.SET_FREE_STORAGE) return null
   if (EXPLICIT_WORKSPACE_ARG_CHANNELS.has(channel)) {
     const requestedWorkspaceId = args[0]
     if (typeof requestedWorkspaceId === 'string' && requestedWorkspaceId.length > 0) {

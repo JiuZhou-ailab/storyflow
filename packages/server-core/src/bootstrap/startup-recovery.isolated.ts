@@ -50,6 +50,7 @@ test('portable paths survive repeated saves and expand before legacy config repa
   }
 })
 
+// Allow for cold SessionManager imports in the child process plus real filesystem retry delays.
 test.each(['workspace model read', 'host read', 'host replacement then read'])('loads and creates sessions after a Windows sharing violation during %s', (scenario) => {
   const hostBusy = scenario !== 'workspace model read'
   const parent = realpathSync(mkdtempSync(join(root, 'busy-model-')))
@@ -164,7 +165,7 @@ test.each(['workspace model read', 'host read', 'host replacement then read'])('
   } finally {
     rmSync(parent, { recursive: true, force: true })
   }
-})
+}, 15_000)
 
 test.each(['CONFIG_BUSY', 'CONFIG_ACCESS', 'CONFIG_INVALID', 'ENOSPC'])('preserves the host config and rejects session initialization on %s', (code) => {
   const hostDir = mkdtempSync(join(root, 'failed-migration-'))

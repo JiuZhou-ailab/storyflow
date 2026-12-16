@@ -338,7 +338,7 @@ export class SessionManager implements ISessionManager {
     deleteSession: id => { this.sessions.delete(id) },
     hasExecuteGrant: (workspace, session) => this.permissionModePreferences.hasExecuteGrant(workspace, session),
     onQueuedRecovery: sessionId => this.processNextQueuedMessage(sessionId),
-    prepareBootServices: async () => {
+    prepareBootServices: async (skipFree) => {
       try {
         await this.reinitializeAuth()
       } catch (error) {
@@ -352,6 +352,7 @@ export class SessionManager implements ISessionManager {
       // ever connect, yet scheduled/event-driven automations must still fire.
       const workspaces = listSessionWorkspaces()
       for (const workspace of workspaces) {
+        if (skipFree && isFreeConversationWorkspaceId(workspace.id)) continue
         try {
           await this.projectLifecycle.withProjectLifecycleLock(workspace.id, async () => {
             const current = resolveRuntimeWorkspaceById(workspace.id)

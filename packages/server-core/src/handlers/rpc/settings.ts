@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'path'
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { FREE_CONVERSATION_WORKSPACE_ID, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { CHATGPT_PLAN_CONNECTION_SLUG } from '@craft-agent/shared/config'
 import { assertChatGptPlanDesktopAccess } from '@craft-agent/server-core/domain'
 import { getPreferencesPath, getSystemInstructionsPath, getUserProfilePath, saveSystemInstructionsMarkdown, saveUserProfileMarkdown, getSessionDraft, setSessionDraft, deleteSessionDraft, getAllSessionDrafts, takeDraftsRecovery, getWorkspaceByNameOrId, getDefaultLlmConnection, getDefaultThinkingLevel, getLlmConnections, normalizeLlmConnectionSlug, setDefaultLlmSelection, setDefaultThinkingLevel, updateWorkspaceName } from '@craft-agent/shared/config'
@@ -422,7 +422,14 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   server.handle(RPC_CHANNELS.settings.GET_FREE_STORAGE, async () => {
     const { getFreeConversationStorage } = await import('@craft-agent/shared/workspaces')
-    return getFreeConversationStorage()
+    const storage = getFreeConversationStorage()
+    try {
+      await deps.sessionManager.waitForInit(FREE_CONVERSATION_WORKSPACE_ID)
+      return storage
+    } catch {
+      // The disk may already be back online, but the index needs a restart.
+      return { ...storage, unavailable: true }
+    }
   })
   server.handle(RPC_CHANNELS.settings.SET_FREE_STORAGE, async (_ctx, parent: string | null) => {
     const { scheduleFreeConversationStorage } = await import('@craft-agent/shared/workspaces')

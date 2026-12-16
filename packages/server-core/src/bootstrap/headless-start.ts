@@ -262,7 +262,12 @@ async function startServer<TSessionManager, THandlerDeps>(
       platform.logger.warn(`Project ${unresolved.projectId} still requires path recovery: ${unresolved.reason}`)
     }
     modelRefreshService = options.initModelRefreshService()
-    await applyPendingFreeConversationStorage()
+    try {
+      await applyPendingFreeConversationStorage()
+    } catch (error) {
+      // Leave the journal intact. Session discovery checks it before creating a root.
+      platform.logger.error('Free Conversation migration failed', error)
+    }
     sessionManager = options.createSessionManager()
     const rpcHost = options.rpcHost ?? process.env.CRAFT_RPC_HOST ?? '127.0.0.1'
     const rpcPort = options.rpcPort ?? Number(process.env.CRAFT_RPC_PORT ?? '9100')

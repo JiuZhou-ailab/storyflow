@@ -3,18 +3,19 @@
 // pos: Storage migration boundary; points logical runtime/free directly at current storage, retaining old-path aliases
 
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, renameSync, writeFileSync } from 'node:fs'
 import { cp, lstat, readdir, readlink, rename, symlink, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONFIG_DIR } from '../config/paths.ts'
 
 export interface FreeConversationStorage {
   path: string
+  unavailable?: boolean
   pendingPath?: string
   backupPath?: string
   error?: string
 }
-type RecordState = Omit<FreeConversationStorage, 'path'> & { sourcePath?: string; phase?: 'switching' }
+type RecordState = Omit<FreeConversationStorage, 'path' | 'unavailable'> & { sourcePath?: string; phase?: 'switching' }
 const logicalRoot = (configDir: string) => join(configDir, 'runtime', 'free')
 const recordPath = (configDir: string) => join(configDir, 'free-conversation-storage.json')
 
@@ -40,7 +41,26 @@ function saveState(configDir: string, state: RecordState): void {
 export function getFreeConversationStorage(configDir = CONFIG_DIR): FreeConversationStorage {
   const root = logicalRoot(configDir)
   const state = readState(configDir)
-  return { path: existsSync(root) ? realpathSync(root) : root, pendingPath: state.phase ? undefined : state.pendingPath, backupPath: state.backupPath, error: state.error }
+  const details = { pendingPath: state.phase ? undefined : state.pendingPath, backupPath: state.backupPath, error: state.error }
+  try {
+    if (!lstatSync(root, { throwIfNoEntry: false }) && !state.phase && !state.sourcePath) return { path: root, ...details }
+    if (!statSync(root).isDirectory()) return { path: root, ...details, unavailable: true }
+    return { path: realpathSync(root), ...details }
+  } catch {
+    // existsSync follows junctions and hides the path the user needs to reconnect.
+    let path = state.pendingPath && state.phase ? state.pendingPath : root
+    try { path = resolve(dirname(root), readlinkSync(root)) } catch { /* No readable link. */ }
+    return { path, ...details, unavailable: true }
+  }
+}
+
+/** Never fill a gap left by an interrupted switch with an empty history. */
+export function ensureFreeConversationRoot(configDir = CONFIG_DIR): void {
+  const state = readState(configDir)
+  const root = logicalRoot(configDir)
+  if (!state.phase && !state.sourcePath) mkdirSync(root, { recursive: true })
+  // Bun on Windows can accept an existing junction even when its target is offline.
+  if (!statSync(root).isDirectory()) throw new Error('Free Conversation storage is unavailable')
 }
 
 function inside(parent: string, child: string): boolean {
@@ -59,7 +79,9 @@ export function scheduleFreeConversationStorage(parent: string | null, configDir
   if (typeof parent !== 'string' || !isAbsolute(parent)) throw new Error('Choose an absolute storage directory')
   if (!lstatSync(realpathSync(parent)).isDirectory()) throw new Error('Choose a storage directory')
   const target = join(realpathSync(parent), 'storyflow-free-conversations')
-  const current = getFreeConversationStorage(configDir).path
+  const storage = getFreeConversationStorage(configDir)
+  if (storage.unavailable) throw new Error('Reconnect current storage before moving')
+  const current = storage.path
   if (inside(current, target) || inside(target, current) || inside(existsSync(configDir) ? realpathSync(configDir) : resolve(configDir), target)) throw new Error('Choose a directory outside the current application storage')
   if (existsSync(target)) throw new Error('Destination storyflow-free-conversations already exists; choose another directory')
   saveState(configDir, { pendingPath: target, backupPath: state.backupPath })

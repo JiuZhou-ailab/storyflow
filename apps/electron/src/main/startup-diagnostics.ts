@@ -16,7 +16,12 @@ export function recordStartupFailure(error: unknown, stage: string): string {
   const category = STARTUP_CATEGORIES[(error as { code?: string })?.code ?? ''] ?? 'initialization'
   // Deliberately omit arbitrary messages, stacks, URLs, paths, and nested causes.
   const ownerPid = (error as { ownerPid?: number })?.ownerPid
-  const receipt = JSON.stringify({ ...(Number.isSafeInteger(ownerPid) && ownerPid! > 0 ? { ownerPid } : {}), id: randomUUID(), at: new Date().toISOString(), version: app.getVersion(),
+  const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException
+  const storage = stage === 'free-conversation-storage' ? {
+    code: code && ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EEXIST', 'ELOOP', 'EBUSY'].includes(code) ? code : 'UNKNOWN',
+    syscall: syscall && ['mkdir', 'stat', 'lstat', 'open', 'scandir'].includes(syscall) ? syscall : undefined,
+  } : {}
+  const receipt = JSON.stringify({ ...storage, ...(Number.isSafeInteger(ownerPid) && ownerPid! > 0 ? { ownerPid } : {}), id: randomUUID(), at: new Date().toISOString(), version: app.getVersion(),
     platform: process.platform, arch: process.arch, stage, category })
   try {
     const directory = join(app.getPath('userData'), 'logs')
