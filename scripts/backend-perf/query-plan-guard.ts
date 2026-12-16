@@ -213,6 +213,11 @@ export function buildCoreQueryPlanChecks(sample: {
       sql: BILLING_CORE_SQL.paymentCommitNotApplied,
       params: [nowMs, requestId],
     },
+    {
+      name: 'billing.paymentReleaseUnissued',
+      sql: BILLING_CORE_SQL.paymentReleaseUnissued,
+      params: [requestId],
+    },
   ]
 }
 

@@ -301,4 +301,4 @@ test('event-driven payment dispatch queue serializes per account, caps concurren
   const latencyLine = output.split('\n').find(line => line.startsWith('LOCAL_QUEUE_DISPATCH_LATENCY_MS='))
   expect(latencyLine).toBeDefined()
   console.log(latencyLine)
-}, 60_000)
+}, 90_000)

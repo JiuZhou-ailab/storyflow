@@ -183,6 +183,7 @@ export const BILLING_CORE_SQL = {
             trace_id = ?, finished_at = ? WHERE request_id = ? AND status = 'sending' RETURNING id`,
   paymentCommitNotApplied: `UPDATE billing_payments SET status = 'not_applied', finished_at = ?
             WHERE request_id = ? AND status = 'sending' RETURNING id`,
+  paymentReleaseUnissued: `DELETE FROM billing_payments WHERE request_id = ? AND status IN ('sending', 'unknown')`,
 } as const
 
 export function isRetryableD1Error(error: unknown): boolean {
@@ -540,7 +541,6 @@ export async function handlePaymentDispatchQueue(
       await sendModelUsagePayment(env, provider, {
         usageId: message.usageId,
         subject: message.subject,
-        startedAt: claimStartedAt,
         maxGlobalConcurrency,
         dispatchSource: 'queue',
         dispatchDelayMs: Math.max(0, claimStartedAt - message.enqueuedAt),
@@ -597,7 +597,6 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
         results.map(row => sendModelUsagePayment(env, provider, {
           usageId: row.usage_id,
           subject: row.subject,
-          startedAt: Date.now(),
           maxGlobalConcurrency,
           dispatchSource: 'cron',
         })),
@@ -791,13 +790,14 @@ async function sendPayment(
   dispatchSource: PaymentDispatchSource = kind === 'debt_collection' ? 'admit' : 'cron',
 ) {
   const requestId = crypto.randomUUID()
-  const startedAt = Date.now()
   const maxGlobalConcurrency = resolvePaymentDispatchConcurrency(env)
   // The remote API cannot deduplicate a request. Persist the claim and enforce the global concurrency cap
-  // atomically in D1 before attempting any network write.
+  // atomically in D1 before any network write, refreshing started_at and the active-window cutoff on each retry
+  // while keeping requestId stable so slow retries never write an almost-expired claim.
   // Background dispatch yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
-  const attempt = await withD1Retry(env, 'payment_claim', db =>
-    db.prepare(BILLING_CORE_SQL.paymentClaim)
+  const attempt = await withD1Retry(env, 'payment_claim', async db => {
+    const startedAt = Date.now()
+    const row = await db.prepare(BILLING_CORE_SQL.paymentClaim)
       .bind(
         requestId,
         kind,
@@ -808,13 +808,14 @@ async function sendPayment(
         startedAt - PAYMENT_CONFIRMATION_WINDOW,
         maxGlobalConcurrency,
       )
-      .first<{ requested_points: number; subject: string }>(),
-  kind === 'model_usage' ? { maxRetries: 0 } : undefined)
+      .first<{ requested_points: number; subject: string }>()
+    return row ? { ...row, startedAt } : null
+  }, kind === 'model_usage' ? { maxRetries: 0 } : undefined)
   if (!attempt) return null
   return executeClaimedPayment(env, provider, {
     requestId,
-    startedAt,
-    claimMs: Math.max(0, Date.now() - startedAt),
+    startedAt: attempt.startedAt,
+    claimMs: Math.max(0, Date.now() - attempt.startedAt),
     userId,
     subject: attempt.subject,
     requested: attempt.requested_points,
@@ -829,25 +830,26 @@ async function sendModelUsagePayment(
   input: {
     usageId: string
     subject: string
-    startedAt: number
     maxGlobalConcurrency: number
     dispatchSource: 'queue' | 'cron'
     dispatchDelayMs?: number
   },
 ) {
   const requestId = crypto.randomUUID()
-  const { usageId, subject, startedAt, maxGlobalConcurrency, dispatchSource, dispatchDelayMs } = input
+  const { usageId, subject, maxGlobalConcurrency, dispatchSource, dispatchDelayMs } = input
   // Persist the sending claim and enforce the global concurrency cap atomically in D1 before any network write.
-  const attempt = await withD1Retry(env, dispatchSource === 'queue' ? 'payment_dispatch_claim' : 'payment_claim', db =>
-    db.prepare(BILLING_CORE_SQL.paymentDispatchClaim)
+  const attempt = await withD1Retry(env, dispatchSource === 'queue' ? 'payment_dispatch_claim' : 'payment_claim', async db => {
+    const startedAt = Date.now()
+    const row = await db.prepare(BILLING_CORE_SQL.paymentDispatchClaim)
       .bind(requestId, startedAt, usageId, subject, startedAt - PAYMENT_CONFIRMATION_WINDOW, maxGlobalConcurrency)
-      .first<{ requested_points: number; subject: string; user_id: number }>(),
-  { maxRetries: 0 })
+      .first<{ requested_points: number; subject: string; user_id: number }>()
+    return row ? { ...row, startedAt } : null
+  }, { maxRetries: 0 })
   if (!attempt) return null
   return executeClaimedPayment(env, provider, {
     requestId,
-    startedAt,
-    claimMs: Math.max(0, Date.now() - startedAt),
+    startedAt: attempt.startedAt,
+    claimMs: Math.max(0, Date.now() - attempt.startedAt),
     userId: attempt.user_id,
     subject: attempt.subject,
     requested: attempt.requested_points,
@@ -874,6 +876,44 @@ async function executeClaimedPayment(
 ) {
   const { requestId, startedAt, claimMs, userId, subject, requested, kind, dispatchSource, dispatchDelayMs } = claim
   const providerStartedAt = Date.now()
+  if (providerStartedAt + WALLET_TIMEOUT_MS >= startedAt + PAYMENT_CONFIRMATION_WINDOW) {
+    // Confirmation window can no longer cover a full wallet timeout; provider.deduct() has not been issued,
+    // so remove the unissued claim without firing the charge-status trigger and leave the receivable intact.
+    let released = false
+    try {
+      await withD1Retry(env, 'payment_release_unissued', db =>
+        db.prepare(BILLING_CORE_SQL.paymentReleaseUnissued).bind(requestId).run())
+      released = true
+    } catch (error) {
+      console.warn({ error: 'wallet_payment_claim_release_failed', request_id: requestId, reason: errorSummary(error) })
+    }
+    console.warn({
+      error: 'wallet_payment_claim_window_exhausted',
+      request_id: requestId,
+      kind,
+      dispatch_source: dispatchSource,
+      claim_ms: claimMs,
+      remaining_window_ms: Math.max(0, startedAt + PAYMENT_CONFIRMATION_WINDOW - providerStartedAt),
+      released,
+    })
+    writeBackendMetric(env.METRICS, {
+      event: 'billing_payment',
+      service: 'auth-broker',
+      outcome: 'error',
+      subject,
+      modelOrOp: 'pointDeduct',
+      routeOrKind: kind,
+      errorCode: 'wallet_payment_claim_window_exhausted',
+      extraTag: dispatchSource,
+      totalMs: Math.max(0, Date.now() - startedAt),
+      d1Ms: claimMs,
+      jwtOrInsertMs: claimMs,
+      points: 0,
+      secondaryCountOrFlag: requested,
+      extraMs: dispatchDelayMs,
+    })
+    return null
+  }
   let result: Awaited<ReturnType<Provider['deduct']>>
   try {
     result = await provider.deduct(userId, requested, requestId, subject)

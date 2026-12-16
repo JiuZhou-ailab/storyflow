@@ -61,15 +61,20 @@ function makeQueueMessage(body: PaymentDispatchMessage, id: string, attempts = 1
 
 function wrapD1(
   db: D1Database,
-  onExecute: (sql: string, kind: 'run' | 'first' | 'all' | 'batch', proceed: () => Promise<unknown>) => Promise<unknown>,
+  onExecute: (
+    sql: string,
+    kind: 'run' | 'first' | 'all' | 'batch',
+    proceed: () => Promise<unknown>,
+    params: readonly unknown[],
+  ) => Promise<unknown>,
 ): D1Database {
   const rawStmts = new WeakMap<D1PreparedStatement, D1PreparedStatement>()
-  const wrapStmt = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+  const wrapStmt = (stmt: D1PreparedStatement, sql: string, params: readonly unknown[] = []): D1PreparedStatement => {
     const wrapped = {
-      bind: (...values: unknown[]) => wrapStmt(stmt.bind(...values), sql),
-      run: () => onExecute(sql, 'run', () => stmt.run()) as ReturnType<D1PreparedStatement['run']>,
-      first: ((col?: string) => onExecute(sql, 'first', () => col === undefined ? stmt.first() : stmt.first(col))) as D1PreparedStatement['first'],
-      all: () => onExecute(sql, 'all', () => stmt.all()) as ReturnType<D1PreparedStatement['all']>,
+      bind: (...values: unknown[]) => wrapStmt(stmt.bind(...values), sql, values),
+      run: () => onExecute(sql, 'run', () => stmt.run(), params) as ReturnType<D1PreparedStatement['run']>,
+      first: ((col?: string) => onExecute(sql, 'first', () => col === undefined ? stmt.first() : stmt.first(col), params)) as D1PreparedStatement['first'],
+      all: () => onExecute(sql, 'all', () => stmt.all(), params) as ReturnType<D1PreparedStatement['all']>,
       raw: stmt.raw.bind(stmt),
     } as unknown as D1PreparedStatement
     rawStmts.set(wrapped, stmt)
@@ -78,7 +83,7 @@ function wrapD1(
   const wrapSession = (session: D1DatabaseSession): D1DatabaseSession => ({
     prepare: (sql: string) => wrapStmt(session.prepare(sql), sql),
     batch: <T = unknown>(stmts: D1PreparedStatement[]) =>
-      onExecute('BATCH', 'batch', () => session.batch<T>(stmts.map(s => rawStmts.get(s) ?? s))) as Promise<Awaited<ReturnType<D1DatabaseSession['batch']>>>,
+      onExecute('BATCH', 'batch', () => session.batch<T>(stmts.map(s => rawStmts.get(s) ?? s)), []) as Promise<Awaited<ReturnType<D1DatabaseSession['batch']>>>,
     getBookmark: () => session.getBookmark(),
   }) as unknown as D1DatabaseSession
   return {
@@ -206,7 +211,7 @@ try {
     return { usageId, requestId }
   }
 
-  const seedDebt = async (subject: string, duePoints = 2) => {
+  const seedDebt = async (subject: string, duePoints = 2, paidPoints = 0) => {
     seq++
     const usageId = `debt-usage-${seq}`
     const requestId = `debt-req-${seq}`
@@ -216,7 +221,7 @@ try {
       db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user, cost_units)
         VALUES (?, ?, 'gpt-5.6-sol', 'settled', ?, ?, ?, 1, ?)`).bind(usageId, subject, requestId, now, now, receiptUnits * 2),
       db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points, paid_points, status)
-        VALUES (?, ?, ?, ?, 0, 'debt')`).bind(usageId, subject, receiptUnits, duePoints),
+        VALUES (?, ?, ?, ?, ?, 'debt')`).bind(usageId, subject, receiptUnits, duePoints, paidPoints),
     ])
     return { usageId, requestId }
   }
@@ -766,6 +771,258 @@ try {
   assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-39', model: 'gpt-5.6-sol' }, providerFetch))
   await maintainPayments(baseEnv, providerFetch)
   assert.equal(debits.length, debitsBeforeDebtUnk + 1)
+
+  //    5h) Slow D1 retries on synchronous debt collection refresh started_at and active-window cutoff on each
+  //        attempt while keeping requestId stable. After 3 x 29s retries + 29s 4th attempt, advancing past 120s
+  //        from the FIRST attempt MUST keep the claim active in the 32-debit cap and protected from Cron sweep.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM billing_payments WHERE status = 'sending'").first<number>('n'), 0)
+  const realDateNow = Date.now
+  try {
+    let fakeNow = realDateNow() - 15 * 60 * 1000
+    Date.now = () => fakeNow
+    const slowRetryT0 = fakeNow
+    enqueued.length = 0
+    for (let i = 1; i <= 40; i++) balances.set(100 + i, 100)
+    const slowRetryDebt = await seedDebt('feishu:user-33', 2)
+    const slowRetryQueueSettled = await Promise.all(
+      Array.from({ length: 32 }, (_, idx) => settlePaid(`feishu:user-${idx + 1}`, '2')),
+    )
+    const slowRetryQueueMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `slow-retry-q-${idx}`))
+    const slowClaimObserved: Array<{ requestId: string; startedAt: number; cutoff: number }> = []
+    let slowClaimAttempts = 0
+    const slowRetryEnv: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed, params) => {
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          slowClaimAttempts++
+          slowClaimObserved.push({
+            requestId: String(params[0]),
+            startedAt: Number(params[2]),
+            cutoff: Number(params[6]),
+          })
+          fakeNow += 29_000
+          if (slowClaimAttempts < 4) throw new Error('Network connection lost.')
+        }
+        return proceed()
+      }),
+    }
+    const slowDebtEntered = Promise.withResolvers<void>()
+    const slowCap32Full = Promise.withResolvers<void>()
+    const slowCap32Release = Promise.withResolvers<void>()
+    let slowEntered = 0
+    maxActiveTotal = 0
+    onDeduct = req => {
+      slowEntered++
+      if (req.userId === 133) slowDebtEntered.resolve()
+      if (slowEntered === 32) slowCap32Full.resolve()
+      return slowCap32Release.promise
+    }
+    const slowDebtPromise = admitBilling(slowRetryEnv, { subject: 'feishu:user-33', model: 'gpt-5.6-sol' }, providerFetch)
+    let slowQueueConsumers: Promise<void>[] = []
+    try {
+      await slowDebtEntered.promise
+      assert.equal(slowClaimAttempts, 4)
+      assert.equal(new Set(slowClaimObserved.map(o => o.requestId)).size, 1)
+      for (let i = 0; i < slowClaimObserved.length; i++) {
+        assert.equal(slowClaimObserved[i]!.cutoff, slowClaimObserved[i]!.startedAt - 120_000)
+        if (i > 0) assert(slowClaimObserved[i]!.startedAt > slowClaimObserved[i - 1]!.startedAt)
+      }
+      // Advance past 120s since the FIRST attempt; the refreshed 4th-attempt started_at is only ~33.5s old.
+      fakeNow = slowRetryT0 + 120_500
+      slowQueueConsumers = Array.from({ length: 8 }, (_, idx) =>
+        handlePaymentDispatchQueue(
+          { queue: 'storyflow-payment-dispatch', messages: slowRetryQueueMsgs.slice(idx * 4, (idx + 1) * 4) },
+          baseEnv,
+          providerFetch,
+        ))
+      await slowCap32Full.promise
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (slowRetryQueueMsgs.some(m => m.retries.length > 0)) break
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      await maintainPayments(baseEnv, providerFetch)
+      assert.equal(maxActiveTotal, 32)
+      assert.equal(slowRetryQueueMsgs.filter(m => m.retries.length > 0).length, 1)
+      assert.equal(
+        await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(slowRetryDebt.usageId).first('status'),
+        'sending',
+      )
+    } finally {
+      slowCap32Release.resolve()
+      onDeduct = undefined
+      await Promise.all([slowDebtPromise, ...slowQueueConsumers])
+    }
+    assert('id' in await slowDebtPromise)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(slowRetryDebt.usageId).first('status'), 'settled')
+    assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(slowRetryDebt.usageId).first('status'), 'confirmed')
+    const slowDeferred = slowRetryQueueMsgs.filter(m => m.retries.length > 0)
+    assert.equal(slowRetryQueueMsgs.filter(m => m.acked === 1).length, 31)
+    assert.equal(slowDeferred.length, 1)
+    const slowRetryMsg = makeQueueMessage(slowDeferred[0]!.body, 'slow-retry-q-redeliver', 2)
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [slowRetryMsg] }, baseEnv, providerFetch)
+    assert.equal(slowRetryMsg.acked, 1)
+    for (const s of slowRetryQueueSettled) {
+      assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(s.usageId).first('status'), 'settled')
+    }
+
+    //    5i) Same-account slow retry interleaved with Cron (cap = 1): refreshed started_at keeps billing_one_payment_in_flight
+    //        intact past 120s from the first attempt so Cron cannot sweep it to unknown or allow a second concurrent debit.
+    fakeNow = realDateNow() - 10 * 60 * 1000
+    enqueued.length = 0
+    balances.set(135, 100)
+    const sameUserSlowDebt = await seedDebt('feishu:user-35', 2)
+    const sameUserPending = await settlePaid('feishu:user-35', '2')
+    const sameUserPendingMsg = makeQueueMessage(enqueued[0]!, 'slow-same-user-pending')
+    let sameUserClaimAttempts = 0
+    const sameUserCap1Env: Env = { ...baseEnv, PAYMENT_DISPATCH_CONCURRENCY: '1' }
+    const sameUserSlowEnv: Env = {
+      ...sameUserCap1Env,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          sameUserClaimAttempts++
+          fakeNow += 29_000
+          if (sameUserClaimAttempts < 4) throw new Error('Network connection lost.')
+        }
+        return proceed()
+      }),
+    }
+    const sameUserEntered = Promise.withResolvers<void>()
+    const sameUserRelease = Promise.withResolvers<void>()
+    maxActiveTotal = 0
+    maxActiveByUser.set(135, 0)
+    onDeduct = () => {
+      sameUserEntered.resolve()
+      return sameUserRelease.promise
+    }
+    const sameUserDebtPromise = admitBilling(sameUserSlowEnv, { subject: 'feishu:user-35', model: 'gpt-5.6-sol' }, providerFetch)
+    try {
+      await sameUserEntered.promise
+      assert.equal(sameUserClaimAttempts, 4)
+      // Advance 4.1s so total elapsed since first attempt is 120.1s > 120s, then interleave Cron and same-user Queue.
+      fakeNow += 4_100
+      await maintainPayments(sameUserCap1Env, providerFetch)
+      await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [sameUserPendingMsg] }, sameUserCap1Env, providerFetch)
+      assert.equal(maxActiveTotal, 1)
+      assert.equal(maxActiveByUser.get(135), 1)
+      assert.equal(sameUserPendingMsg.acked, 0)
+      assert.deepEqual(sameUserPendingMsg.retries, [5])
+      assert.equal(
+        await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(sameUserSlowDebt.usageId).first('status'),
+        'sending',
+      )
+    } finally {
+      sameUserRelease.resolve()
+      onDeduct = undefined
+      await sameUserDebtPromise
+    }
+    assert('id' in await sameUserDebtPromise)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(sameUserSlowDebt.usageId).first('status'), 'settled')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(sameUserSlowDebt.usageId).first('paid_points'), 2)
+    assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(sameUserSlowDebt.usageId).first('status'), 'confirmed')
+    // Second same-account charge now collects cleanly in order.
+    const sameUserPendingRetry = makeQueueMessage(sameUserPendingMsg.body, 'slow-same-user-pending-retry', 2)
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [sameUserPendingRetry] }, sameUserCap1Env, providerFetch)
+    assert.equal(sameUserPendingRetry.acked, 1)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(sameUserPending.usageId).first('status'), 'settled')
+    assert.equal(balances.get(135), 97)
+
+    //    5j) Single claim taking so long that remaining confirmation window cannot cover full 10s WALLET_TIMEOUT_MS:
+    //        safely abort before calling pointDeduct, delete unissued claim (even if Cron already swept it to unknown),
+    //        and preserve partial debt / pending status intact.
+    fakeNow = realDateNow() - 8 * 60 * 1000
+    balances.set(136, 100)
+    const partialDebt = await seedDebt('feishu:user-36', 5, 2) // 2/5 paid, 3 points remaining
+    const debitsBeforeWindowGuard = debits.length
+    const metricsBeforeWindowGuard = recordedMetrics.length
+
+    // 5j-1a: 110s single INSERT stall -> exactly 10s remaining (not strictly > 10s) -> release unissued claim, 0 pointDeduct.
+    const stall110Env: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+        const res = await proceed()
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          fakeNow += 110_000
+        }
+        return res
+      }),
+    }
+    assert.deepEqual(
+      await admitBilling(stall110Env, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch),
+      { code: 'wallet_payment_due' },
+    )
+    assert.equal(debits.length, debitsBeforeWindowGuard)
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(partialDebt.usageId).first<number>('n'), 0)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('status'), 'debt')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('paid_points'), 2)
+    assert(
+      recordedMetrics.slice(metricsBeforeWindowGuard).some(p =>
+        p.blobs?.[0] === 'billing_payment'
+        && p.blobs?.[2] === 'error'
+        && p.blobs?.[7] === 'wallet_payment_claim_window_exhausted'
+        && p.blobs?.[9] === 'admit'),
+      'Expected claim window exhausted metric',
+    )
+
+    // 5j-1b: 125s single INSERT stall + Cron sweeps the unissued row to unknown before INSERT returns -> still safely deleted, 0 pointDeduct.
+    const stall125CronEnv: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+        const res = await proceed()
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          fakeNow += 125_000
+          await maintainPayments(baseEnv, providerFetch)
+        }
+        return res
+      }),
+    }
+    assert.deepEqual(
+      await admitBilling(stall125CronEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch),
+      { code: 'wallet_payment_due' },
+    )
+    assert.equal(debits.length, debitsBeforeWindowGuard)
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(partialDebt.usageId).first<number>('n'), 0)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('status'), 'debt')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('paid_points'), 2)
+
+    // Once D1 is healthy, synchronous collection deducts ONLY the remaining 3 points and admits cleanly.
+    const recoveredPartialAdmit = await admitBilling(baseEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch)
+    assert('id' in recoveredPartialAdmit, JSON.stringify(recoveredPartialAdmit))
+    assert.equal(debits.length, debitsBeforeWindowGuard + 1)
+    assert.equal(debits.at(-1)!.amount, 3)
+    assert.equal(balances.get(136), 97)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('status'), 'settled')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('paid_points'), 5)
+
+    // 5j-2: Queue dispatch claim stalling 115s also releases unissued row without flipping pending -> debt, and retries.
+    enqueued.length = 0
+    balances.set(137, 100)
+    const queueStallCharge = await settlePaid('feishu:user-37', '2')
+    const queueStallMsg = makeQueueMessage(enqueued[0]!, 'queue-stall-1')
+    const debitsBeforeQueueStall = debits.length
+    const queueStallEnv: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+        const res = await proceed()
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes("c.status = 'pending'")) {
+          fakeNow += 115_000
+        }
+        return res
+      }),
+    }
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [queueStallMsg] }, queueStallEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeQueueStall)
+    assert.equal(queueStallMsg.acked, 0)
+    assert.deepEqual(queueStallMsg.retries, [1])
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(queueStallCharge.usageId).first<number>('n'), 0)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueStallCharge.usageId).first('status'), 'pending')
+    const queueStallRetry = makeQueueMessage(queueStallMsg.body, 'queue-stall-1-retry', 2)
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [queueStallRetry] }, baseEnv, providerFetch)
+    assert.equal(queueStallRetry.acked, 1)
+    assert.equal(debits.length, debitsBeforeQueueStall + 1)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueStallCharge.usageId).first('status'), 'settled')
+  } finally {
+    Date.now = realDateNow
+  }
 
   // 6. Enqueue failure during settleUsage falls back cleanly to Cron without losing the charge.
   const failingQueueEnv: Env = {

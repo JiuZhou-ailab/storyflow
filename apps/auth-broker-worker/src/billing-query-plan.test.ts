@@ -139,7 +139,8 @@ describe('Core SQL EXPLAIN QUERY PLAN CI gate (0 big-table SCAN)', () => {
         || c.name === 'billing.maintainPaymentsCandidates'
         || c.name === 'billing.paymentClaim'
         || c.name === 'billing.paymentDispatchClaim'
-        || c.name === 'billing.paymentDispatchInspect',
+        || c.name === 'billing.paymentDispatchInspect'
+        || c.name === 'billing.paymentReleaseUnissued',
       )
       for (const check of checks) {
         const rows = db.query(`EXPLAIN QUERY PLAN ${check.sql}`).all(...(check.params as [])) as Array<{ detail: string }>
