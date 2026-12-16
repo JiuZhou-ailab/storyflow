@@ -116,6 +116,7 @@
     "eslint": "^9.39.2",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
+    "fflate": "^0.8.2",
     "husky": "^9.1.7",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.0.0",
@@ -172,7 +173,9 @@
   },
   "overrides": {
     "protobufjs": "7.6.6",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "xmldom": "npm:@xmldom/xmldom@0.8.15"
   },
   "optionalDependencies": {
     "@img/sharp-darwin-arm64": "0.35.5",
@@ -188,6 +191,7 @@
     "app-builder-lib@26.4.0": "patches/app-builder-lib@26.4.0.patch",
     "@earendil-works/pi-ai@1.7.0": "packages/pi-agent-server/patches/@earendil-works%2Fpi-ai@1.7.0.patch",
     "@earendil-works/pi-coding-agent@1.7.0": "packages/pi-agent-server/patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch",
+    "markitdown-js@0.0.14": "patches/markitdown-js@0.0.14.patch",
     "pdf-parse-tt-message-gone@1.1.2": "patches/pdf-parse-tt-message-gone@1.1.2.patch"
   }
 }

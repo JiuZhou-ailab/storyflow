@@ -1,0 +1,10 @@
+diff --git a/dist/markitdown.js b/dist/markitdown.js
+--- a/dist/markitdown.js
++++ b/dist/markitdown.js
+@@ -1043,5 +1043,6 @@
+ // src/converters/xlsx.ts
+ import XLSX from "xlsx";
++XLSX.set_fs(fs16);
+ var XlsxConverter = class extends DocumentConverter {
+   constructor(priority = DocumentConverter.PRIORITY_SPECIFIC_FILE_FORMAT) {
+     super(priority);

@@ -15,7 +15,7 @@ TypeScript build/dev entrypoints.
 - `electron-package-size-config.test.ts` - tests real builder file selection and product locale coverage.
 - `package-artifact.ts` / `.test.ts` - checks final app/archive contents, hashes, component sizes and reviewed budgets before publication.
 - `package-size-budgets.json` - per-target byte ceilings; unapproved entries fail release verification.
-- `attachment-package.isolated.ts` - real bundled PDF conversion and original-byte regression check.
+- `attachment-package.isolated.ts` - bundled Office and PDF conversion, original bytes, and failure handling.
 
 - `electron-main-build-config.test.ts` - regression tests for Electron main process bundling constraints.
 - `file-stability.test.ts` - checks shared build-output stabilization and timeout behavior.
