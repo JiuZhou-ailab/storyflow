@@ -58,11 +58,9 @@ export function getFreeConversationStorage(configDir = CONFIG_DIR): FreeConversa
 export function ensureFreeConversationRoot(configDir = CONFIG_DIR): void {
   const state = readState(configDir)
   const root = logicalRoot(configDir)
-  if (state.phase || state.sourcePath) {
-    if (!statSync(root).isDirectory()) throw new Error('Free Conversation storage is unavailable')
-    return
-  }
-  mkdirSync(root, { recursive: true })
+  if (!state.phase && !state.sourcePath) mkdirSync(root, { recursive: true })
+  // Bun on Windows can accept an existing junction even when its target is offline.
+  if (!statSync(root).isDirectory()) throw new Error('Free Conversation storage is unavailable')
 }
 
 function inside(parent: string, child: string): boolean {

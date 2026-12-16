@@ -119,7 +119,7 @@ try {
   const receipts = readFileSync(join(userDataDir, 'logs', 'startup.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const receipt = receipts.find(entry => entry.stage === 'free-conversation-storage')
   assert.ok(receipt)
-  assert.equal(receipt.syscall, 'mkdir')
+  assert.ok(['mkdir', 'stat'].includes(receipt.syscall))
   assert.ok(['ENOENT', 'EEXIST'].includes(receipt.code))
   assert.ok(!JSON.stringify(receipt).includes('storyflow-free-conversations'))
   await app.close(); app = undefined
