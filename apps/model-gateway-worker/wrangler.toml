@@ -1,6 +1,8 @@
 name = "storyflow-newapi"
 main = "src/index.ts"
 compatibility_date = "2026-05-28"
+# HTTP disconnects may bypass ReadableStream.cancel().
+compatibility_flags = ["enable_request_signal"]
 workers_dev = false
 
 routes = [

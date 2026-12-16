@@ -5,7 +5,7 @@ import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tok
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { extractRayColo, writeBackendMetric, type BackendMetricOutcome, type BillingMetricTier, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
-import { observeAnthropicStream } from './anthropic-stream'
+import { observeModelStream } from './model-stream'
 import { normalizeUpstreamError } from './upstream-error'
 import { extractRequestedModelFromStream } from './model-json-scanner'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
@@ -91,6 +91,7 @@ interface GatewayRequestLogDetails {
   requested_model?: string
   upstream_status?: number
   upstream_ray?: string
+  upstream_request_id?: string
   error?: string
 }
 
@@ -308,12 +309,9 @@ export async function handleRequest(
   const requestApi = resolveRequestApi(requestUrl.pathname, geminiModel)
   if (
     !requestedModel
-    || (
-      requestApi === 'google-generative-ai'
-        ? !isManagedModelAllowed(requestedModel, requestApi)
-          && !MANAGED_GEMINI_VIDEO_MODELS.has(requestedModel)
-        : !requestApi || !isManagedModelAllowed(requestedModel, requestApi)
-    )
+    || !requestApi
+    || (!isManagedModelAllowed(requestedModel, requestApi)
+      && !(requestApi === 'google-generative-ai' && MANAGED_GEMINI_VIDEO_MODELS.has(requestedModel)))
   ) {
     void request.body?.cancel().catch(() => {})
     return Response.json(
@@ -329,7 +327,7 @@ export async function handleRequest(
     ...logIdentity,
     ...readModelCallContext(request.headers),
     model: requestedModel,
-    api: requestApi ?? undefined,
+    api: requestApi,
   }
 
   const upstreamHeaders = new Headers()
@@ -472,7 +470,10 @@ export async function handleRequest(
 
   try {
     upstreamResponse = await fetchImpl(upstreamRequest)
-    const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
+    const headersAt = Date.now()
+    const upstreamHeadersMs = Math.max(0, headersAt - upstreamStartedAt)
+    const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
+    const receiptId = validNewApiRequestId(requestId) ? requestId : undefined
     if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
       const recordStartedAt = Date.now()
       await recordModelUsage(billing, usage, paidUsageId, null, usageLogContext, env.METRICS)
@@ -499,12 +500,13 @@ export async function handleRequest(
         record_usage_ms: recordUsageMs,
         gateway_overhead_ms: gatewayOverheadMs,
         upstream_status: upstreamResponse.status,
+        upstream_request_id: receiptId,
         error: 'upstream_redirect',
       })
       return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
     }
     const recordStartedAt = Date.now()
-    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'), usageLogContext, env.METRICS)
+    await recordModelUsage(billing, usage, paidUsageId, receiptId ?? null, usageLogContext, env.METRICS)
     const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
     const finalStatus = normalized?.response.status ?? upstreamResponse.status
@@ -525,6 +527,7 @@ export async function handleRequest(
       status: finalStatus,
       upstream_status: upstreamResponse.status,
       upstream_ray: upstreamRay,
+      upstream_request_id: receiptId,
       upstream_code: normalized?.code,
       retryable: normalized?.retryable,
       jwt_ms: jwtMs,
@@ -538,7 +541,13 @@ export async function handleRequest(
       phase: 'headers',
     })
     if (normalized) return normalized.response
-    return isAnthropic && upstreamResponse.ok ? observeAnthropicStream(upstreamResponse) : upstreamResponse
+    if (geminiModel && !requestUrl.pathname.endsWith(':streamGenerateContent')) return upstreamResponse
+    return observeModelStream(upstreamResponse, {
+      model_call_id: modelLogContext.model_call_id,
+      upstream_request_id: receiptId,
+      model: requestedModel,
+      api: requestApi,
+    }, headersAt, request.signal)
   } catch (error) {
     const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
     let recordUsageMs = 0
@@ -675,11 +684,10 @@ async function recordModelUsage(
   billing: BillingAuthority | undefined,
   usage: BillingAdmission,
   paidUsageId: string | undefined,
-  requestId: string | null,
+  receiptId: string | null,
   logContext: { user: string; model_call_id: string | null; billing_tier: BillingMetricTier },
   metrics?: MetricsEnv['METRICS'],
 ): Promise<void> {
-  const receiptId = validNewApiRequestId(requestId) ? requestId : null
   let attempts = 0
   try {
     if (!billing) throw new Error('Billing authority is not configured')
