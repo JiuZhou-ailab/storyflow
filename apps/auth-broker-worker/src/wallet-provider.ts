@@ -47,12 +47,12 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     }
     const body = object(await response.json())
     if (!body) throw new Error('Jumeng wallet unavailable')
-    return { body, headers: response.headers }
+    return body
   }
 
   return {
     async findUser(feishuUnionId: string) {
-      const { body } = await post('/user/internal/getUserBalanceByMobile', { feishuUuid: feishuUnionId })
+      const body = await post('/user/internal/getUserBalanceByMobile', { feishuUuid: feishuUnionId })
       if (codeIs(body, 1) && body.msg === '用户不存在') return null
       const result = object(body.result) ?? body
       const account = object(result.item) ?? result
@@ -63,7 +63,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       return { userId: account.userId, name: account.nickName }
     },
     async balance(userId: number) {
-      const { body } = await post('/storyboard/internal/pointBalance', { userId })
+      const body = await post('/storyboard/internal/pointBalance', { userId })
       const result = object(body.result)
       if (!codeIs(body, 0) || !result || result.userId !== userId || !integer(result.balance) || result.balance < 0) {
         throw new Error('Unverified Jumeng balance')
@@ -71,13 +71,14 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       return result.balance
     },
     async deduct(userId: number, amount: number, requestId: string) {
-      const { body, headers } = await post('/storyboard/internal/pointDeduct', { userId, amount, requestId, deductionType: deductionType! })
+      const body = await post('/storyboard/internal/pointDeduct', { userId, amount, requestId, deductionType: deductionType! })
       if (codeIs(body, 500) && body.msg === 'point balance is insufficient') return { status: 'insufficient' as const }
       const result = object(body.result)
-      const traceId = nonEmptyString(body.traceId) ?? nonEmptyString(headers.get('x-trace-id'))
+      // 剧梦 2026-12-16 起扣点成功的正文不再带 traceId，成功只按业务字段判定。正文有 traceId 才记；
+      // 响应头里的编号可能被多笔共用，不写入唯一的 trace_id 列。缺回执号时按我方 requestId 对账，绝不重放。
+      const traceId = nonEmptyString(body.traceId)
       if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
-        || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
-        || !traceId) {
+        || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)) {
         throw new Error('Unverified Jumeng debit')
       }
       const balance = integer(result.balance) && result.balance >= 0 ? result.balance : null

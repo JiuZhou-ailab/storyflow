@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { walletProvider } from './wallet-provider'
 
-describe('walletProvider deduct receipt traceId resolution', () => {
+describe('walletProvider deduct receipt is optional', () => {
   const baseEnv = {
     JUMENG_WALLET_BASE_URL: 'https://wallet.test',
     JUMENG_WALLET_INTERNAL_KEY: 'test',
@@ -16,42 +16,42 @@ describe('walletProvider deduct receipt traceId resolution', () => {
     return walletProvider(baseEnv, async () => handler())!
   }
 
-  it('confirms debit from x-trace-id header (case-insensitive, trimmed) when body.traceId is absent or blank', async () => {
-    const lowerHeader = createProvider(() => Response.json(
-      { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
-      { headers: { 'x-trace-id': '  hdr-trace-lower  ', 'x-jz-logid': 'jz-log-ignored' } },
-    ))
-    expect(await lowerHeader.deduct(7, 2, 'local-req-1')).toEqual({
-      status: 'confirmed',
-      amount: 2,
-      balance: 38,
-      traceId: 'hdr-trace-lower',
-    })
-
-    const mixedCaseHeader = createProvider(() => Response.json(
-      { code: '0', msg: 'success', traceId: '   ', result: { amount: 1, balance: 37, operation: 'deduct' } },
-      { headers: { 'X-Trace-Id': '\thdr-trace-mixed\n' } },
-    ))
-    expect(await mixedCaseHeader.deduct(7, 2, 'local-req-2')).toEqual({
-      status: 'confirmed',
-      amount: 1,
-      balance: 37,
-      traceId: 'hdr-trace-mixed',
-    })
-
-    const nullBodyTrace = createProvider(() => Response.json(
-      { code: 0, traceId: null, result: { userId: 7, amount: 2, balance: 35, operation: 'deduct' } },
-      { headers: { 'X-TRACE-ID': 'hdr-trace-upper' } },
-    ))
-    expect(await nullBodyTrace.deduct(7, 2, 'local-req-3')).toEqual({
-      status: 'confirmed',
-      amount: 2,
-      balance: 35,
-      traceId: 'hdr-trace-upper',
-    })
+  it('confirms a valid debit without any receipt id and never takes the id from response headers', async () => {
+    const cases: Array<{ label: string; response: () => Response; expected: { amount: number; balance: number } }> = [
+      {
+        label: 'no body.traceId and no headers',
+        response: () => Response.json({ code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } }),
+        expected: { amount: 2, balance: 38 },
+      },
+      {
+        label: 'x-trace-id header only (may be shared across debits)',
+        response: () => Response.json(
+          { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
+          { headers: { 'X-Trace-Id': '  hdr-trace-only  ', 'x-jz-logid': 'jz-log-ignored' } },
+        ),
+        expected: { amount: 2, balance: 38 },
+      },
+      {
+        label: 'whitespace-only body.traceId',
+        response: () => Response.json(
+          { code: 0, traceId: '   ', result: { userId: 7, amount: 1, balance: 37, operation: 'deduct' } },
+          { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
+        ),
+        expected: { amount: 1, balance: 37 },
+      },
+      {
+        label: 'null body.traceId',
+        response: () => Response.json({ code: '0', traceId: null, result: { amount: 2, balance: 35, operation: 'deduct' } }),
+        expected: { amount: 2, balance: 35 },
+      },
+    ]
+    for (const { label, response, expected } of cases) {
+      const provider = createProvider(response)
+      expect(await provider.deduct(7, 2, 'local-req'), label).toEqual({ status: 'confirmed', ...expected, traceId: null })
+    }
   })
 
-  it('prefers trimmed body.traceId when both body and x-trace-id header are present', async () => {
+  it('records the trimmed body.traceId when present, ignoring response headers', async () => {
     const provider = createProvider(() => Response.json(
       { code: '0', msg: 'success', traceId: '  body-trace-123  ', result: { amount: 2, balance: 38, operation: 'deduct' } },
       { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
@@ -62,46 +62,6 @@ describe('walletProvider deduct receipt traceId resolution', () => {
       balance: 38,
       traceId: 'body-trace-123',
     })
-  })
-
-  it('rejects as Unverified Jumeng debit when traceId is missing or whitespace-only in both body and header', async () => {
-    const cases: Array<{ label: string; response: () => Response }> = [
-      {
-        label: 'neither body.traceId nor x-trace-id header',
-        response: () => Response.json({ code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } }),
-      },
-      {
-        label: 'only x-jz-logid header without x-trace-id',
-        response: () => Response.json(
-          { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'x-jz-logid': 'jz-log-only' } },
-        ),
-      },
-      {
-        label: 'whitespace-only body.traceId and missing header',
-        response: () => Response.json({ code: '0', traceId: '   ', result: { amount: 2, balance: 38, operation: 'deduct' } }),
-      },
-      {
-        label: 'missing body.traceId and whitespace-only x-trace-id header',
-        response: () => Response.json(
-          { code: '0', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'x-trace-id': '  \t  ' } },
-        ),
-      },
-      {
-        label: 'whitespace-only in both body.traceId and x-trace-id header',
-        response: () => Response.json(
-          { code: '0', traceId: '\t ', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'X-Trace-Id': '   ' } },
-        ),
-      },
-    ]
-
-    for (const { label, response } of cases) {
-      const provider = createProvider(response)
-      await expect(provider.deduct(7, 2, 'local-req-never-substitute'), label)
-        .rejects.toThrow('Unverified Jumeng debit')
-    }
   })
 
   it('preserves existing insufficient balance, validation invariants, and 6500ms timeout', async () => {
