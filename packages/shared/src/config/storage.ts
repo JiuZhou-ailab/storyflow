@@ -399,9 +399,6 @@ function loadConfigDefaultsForBuiltinSeed(): ConfigDefaults {
 }
 
 function syncConfigDefaults(): void {
-  if (configDefaultsSynced) return;
-  configDefaultsSynced = true;
-
   // Get bundled config-defaults.json from resources folder
   const bundledDir = getBundledAssetsDir('.');
   if (!bundledDir) {
@@ -444,7 +441,9 @@ export function loadConfigDefaults(): ConfigDefaults {
  * Syncs from bundled assets on every launch (like docs, themes, permissions).
  */
 export function ensureConfigDefaults(): void {
+  if (configDefaultsSynced) return;
   syncConfigDefaults();
+  configDefaultsSynced = true;
 }
 
 let configDirInitialized = false;
@@ -2028,38 +2027,30 @@ function migrateSonnet45ToSonnet46(config: StoredConfig): boolean {
   return changed;
 }
 
-/**
- * Migrate Sonnet 4.5 to Sonnet 4.6 in workspace default models.
- */
-function migrateWorkspaceSonnet45ToSonnet46(config: StoredConfig): void {
-  if (!config.workspaces) return;
-
-  const SONNET_45_ID = 'claude-sonnet-4-5-20250929';
-  const SONNET_46_ID = 'claude-sonnet-4-6';
-
+/** A busy Project must not fail the global session gate before discovery starts. */
+function migrateWorkspaceDefaults(config: StoredConfig): void {
   for (const workspace of config.workspaces) {
-    const wsConfig = loadWorkspaceConfig(workspace.rootPath);
-    if (!wsConfig?.defaults?.model) continue;
+    if (workspace.remoteServer || !workspace.directoryConfigId) continue;
+    try {
+      const wsConfig = inspectWorkspaceStateConfig(workspace.rootPath);
+      if (wsConfig?.id !== workspace.directoryConfigId || !wsConfig.defaults) continue;
 
-    if (wsConfig.defaults.model === SONNET_45_ID) {
-      wsConfig.defaults.model = SONNET_46_ID;
-      saveWorkspaceConfig(workspace.rootPath, wsConfig);
-    }
-  }
-}
-
-function migrateWorkspaceLegacyOpusToDefaultOpus(config: StoredConfig): void {
-  if (!config.workspaces) return;
-
-  for (const workspace of config.workspaces) {
-    const wsConfig = loadWorkspaceConfig(workspace.rootPath);
-    if (!wsConfig?.defaults?.model) continue;
-
-    const normalized = normalizeDeprecatedModelId(wsConfig.defaults.model);
-    const nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
-    if (nextModel !== wsConfig.defaults.model) {
-      wsConfig.defaults.model = nextModel;
-      saveWorkspaceConfig(workspace.rootPath, wsConfig);
+      const { model, workingDirectory } = wsConfig.defaults;
+      // saveWorkspaceConfig canonicalizes the prefix, even if no model needs migration.
+      let changed = workingDirectory?.startsWith('~\\') ?? false;
+      if (model) {
+        const normalized = normalizeDeprecatedModelId(model);
+        let nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
+        if (nextModel === 'claude-sonnet-4-5-20250929') nextModel = 'claude-sonnet-4-6';
+        if (nextModel !== model) {
+          wsConfig.defaults.model = nextModel;
+          changed = true;
+        }
+      }
+      if (changed) saveWorkspaceConfig(workspace.rootPath, wsConfig);
+    } catch (error) {
+      // Leave the original config intact and retry this migration on the next launch.
+      console.warn(`Failed to migrate defaults for Project ${workspace.id}:`, error);
     }
   }
 }
@@ -2222,6 +2213,8 @@ export function migrateLegacyLlmConnectionsConfig(): void {
   const config = loadStoredConfig();
   if (!config) return;
 
+  migrateWorkspaceDefaults(config);
+
   // Already migrated - llmConnections array exists
   if (config.llmConnections !== undefined) {
     // Clean up any remaining legacy fields from previous runs
@@ -2280,14 +2273,10 @@ export function migrateLegacyLlmConnectionsConfig(): void {
     if (migrateLegacyOpusToDefaultOpus(config)) {
       needsSave = true;
     }
-    // Phase 1f: Migrate legacy Opus IDs in workspace default models.
-    migrateWorkspaceLegacyOpusToDefaultOpus(config);
-    // Phase 1g: Migrate Sonnet 4.5 → Sonnet 4.6 for direct Anthropic connections
+    // Phase 1f: Migrate Sonnet 4.5 → Sonnet 4.6 for direct Anthropic connections
     if (migrateSonnet45ToSonnet46(config)) {
       needsSave = true;
     }
-    // Phase 1h: Migrate Sonnet 4.5 → Sonnet 4.6 in workspace default models
-    migrateWorkspaceSonnet45ToSonnet46(config);
 
     if (needsSave) {
       saveConfig(config);
@@ -2422,9 +2411,9 @@ export function migrateOrphanedDefaultConnections(): void {
   }
 
   // Only update canonical state that matches a registered local Project.
-  try {
-    for (const ws of config.workspaces) {
-      if (ws.remoteServer || !ws.directoryConfigId) continue;
+  for (const ws of config.workspaces) {
+    if (ws.remoteServer || !ws.directoryConfigId) continue;
+    try {
       const wsConfig = inspectWorkspaceStateConfig(ws.rootPath);
       if (wsConfig?.id !== ws.directoryConfigId) continue;
 
@@ -2434,9 +2423,9 @@ export function migrateOrphanedDefaultConnections(): void {
         delete defaults.defaultLlmConnection;
         saveWorkspaceConfig(ws.rootPath, wsConfig);
       }
+    } catch (error) {
+      console.warn(`Failed to clean up default connection for Project ${ws.id}:`, error);
     }
-  } catch (error) {
-    console.error('Failed to clean up workspace default connection references:', error);
   }
 
   if (changed) {

@@ -49,8 +49,8 @@ export function expandPath(inputPath: string, basePath?: string): string {
     return home;
   }
 
-  // Handle ~/ prefix
-  if (expanded.startsWith('~/')) {
+  // Older Windows migrations normalized the portable prefix to a backslash.
+  if (expanded.startsWith('~/') || expanded.startsWith('~\\')) {
     expanded = join(home, expanded.slice(2));
   }
 
@@ -80,7 +80,13 @@ export function expandPath(inputPath: string, basePath?: string): string {
  * toPortablePath('/var/log')               // '/var/log' (unchanged)
  */
 export function toPortablePath(absolutePath: string): string {
-  if (!absolutePath) return absolutePath;
+  if (!absolutePath || absolutePath === '~') return absolutePath;
+
+  // Raw workspace configs may already be portable. Windows normalize() would
+  // change the prefix, making a second save incompatible with older readers.
+  if (absolutePath.startsWith('~/') || absolutePath.startsWith('~\\')) {
+    return '~/' + absolutePath.slice(2);
+  }
 
   const home = homedir();
   const normalized = normalize(absolutePath);

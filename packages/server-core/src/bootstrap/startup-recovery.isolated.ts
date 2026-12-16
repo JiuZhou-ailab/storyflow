@@ -3,7 +3,7 @@
 // pos: Shared desktop/headless startup acceptance
 import { afterAll, expect, mock, test } from 'bun:test'
 import * as os from 'node:os'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { connect, createServer } from 'node:net'
 import { execFileSync } from 'node:child_process'
@@ -37,6 +37,183 @@ test('damaged Host configuration is preserved instead of initialized as an empty
     await instance?.stop()
     rmSync(configPath, { force: true })
   }
+})
+
+test('portable paths survive repeated saves and expand before legacy config repair', async () => {
+  const { expandPath, toPortablePath } = await import('@craft-agent/shared/utils')
+  expect(toPortablePath('~')).toBe('~')
+  const suffix = join('Documents', 'Novel')
+  for (const prefix of ['~/', '~\\']) {
+    const portable = prefix + suffix
+    expect(expandPath(portable)).toBe(join(root, suffix))
+    expect(toPortablePath(toPortablePath(portable))).toBe('~/' + suffix)
+  }
+})
+
+test.each(['workspace model read', 'host read', 'host replacement then read'])('loads and creates sessions after a Windows sharing violation during %s', (scenario) => {
+  const hostBusy = scenario !== 'workspace model read'
+  const parent = realpathSync(mkdtempSync(join(root, 'busy-model-')))
+  const hostDir = join(parent, 'host')
+  const roots = [join(parent, 'busy'), join(parent, 'healthy'), join(parent, 'legacy')] as const
+  try {
+    mkdirSync(hostDir)
+    const workspaces = roots.map((rootPath, i) => {
+      const id = 'project-' + i
+      const state = join(rootPath, '.craft-agent')
+      mkdirSync(state, { recursive: true })
+      writeFileSync(join(state, 'config.json'), JSON.stringify({
+        id, name: id, slug: id, createdAt: 1, updatedAt: 1,
+        defaults: i === 2
+          ? { workingDirectory: '~\\legacy' }
+          : { model: 'claude-sonnet-4-5-20250929', defaultLlmConnection: 'removed', workingDirectory: i ? '~/healthy' : '~/busy' },
+      }))
+      return { id, name: id, rootPath, directoryConfigId: id, createdAt: 1 }
+    })
+    writeFileSync(join(hostDir, 'config.json'), JSON.stringify({
+      workspaces, activeWorkspaceId: 'project-0', activeSessionId: null,
+      llmConnections: hostBusy ? [{
+        slug: 'chatgpt-plus', name: 'ChatGPT Plus', createdAt: 1,
+        providerType: 'pi', piAuthProvider: 'openai-codex', authType: 'oauth',
+      }] : [],
+      defaultLlmConnection: hostBusy ? 'chatgpt-plus' : undefined,
+    }))
+    const history = join(roots[2], '.craft-agent', 'sessions', 'history')
+    mkdirSync(history, { recursive: true })
+    writeFileSync(join(history, 'session.jsonl'), JSON.stringify({
+      id: 'history', createdAt: 1, lastUsedAt: 1, messageCount: 1, workspaceRootPath: roots[2],
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    }) + '\n')
+
+    const transcript = readFileSync(join(history, 'session.jsonl'), 'utf8')
+    const run = Bun.spawnSync([process.execPath, '--eval', `
+      import { mock } from 'bun:test';
+      import * as fs from 'node:fs';
+      import * as os from 'node:os';
+      import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol';
+      import { SessionManager } from '${pathToFileURL(join(import.meta.dir, '../sessions/SessionManager.ts')).href}';
+      mock.module('os', () => ({ ...os, homedir: () => ${JSON.stringify(parent)} }));
+      const scenario = ${JSON.stringify(scenario)};
+      const read = fs.readFileSync;
+      const rename = fs.renameSync;
+      const busy = ${JSON.stringify(hostBusy ? join(hostDir, 'config.json') : join(roots[0], '.craft-agent', 'config.json'))};
+      // Hold the first project through both model and orphaned connection cleanup.
+      let failedReads = 0, failedRenames = 0;
+      function locked(path) {
+        throw Object.assign(new Error('sharing violation'), { code: 'EBUSY', path });
+      }
+      const faults = {
+        ...fs,
+        readFileSync(path, ...args) {
+          if (path === busy && (scenario !== 'host replacement then read' || failedRenames === 6)
+              && failedReads < ${hostBusy ? 1 : 12}) {
+            failedReads++;
+            locked(path);
+          }
+          return read(path, ...args);
+        },
+        renameSync(from, to) {
+          if (scenario === 'host replacement then read' && to === busy && failedRenames < 6) {
+            if (++failedRenames === 6) {
+              // Another writer updates the config while startup is backing off.
+              setTimeout(() => {
+                const latest = JSON.parse(read(to, 'utf8'));
+                fs.writeFileSync(to, JSON.stringify({ ...latest, notificationsEnabled: false }));
+              }, 0);
+            }
+            locked(to);
+          }
+          return rename(from, to);
+        },
+      };
+      mock.module('node:fs', () => faults);
+      mock.module('fs', () => faults);
+      const manager = new SessionManager();
+      manager.setupConfigWatcher = () => {};
+      manager.reinitializeAuth = async () => {};
+      await manager.initialize();
+      await manager.waitForInit();
+      for (const id of ['project-0', 'project-1', 'project-2', FREE_CONVERSATION_WORKSPACE_ID]) {
+        await manager.waitForInit(id);
+        const created = await manager.createSession(id);
+        if (!manager.getSessions(id).some(s => s.id === created.id)) throw new Error(id);
+      }
+      console.log('BUSY_RESULT=' + JSON.stringify({
+        failedReads, failedRenames, restored: manager.getSessions('project-2').some(s => s.id === 'history'),
+      }));
+      await manager.cleanup();
+    `], {
+      env: { ...process.env, CRAFT_CONFIG_DIR: hostDir },
+      stdout: 'pipe', stderr: 'pipe',
+    })
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+    expect(run.stdout.toString()).toContain('BUSY_RESULT=' + JSON.stringify({
+      failedReads: hostBusy ? 1 : 12,
+      failedRenames: scenario === 'host replacement then read' ? 6 : 0,
+      restored: true,
+    }))
+    const defaults = roots.map(project => JSON.parse(readFileSync(join(project, '.craft-agent', 'config.json'), 'utf8')).defaults)
+    expect(defaults.map(d => d.workingDirectory)).toEqual(['~/busy', '~/healthy', '~/legacy'])
+    expect(defaults[0].model).toBe(hostBusy ? 'claude-sonnet-4-6' : 'claude-sonnet-4-5-20250929')
+    expect(defaults[1].model).toBe('claude-sonnet-4-6')
+    expect(defaults[1].defaultLlmConnection).toBeUndefined()
+    expect(readFileSync(join(history, 'session.jsonl'), 'utf8')).toBe(transcript)
+    const host = JSON.parse(readFileSync(join(hostDir, 'config.json'), 'utf8'))
+    if (scenario === 'host replacement then read') expect(host.notificationsEnabled).toBe(false)
+    expect(host.llmConnections.some((c: { slug: string }) => c.slug === 'chatgpt-plus')).toBe(false)
+    expect(host.defaultLlmConnection).not.toBe('chatgpt-plus')
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test.each(['CONFIG_BUSY', 'CONFIG_ACCESS', 'CONFIG_INVALID', 'ENOSPC'])('preserves the host config and rejects session initialization on %s', (code) => {
+  const hostDir = mkdtempSync(join(root, 'failed-migration-'))
+  const path = join(hostDir, 'config.json')
+  // Missing llmConnections forces a migration write if the read succeeds.
+  const original = code === 'CONFIG_INVALID' ? '{damaged' : '{"workspaces":[],"keep":true}'
+  writeFileSync(path, original)
+  const run = Bun.spawnSync([process.execPath, '--eval', `
+    import { mock } from 'bun:test';
+    import * as fs from 'node:fs';
+    import { SessionManager } from '${pathToFileURL(join(import.meta.dir, '../sessions/SessionManager.ts')).href}';
+    const manager = new SessionManager();
+    const host = ${JSON.stringify(path)};
+    const code = ${JSON.stringify(code)};
+    const read = fs.readFileSync, rename = fs.renameSync;
+    let reads = 0, replacements = 0;
+    const faults = {
+      ...fs,
+      readFileSync(path, ...args) {
+        if (path === host) {
+          reads++;
+          if (code === 'CONFIG_BUSY' || code === 'CONFIG_ACCESS') {
+            throw Object.assign(new Error('read failure'), { code: code === 'CONFIG_BUSY' ? 'EBUSY' : 'EIO' });
+          }
+        }
+        return read(path, ...args);
+      },
+      renameSync(from, to) {
+        if (to === host) {
+          replacements++;
+          throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        }
+        return rename(from, to);
+      },
+    };
+    mock.module('node:fs', () => faults);
+    mock.module('fs', () => faults);
+    const failure = await manager.initialize().catch(error => error);
+    if (failure?.code !== code || await manager.waitForInit().catch(error => error) !== failure) {
+      throw failure ?? new Error('expected initialization to fail');
+    }
+    console.log('ATTEMPTS=' + (code === 'ENOSPC' ? replacements : reads));
+  `], {
+    env: { ...process.env, CRAFT_CONFIG_DIR: hostDir },
+    stdout: 'pipe', stderr: 'pipe',
+  })
+  if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+  expect(run.stdout.toString().trim().split('\n').at(-1)).toBe('ATTEMPTS=' + (code === 'CONFIG_BUSY' ? 3 : 1))
+  expect(readFileSync(path, 'utf8')).toBe(original)
 })
 
 test('optional documentation failure does not prevent a usable Host', async () => {
