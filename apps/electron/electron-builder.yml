@@ -156,7 +156,7 @@ nsis:
   # Per-user install to %LOCALAPPDATA%\Programs\ (not Program Files).
   # Bun subprocess cannot read/write files in Program Files due to Windows permissions.
   perMachine: false
-  deleteAppDataOnUninstall: true
+  deleteAppDataOnUninstall: false
 
 linux:
   icon: resources/icon.png

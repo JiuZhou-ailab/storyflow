@@ -1,5 +1,5 @@
 # input: Current and previously published NSIS installers, on an ephemeral Windows CI runner
-# output: Installed shortcut, upgrade, duplicate-launch and crash-restart evidence
+# output: Installed shortcut, upgrade, duplicate-launch, crash-restart and uninstall evidence
 # pos: Windows release gate for #45; retains one Host directory and Electron profile
 param(
   [Parameter(Mandatory=$true)][string]$Installer,
@@ -50,6 +50,36 @@ provider: generic
 url: http://127.0.0.1:9/startup-gate
 updaterCacheDirName: storyflow-startup-gate
 "@ | Set-Content -Encoding utf8 (Join-Path $installDir 'resources/app-update.yml')
+}
+
+function Test-UninstallPreservesUserData {
+  Stop-TestApp
+  # Shortcut tests redirect userData. NSIS uses the real per-user paths on this ephemeral runner.
+  $logs = Join-Path $env:APPDATA 'Storyflow/logs'
+  $runtime = Join-Path $HOME '.craft-agent/runtime'
+  $target = Join-Path $root 'user-selected-folder'
+  New-Item -ItemType Directory -Force $logs, $runtime, $target | Out-Null
+  $free = Join-Path $runtime 'free'
+  New-Item -ItemType Junction -Path $free -Target $target | Out-Null
+  $log = Join-Path $logs 'startup.jsonl'
+  $marker = [guid]::NewGuid().ToString()
+  @{ id = $marker } | ConvertTo-Json -Compress | Add-Content -LiteralPath $log
+  Set-Content (Join-Path $target 'result.md') $marker
+
+  function Assert-PreservedData([string]$stage) {
+    if (!(Select-String -LiteralPath $log -Pattern $marker -SimpleMatch -Quiet)) { throw "Startup log lost after $stage" }
+    if ((Get-Item $free).LinkType -ne 'Junction' -or (Get-Content (Join-Path $free 'result.md') -Raw).Trim() -ne $marker) {
+      throw "Free Conversation junction or content lost after $stage"
+    }
+    Write-Host "PASS: startup log and Free Conversation junction content preserved after $stage"
+  }
+
+  $uninstaller = Join-Path $installDir 'Uninstall Storyflow.exe'
+  $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
+  if ($process.ExitCode -ne 0 -or (Test-Path $exe)) { throw "Uninstall failed: $($process.ExitCode)" }
+  Assert-PreservedData 'uninstall'
+  Install-Version $Installer
+  Assert-PreservedData 'reinstall'
 }
 
 function Assert-TestPackage {
@@ -164,6 +194,7 @@ try {
       Set-Content (Join-Path $EvidenceDirectory 'installer-hash.json')
     & bun e2e/core/installed-desktop-features.ts $exe | Tee-Object -FilePath (Join-Path $EvidenceDirectory 'installed-desktop-features.log')
     if ($LASTEXITCODE -ne 0) { throw 'Installed desktop feature verification failed' }
+    Test-UninstallPreservesUserData
   }
 } finally {
   Stop-TestApp
