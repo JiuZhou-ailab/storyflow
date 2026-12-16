@@ -1172,7 +1172,7 @@
   "settings.freeStorage.backup": "原存储备份",
   "settings.freeStorage.cancel": "取消迁移",
   "settings.freeStorage.choose": "选择文件夹",
-  "settings.freeStorage.description": "文件随各自会话长期保存。所选目录下会创建 storyflow-free-conversations 子目录。重启应用后复制并校验已有文件，原存储保留为备份。",
+  "settings.freeStorage.description": "所有自由对话都存在这里，请选一个不会移走或删除的文件夹。",
   "settings.freeStorage.location": "当前位置",
   "settings.freeStorage.pending": "下次启动时迁移到",
   "settings.freeStorage.reconnect": "重启并重新连接",
