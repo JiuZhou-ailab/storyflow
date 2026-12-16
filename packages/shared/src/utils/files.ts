@@ -40,7 +40,8 @@ const TRANSIENT_FS_RETRY_DELAYS_MS = [10, 20, 40, 80, 160];
 
 export function classifyFsError(error: unknown): { kind: 'transient' | 'missing' | 'permanent'; code?: string; path?: string } {
   const { code, path } = (error ?? {}) as NodeJS.ErrnoException;
-  const kind = ['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENOTEMPTY'].includes(code ?? '')
+  // Host config reads preserve the original errno as cause but expose CONFIG_BUSY.
+  const kind = ['CONFIG_BUSY', 'EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENOTEMPTY'].includes(code ?? '')
     ? 'transient' : code === 'ENOENT' ? 'missing' : 'permanent';
   return { kind, code, path };
 }

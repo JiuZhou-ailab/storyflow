@@ -146,7 +146,7 @@ export class SessionPersistence {
           const workspaceRootPath = workspace.rootPath
           const sessionMetadata = await listStoredSessions(workspaceRootPath)
           // Load workspace config once per workspace for default working directory
-          const wsConfig = loadWorkspaceConfig(workspaceRootPath)
+          const wsConfig = await retryTransientFs(() => loadWorkspaceConfig(workspaceRootPath))
           const wsDefaultWorkingDir = wsConfig?.defaults?.workingDirectory
           const workingDirectoryCache = new Map<string, string>()
 

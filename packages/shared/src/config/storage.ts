@@ -399,9 +399,6 @@ function loadConfigDefaultsForBuiltinSeed(): ConfigDefaults {
 }
 
 function syncConfigDefaults(): void {
-  if (configDefaultsSynced) return;
-  configDefaultsSynced = true;
-
   // Get bundled config-defaults.json from resources folder
   const bundledDir = getBundledAssetsDir('.');
   if (!bundledDir) {
@@ -444,7 +441,9 @@ export function loadConfigDefaults(): ConfigDefaults {
  * Syncs from bundled assets on every launch (like docs, themes, permissions).
  */
 export function ensureConfigDefaults(): void {
+  if (configDefaultsSynced) return;
   syncConfigDefaults();
+  configDefaultsSynced = true;
 }
 
 let configDirInitialized = false;
@@ -2029,23 +2028,29 @@ function migrateSonnet45ToSonnet46(config: StoredConfig): boolean {
 }
 
 /** A busy Project must not fail the global session gate before discovery starts. */
-function migrateWorkspaceDefaultModels(config: StoredConfig): void {
+function migrateWorkspaceDefaults(config: StoredConfig): void {
   for (const workspace of config.workspaces) {
     if (workspace.remoteServer || !workspace.directoryConfigId) continue;
     try {
       const wsConfig = inspectWorkspaceStateConfig(workspace.rootPath);
-      if (wsConfig?.id !== workspace.directoryConfigId || !wsConfig.defaults?.model) continue;
+      if (wsConfig?.id !== workspace.directoryConfigId || !wsConfig.defaults) continue;
 
-      const normalized = normalizeDeprecatedModelId(wsConfig.defaults.model);
-      let nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
-      if (nextModel === 'claude-sonnet-4-5-20250929') nextModel = 'claude-sonnet-4-6';
-      if (nextModel !== wsConfig.defaults.model) {
-        wsConfig.defaults.model = nextModel;
-        saveWorkspaceConfig(workspace.rootPath, wsConfig);
+      const { model, workingDirectory } = wsConfig.defaults;
+      // saveWorkspaceConfig canonicalizes the prefix, even if no model needs migration.
+      let changed = workingDirectory?.startsWith('~\\') ?? false;
+      if (model) {
+        const normalized = normalizeDeprecatedModelId(model);
+        let nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
+        if (nextModel === 'claude-sonnet-4-5-20250929') nextModel = 'claude-sonnet-4-6';
+        if (nextModel !== model) {
+          wsConfig.defaults.model = nextModel;
+          changed = true;
+        }
       }
+      if (changed) saveWorkspaceConfig(workspace.rootPath, wsConfig);
     } catch (error) {
       // Leave the original config intact and retry this migration on the next launch.
-      console.warn(`Failed to migrate default model for Project ${workspace.id}:`, error);
+      console.warn(`Failed to migrate defaults for Project ${workspace.id}:`, error);
     }
   }
 }
@@ -2208,6 +2213,8 @@ export function migrateLegacyLlmConnectionsConfig(): void {
   const config = loadStoredConfig();
   if (!config) return;
 
+  migrateWorkspaceDefaults(config);
+
   // Already migrated - llmConnections array exists
   if (config.llmConnections !== undefined) {
     // Clean up any remaining legacy fields from previous runs
@@ -2270,8 +2277,6 @@ export function migrateLegacyLlmConnectionsConfig(): void {
     if (migrateSonnet45ToSonnet46(config)) {
       needsSave = true;
     }
-    // Phase 1g: Migrate workspace Opus and Sonnet defaults in one pass.
-    migrateWorkspaceDefaultModels(config);
 
     if (needsSave) {
       saveConfig(config);
@@ -2406,9 +2411,9 @@ export function migrateOrphanedDefaultConnections(): void {
   }
 
   // Only update canonical state that matches a registered local Project.
-  try {
-    for (const ws of config.workspaces) {
-      if (ws.remoteServer || !ws.directoryConfigId) continue;
+  for (const ws of config.workspaces) {
+    if (ws.remoteServer || !ws.directoryConfigId) continue;
+    try {
       const wsConfig = inspectWorkspaceStateConfig(ws.rootPath);
       if (wsConfig?.id !== ws.directoryConfigId) continue;
 
@@ -2418,9 +2423,9 @@ export function migrateOrphanedDefaultConnections(): void {
         delete defaults.defaultLlmConnection;
         saveWorkspaceConfig(ws.rootPath, wsConfig);
       }
+    } catch (error) {
+      console.warn(`Failed to clean up default connection for Project ${ws.id}:`, error);
     }
-  } catch (error) {
-    console.error('Failed to clean up workspace default connection references:', error);
   }
 
   if (changed) {
