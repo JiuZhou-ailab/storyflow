@@ -6,6 +6,7 @@ import { describe, expect, it, spyOn } from 'bun:test'
 import { build } from 'esbuild'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { observeAnthropicStream } from './anthropic-stream'
 import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
 import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
@@ -107,6 +108,121 @@ function modelPost(token: string, model = 'gpt-5.6-sol', userAgent: string | nul
     body: JSON.stringify({ model, input: [] }),
   })
 }
+
+describe('Anthropic stream diagnostics', () => {
+  const headers = { 'content-type': 'text/event-stream; charset=utf-8', 'x-oneapi-request-id': 'request-294' }
+
+  it.each([false, true])('preserves fragmented SSE and records only safe metadata (canary=%s)', async canary => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, {
+      scopes: canary ? ['model:chat', 'model:release-canary'] : ['model:chat'],
+    })
+    const raw = [
+      ': private',
+      'event: private\r\ndata: {"type":"content_block_start","index":0,\r\ndata: "content_block":{"type":"text","text":"字"}}',
+      'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"private"}}',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}}',
+      'data: {"type":"content_block_start","index":"private","content_block":{"type":"private"}}',
+      'data: {"type":"private"}',
+      'data: private',
+      'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}',
+      'data: {"type":"message_stop"}',
+      '',
+    ].join('\r\n\r\n')
+    const bytes = new TextEncoder().encode(raw)
+    const upstream = new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    }), { headers })
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const result = await handleRequest(new Request('https://model.storyflow.example.com/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': token },
+        body: JSON.stringify({ model: 'claude-opus-5-5', messages: [], stream: true }),
+      }), makeEnv(), async () => upstream)
+      expect(result.status).toBe(200)
+      expect(result.headers.get('x-oneapi-request-id')).toBe('request-294')
+      expect(await result.text()).toBe(raw)
+      expect(log.mock.calls.at(-1)?.[0]).toEqual({
+        phase: 'anthropic_stream', omitted: 0, text_length: 8, stop_reason: 'end_turn',
+        events: [
+          { type: 'content_block_start', index: 0, block: 'text', text_length: 1 },
+          { type: 'content_block_delta', index: 1, block: 'text_delta', text_length: 7 },
+          { type: 'content_block_delta', index: 0, block: 'thinking_delta' },
+          { type: 'content_block_start', block: 'unknown' },
+          { type: 'unknown' },
+          { type: 'invalid' },
+          { type: 'message_delta' },
+          { type: 'message_stop' },
+        ],
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('distinguishes thinking-only output from text and ignores token counts', async () => {
+    const raw = 'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}\n\n'
+      + 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n'
+      + 'data: {"type":"message_stop"}\n\n'
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(await observeAnthropicStream(new Response(raw, { headers })).text()).toBe(raw)
+      expect(log.mock.calls[0]?.[0]).toEqual({
+        phase: 'anthropic_stream', omitted: 0, text_length: 0, stop_reason: 'end_turn',
+        events: [
+          { type: 'content_block_start', index: 0, block: 'thinking' },
+          { type: 'message_delta' },
+          { type: 'message_stop' },
+        ],
+      })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('propagates stream errors without logging their contents', async () => {
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const source = new ReadableStream({ pull() { throw new Error('private') } })
+      await expect(observeAnthropicStream(new Response(source, { headers })).text()).rejects.toThrow('private')
+      expect(log.mock.calls).toHaveLength(1)
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('bounds large events and long streams while retaining final text length and sanitized stop reason', async () => {
+    const raw = 'data: ' + 'x'.repeat(70000) + '\n\n' + 'data: {"type":"ping"}\n\n'.repeat(70)
+      + 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}\n\n'
+      + 'data: {"type":"message_delta","delta":{"stop_reason":"private"}}\n\n'
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(await observeAnthropicStream(new Response(raw, { headers })).text()).toBe(raw)
+      const summary = log.mock.calls[0]?.[0]
+      expect(summary.events).toHaveLength(64)
+      expect(summary.events[0]).toEqual({ type: 'oversized' })
+      expect(summary).toMatchObject({ omitted: 9, text_length: 2, stop_reason: 'unknown' })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('forwards the first bytes before EOF and propagates downstream cancellation', async () => {
+    let cancelled = false
+    const source = new ReadableStream({
+      start(controller) { controller.enqueue(Uint8Array.of(123)) },
+      cancel() { cancelled = true },
+    })
+    const reader = observeAnthropicStream(new Response(source, { headers })).body!.getReader()
+    expect((await reader.read()).value).toEqual(Uint8Array.of(123))
+    await reader.cancel()
+    expect(cancelled).toBe(true)
+  })
+})
 
 describe('model gateway wallet', () => {
   it('gates a currently authorized, allowlisted model before forwarding', async () => {

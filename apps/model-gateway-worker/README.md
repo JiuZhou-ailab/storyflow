@@ -16,6 +16,15 @@ Files: `wrangler.toml`, `package.json`, and `src/` for the Worker entrypoint plu
 public error codes and response shapes. Logs mark `phase: headers`; HTTP 200 is
 not stream completion. Model selection/retries live in Pi, never in this Worker.
 
+For successful `/v1/messages` SSE responses, find `phase: anthropic_stream`
+in the same Worker invocation as the headers log. Compare the first 64 events'
+block types and indices with the final `stop_reason` and aggregate `text_length`
+(UTF-16 units across text starts and deltas, including unmatched indices).
+The observer forwards bytes on demand and logs no payload strings. Treat missing
+`message_stop`, nonzero `omitted`, or unknown, invalid, incomplete or oversized
+events as partial evidence. Events over 64 Ki UTF-16 units may be skipped.
+A zero length counts only parsed text and does not establish what the model generated.
+
 Upstream 401/403, request/policy errors, quota exhaustion and unknown-scope 429
 are terminal (`retryable: false`); upstream access denial is separate from a
 Storyflow identity failure and must not renew/replay a user turn. Explicit

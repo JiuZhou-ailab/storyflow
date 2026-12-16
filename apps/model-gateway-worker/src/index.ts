@@ -5,6 +5,7 @@ import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tok
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
 import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { extractRayColo, writeBackendMetric, type BackendMetricOutcome, type BillingMetricTier, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
+import { observeAnthropicStream } from './anthropic-stream'
 import { normalizeUpstreamError } from './upstream-error'
 import { extractRequestedModelFromStream } from './model-json-scanner'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
@@ -532,7 +533,7 @@ export async function handleRequest(
       phase: 'headers',
     })
     if (normalized) return normalized.response
-    return upstreamResponse
+    return isAnthropic && upstreamResponse.ok ? observeAnthropicStream(upstreamResponse) : upstreamResponse
   } catch (error) {
     const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
     let recordUsageMs = 0
