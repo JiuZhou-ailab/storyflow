@@ -44,6 +44,10 @@ describe('staging performance environment isolation', () => {
         d1_databases?: Array<{ database_name?: string; database_id?: string }>
         services?: Array<{ service?: string }>
         analytics_engine_datasets?: Array<{ dataset?: string }>
+        queues?: {
+          producers?: Array<{ binding?: string; queue?: string }>
+          consumers?: Array<{ queue?: string; max_concurrency?: number }>
+        }
         ratelimits?: Array<{ namespace_id?: string }>
         vars?: Record<string, string>
       }
@@ -73,6 +77,16 @@ describe('staging performance environment isolation', () => {
         expect(ae.dataset).not.toBe('storyflow_metrics')
       }
 
+      for (const producer of config.queues?.producers ?? []) {
+        expect(producer.queue).toMatch(/-staging$/)
+        expect(producer.queue).not.toBe('storyflow-payment-dispatch')
+      }
+
+      for (const consumer of config.queues?.consumers ?? []) {
+        expect(consumer.queue).toMatch(/-staging$/)
+        expect(consumer.queue).not.toBe('storyflow-payment-dispatch')
+      }
+
       for (const rl of config.ratelimits ?? []) {
         expect(['19001', '19002', '19003', '19004']).not.toContain(rl.namespace_id)
       }
@@ -94,6 +108,8 @@ describe('staging performance environment isolation', () => {
     // Must never deploy production wrangler.toml files or touch production storyflow-access D1.
     expect(script).not.toContain('wrangler.toml')
     expect(script).not.toMatch(/d1\s+(?:migrations\s+apply|info|execute)\s+storyflow-access(?:\s|$)/)
+    expect(script).not.toMatch(/queues\s+create\s+storyflow-payment-dispatch(?:\s|$)/)
+    expect(script).toContain('storyflow-payment-dispatch-staging')
     expect(script).toContain('d1 migrations apply storyflow-access-staging --remote')
     expect(script).toContain('apps/staging-mock-upstream/wrangler.staging.toml')
     expect(script).toContain('apps/auth-broker-worker/wrangler.staging.toml')

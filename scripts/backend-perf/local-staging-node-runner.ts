@@ -63,8 +63,18 @@ const mf = new Miniflare({
       compatibilityDate: '2026-05-28',
       routes: ['auth.staging.local/*'],
       d1Databases: { ACCESS_DB: 'storyflow-access-staging' },
+      queueProducers: { PAYMENT_DISPATCH_QUEUE: 'storyflow-payment-dispatch-staging' },
+      queueConsumers: {
+        'storyflow-payment-dispatch-staging': {
+          maxBatchSize: 4,
+          maxBatchTimeout: 0,
+          maxRetries: 5,
+          retryDelay: 10,
+        },
+      },
       bindings: {
         STORYFLOW_ACCESS_ENFORCEMENT: 'required',
+        PAYMENT_DISPATCH_CONCURRENCY: '32',
         CRAFT_WEBUI_FEISHU_APP_ID: 'staging-feishu-app',
         CRAFT_WEBUI_FEISHU_APP_SECRET: 'staging-feishu-secret',
         CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',

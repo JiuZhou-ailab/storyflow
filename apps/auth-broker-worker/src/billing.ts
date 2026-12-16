@@ -1,10 +1,35 @@
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import type { BillingAdmission, BillingAdmissionResult, PendingModelUsage, WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 import { writeBackendMetric, type BackendMetricOutcome } from '../../../packages/shared/src/backend-metrics'
+import {
+  DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
+  MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+  enqueuePaymentDispatch,
+  resolvePaymentDispatchConcurrency,
+  resolveWorkerPaymentConcurrency,
+  runPaymentDispatchBatch,
+  type PaymentDispatchConcurrencyEnv,
+  type PaymentDispatchMessage,
+  type QueueBatchLike,
+  type QueueMessageLike,
+  type QueueProducerLike,
+} from './payment-dispatch'
 import { object, WALLET_TIMEOUT_MS, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
-export interface BillingEnv extends WalletProviderEnv {
+export {
+  DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
+  MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+  resolvePaymentDispatchConcurrency,
+  resolveWorkerPaymentConcurrency,
+  type PaymentDispatchMessage,
+  type QueueBatchLike,
+  type QueueMessageLike,
+  type QueueProducerLike,
+}
+
+export interface BillingEnv extends WalletProviderEnv, PaymentDispatchConcurrencyEnv {
   ACCESS_DB?: D1Database
+  PAYMENT_DISPATCH_QUEUE?: QueueProducerLike<PaymentDispatchMessage>
 }
 
 type Database = D1DatabaseSession
@@ -72,6 +97,8 @@ export const BILLING_CORE_SQL = {
       RETURNING subject, model, charge_user`,
   maintainPaymentsSweepSending: `UPDATE billing_payments SET status = 'unknown', finished_at = ?
       WHERE status = 'sending' AND started_at <= ?`,
+  maintainPaymentsActiveSending: `SELECT COUNT(*) AS count FROM billing_payments
+      WHERE status = 'sending' AND started_at > ?`,
   maintainPaymentsCandidates: `WITH RECURSIVE pending_subjects(subject) AS (
           SELECT MIN(subject) FROM billing_charges WHERE status = 'pending'
           UNION ALL
@@ -93,9 +120,9 @@ export const BILLING_CORE_SQL = {
         top_candidates AS (
           SELECT charge_rowid, user_id FROM candidates
           WHERE charge_rowid IS NOT NULL
-          ORDER BY charge_rowid LIMIT 4
+          ORDER BY charge_rowid LIMIT ?
         )
-        SELECT c.usage_id, top.user_id
+        SELECT c.usage_id, c.subject, top.user_id
         FROM top_candidates top
         JOIN billing_charges c ON c.rowid = top.charge_rowid
         ORDER BY top.charge_rowid`,
@@ -126,6 +153,31 @@ export const BILLING_CORE_SQL = {
       FROM billing_charges c JOIN billing_jumeng_bindings b USING(subject)
       WHERE c.usage_id = ? AND b.user_id = ? AND c.status = ?
       ON CONFLICT DO NOTHING RETURNING requested_points, subject`,
+  paymentDispatchClaim: `INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
+      SELECT ?, c.usage_id, c.subject, b.user_id, 'model_usage', c.due_points - c.paid_points, ?
+      FROM billing_charges c JOIN billing_jumeng_bindings b USING(subject)
+      WHERE c.usage_id = ? AND c.subject = ? AND c.status = 'pending'
+        AND (SELECT COUNT(*) FROM billing_payments p WHERE p.status = 'sending' AND p.started_at > ?) < ?
+      ON CONFLICT DO NOTHING RETURNING requested_points, subject, user_id`,
+  paymentDispatchInspect: `SELECT
+      c.status AS charge_status,
+      EXISTS (
+        SELECT 1 FROM billing_payments p
+        WHERE p.usage_id = c.usage_id AND p.status IN ('sending', 'unknown')
+      ) AS charge_unresolved,
+      EXISTS (
+        SELECT 1 FROM billing_jumeng_bindings b
+        JOIN billing_payments p ON p.user_id = b.user_id
+        WHERE b.subject = c.subject AND p.status = 'sending'
+      ) AS user_in_flight,
+      EXISTS (
+        SELECT 1 FROM billing_jumeng_bindings b
+        WHERE b.subject = c.subject
+      ) AS has_binding,
+      (SELECT COUNT(*) FROM billing_payments p
+        WHERE p.status = 'sending' AND p.started_at > ?) AS active_sending
+    FROM billing_charges c
+    WHERE c.usage_id = ? AND c.subject = ?`,
   paymentCommitConfirmed: `UPDATE billing_payments SET status = 'confirmed', confirmed_points = ?, provider_balance = ?,
             trace_id = ?, finished_at = ? WHERE request_id = ? AND status = 'sending' RETURNING id`,
   paymentCommitNotApplied: `UPDATE billing_payments SET status = 'not_applied', finished_at = ?
@@ -443,6 +495,7 @@ export async function settleUsage(env: BillingEnv, id: string, requestId: string
     return db.batch(statements)
   })
   const updateResult = batchResults[batchResults.length - 1]
+  const chargeInserted = chargeUnits !== null && (batchResults[0]?.meta?.changes ?? 0) === 1
   const settledRow = updateResult?.results?.[0] as { subject?: string; model?: string; charge_user?: number } | undefined
   if (settledRow && typeof settledRow.subject === 'string' && typeof settledRow.model === 'string') {
     const chargeUser = settledRow.charge_user === 1 ? 1 : 0
@@ -461,27 +514,92 @@ export async function settleUsage(env: BillingEnv, id: string, requestId: string
       points: chargeUser === 1 ? duePointsIfCharged : 0,
       secondaryCountOrFlag: chargeUser,
     })
+    if (chargeInserted && chargeUser === 1) {
+      // Best-effort event dispatch: charge is already durable in D1 and fallback cron collects misses.
+      await enqueuePaymentDispatch(env.PAYMENT_DISPATCH_QUEUE, env.METRICS, id, settledRow.subject, errorSummary)
+    }
   }
   return true
+}
+
+export async function handlePaymentDispatchQueue(
+  batch: QueueBatchLike<PaymentDispatchMessage>,
+  env: BillingEnv,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  if (batch.messages.length === 0) return
+  const provider = walletProvider(env, fetchImpl)
+  if (!provider) throw new Error('Jumeng direct billing is not configured')
+
+  const maxGlobalConcurrency = resolvePaymentDispatchConcurrency(env)
+  await runPaymentDispatchBatch(batch, {
+    maxGlobalConcurrency,
+    maxWorkerConcurrency: resolveWorkerPaymentConcurrency(maxGlobalConcurrency),
+    claimAndDeduct: async (message, claimStartedAt) =>
+      await sendModelUsagePayment(env, provider, {
+        usageId: message.usageId,
+        subject: message.subject,
+        startedAt: claimStartedAt,
+        maxGlobalConcurrency,
+        dispatchSource: 'queue',
+        dispatchDelayMs: Math.max(0, claimStartedAt - message.enqueuedAt),
+      }) !== null,
+    inspectMissedClaim: async (message, inspectedAt) => {
+      const row = await database(env).prepare(BILLING_CORE_SQL.paymentDispatchInspect)
+        .bind(inspectedAt - PAYMENT_CONFIRMATION_WINDOW, message.usageId, message.subject)
+        .first<{
+          charge_status: string
+          charge_unresolved: number
+          user_in_flight: number
+          has_binding: number
+          active_sending: number
+        }>()
+      if (!row) return null
+      return {
+        chargeStatus: row.charge_status,
+        chargeUnresolved: row.charge_unresolved === 1,
+        userInFlight: row.user_in_flight === 1,
+        hasBinding: row.has_binding === 1,
+        activeSending: row.active_sending,
+      }
+    },
+    isRetryableError: isRetryableD1Error,
+  })
 }
 
 export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = fetch): Promise<void> {
   const provider = walletProvider(env, fetchImpl)
   if (!provider) throw new Error('Jumeng direct billing is not configured')
   const now = Date.now()
+  const maxGlobalConcurrency = resolvePaymentDispatchConcurrency(env)
   try {
     await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsSweepSending)
       .bind(now, now - PAYMENT_CONFIRMATION_WINDOW).run()
 
-    // One candidate per account per batch; skip-scan keeps scan cost O(active pending subjects), not O(total pending rows).
-    // Reserve a full provider timeout before claiming. Once claimed, always finish recording the outcome.
+    // Fallback collector: one candidate per account per batch; skip-scan keeps scan cost O(active pending subjects).
+    // Reserve a full provider timeout before claiming and respect global active queue/cron concurrency.
     const latestBatchStart = now + PAYMENT_RUN_BUDGET_MS - WALLET_TIMEOUT_MS
     for (let batch = 0; batch < 8 && Date.now() <= latestBatchStart; batch++) {
+      const activeSending = await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsActiveSending)
+        .bind(now - PAYMENT_CONFIRMATION_WINDOW)
+        .first<number>('count') ?? 0
+      const availableSlots = Math.min(
+        Math.max(0, maxGlobalConcurrency - activeSending),
+        MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+      )
+      if (availableSlots === 0 || Date.now() > latestBatchStart) break
       const { results } = await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsCandidates)
-        .all<{ usage_id: string; user_id: number }>()
+        .bind(availableSlots)
+        .all<{ usage_id: string; subject: string; user_id: number }>()
       if (!results.length || Date.now() > latestBatchStart) break
       const settled = await Promise.allSettled(
-        results.map(row => sendPayment(env, provider, row.usage_id, row.user_id, 'model_usage')),
+        results.map(row => sendModelUsagePayment(env, provider, {
+          usageId: row.usage_id,
+          subject: row.subject,
+          startedAt: Date.now(),
+          maxGlobalConcurrency,
+          dispatchSource: 'cron',
+        })),
       )
       let yielded = false
       let claimed = false
@@ -661,21 +779,88 @@ async function debits(db: Database, subject: string): Promise<Debits> {
     .bind(subject, subject, Date.now() - PAYMENT_CONFIRMATION_WINDOW).first<Debits>())!
 }
 
-async function sendPayment(env: BillingEnv, provider: Provider, usageId: string, userId: number, kind: PaymentKind) {
+type PaymentDispatchSource = 'admit' | 'cron' | 'queue'
+
+async function sendPayment(
+  env: BillingEnv,
+  provider: Provider,
+  usageId: string,
+  userId: number,
+  kind: PaymentKind,
+  dispatchSource: PaymentDispatchSource = kind === 'debt_collection' ? 'admit' : 'cron',
+) {
   const requestId = crypto.randomUUID()
   const startedAt = Date.now()
   // The remote API cannot deduplicate a request. Persist the claim before attempting any network write.
-  // Background cron yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
+  // Background dispatch yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
   const attempt = await withD1Retry(env, 'payment_claim', db =>
     db.prepare(BILLING_CORE_SQL.paymentClaim)
       .bind(requestId, kind, startedAt, usageId, userId, kind === 'model_usage' ? 'pending' : 'debt')
       .first<{ requested_points: number; subject: string }>(),
   kind === 'model_usage' ? { maxRetries: 0 } : undefined)
   if (!attempt) return null
-  const claimMs = Math.max(0, Date.now() - startedAt)
-  const requested = attempt.requested_points
-  const subject = attempt.subject
+  return executeClaimedPayment(env, provider, {
+    requestId,
+    startedAt,
+    claimMs: Math.max(0, Date.now() - startedAt),
+    userId,
+    subject: attempt.subject,
+    requested: attempt.requested_points,
+    kind,
+    dispatchSource,
+  })
+}
 
+async function sendModelUsagePayment(
+  env: BillingEnv,
+  provider: Provider,
+  input: {
+    usageId: string
+    subject: string
+    startedAt: number
+    maxGlobalConcurrency: number
+    dispatchSource: 'queue' | 'cron'
+    dispatchDelayMs?: number
+  },
+) {
+  const requestId = crypto.randomUUID()
+  const { usageId, subject, startedAt, maxGlobalConcurrency, dispatchSource, dispatchDelayMs } = input
+  // Persist the sending claim and enforce the global concurrency cap atomically in D1 before any network write.
+  const attempt = await withD1Retry(env, dispatchSource === 'queue' ? 'payment_dispatch_claim' : 'payment_claim', db =>
+    db.prepare(BILLING_CORE_SQL.paymentDispatchClaim)
+      .bind(requestId, startedAt, usageId, subject, startedAt - PAYMENT_CONFIRMATION_WINDOW, maxGlobalConcurrency)
+      .first<{ requested_points: number; subject: string; user_id: number }>(),
+  { maxRetries: 0 })
+  if (!attempt) return null
+  return executeClaimedPayment(env, provider, {
+    requestId,
+    startedAt,
+    claimMs: Math.max(0, Date.now() - startedAt),
+    userId: attempt.user_id,
+    subject: attempt.subject,
+    requested: attempt.requested_points,
+    kind: 'model_usage',
+    dispatchSource,
+    dispatchDelayMs,
+  })
+}
+
+async function executeClaimedPayment(
+  env: BillingEnv,
+  provider: Provider,
+  claim: {
+    requestId: string
+    startedAt: number
+    claimMs: number
+    userId: number
+    subject: string
+    requested: number
+    kind: PaymentKind
+    dispatchSource: PaymentDispatchSource
+    dispatchDelayMs?: number
+  },
+) {
+  const { requestId, startedAt, claimMs, userId, subject, requested, kind, dispatchSource, dispatchDelayMs } = claim
   const providerStartedAt = Date.now()
   let result: Awaited<ReturnType<Provider['deduct']>>
   try {
@@ -699,12 +884,14 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
       modelOrOp: 'pointDeduct',
       routeOrKind: kind,
       errorCode: 'wallet_payment_unconfirmed',
+      extraTag: dispatchSource,
       totalMs: Math.max(0, Date.now() - startedAt),
       d1Ms: claimMs,
       providerMs,
       jwtOrInsertMs: claimMs,
       points: 0,
       secondaryCountOrFlag: requested,
+      extraMs: dispatchDelayMs,
     })
     return { status: 'unknown' as const }
   }
@@ -736,6 +923,7 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
         subject,
         modelOrOp: 'pointDeduct',
         routeOrKind: kind,
+        extraTag: dispatchSource,
         totalMs: Math.max(0, Date.now() - startedAt),
         d1Ms: claimMs + commitMs,
         providerMs,
@@ -743,6 +931,7 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
         recordOrDebtMs: commitMs,
         points: result.status === 'confirmed' ? result.amount : 0,
         secondaryCountOrFlag: requested,
+        extraMs: dispatchDelayMs,
       })
       return { ...result, requested }
     }
@@ -760,6 +949,7 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
     modelOrOp: 'pointDeduct',
     routeOrKind: kind,
     errorCode: 'wallet_payment_record_failed',
+    extraTag: dispatchSource,
     totalMs: Math.max(0, Date.now() - startedAt),
     d1Ms: claimMs + commitMs,
     providerMs,
@@ -767,6 +957,7 @@ async function sendPayment(env: BillingEnv, provider: Provider, usageId: string,
     recordOrDebtMs: commitMs,
     points: 0,
     secondaryCountOrFlag: requested,
+    extraMs: dispatchDelayMs,
   })
   return { status: 'unknown' as const }
 }

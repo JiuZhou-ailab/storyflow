@@ -152,9 +152,15 @@ export function buildCoreQueryPlanChecks(sample: {
       mustUseAnyOf: ['billing_sending_payments'],
     },
     {
+      name: 'billing.maintainPaymentsActiveSending',
+      sql: BILLING_CORE_SQL.maintainPaymentsActiveSending,
+      params: [nowMs - 120_000],
+      mustUseAnyOf: ['billing_sending_payments'],
+    },
+    {
       name: 'billing.maintainPaymentsCandidates',
       sql: BILLING_CORE_SQL.maintainPaymentsCandidates,
-      params: [],
+      params: [4],
       mustUseAnyOf: ['billing_unknown_payments_by_usage'],
       // Only sorts the tiny materialized CTE of active pending subjects (O(active_subjects)), never base tables.
       allowBoundedTempBTree: true,
@@ -183,6 +189,18 @@ export function buildCoreQueryPlanChecks(sample: {
       name: 'billing.paymentClaim',
       sql: BILLING_CORE_SQL.paymentClaim,
       params: ['new-req-id', 'model_usage', nowMs, usageId, userId, 'pending'],
+    },
+    {
+      name: 'billing.paymentDispatchClaim',
+      sql: BILLING_CORE_SQL.paymentDispatchClaim,
+      params: ['new-dispatch-req-id', nowMs, usageId, subject, nowMs - 120_000, 32],
+      mustUseAnyOf: ['billing_sending_payments'],
+    },
+    {
+      name: 'billing.paymentDispatchInspect',
+      sql: BILLING_CORE_SQL.paymentDispatchInspect,
+      params: [nowMs - 120_000, usageId, subject],
+      mustUseAnyOf: ['billing_one_unresolved_charge_payment', 'billing_one_payment_in_flight', 'billing_sending_payments'],
     },
     {
       name: 'billing.paymentCommitConfirmed',

@@ -1,0 +1,815 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { exportPKCS8, generateKeyPair } from 'jose'
+import { Miniflare, type Request as WorkerRequest } from 'miniflare'
+import type { D1Database, D1DatabaseSession, D1PreparedStatement } from '@cloudflare/workers-types'
+import { type Env } from './index'
+import {
+  handlePaymentDispatchQueue,
+  maintainPayments,
+  settleUsage,
+  type PaymentDispatchMessage,
+  type QueueMessageLike,
+} from './billing'
+import type { WalletEntriesPage } from '../../../packages/shared/src/billing'
+
+const migrationFiles = [
+  '0001_managed_access.sql',
+  '0002_access_audit.sql',
+  '0003_billing.sql',
+  '0004_jumeng_union_id.sql',
+  '0005_direct_jumeng_payments.sql',
+  '0006_isolate_pending_payments.sql',
+  '0007_record_hosted_usage_costs.sql',
+  '0008_wallet_history.sql',
+  '0009_release_gemini_canary.sql',
+  '0010_billing_query_indexes.sql',
+]
+
+async function migrate(db: Awaited<ReturnType<Miniflare['getD1Database']>>, file: string) {
+  const sql = await readFile(join(process.argv[2]!, 'migrations', file), 'utf8')
+  await db.batch(
+    sql.split(file.startsWith('0001') ? ';' : '-- statement')
+      .filter(part => part.trim())
+      .map(part => db.prepare(part)),
+  )
+}
+
+function receipt(requestId: string, cost: string) {
+  return { success: true, data: { request_id: requestId, formatted_cost: `💎${cost}`, cost_currency: 'JM_POINT' } }
+}
+
+type RecordedMessage = QueueMessageLike<PaymentDispatchMessage> & {
+  acked: number
+  retries: Array<number | undefined>
+}
+
+function makeQueueMessage(body: PaymentDispatchMessage, id: string, attempts = 1): RecordedMessage {
+  const msg: RecordedMessage = {
+    id,
+    attempts,
+    body,
+    acked: 0,
+    retries: [],
+    ack() { msg.acked++ },
+    retry(options?: { delaySeconds?: number }) { msg.retries.push(options?.delaySeconds) },
+  }
+  return msg
+}
+
+function wrapD1(
+  db: D1Database,
+  onExecute: (sql: string, kind: 'run' | 'first' | 'all' | 'batch', proceed: () => Promise<unknown>) => Promise<unknown>,
+): D1Database {
+  const rawStmts = new WeakMap<D1PreparedStatement, D1PreparedStatement>()
+  const wrapStmt = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const wrapped = {
+      bind: (...values: unknown[]) => wrapStmt(stmt.bind(...values), sql),
+      run: () => onExecute(sql, 'run', () => stmt.run()) as ReturnType<D1PreparedStatement['run']>,
+      first: ((col?: string) => onExecute(sql, 'first', () => col === undefined ? stmt.first() : stmt.first(col))) as D1PreparedStatement['first'],
+      all: () => onExecute(sql, 'all', () => stmt.all()) as ReturnType<D1PreparedStatement['all']>,
+      raw: stmt.raw.bind(stmt),
+    } as unknown as D1PreparedStatement
+    rawStmts.set(wrapped, stmt)
+    return wrapped
+  }
+  const wrapSession = (session: D1DatabaseSession): D1DatabaseSession => ({
+    prepare: (sql: string) => wrapStmt(session.prepare(sql), sql),
+    batch: <T = unknown>(stmts: D1PreparedStatement[]) =>
+      onExecute('BATCH', 'batch', () => session.batch<T>(stmts.map(s => rawStmts.get(s) ?? s))) as Promise<Awaited<ReturnType<D1DatabaseSession['batch']>>>,
+    getBookmark: () => session.getBookmark(),
+  }) as unknown as D1DatabaseSession
+  return {
+    ...db,
+    withSession: (bookmark?: string) => wrapSession(db.withSession(bookmark)),
+  } as unknown as D1Database
+}
+
+const mf = new Miniflare({ modules: true, script: 'export default { fetch() { return new Response() } }', d1Databases: ['ACCESS_DB'] })
+try {
+  const db = await mf.getD1Database('ACCESS_DB')
+  for (const file of migrationFiles) await migrate(db, file)
+
+  const seedUser = async (subject: string, userId: number, name: string) => {
+    await db.batch([
+      db.prepare('INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING').bind(subject),
+      db.prepare('INSERT INTO billing_jumeng_bindings(subject, user_id, name) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+        .bind(subject, userId, name),
+    ])
+  }
+
+  for (let i = 1; i <= 6; i++) {
+    await seedUser(`feishu:user-${i}`, 100 + i, `User ${i}`)
+  }
+
+  const { privateKey } = await generateKeyPair('ES256', { extractable: true })
+  const brokerBindings = {
+    STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+    CRAFT_WEBUI_FEISHU_APP_ID: 'fake-feishu',
+    CRAFT_WEBUI_FEISHU_APP_SECRET: 'fake-feishu-secret',
+    CRAFT_WEBUI_FEISHU_ALLOW_ALL_USERS: 'true',
+    STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: 'fake-app-session-secret',
+    STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: 'fake-model-secret',
+    STORYFLOW_TOOL_GATEWAY_JWT_PRIVATE_KEY: await exportPKCS8(privateKey),
+    STORYFLOW_SKILLS_MARKET_JWT_CURRENT_SECRET: 'fake-market-secret',
+    JUMENG_WALLET_BASE_URL: 'https://jumeng.test/gw',
+    JUMENG_WALLET_INTERNAL_KEY: 'fake-internal-key',
+    JUMENG_WALLET_DEDUCTION_TYPE: 'storyflow_topup',
+  }
+
+  const balances = new Map<number, number>()
+  for (let i = 1; i <= 6; i++) balances.set(100 + i, 100)
+
+  const debits: Array<{ requestId: string; userId: number; amount: number }> = []
+  let activeTotal = 0
+  let maxActiveTotal = 0
+  const activeByUser = new Map<number, number>()
+  const maxActiveByUser = new Map<number, number>()
+  let onDeduct: ((req: { userId: number; amount: number; requestId: string }) => Promise<void> | void) | undefined
+  let failNextDeduct = false
+
+  const providerFetch = async (input: Request | string | URL, init?: RequestInit): Promise<Response> => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname
+    assert.equal(path, '/gw/storyboard/internal/pointDeduct')
+    const body = JSON.parse(String(init?.body)) as { userId: number; amount: number; requestId: string; deductionType: string }
+    assert.equal(body.deductionType, 'storyflow_topup')
+    assert(!debits.some(d => d.requestId === body.requestId), 'Replayed a non-idempotent debit requestId')
+    debits.push({ requestId: body.requestId, userId: body.userId, amount: body.amount })
+
+    activeTotal++
+    maxActiveTotal = Math.max(maxActiveTotal, activeTotal)
+    const userActive = (activeByUser.get(body.userId) ?? 0) + 1
+    activeByUser.set(body.userId, userActive)
+    maxActiveByUser.set(body.userId, Math.max(maxActiveByUser.get(body.userId) ?? 0, userActive))
+
+    try {
+      if (onDeduct) await onDeduct(body)
+      if (failNextDeduct) {
+        failNextDeduct = false
+        throw new Error('provider disconnected during deduct')
+      }
+      const current = balances.get(body.userId) ?? 0
+      if (current === 0) return Response.json({ code: '500', msg: 'point balance is insufficient' })
+      const amount = Math.min(body.amount, current)
+      balances.set(body.userId, current - amount)
+      return Response.json({
+        code: '0',
+        result: { amount, balance: current - amount, operation: 'deduct' },
+        traceId: `trace-${body.requestId}`,
+      })
+    } finally {
+      activeTotal--
+      activeByUser.set(body.userId, (activeByUser.get(body.userId) ?? 1) - 1)
+    }
+  }
+
+  const recordedMetrics: Array<{ blobs?: unknown[]; doubles?: number[]; indexes?: unknown[] }> = []
+  const enqueued: PaymentDispatchMessage[] = []
+  const baseEnv: Env = {
+    ...brokerBindings,
+    ACCESS_DB: db,
+    METRICS: {
+      writeDataPoint(point) {
+        if (point) recordedMetrics.push(point)
+      },
+    },
+    PAYMENT_DISPATCH_QUEUE: {
+      async send(body) {
+        enqueued.push(body)
+      },
+    },
+  }
+
+  let seq = 0
+  const insertPendingUsage = async (subject: string, chargeUser = 1) => {
+    seq++
+    const usageId = `usage-${seq}`
+    const requestId = `req-${seq}`
+    const now = Date.now()
+    await db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user)
+      VALUES (?, ?, 'gpt-5.6-sol', 'pending', ?, ?, ?, ?)`).bind(usageId, subject, requestId, now, now, chargeUser).run()
+    return { usageId, requestId }
+  }
+
+  const settlePaid = async (subject: string, cost = '2', envOverride: Env = baseEnv) => {
+    const { usageId, requestId } = await insertPendingUsage(subject, 1)
+    assert.equal(await settleUsage(envOverride, usageId, requestId, receipt(requestId, cost)), true)
+    return { usageId, requestId }
+  }
+
+  // 1. Enqueue behavior: paid >= 1 point enqueues once; duplicate settle, free usage, and sub-1-point usage do NOT enqueue.
+  enqueued.length = 0
+  const paid1 = await settlePaid('feishu:user-1', '2')
+  assert.equal(enqueued.length, 1)
+  assert.equal(enqueued[0]?.usageId, paid1.usageId)
+  assert.equal(enqueued[0]?.subject, 'feishu:user-1')
+  assert.equal(enqueued[0]?.version, 1)
+  // Duplicate settleUsage does not enqueue again.
+  assert.equal(await settleUsage(baseEnv, paid1.usageId, paid1.requestId, receipt(paid1.requestId, '2')), true)
+  assert.equal(enqueued.length, 1)
+  // Free usage (charge_user = 0) does not enqueue.
+  const freeUsage = await insertPendingUsage('feishu:user-1', 0)
+  assert.equal(await settleUsage(baseEnv, freeUsage.usageId, freeUsage.requestId, receipt(freeUsage.requestId, '4')), true)
+  assert.equal(enqueued.length, 1)
+  // Sub-1-point paid usage does not create a charge or enqueue.
+  const subOne = await insertPendingUsage('feishu:user-1', 1)
+  assert.equal(await settleUsage(baseEnv, subOne.usageId, subOne.requestId, receipt(subOne.requestId, '0.999999999')), true)
+  assert.equal(enqueued.length, 1)
+
+  // 2. Duplicate message delivery: same-batch, sequential, and concurrent duplicates never double-deduct.
+  const debitsBeforeDup = debits.length
+  const dupA = makeQueueMessage(enqueued[0]!, 'dup-a')
+  const dupB = makeQueueMessage(enqueued[0]!, 'dup-b')
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [dupA, dupB] }, baseEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeDup + 1)
+  assert.equal(dupA.acked, 1)
+  assert.equal(dupB.acked, 1)
+  assert.equal(dupA.retries.length, 0)
+  assert.equal(dupB.retries.length, 0)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(paid1.usageId).first('status'), 'settled')
+
+  // Sequential redelivery after settlement.
+  const seqDup = makeQueueMessage(enqueued[0]!, 'dup-seq', 2)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [seqDup] }, baseEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeDup + 1)
+  assert.equal(seqDup.acked, 1)
+  assert.equal(seqDup.retries.length, 0)
+
+  // Concurrent duplicate delivery while first consumer is mid-deduct.
+  enqueued.length = 0
+  const paidConcurrentDup = await settlePaid('feishu:user-1', '2')
+  const cDup1 = makeQueueMessage(enqueued[0]!, 'cdup-1')
+  const cDup2 = makeQueueMessage(enqueued[0]!, 'cdup-2')
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  onDeduct = () => { entered.resolve(); return release.promise }
+  const firstConsumer = handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [cDup1] }, baseEnv, providerFetch)
+  try {
+    await entered.promise
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [cDup2] }, baseEnv, providerFetch)
+    assert.equal(cDup2.acked, 1)
+    assert.equal(cDup2.retries.length, 0)
+    assert.equal(debits.length, debitsBeforeDup + 2)
+  } finally {
+    release.resolve()
+    onDeduct = undefined
+    await firstConsumer
+  }
+  assert.equal(cDup1.acked, 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(paidConcurrentDup.usageId).first('status'), 'settled')
+
+  // 3. Queue vs fallback Cron racing on the same charge (both directions): exactly 1 deduct.
+  enqueued.length = 0
+  const raceQueueFirst = await settlePaid('feishu:user-2', '2')
+  const debitsBeforeRace = debits.length
+  const raceEntered1 = Promise.withResolvers<void>()
+  const raceRelease1 = Promise.withResolvers<void>()
+  onDeduct = () => { raceEntered1.resolve(); return raceRelease1.promise }
+  const rqMsg = makeQueueMessage(enqueued[0]!, 'race-q1')
+  const queuePromise = handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [rqMsg] }, baseEnv, providerFetch)
+  try {
+    await raceEntered1.promise
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeRace + 1)
+  } finally {
+    raceRelease1.resolve()
+    onDeduct = undefined
+    await queuePromise
+  }
+  assert.equal(rqMsg.acked, 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(raceQueueFirst.usageId).first('status'), 'settled')
+
+  // Direction B: Cron claims first, Queue arrives concurrently.
+  enqueued.length = 0
+  const raceCronFirst = await settlePaid('feishu:user-2', '2')
+  const raceEntered2 = Promise.withResolvers<void>()
+  const raceRelease2 = Promise.withResolvers<void>()
+  onDeduct = () => { raceEntered2.resolve(); return raceRelease2.promise }
+  const rcMsg = makeQueueMessage(enqueued[0]!, 'race-c1')
+  const cronPromise = maintainPayments(baseEnv, providerFetch)
+  try {
+    await raceEntered2.promise
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [rcMsg] }, baseEnv, providerFetch)
+    assert.equal(rcMsg.acked, 1)
+    assert.equal(rcMsg.retries.length, 0)
+    assert.equal(debits.length, debitsBeforeRace + 2)
+  } finally {
+    raceRelease2.resolve()
+    onDeduct = undefined
+    await cronPromise
+  }
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(raceCronFirst.usageId).first('status'), 'settled')
+
+  // 4. Same user multiple charges strictly serialized (in-batch FIFO AND cross-consumer lock retry).
+  enqueued.length = 0
+  maxActiveByUser.set(103, 0)
+  const serial1 = await settlePaid('feishu:user-3', '2')
+  const serial2 = await settlePaid('feishu:user-3', '4')
+  const serial3 = await settlePaid('feishu:user-3', '6')
+  const observedPoints: number[] = []
+  onDeduct = async req => {
+    if (req.userId === 103) {
+      observedPoints.push(req.amount)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+  const serialMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `serial-${idx}`))
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: serialMsgs }, baseEnv, providerFetch)
+  onDeduct = undefined
+  assert.deepEqual(observedPoints, [1, 2, 3])
+  assert.equal(maxActiveByUser.get(103), 1)
+  serialMsgs.forEach(m => { assert.equal(m.acked, 1); assert.equal(m.retries.length, 0) })
+  for (const s of [serial1, serial2, serial3]) {
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(s.usageId).first('status'), 'settled')
+  }
+
+  // Cross-consumer same-user in-flight lock: second consumer retries instead of dropping or racing.
+  enqueued.length = 0
+  maxActiveByUser.set(103, 0)
+  const lock1 = await settlePaid('feishu:user-3', '2')
+  const lock2 = await settlePaid('feishu:user-3', '4')
+  const lock3 = await settlePaid('feishu:user-3', '6')
+  const [lockBody1, lockBody2, lockBody3] = enqueued
+  const lockEntered = Promise.withResolvers<void>()
+  const lockRelease = Promise.withResolvers<void>()
+  onDeduct = () => { lockEntered.resolve(); return lockRelease.promise }
+  const mLock1 = makeQueueMessage(lockBody1!, 'lock-1')
+  const mLock2 = makeQueueMessage(lockBody2!, 'lock-2', 1)
+  const mLock3 = makeQueueMessage(lockBody3!, 'lock-3', 2)
+  const lockConsumer1 = handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mLock1] }, baseEnv, providerFetch)
+  try {
+    await lockEntered.promise
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mLock2, mLock3] }, baseEnv, providerFetch)
+    assert.equal(mLock2.acked, 0)
+    assert.deepEqual(mLock2.retries, [5])
+    assert.equal(mLock3.acked, 0)
+    assert.deepEqual(mLock3.retries, [10])
+    assert.equal(maxActiveByUser.get(103), 1)
+  } finally {
+    lockRelease.resolve()
+    onDeduct = undefined
+    await lockConsumer1
+  }
+  assert.equal(mLock1.acked, 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lock1.usageId).first('status'), 'settled')
+  // Retry succeeds once lock1 finished.
+  const mLock2Retry = makeQueueMessage(lockBody2!, 'lock-2', 2)
+  const mLock3Retry = makeQueueMessage(lockBody3!, 'lock-3', 3)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mLock2Retry, mLock3Retry] }, baseEnv, providerFetch)
+  assert.equal(mLock2Retry.acked, 1)
+  assert.equal(mLock3Retry.acked, 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lock2.usageId).first('status'), 'settled')
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lock3.usageId).first('status'), 'settled')
+
+  // 5. Concurrency limit enforcement:
+  //    5a) Custom low cap (2) in a single consumer batch.
+  enqueued.length = 0
+  for (let i = 1; i <= 6; i++) await settlePaid(`feishu:user-${i}`, '2')
+  maxActiveTotal = 0
+  onDeduct = async () => { await new Promise(resolve => setTimeout(resolve, 25)) }
+  const cap2Msgs = enqueued.map((body, idx) => makeQueueMessage(body, `cap2-${idx}`))
+  await handlePaymentDispatchQueue(
+    { queue: 'storyflow-payment-dispatch', messages: cap2Msgs },
+    { ...baseEnv, PAYMENT_DISPATCH_CONCURRENCY: '2' },
+    providerFetch,
+  )
+  onDeduct = undefined
+  assert.equal(maxActiveTotal, 2)
+  cap2Msgs.forEach(m => assert.equal(m.acked, 1))
+
+  //    5b) Custom global cap (6) across 3 concurrent consumers (3 x 4 = 12 distinct users):
+  //        exact 6 run concurrently; excess 6 are deferred with retry and then settle cleanly.
+  for (let i = 7; i <= 40; i++) {
+    await seedUser(`feishu:user-${i}`, 100 + i, `User ${i}`)
+    balances.set(100 + i, 100)
+  }
+  enqueued.length = 0
+  for (let i = 1; i <= 12; i++) await settlePaid(`feishu:user-${i}`, '2')
+  const cap6AllMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `cap6-${idx}`))
+  const cap6Full = Promise.withResolvers<void>()
+  const cap6Release = Promise.withResolvers<void>()
+  let cap6Entered = 0
+  maxActiveTotal = 0
+  onDeduct = () => {
+    cap6Entered++
+    if (cap6Entered === 6) cap6Full.resolve()
+    return cap6Release.promise
+  }
+  const cap6Env: Env = { ...baseEnv, PAYMENT_DISPATCH_CONCURRENCY: '6' }
+  // Start 2 consumers first (8 messages -> 6 claim, 2 defer) and a 3rd consumer (4 messages -> all 4 defer).
+  const cap6Consumers = [
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap6AllMsgs.slice(0, 4) }, cap6Env, providerFetch),
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap6AllMsgs.slice(4, 8) }, cap6Env, providerFetch),
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap6AllMsgs.slice(8, 12) }, cap6Env, providerFetch),
+  ]
+  try {
+    await cap6Full.promise
+    // Give the remaining 6 deferred claims a moment to inspect and queue retries while 6 are held in flight.
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(maxActiveTotal, 6)
+    assert.equal(cap6Entered, 6)
+  } finally {
+    cap6Release.resolve()
+    onDeduct = undefined
+    await Promise.all(cap6Consumers)
+  }
+  const cap6Deferred = cap6AllMsgs.filter(m => m.retries.length > 0)
+  assert.equal(cap6AllMsgs.filter(m => m.acked === 1).length, 6)
+  assert.equal(cap6Deferred.length, 6)
+  // Re-deliver the 6 queued messages once slots are free.
+  const cap6RetryMsgs = cap6Deferred.map((m, idx) => makeQueueMessage(m.body, `cap6-retry-${idx}`, 2))
+  await Promise.all([
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap6RetryMsgs.slice(0, 4) }, cap6Env, providerFetch),
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap6RetryMsgs.slice(4, 6) }, cap6Env, providerFetch),
+  ])
+  cap6RetryMsgs.forEach(m => { assert.equal(m.acked, 1); assert.equal(m.retries.length, 0) })
+
+  //    5c) Default global cap (unset -> 32) across 10 concurrent consumers (10 x 4 = 40 distinct users)
+  //        PLUS fallback Cron overlapping at full 32 capacity: maxActiveTotal stays strictly === 32,
+  //        excess 8 queue via retry, Cron adds 0 extra debits, then the 8 queued charges settle cleanly.
+  enqueued.length = 0
+  const cap32Usages: string[] = []
+  for (let i = 1; i <= 40; i++) {
+    const settled = await settlePaid(`feishu:user-${i}`, '2')
+    cap32Usages.push(settled.usageId)
+  }
+  const cap32AllMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `cap32-${idx}`))
+  const cap32Full = Promise.withResolvers<void>()
+  const cap32Release = Promise.withResolvers<void>()
+  let cap32Entered = 0
+  maxActiveTotal = 0
+  onDeduct = () => {
+    cap32Entered++
+    if (cap32Entered === 32) cap32Full.resolve()
+    return cap32Release.promise
+  }
+  // Launch 8 consumers first to saturate all 32 slots, then 2 extra consumers + fallback Cron while saturated.
+  const first8Consumers = Array.from({ length: 8 }, (_, idx) =>
+    handlePaymentDispatchQueue(
+      { queue: 'storyflow-payment-dispatch', messages: cap32AllMsgs.slice(idx * 4, (idx + 1) * 4) },
+      baseEnv,
+      providerFetch,
+    ))
+  try {
+    await cap32Full.promise
+    assert.equal(maxActiveTotal, 32)
+    // Excess 2 consumers (8 charges) + fallback Cron MUST NOT exceed 32 concurrent Jumeng calls!
+    const extra2Consumers = [
+      handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap32AllMsgs.slice(32, 36) }, baseEnv, providerFetch),
+      handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap32AllMsgs.slice(36, 40) }, baseEnv, providerFetch),
+    ]
+    await Promise.all([...extra2Consumers, maintainPayments(baseEnv, providerFetch)])
+    assert.equal(maxActiveTotal, 32)
+    assert.equal(cap32Entered, 32)
+    for (const excess of cap32AllMsgs.slice(32, 40)) {
+      assert.equal(excess.acked, 0)
+      assert.deepEqual(excess.retries, [5])
+    }
+  } finally {
+    cap32Release.resolve()
+    onDeduct = undefined
+    await Promise.all(first8Consumers)
+  }
+  for (const first32 of cap32AllMsgs.slice(0, 32)) {
+    assert.equal(first32.acked, 1)
+  }
+  // Re-deliver the 8 queued messages -> all 40 charges settled.
+  const cap32RetryMsgs = cap32AllMsgs.slice(32, 40).map((m, idx) => makeQueueMessage(m.body, `cap32-retry-${idx}`, 2))
+  await Promise.all([
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap32RetryMsgs.slice(0, 4) }, baseEnv, providerFetch),
+    handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: cap32RetryMsgs.slice(4, 8) }, baseEnv, providerFetch),
+  ])
+  cap32RetryMsgs.forEach(m => { assert.equal(m.acked, 1); assert.equal(m.retries.length, 0) })
+  for (const usageId of cap32Usages) {
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(usageId).first('status'), 'settled')
+  }
+
+  //    5d) Combined Queue + Cron cap with low config (PAYMENT_DISPATCH_CONCURRENCY=2):
+  //        fallback Cron yields when 2 Queue payments are in flight, then collects remaining charges at maxActiveTotal=2.
+  enqueued.length = 0
+  const capEnv: Env = { ...baseEnv, PAYMENT_DISPATCH_CONCURRENCY: '2' }
+  await settlePaid('feishu:user-1', '2', capEnv)
+  await settlePaid('feishu:user-2', '2', capEnv)
+  const cronRem1 = await settlePaid('feishu:user-3', '2', capEnv)
+  const cronRem2 = await settlePaid('feishu:user-4', '2', capEnv)
+  const cronRem3 = await settlePaid('feishu:user-5', '2', capEnv)
+  const twoInFlight = Promise.withResolvers<void>()
+  const releaseTwo = Promise.withResolvers<void>()
+  let enteredCount = 0
+  maxActiveTotal = 0
+  onDeduct = () => {
+    enteredCount++
+    if (enteredCount === 2) twoInFlight.resolve()
+    return releaseTwo.promise
+  }
+  const q2Msgs = enqueued.slice(0, 2).map((body, idx) => makeQueueMessage(body, `q2-${idx}`))
+  const q2Promise = handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: q2Msgs }, capEnv, providerFetch)
+  const debitsAtFull = debits.length + 2
+  try {
+    await twoInFlight.promise
+    await maintainPayments(capEnv, providerFetch)
+    assert.equal(debits.length, debitsAtFull) // Cron launched 0 extra concurrent debits while Queue saturated cap=2!
+    assert.equal(maxActiveTotal, 2)
+  } finally {
+    releaseTwo.resolve()
+    onDeduct = undefined
+    await q2Promise
+  }
+  maxActiveTotal = 0
+  onDeduct = async () => { await new Promise(resolve => setTimeout(resolve, 20)) }
+  await maintainPayments(capEnv, providerFetch)
+  onDeduct = undefined
+  assert.equal(maxActiveTotal, 2)
+  for (const rem of [cronRem1, cronRem2, cronRem3]) {
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(rem.usageId).first('status'), 'settled')
+  }
+
+  // 6. Enqueue failure during settleUsage falls back cleanly to Cron without losing the charge.
+  const failingQueueEnv: Env = {
+    ...baseEnv,
+    PAYMENT_DISPATCH_QUEUE: {
+      async send() { throw new Error('Cloudflare Queue unavailable') },
+    },
+  }
+  const debitsBeforeFailEnqueue = debits.length
+  const metricsBeforeFailEnqueue = recordedMetrics.length
+  const fallbackCharge = await settlePaid('feishu:user-6', '2', failingQueueEnv)
+  assert.equal(debits.length, debitsBeforeFailEnqueue)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(fallbackCharge.usageId).first('status'), 'pending')
+  assert(
+    recordedMetrics.slice(metricsBeforeFailEnqueue).some(p =>
+      p.blobs?.[0] === 'billing_payment'
+      && p.blobs?.[2] === 'error'
+      && p.blobs?.[7] === 'wallet_payment_dispatch_enqueue_failed'
+      && p.blobs?.[9] === 'queue'),
+    'Expected enqueue failure metric',
+  )
+  await maintainPayments(failingQueueEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeFailEnqueue + 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(fallbackCharge.usageId).first('status'), 'settled')
+
+  // 7a. Unknown outcome is NEVER retried by queue, duplicate delivery, or fallback Cron; subsequent independent charge succeeds.
+  enqueued.length = 0
+  const unk1 = await settlePaid('feishu:user-6', '2')
+  const unk2 = await settlePaid('feishu:user-6', '2')
+  const [unkBody1, unkBody2] = enqueued
+  const debitsBeforeUnk = debits.length
+  failNextDeduct = true
+  const mUnk1 = makeQueueMessage(unkBody1!, 'unk-1')
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mUnk1] }, baseEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeUnk + 1)
+  assert.equal(mUnk1.acked, 1) // MUST ack, never retry after provider.deduct() was attempted!
+  assert.equal(mUnk1.retries.length, 0)
+  assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(unk1.usageId).first('status'), 'unknown')
+  assert(recordedMetrics.some(p => p.blobs?.[0] === 'billing_payment' && p.blobs?.[2] === 'unknown' && p.blobs?.[9] === 'queue'))
+
+  // Duplicate queue message for the unknown charge is acked with zero replay.
+  const mUnk1Dup = makeQueueMessage(unkBody1!, 'unk-1-dup', 2)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mUnk1Dup] }, baseEnv, providerFetch)
+  assert.equal(mUnk1Dup.acked, 1)
+  assert.equal(mUnk1Dup.retries.length, 0)
+  assert.equal(debits.length, debitsBeforeUnk + 1)
+
+  // Independent next charge unk2 for the SAME user succeeds via queue; unk1 stays untouched.
+  const mUnk2 = makeQueueMessage(unkBody2!, 'unk-2')
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mUnk2] }, baseEnv, providerFetch)
+  assert.equal(mUnk2.acked, 1)
+  assert.equal(debits.length, debitsBeforeUnk + 2)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(unk2.usageId).first('status'), 'settled')
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(unk1.usageId).first('status'), 'pending')
+
+  // Fallback Cron also skips unk1 without replaying.
+  await maintainPayments(baseEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeUnk + 2)
+
+  // 7b. D1 overload BEFORE claim triggers retry without calling provider.deduct(); next attempt succeeds once.
+  enqueued.length = 0
+  const overloadCharge = await settlePaid('feishu:user-5', '2')
+  const overloadBody = enqueued[0]!
+  const debitsBeforeOverload = debits.length
+  let injectedOverload = false
+  const overloadEnv: Env = {
+    ...baseEnv,
+    ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+      if (sql.includes('INSERT INTO billing_payments') && !injectedOverload) {
+        injectedOverload = true
+        throw new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.')
+      }
+      return proceed()
+    }),
+  }
+  const mOverload1 = makeQueueMessage(overloadBody, 'overload-1', 1)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mOverload1] }, overloadEnv, providerFetch)
+  assert.equal(injectedOverload, true)
+  assert.equal(debits.length, debitsBeforeOverload) // Never called deduct!
+  assert.equal(mOverload1.acked, 0)
+  assert.deepEqual(mOverload1.retries, [5])
+
+  const mOverload2 = makeQueueMessage(overloadBody, 'overload-1', 2)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mOverload2] }, baseEnv, providerFetch)
+  assert.equal(mOverload2.acked, 1)
+  assert.equal(debits.length, debitsBeforeOverload + 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(overloadCharge.usageId).first('status'), 'settled')
+
+  // 7c. Non-retryable D1 commit failure AFTER provider.deduct() acks the message and never replays.
+  enqueued.length = 0
+  const commitFailCharge = await settlePaid('feishu:user-4', '2')
+  const commitFailBody = enqueued[0]!
+  const debitsBeforeCommitFail = debits.length
+  const commitFailEnv: Env = {
+    ...baseEnv,
+    ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+      if (sql.includes("UPDATE billing_payments SET status = 'confirmed'")) {
+        throw new Error('SQLITE_ERROR: simulated commit write error')
+      }
+      return proceed()
+    }),
+  }
+  const mCommitFail = makeQueueMessage(commitFailBody, 'commit-fail-1')
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [mCommitFail] }, commitFailEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeCommitFail + 1)
+  assert.equal(mCommitFail.acked, 1) // Must NEVER retry once deduct ran!
+  assert.equal(mCommitFail.retries.length, 0)
+  assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(commitFailCharge.usageId).first('status'), 'sending')
+
+  // 8. Native Miniflare real Cloudflare Queue end-to-end delivery (NO auth-broker cron call!) + local latency measurement.
+  let nativeBalance = 50
+  let nativeUpstreamCalls = 0
+  const nativeDeductEvents: Array<{ at: number; amount: number; requestId: string }> = []
+  const nativeSettleReadyAt: number[] = []
+  let nativeDeductDone = Promise.withResolvers<void>()
+  const expectedNativeDebits = 5
+
+  const brokerScript = await readFile(join(process.argv[3]!, 'broker.js'), 'utf8')
+  const modelScript = await readFile(join(process.argv[3]!, 'model.js'), 'utf8')
+  const native = new Miniflare({
+    unsafeTriggerHandlers: true,
+    workers: [
+      {
+        name: 'broker',
+        modules: true,
+        script: brokerScript,
+        compatibilityDate: '2026-05-28',
+        routes: ['auth.test/*'],
+        d1Databases: ['ACCESS_DB'],
+        queueProducers: { PAYMENT_DISPATCH_QUEUE: 'storyflow-payment-dispatch' },
+        queueConsumers: {
+          'storyflow-payment-dispatch': {
+            maxBatchSize: 4,
+            maxBatchTimeout: 0,
+            maxRetries: 5,
+            retryDelay: 10,
+          },
+        },
+        bindings: {
+          ...brokerBindings,
+          PAYMENT_DISPATCH_CONCURRENCY: '32',
+        },
+        outboundService: async (request: WorkerRequest) => {
+          const url = new URL(request.url)
+          if (url.pathname.endsWith('/oauth/token')) return Response.json({ access_token: 'fake-token' })
+          if (url.pathname.endsWith('/user_info')) {
+            return Response.json({ data: { open_id: 'native-queue-user', union_id: 'on_native_queue' } })
+          }
+          const body = JSON.parse(await request.text()) as { userId?: number; amount?: number; requestId?: string; feishuUuid?: string }
+          if (url.pathname.endsWith('/getUserBalanceByMobile')) {
+            return Response.json({ code: '0', result: { userId: 77, nickName: 'Queue Author', balance: nativeBalance } })
+          }
+          if (url.pathname.endsWith('/pointBalance')) {
+            return Response.json({ code: '0', result: { userId: 77, balance: nativeBalance } })
+          }
+          assert.equal(url.pathname, '/gw/storyboard/internal/pointDeduct')
+          assert.equal(body.userId, 77)
+          nativeBalance -= body.amount!
+          nativeDeductEvents.push({ at: Date.now(), amount: body.amount!, requestId: body.requestId! })
+          if (nativeDeductEvents.length >= expectedNativeDebits) nativeDeductDone.resolve()
+          return Response.json({
+            code: '0',
+            result: { amount: body.amount, balance: nativeBalance, operation: 'deduct' },
+            traceId: `native-trace-${body.requestId}`,
+          })
+        },
+      },
+      {
+        name: 'model',
+        modules: true,
+        script: modelScript,
+        compatibilityDate: '2026-05-28',
+        routes: ['model.test/*'],
+        bindings: {
+          STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
+          STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
+          NEWAPI_API_KEY: 'fake-newapi-key',
+          NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test',
+        },
+        serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
+        outboundService: (request: WorkerRequest) => {
+          const url = new URL(request.url)
+          if (url.pathname === '/v1/chat/completions') {
+            return Response.json({ text: 'free flash' }, { headers: { 'x-oneapi-request-id': 'native-q-free' } })
+          }
+          if (url.pathname === '/v1/responses') {
+            nativeUpstreamCalls++
+            return Response.json({ output: [] }, { headers: { 'x-oneapi-request-id': `native-q-${nativeUpstreamCalls}` } })
+          }
+          assert(url.pathname.startsWith('/v1/chat/completions/usage/'), url.pathname)
+          const reqId = url.pathname.slice('/v1/chat/completions/usage/'.length)
+          if (reqId !== 'native-q-free') nativeSettleReadyAt.push(Date.now())
+          return Response.json(receipt(reqId, '2'))
+        },
+      },
+    ],
+  })
+
+  try {
+    const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
+    for (const file of migrationFiles) await migrate(nativeDb, file)
+
+    const loginRes = await native.dispatchFetch('https://auth.test/api/client-auth/feishu/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'auth', redirectUri: 'http://localhost:6477/callback', codeVerifier: 'verifier' }),
+    })
+    assert.equal(loginRes.status, 200)
+    const { modelAccessToken, appSessionToken } = await loginRes.json() as { modelAccessToken: string; appSessionToken: string }
+
+    // 1 free Flash call + 5 sequential paid calls settled one by one so we get clean per-charge queue latency samples.
+    const freeRes = await native.dispatchFetch('https://model.test/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${modelAccessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+    })
+    assert.equal(freeRes.status, 200)
+
+    const latenciesMs: number[] = []
+    for (let i = 0; i < expectedNativeDebits; i++) {
+      const paidRes = await native.dispatchFetch('https://model.test/v1/responses', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${modelAccessToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: `turn-${i}` }),
+      })
+      assert.equal(paidRes.status, 200)
+
+      const countBefore = nativeDeductEvents.length
+      const singleDone = Promise.withResolvers<void>()
+      const poll = setInterval(() => {
+        if (nativeDeductEvents.length > countBefore) singleDone.resolve()
+      }, 5)
+      try {
+        const settleStart = Date.now()
+        // Trigger ONLY model-gateway receipt cron — NEVER auth-broker cron!
+        const modelCron = await native.dispatchFetch('https://model.test/cdn-cgi/handler/scheduled')
+        assert.equal(modelCron.status, 200, await modelCron.text())
+        const settleDone = Date.now()
+        await Promise.race([
+          singleDone.promise,
+          new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out waiting for queue debit #${i + 1}`)), 5_000)),
+        ])
+        const deductAt = nativeDeductEvents[countBefore]!.at
+        latenciesMs.push(Math.max(0, deductAt - settleStart))
+        // Also ensure deduct didn't happen before settlement started.
+        assert(deductAt >= settleStart, `Expected deductAt (${deductAt}) >= settleStart (${settleStart})`)
+        assert(settleDone >= settleStart)
+      } finally {
+        clearInterval(poll)
+      }
+    }
+
+    await Promise.race([
+      nativeDeductDone.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for all native queue debits')), 5_000)),
+    ])
+    // Give Miniflare a brief tick to finish committing the last payment row to D1.
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const settledCount = await nativeDb.prepare("SELECT COUNT(*) AS n FROM billing_charges WHERE status = 'settled'").first<number>('n')
+      if (settledCount === expectedNativeDebits) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+
+    assert.equal(nativeDeductEvents.length, expectedNativeDebits)
+    assert.equal(nativeBalance, 50 - expectedNativeDebits)
+    assert.equal(await nativeDb.prepare("SELECT COUNT(*) AS n FROM billing_charges WHERE status = 'settled'").first<number>('n'), expectedNativeDebits)
+    assert.equal(await nativeDb.prepare("SELECT COUNT(*) AS n FROM billing_charges WHERE status = 'pending'").first<number>('n'), 0)
+
+    const entriesRes = await native.dispatchFetch('https://auth.test/api/client-auth/wallet/entries', {
+      headers: { authorization: `Bearer ${appSessionToken}` },
+    })
+    assert.equal(entriesRes.status, 200)
+    const entriesBody = await entriesRes.json() as WalletEntriesPage
+    assert.equal(entriesBody.items.filter(item => item.amount === '-1').length, expectedNativeDebits)
+    assert.equal(entriesBody.items.filter(item => item.model === 'deepseek-v4-flash' && item.amount === '0').length, 1)
+
+    const sorted = [...latenciesMs].sort((a, b) => a - b)
+    console.log(`LOCAL_QUEUE_DISPATCH_LATENCY_MS=${JSON.stringify({
+      samples: latenciesMs,
+      minMs: sorted[0],
+      p50Ms: sorted[Math.floor(sorted.length / 2)],
+      maxMs: sorted[sorted.length - 1],
+    })}`)
+  } finally {
+    await native.dispose()
+  }
+} finally {
+  await mf.dispose()
+}

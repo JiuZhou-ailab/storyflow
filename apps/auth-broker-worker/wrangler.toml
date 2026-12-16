@@ -19,8 +19,25 @@ migrations_dir = "migrations"
 binding = "METRICS"
 dataset = "storyflow_metrics"
 
+# Event-driven payment dispatch (#397): up to 8 concurrent consumers x 4 per-invocation
+# lanes = 32 simultaneous Jumeng debits (enforced globally in D1 via PAYMENT_DISPATCH_CONCURRENCY).
+# Per-account serialization uses billing_one_payment_in_flight; excess messages wait in the queue.
+[[queues.producers]]
+binding = "PAYMENT_DISPATCH_QUEUE"
+queue = "storyflow-payment-dispatch"
+
+[[queues.consumers]]
+queue = "storyflow-payment-dispatch"
+max_batch_size = 4
+max_batch_timeout = 0
+max_retries = 5
+max_concurrency = 8
+retry_delay = 10
+
 [triggers]
-crons = ["* * * * *"]
+# Fallback sweep: converts stale sending (>2m) claims to unknown and collects any pending
+# charges missed by queue enqueue or retry exhaustion.
+crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true
@@ -38,3 +55,4 @@ STORYFLOW_GATEWAY_JWT_AUDIENCE = "storyflow-model-gateway"
 STORYFLOW_GATEWAY_JWT_ISSUER = "storyflow-auth-broker"
 STORYFLOW_TOOL_GATEWAY_JWT_AUDIENCE = "storyflow-tool-gateway"
 STORYFLOW_TOOL_GATEWAY_JWT_ISSUER = "storyflow-auth-broker"
+PAYMENT_DISPATCH_CONCURRENCY = "32"

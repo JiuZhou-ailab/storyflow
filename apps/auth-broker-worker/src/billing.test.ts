@@ -4,7 +4,21 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
-import { isRetryableD1Error, withD1Retry } from './billing'
+import {
+  DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
+  MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+  isRetryableD1Error,
+  resolvePaymentDispatchConcurrency,
+  resolveWorkerPaymentConcurrency,
+  withD1Retry,
+  type PaymentDispatchMessage,
+  type QueueMessageLike,
+} from './billing'
+import {
+  normalizePaymentDispatchMessage,
+  paymentDispatchRetryDelaySeconds,
+  runPaymentDispatchBatch,
+} from './payment-dispatch'
 import { walletProvider } from './wallet-provider'
 
 test('Jumeng lookup, balance and debit each use a ten-second timeout', async () => {
@@ -124,13 +138,141 @@ describe('billing D1 overload retry helpers', () => {
   })
 })
 
+describe('payment dispatch queue scheduler and config helpers', () => {
+  function makeMessage(
+    body: unknown,
+    id: string,
+    attempts = 1,
+  ): QueueMessageLike<PaymentDispatchMessage> & { acked: number; retries: Array<number | undefined> } {
+    const record = {
+      id,
+      attempts,
+      body: body as PaymentDispatchMessage,
+      acked: 0,
+      retries: [] as Array<number | undefined>,
+      ack() { record.acked++ },
+      retry(options?: { delaySeconds?: number }) { record.retries.push(options?.delaySeconds) },
+    }
+    return record
+  }
+
+  it('resolves global PAYMENT_DISPATCH_CONCURRENCY with default 32 and clamps per-worker concurrency to 4', () => {
+    expect(DEFAULT_PAYMENT_DISPATCH_CONCURRENCY).toBe(32)
+    expect(MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY).toBe(4)
+    expect(resolvePaymentDispatchConcurrency({})).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: undefined })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '0' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '-2' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '2.5' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: 'abc' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '1' })).toBe(1)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: ' 2 ' })).toBe(2)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '16' })).toBe(16)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: '32' })).toBe(32)
+    expect(resolvePaymentDispatchConcurrency({ PAYMENT_DISPATCH_CONCURRENCY: 64 })).toBe(64)
+
+    expect(resolveWorkerPaymentConcurrency(1)).toBe(1)
+    expect(resolveWorkerPaymentConcurrency(2)).toBe(2)
+    expect(resolveWorkerPaymentConcurrency(4)).toBe(4)
+    expect(resolveWorkerPaymentConcurrency(32)).toBe(4)
+  })
+
+  it('validates dispatch messages and computes bounded exponential retry delays', () => {
+    expect(normalizePaymentDispatchMessage({ version: 1, usageId: 'u1', subject: 'feishu:a', enqueuedAt: 100 })).toEqual({
+      version: 1,
+      usageId: 'u1',
+      subject: 'feishu:a',
+      enqueuedAt: 100,
+    })
+    expect(normalizePaymentDispatchMessage(null)).toBeNull()
+    expect(normalizePaymentDispatchMessage({ version: 2, usageId: 'u1', subject: 'feishu:a', enqueuedAt: 100 })).toBeNull()
+    expect(normalizePaymentDispatchMessage({ version: 1, usageId: '', subject: 'feishu:a', enqueuedAt: 100 })).toBeNull()
+    expect(normalizePaymentDispatchMessage({ version: 1, usageId: 'u1', subject: 'feishu:a', enqueuedAt: -1 })).toBeNull()
+
+    expect(paymentDispatchRetryDelaySeconds(1)).toBe(5)
+    expect(paymentDispatchRetryDelaySeconds(2)).toBe(10)
+    expect(paymentDispatchRetryDelaySeconds(3)).toBe(20)
+    expect(paymentDispatchRetryDelaySeconds(4)).toBe(40)
+    expect(paymentDispatchRetryDelaySeconds(5)).toBe(60)
+    expect(paymentDispatchRetryDelaySeconds(99)).toBe(60)
+  })
+
+  it('coalesces duplicate usageIds within one batch, acks invalid payloads, and yields when batch budget is exhausted', async () => {
+    const invalid = makeMessage({ bad: true }, 'm-invalid')
+    const dup1 = makeMessage({ version: 1, usageId: 'u1', subject: 'feishu:a', enqueuedAt: 1 }, 'm-u1-a')
+    const dup2 = makeMessage({ version: 1, usageId: 'u1', subject: 'feishu:a', enqueuedAt: 1 }, 'm-u1-b')
+    const u2 = makeMessage({ version: 1, usageId: 'u2', subject: 'feishu:a', enqueuedAt: 2 }, 'm-u2')
+    const claimed: string[] = []
+
+    const realNow = Date.now
+    let clock = 1_000_000
+    Date.now = () => clock
+    try {
+      await runPaymentDispatchBatch({
+        queue: 'storyflow-payment-dispatch',
+        messages: [invalid, dup1, dup2, u2],
+      }, {
+        maxGlobalConcurrency: 2,
+        batchBudgetMs: 15_000, // reserves 10_000ms timeout -> 5_000ms claim window
+        claimAndDeduct: async msg => {
+          claimed.push(msg.usageId)
+          clock += 6_000
+          return true
+        },
+        inspectMissedClaim: async () => null,
+        isRetryableError: () => false,
+      })
+    } finally {
+      Date.now = realNow
+    }
+
+    expect(claimed).toEqual(['u1'])
+    expect(invalid.acked).toBe(1)
+    expect(dup1.acked).toBe(1)
+    expect(dup2.acked).toBe(1)
+    expect(u2.acked).toBe(0)
+    expect(u2.retries).toEqual([5])
+  })
+
+  it('waits for all in-flight lanes to finish recording claimed outcomes before rethrowing unexpected errors', async () => {
+    const mA = makeMessage({ version: 1, usageId: 'uA', subject: 'feishu:a', enqueuedAt: 1 }, 'm-a')
+    const mB = makeMessage({ version: 1, usageId: 'uB', subject: 'feishu:b', enqueuedAt: 1 }, 'm-b')
+    const bStarted = Promise.withResolvers<void>()
+    let bFinished = false
+
+    await expect(runPaymentDispatchBatch({
+      queue: 'storyflow-payment-dispatch',
+      messages: [mA, mB],
+    }, {
+      maxGlobalConcurrency: 2,
+      claimAndDeduct: async msg => {
+        if (msg.usageId === 'uB') {
+          bStarted.resolve()
+          await new Promise(resolve => setTimeout(resolve, 25))
+          bFinished = true
+          return true
+        }
+        await bStarted.promise
+        throw new Error('unexpected fatal bug')
+      },
+      inspectMissedClaim: async () => null,
+      isRetryableError: () => false,
+    })).rejects.toThrow('unexpected fatal bug')
+
+    expect(bFinished).toBe(true)
+    expect(mB.acked).toBe(1)
+    expect(mA.acked).toBe(0)
+  })
+})
+
 // Use Node for the Miniflare/undici transport, as in managed-access.test.ts.
-test('direct wallet invoices exact usage and reconciles uncertain debits without replay', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'storyflow-wallet-'))
+async function runMiniflareAcceptance(entryFile: string, prefix: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix))
   try {
     const runner = join(directory, 'acceptance.mjs')
     await build({
-      entryPoints: [new URL('./billing.integration.ts', import.meta.url).pathname], outfile: runner,
+      entryPoints: [new URL(entryFile, import.meta.url).pathname], outfile: runner,
       bundle: true, format: 'esm', platform: 'node',
       plugins: [{ name: 'native-miniflare', setup(builder) {
         builder.onResolve({ filter: /^miniflare$/ }, () => ({ path: import.meta.resolve('miniflare').replace('file://', ''), external: true }))
@@ -144,6 +286,19 @@ test('direct wallet invoices exact usage and reconciles uncertain debits without
       bundle: true, format: 'esm', platform: 'browser', external: ['cloudflare:workers'],
     })))
     const result = Bun.spawnSync(['node', runner, new URL('..', import.meta.url).pathname, directory], { stdout: 'pipe', stderr: 'pipe' })
-    if (result.exitCode !== 0) throw new Error(result.stdout.toString() + result.stderr.toString())
+    const output = result.stdout.toString() + result.stderr.toString()
+    if (result.exitCode !== 0) throw new Error(output)
+    return output
   } finally { await rm(directory, { recursive: true, force: true }) }
+}
+
+test('direct wallet invoices exact usage and reconciles uncertain debits without replay', async () => {
+  await runMiniflareAcceptance('./billing.integration.ts', 'storyflow-wallet-')
+}, 30_000)
+
+test('event-driven payment dispatch queue serializes per account, caps concurrency, and falls back to cron without replay', async () => {
+  const output = await runMiniflareAcceptance('./payment-dispatch.integration.ts', 'storyflow-payment-dispatch-')
+  const latencyLine = output.split('\n').find(line => line.startsWith('LOCAL_QUEUE_DISPATCH_LATENCY_MS='))
+  expect(latencyLine).toBeDefined()
+  console.log(latencyLine)
 }, 30_000)
