@@ -1,5 +1,7 @@
 import { writeBackendMetric, type BackendMetricOutcome, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 
+export const WALLET_TIMEOUT_MS = 10_000
+
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
 export interface WalletProviderEnv extends MetricsEnv {
@@ -67,7 +69,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       method: 'POST',
       headers: { 'x-internal-key': key!, 'content-type': 'application/json' },
       redirect: 'manual',
-      signal: AbortSignal.timeout(6500),
+      signal: AbortSignal.timeout(WALLET_TIMEOUT_MS),
       body: JSON.stringify(payload),
     })
     if (!response.ok) {

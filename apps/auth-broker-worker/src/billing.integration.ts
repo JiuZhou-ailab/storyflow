@@ -621,6 +621,29 @@ try {
   assert(recordedMetrics.some(p => p.blobs?.[0] === 'wallet_request' && p.blobs?.[4] === '/jumeng' && p.blobs?.[9] === 'live'))
   assert(recordedMetrics.some(p => p.blobs?.[0] === 'wallet_request' && p.blobs?.[4] === '/jumeng' && p.blobs?.[9] === 'stale'))
 
+  // A single account can start only two slow debits in 24s. Leave the third unclaimed for the next tick.
+  balance = 10
+  await settle('slow-first', '2')
+  await settle('slow-second', '2')
+  const deferred = await settle('slow-third', '2')
+  const beforeSlow = debits.length
+  const slowScan = wrapD1(async (sql, _kind, proceed) => {
+    if (sql.includes('WITH RECURSIVE pending_subjects')) clock += 14_001
+    return proceed()
+  })
+  await maintainPayments({ ...env, ACCESS_DB: slowScan }, external)
+  assert.equal(debits.length, beforeSlow)
+
+  onDebit = async () => { clock += 10_000 }
+  try {
+    await maintainPayments(env, external)
+    assert.equal(debits.length, beforeSlow + 2)
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(deferred).first<number>('n'), 0)
+    await maintainPayments(env, external)
+    assert.equal(debits.length, beforeSlow + 3)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(deferred).first('status'), 'settled')
+  } finally { onDebit = undefined }
+
   // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
   Date.now = wallClock
   feishuOpenId = 'test-author'

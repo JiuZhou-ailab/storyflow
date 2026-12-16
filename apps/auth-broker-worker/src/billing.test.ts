@@ -1,10 +1,32 @@
-import { describe, expect, it, test } from 'bun:test'
+import { describe, expect, it, spyOn, test } from 'bun:test'
 import { build } from 'esbuild'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import { isRetryableD1Error, withD1Retry } from './billing'
+import { walletProvider } from './wallet-provider'
+
+test('Jumeng lookup, balance and debit each use a ten-second timeout', async () => {
+  const timeout = spyOn(AbortSignal, 'timeout')
+  const signals: (AbortSignal | null | undefined)[] = []
+  try {
+    const provider = walletProvider({
+      JUMENG_WALLET_BASE_URL: 'https://wallet.test',
+      JUMENG_WALLET_INTERNAL_KEY: 'test',
+      JUMENG_WALLET_DEDUCTION_TYPE: 'test',
+    }, async (_, init) => {
+      signals.push(init?.signal)
+      return Response.json({ code: 0, traceId: 'test', result: { userId: 7, nickName: 'Author', balance: 1, operation: 'deduct', amount: 1 } })
+    })!
+    await provider.findUser('author')
+    await provider.balance(7)
+    await provider.deduct(7, 1, 'request')
+    expect(timeout.mock.calls).toEqual([[10_000], [10_000], [10_000]])
+    expect(signals).toHaveLength(3)
+    signals.forEach((signal, index) => expect(timeout.mock.results[index]!.value).toBe(signal))
+  } finally { timeout.mockRestore() }
+})
 
 describe('billing D1 overload retry helpers', () => {
   it('classifies transient D1 overload and reset errors as retryable', () => {

@@ -1,7 +1,7 @@
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import type { BillingAdmission, BillingAdmissionResult, PendingModelUsage, WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
 import { writeBackendMetric, type BackendMetricOutcome } from '../../../packages/shared/src/backend-metrics'
-import { object, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
+import { object, WALLET_TIMEOUT_MS, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
 export interface BillingEnv extends WalletProviderEnv {
   ACCESS_DB?: D1Database
@@ -22,6 +22,7 @@ export interface D1RetryOptions {
 const SCALE = 1_000_000_000n
 const USAGE_LIFETIME = 24 * 60 * 60 * 1000
 const LATE_HEADERS = 20 * 60 * 1000
+const PAYMENT_RUN_BUDGET_MS = 24_000
 const PAYMENT_CONFIRMATION_WINDOW = 2 * 60 * 1000
 const LEDGER_PAGE_SIZE = 50
 const D1_RETRY_BASE_DELAYS_MS = [150, 400, 900] as const
@@ -473,10 +474,12 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
       .bind(now, now - PAYMENT_CONFIRMATION_WINDOW).run()
 
     // One candidate per account per batch; skip-scan keeps scan cost O(active pending subjects), not O(total pending rows).
-    for (let batch = 0; batch < 8 && Date.now() - now < 24_000; batch++) {
+    // Reserve a full provider timeout before claiming. Once claimed, always finish recording the outcome.
+    const latestBatchStart = now + PAYMENT_RUN_BUDGET_MS - WALLET_TIMEOUT_MS
+    for (let batch = 0; batch < 8 && Date.now() <= latestBatchStart; batch++) {
       const { results } = await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsCandidates)
         .all<{ usage_id: string; user_id: number }>()
-      if (!results.length) break
+      if (!results.length || Date.now() > latestBatchStart) break
       const settled = await Promise.allSettled(
         results.map(row => sendPayment(env, provider, row.usage_id, row.user_id, 'model_usage')),
       )
