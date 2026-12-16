@@ -150,6 +150,7 @@ mock.module('@craft-agent/shared/workspaces', () => ({
   canonicalizeProjectRoot: (rootPath: string) => rootPath,
   getFreeConversationWorkspace: () => workspace,
   isFreeConversationWorkspaceId: () => false,
+  ensureFreeConversationRoot: () => {},
   listSessionWorkspaces: () => [workspace],
   resolveRuntimeWorkspace: (id: string) => (id === workspace.id ? workspace : null),
   resolveRuntimeWorkspaceById: (id: string) => (id === workspace.id ? workspace : null),
