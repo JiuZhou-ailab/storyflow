@@ -474,10 +474,16 @@ export async function handleRequest(
     const upstreamHeadersMs = Math.max(0, headersAt - upstreamStartedAt)
     const requestId = upstreamResponse.headers.get('x-oneapi-request-id')
     const receiptId = validNewApiRequestId(requestId) ? requestId : undefined
-    if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
-      const recordStartedAt = Date.now()
-      await recordModelUsage(billing, usage, paidUsageId, null, usageLogContext, env.METRICS)
-      const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
+    const isRedirect = upstreamResponse.status >= 300 && upstreamResponse.status < 400
+    // Redirect receipts identify the upstream request for logs only.
+    const billingReceiptId = isRedirect ? null : receiptId ?? null
+    const recordStartedAt = Date.now()
+    await recordModelUsage(billing, usage, paidUsageId, billingReceiptId, {
+      ...usageLogContext,
+      receipt_id: receiptId ?? null,
+    }, env.METRICS)
+    const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
+    if (isRedirect) {
       void upstreamResponse.body?.cancel().catch(() => {})
       const { gatewayOverheadMs } = emitModelCallMetric({
         outcome: 'error',
@@ -505,9 +511,6 @@ export async function handleRequest(
       })
       return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
     }
-    const recordStartedAt = Date.now()
-    await recordModelUsage(billing, usage, paidUsageId, receiptId ?? null, usageLogContext, env.METRICS)
-    const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
     const finalStatus = normalized?.response.status ?? upstreamResponse.status
     const upstreamRay = upstreamResponse.headers.get('cf-ray') ?? undefined
@@ -553,7 +556,7 @@ export async function handleRequest(
     let recordUsageMs = 0
     if (!upstreamResponse) {
       const recordStartedAt = Date.now()
-      await recordModelUsage(billing, usage, paidUsageId, null, usageLogContext, env.METRICS)
+      await recordModelUsage(billing, usage, paidUsageId, null, { ...usageLogContext, receipt_id: null }, env.METRICS)
       recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     }
     const { gatewayOverheadMs } = emitModelCallMetric({
@@ -685,7 +688,7 @@ async function recordModelUsage(
   usage: BillingAdmission,
   paidUsageId: string | undefined,
   receiptId: string | null,
-  logContext: { user: string; model_call_id: string | null; billing_tier: BillingMetricTier },
+  logContext: { user: string; model_call_id: string | null; billing_tier: BillingMetricTier; receipt_id: string | null },
   metrics?: MetricsEnv['METRICS'],
 ): Promise<void> {
   let attempts = 0
@@ -710,7 +713,6 @@ async function recordModelUsage(
       error: 'wallet_usage_record_failed',
       usage_id: paidUsageId ?? null,
       model: usage.model,
-      receipt_id: receiptId,
       ...logContext,
       reason: billing ? billingFailureReason(error) : 'billing_not_configured',
       retry_exhausted: attempts > 1,

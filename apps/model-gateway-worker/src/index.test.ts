@@ -746,6 +746,46 @@ describe('model gateway wallet', () => {
     }
   })
 
+  it.each([
+    { tier: 'paid', header: 'ok-99', receipt: 'ok-99' },
+    { tier: 'paid', header: 'invalid/receipt', receipt: null },
+    { tier: 'canary', header: 'ok-canary', receipt: 'ok-canary' },
+  ])('keeps the $tier redirect receipt ($header) for diagnostics only', async ({ tier, header, receipt }) => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, {
+      sid: 'session-1',
+      scopes: tier === 'canary' ? ['model:chat', 'model:release-canary'] : ['model:chat'],
+    })
+    const recorded: Array<[string, string | null]> = []
+    const env = billingEnv({
+      async recordUsage(id, requestId) {
+        recorded.push([id, requestId])
+        throw new TypeError('RPC unavailable')
+      },
+      async recordUnchargedUsage(usage, requestId) {
+        recorded.push([usage.subject, requestId])
+        throw new Error('D1 DB is overloaded')
+      },
+    })
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const response = await handleRequest(modelPost(token), env, async () =>
+        new Response(null, { status: 302, headers: { 'x-oneapi-request-id': header } }))
+      expect(response.status).toBe(502)
+      expect(response.headers.get('x-should-retry')).toBe('false')
+      expect(await response.json()).toEqual({ error: 'NewAPI gateway returned a redirect' })
+      expect(recorded).toEqual([[tier === 'paid' ? 'billing-1' : 'release-canary', null]])
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'upstream_redirect', upstream_status: 302, upstream_request_id: receipt ?? undefined,
+      }))
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'wallet_usage_record_failed', receipt_id: receipt, billing_tier: tier, retry_exhausted: false,
+      }))
+      expect(JSON.stringify(errors.mock.calls)).not.toContain('invalid/receipt')
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('logs only validated pending IDs and a bounded reason when deferral fails', async () => {
     const env = billingEnv({
       async pendingUsage() { return [{ id: 'bill-1', requestId: 'jz-1' }, { id: 'bill-2', requestId: '../private' }] },
