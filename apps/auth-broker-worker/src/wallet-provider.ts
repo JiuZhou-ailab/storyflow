@@ -18,6 +18,12 @@ function codeIs(body: Record<string, unknown>, code: number): boolean {
   return body.code === code || body.code === String(code)
 }
 
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
 export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fetch) {
   const key = env.JUMENG_WALLET_INTERNAL_KEY?.trim()
   const deductionType = env.JUMENG_WALLET_DEDUCTION_TYPE?.trim()
@@ -41,12 +47,12 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     }
     const body = object(await response.json())
     if (!body) throw new Error('Jumeng wallet unavailable')
-    return body
+    return { body, headers: response.headers }
   }
 
   return {
     async findUser(feishuUnionId: string) {
-      const body = await post('/user/internal/getUserBalanceByMobile', { feishuUuid: feishuUnionId })
+      const { body } = await post('/user/internal/getUserBalanceByMobile', { feishuUuid: feishuUnionId })
       if (codeIs(body, 1) && body.msg === '用户不存在') return null
       const result = object(body.result) ?? body
       const account = object(result.item) ?? result
@@ -57,7 +63,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       return { userId: account.userId, name: account.nickName }
     },
     async balance(userId: number) {
-      const body = await post('/storyboard/internal/pointBalance', { userId })
+      const { body } = await post('/storyboard/internal/pointBalance', { userId })
       const result = object(body.result)
       if (!codeIs(body, 0) || !result || result.userId !== userId || !integer(result.balance) || result.balance < 0) {
         throw new Error('Unverified Jumeng balance')
@@ -65,16 +71,17 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       return result.balance
     },
     async deduct(userId: number, amount: number, requestId: string) {
-      const body = await post('/storyboard/internal/pointDeduct', { userId, amount, requestId, deductionType: deductionType! })
+      const { body, headers } = await post('/storyboard/internal/pointDeduct', { userId, amount, requestId, deductionType: deductionType! })
       if (codeIs(body, 500) && body.msg === 'point balance is insufficient') return { status: 'insufficient' as const }
       const result = object(body.result)
+      const traceId = nonEmptyString(body.traceId) ?? nonEmptyString(headers.get('x-trace-id'))
       if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
         || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
-        || typeof body.traceId !== 'string' || !body.traceId.trim()) {
+        || !traceId) {
         throw new Error('Unverified Jumeng debit')
       }
       const balance = integer(result.balance) && result.balance >= 0 ? result.balance : null
-      return { status: 'confirmed' as const, amount: result.amount, balance, traceId: body.traceId.trim() }
+      return { status: 'confirmed' as const, amount: result.amount, balance, traceId }
     },
   }
 }

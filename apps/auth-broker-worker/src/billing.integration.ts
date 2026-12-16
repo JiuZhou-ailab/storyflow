@@ -58,6 +58,7 @@ try {
   let failBalance = false
   let loseReceipt = false
   let onDebit: (() => Promise<void>) | undefined
+  let buildDebitResponse: ((debit: { requestId: string; amount: number; balance: number }) => Response) | undefined
   const debits: Array<{ id: string; points: number }> = []
   const external = async (input: Request | string | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(input instanceof Request ? input.url : input).pathname
@@ -85,6 +86,7 @@ try {
     if (onDebit) await onDebit()
     balance -= amount
     if (loseReceipt) { loseReceipt = false; throw new Error('provider deducted before disconnect') }
+    if (buildDebitResponse) return buildDebitResponse({ requestId: body.requestId, amount, balance })
     return Response.json({ code: '0', result: { amount, ...(omitBalance ? {} : { balance }), operation: 'deduct' }, traceId: `receipt-${body.requestId}` })
   }
   const http = (path: string, method = 'GET', token?: string, body?: object) => handleRequest(new Request(`https://auth.test/api/client-auth/${path}`, {
@@ -313,6 +315,63 @@ try {
   assert.deepEqual((await entries(token, page1.nextCursor)).items.find(row => row.id === String(legacyPayment)), {
     id: String(legacyPayment), kind: 'model_usage', model: 'legacy-model', amount: '-6', createdAt: 1,
   })
+
+  // Debit receipt trace_id resolution: body.traceId > x-trace-id header > unknown (never substitute request_id or replay).
+  balance = 10
+  try {
+    const headerOnlyUsage = await settle('trace-header-only', '2')
+    buildDebitResponse = ({ amount, balance: nextBalance }) => Response.json(
+      { code: '0', msg: 'success', result: { amount, balance: nextBalance, operation: 'deduct' } },
+      { headers: { 'X-Trace-Id': '  hdr-trace-only  ', 'x-jz-logid': 'jz-log-ignored' } },
+    )
+    await maintainPayments(env, external)
+    assert.deepEqual(
+      await db.prepare('SELECT status, trace_id FROM billing_payments WHERE usage_id = ?').bind(headerOnlyUsage).first(),
+      { status: 'confirmed', trace_id: 'hdr-trace-only' },
+    )
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(headerOnlyUsage).first('status'), 'settled')
+
+    const bothTraceUsage = await settle('trace-both-sources', '2')
+    buildDebitResponse = ({ amount, balance: nextBalance }) => Response.json(
+      { code: '0', msg: 'success', traceId: '  body-trace-wins  ', result: { amount, balance: nextBalance, operation: 'deduct' } },
+      { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
+    )
+    await maintainPayments(env, external)
+    assert.deepEqual(
+      await db.prepare('SELECT status, trace_id FROM billing_payments WHERE usage_id = ?').bind(bothTraceUsage).first(),
+      { status: 'confirmed', trace_id: 'body-trace-wins' },
+    )
+
+    const missingTraceUsage = await settle('trace-missing', '2')
+    buildDebitResponse = ({ amount, balance: nextBalance }) => Response.json(
+      { code: '0', msg: 'success', result: { amount, balance: nextBalance, operation: 'deduct' } },
+      { headers: { 'x-jz-logid': 'jz-log-only' } },
+    )
+    const debitsBeforeMissing = debits.length
+    await maintainPayments(env, external)
+    assert.deepEqual(
+      await db.prepare('SELECT status, trace_id FROM billing_payments WHERE usage_id = ?').bind(missingTraceUsage).first(),
+      { status: 'unknown', trace_id: null },
+    )
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(missingTraceUsage).first('status'), 'pending')
+    await maintainPayments(env, external)
+    assert.equal(debits.length, debitsBeforeMissing + 1)
+
+    const blankTraceUsage = await settle('trace-blank', '2')
+    buildDebitResponse = ({ amount, balance: nextBalance }) => Response.json(
+      { code: '0', msg: 'success', traceId: '   ', result: { amount, balance: nextBalance, operation: 'deduct' } },
+      { headers: { 'x-trace-id': '  \t  ' } },
+    )
+    const debitsBeforeBlank = debits.length
+    await maintainPayments(env, external)
+    assert.deepEqual(
+      await db.prepare('SELECT status, trace_id FROM billing_payments WHERE usage_id = ?').bind(blankTraceUsage).first(),
+      { status: 'unknown', trace_id: null },
+    )
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(blankTraceUsage).first('status'), 'pending')
+    await maintainPayments(env, external)
+    assert.equal(debits.length, debitsBeforeBlank + 1)
+  } finally { buildDebitResponse = undefined }
 
   // Exercise native Worker fetch and Service Bindings, not the in-process fetch fixture above.
   Date.now = wallClock
