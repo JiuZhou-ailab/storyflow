@@ -22,6 +22,12 @@ function codeIs(body: Record<string, unknown>, code: number): boolean {
   return body.code === code || body.code === String(code)
 }
 
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
 function classifyProviderError(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout'
@@ -64,7 +70,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     })
   }
 
-  async function post(path: string, payload: Record<string, string | number>): Promise<{ body: Record<string, unknown>; status: number }> {
+  async function post(path: string, payload: Record<string, string | number>): Promise<{ body: Record<string, unknown>; status: number; headers: Headers }> {
     const response = await fetchImpl(base + path, {
       method: 'POST',
       headers: { 'x-internal-key': key!, 'content-type': 'application/json' },
@@ -78,7 +84,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     }
     const body = object(await response.json())
     if (!body) throw Object.assign(new Error('Jumeng wallet unavailable'), { httpStatus: response.status })
-    return { body, status: response.status }
+    return { body, status: response.status, headers: response.headers }
   }
 
   return {
@@ -140,14 +146,15 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
           return { status: 'insufficient' as const }
         }
         const result = object(body.result)
+        const traceId = nonEmptyString(body.traceId) ?? nonEmptyString(reply.headers.get('x-trace-id'))
         if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
           || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
-          || typeof body.traceId !== 'string' || !body.traceId.trim()) {
+          || !traceId) {
           throw Object.assign(new Error('Unverified Jumeng debit'), { httpStatus: status })
         }
         const balance = integer(result.balance) && result.balance >= 0 ? result.balance : null
         emitJumengMetric('pointDeduct', startedAt, 'ok', status, { subject, points: result.amount, requestedPoints: amount })
-        return { status: 'confirmed' as const, amount: result.amount, balance, traceId: body.traceId.trim() }
+        return { status: 'confirmed' as const, amount: result.amount, balance, traceId }
       } catch (error) {
         const httpStatus = typeof (error as { httpStatus?: unknown })?.httpStatus === 'number'
           ? (error as { httpStatus: number }).httpStatus : status

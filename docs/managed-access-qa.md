@@ -71,6 +71,12 @@ Before rolling out billing changes:
 
 After approval, roll out both Workers. Watch pending receipts and charges, expired claims, payment debt, and unknown debits. Billing is always enabled; to pause paid traffic without admitting unbilled calls, pause hosted model traffic during a maintenance window. Keep the database and review unsettled charges before resuming. Do not deploy the old top-up implementation against the new schema.
 
+#### Jumeng debit receipt verification and non-replay
+
+For `pointDeduct`, the Auth Broker resolves the provider receipt `trace_id` in order: `body.traceId` first (non-empty after trimming), falling back to the `x-trace-id` response header (case-insensitive, non-empty after trimming). All other verification checks (`code` is `0`, `operation` is `deduct`, `0 < amount <= requested`, matching `userId` when returned) still apply. If neither source provides a non-empty receipt ID, the Broker throws `Unverified Jumeng debit` and records the attempt as `unknown`; it never substitutes the local `request_id`.
+
+Never replay `pointDeduct` with the same `request_id` during verification or reconciliation: live testing confirmed Jumeng deduplication on `requestId` does not take effect and replaying debits a second time. Reconcile `unknown` payments by having Jumeng look up the transaction by `request_id`.
+
 #### Resolve an unknown Jumeng debit
 
 The original payment is not safe to replay. Query the affected record by its Storyflow `request_id` or wallet subject, and use the Jumeng account, amount, timestamps and provider trace or transaction reference to obtain independent evidence. The current balance is not evidence that a particular request was deducted. Only the affected charge is held for reconciliation. New hosted requests and independent charges continue under the regular balance and known-debt checks.
