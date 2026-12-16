@@ -152,6 +152,7 @@ export const BILLING_CORE_SQL = {
       SELECT ?, c.usage_id, c.subject, b.user_id, ?, c.due_points - c.paid_points, ?
       FROM billing_charges c JOIN billing_jumeng_bindings b USING(subject)
       WHERE c.usage_id = ? AND b.user_id = ? AND c.status = ?
+        AND (SELECT COUNT(*) FROM billing_payments p WHERE p.status = 'sending' AND p.started_at > ?) < ?
       ON CONFLICT DO NOTHING RETURNING requested_points, subject`,
   paymentDispatchClaim: `INSERT INTO billing_payments(request_id, usage_id, subject, user_id, kind, requested_points, started_at)
       SELECT ?, c.usage_id, c.subject, b.user_id, 'model_usage', c.due_points - c.paid_points, ?
@@ -791,11 +792,22 @@ async function sendPayment(
 ) {
   const requestId = crypto.randomUUID()
   const startedAt = Date.now()
-  // The remote API cannot deduplicate a request. Persist the claim before attempting any network write.
+  const maxGlobalConcurrency = resolvePaymentDispatchConcurrency(env)
+  // The remote API cannot deduplicate a request. Persist the claim and enforce the global concurrency cap
+  // atomically in D1 before attempting any network write.
   // Background dispatch yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
   const attempt = await withD1Retry(env, 'payment_claim', db =>
     db.prepare(BILLING_CORE_SQL.paymentClaim)
-      .bind(requestId, kind, startedAt, usageId, userId, kind === 'model_usage' ? 'pending' : 'debt')
+      .bind(
+        requestId,
+        kind,
+        startedAt,
+        usageId,
+        userId,
+        kind === 'model_usage' ? 'pending' : 'debt',
+        startedAt - PAYMENT_CONFIRMATION_WINDOW,
+        maxGlobalConcurrency,
+      )
       .first<{ requested_points: number; subject: string }>(),
   kind === 'model_usage' ? { maxRetries: 0 } : undefined)
   if (!attempt) return null

@@ -137,6 +137,7 @@ describe('Core SQL EXPLAIN QUERY PLAN CI gate (0 big-table SCAN)', () => {
         || c.name === 'billing.pendingUsageSelect'
         || c.name === 'billing.maintainPaymentsActiveSending'
         || c.name === 'billing.maintainPaymentsCandidates'
+        || c.name === 'billing.paymentClaim'
         || c.name === 'billing.paymentDispatchClaim'
         || c.name === 'billing.paymentDispatchInspect',
       )

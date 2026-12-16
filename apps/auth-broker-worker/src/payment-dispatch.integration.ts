@@ -6,6 +6,7 @@ import { Miniflare, type Request as WorkerRequest } from 'miniflare'
 import type { D1Database, D1DatabaseSession, D1PreparedStatement } from '@cloudflare/workers-types'
 import { type Env } from './index'
 import {
+  admitBilling,
   handlePaymentDispatchQueue,
   maintainPayments,
   settleUsage,
@@ -131,6 +132,13 @@ try {
 
   const providerFetch = async (input: Request | string | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(input instanceof Request ? input.url : input).pathname
+    if (path === '/gw/storyboard/internal/pointBalance') {
+      const body = JSON.parse(String(init?.body)) as { userId: number }
+      return Response.json({
+        code: '0',
+        result: { userId: body.userId, balance: balances.get(body.userId) ?? 0 },
+      })
+    }
     assert.equal(path, '/gw/storyboard/internal/pointDeduct')
     const body = JSON.parse(String(init?.body)) as { userId: number; amount: number; requestId: string; deductionType: string }
     assert.equal(body.deductionType, 'storyflow_topup')
@@ -195,6 +203,21 @@ try {
   const settlePaid = async (subject: string, cost = '2', envOverride: Env = baseEnv) => {
     const { usageId, requestId } = await insertPendingUsage(subject, 1)
     assert.equal(await settleUsage(envOverride, usageId, requestId, receipt(requestId, cost)), true)
+    return { usageId, requestId }
+  }
+
+  const seedDebt = async (subject: string, duePoints = 2) => {
+    seq++
+    const usageId = `debt-usage-${seq}`
+    const requestId = `debt-req-${seq}`
+    const now = Date.now()
+    const receiptUnits = duePoints * 1_000_000_000
+    await db.batch([
+      db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user, cost_units)
+        VALUES (?, ?, 'gpt-5.6-sol', 'settled', ?, ?, ?, 1, ?)`).bind(usageId, subject, requestId, now, now, receiptUnits * 2),
+      db.prepare(`INSERT INTO billing_charges(usage_id, subject, receipt_units, due_points, paid_points, status)
+        VALUES (?, ?, ?, ?, 0, 'debt')`).bind(usageId, subject, receiptUnits, duePoints),
+    ])
     return { usageId, requestId }
   }
 
@@ -524,6 +547,225 @@ try {
   for (const rem of [cronRem1, cronRem2, cronRem3]) {
     assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(rem.usageId).first('status'), 'settled')
   }
+
+  //    5e) Queue saturates the default 32-debit global cap FIRST -> synchronous admitBilling debt collection
+  //        on a 33rd account MUST NOT exceed 32 concurrent Jumeng debits; it leaves the debt intact and returns
+  //        wallet_payment_due, then collects & admits cleanly once a slot opens (persisting sending before deduct).
+  enqueued.length = 0
+  for (let i = 1; i <= 40; i++) balances.set(100 + i, 100)
+  const qFirstSettled = await Promise.all(
+    Array.from({ length: 32 }, (_, idx) => settlePaid(`feishu:user-${idx + 1}`, '2')),
+  )
+  const qFirstUsages = qFirstSettled.map(s => s.usageId)
+  const qFirstMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `qfirst-${idx}`))
+  const user33Debt = await seedDebt('feishu:user-33', 2)
+  const qFirstFull = Promise.withResolvers<void>()
+  const qFirstRelease = Promise.withResolvers<void>()
+  let qFirstEntered = 0
+  maxActiveTotal = 0
+  onDeduct = () => {
+    qFirstEntered++
+    if (qFirstEntered === 32) qFirstFull.resolve()
+    return qFirstRelease.promise
+  }
+  const qFirstConsumers = Array.from({ length: 8 }, (_, idx) =>
+    handlePaymentDispatchQueue(
+      { queue: 'storyflow-payment-dispatch', messages: qFirstMsgs.slice(idx * 4, (idx + 1) * 4) },
+      baseEnv,
+      providerFetch,
+    ))
+  try {
+    await qFirstFull.promise
+    assert.equal(maxActiveTotal, 32)
+    const debitsAtCap32 = debits.length
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(maxActiveTotal, 32)
+    assert.equal(debits.length, debitsAtCap32)
+
+    const blockedDebtAdmit = await admitBilling(baseEnv, { subject: 'feishu:user-33', model: 'gpt-5.6-sol' }, providerFetch)
+    assert.deepEqual(blockedDebtAdmit, { code: 'wallet_payment_due' })
+    assert.equal(maxActiveTotal, 32)
+    assert.equal(debits.length, debitsAtCap32)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(user33Debt.usageId).first('status'), 'debt')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(user33Debt.usageId).first('paid_points'), 0)
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(user33Debt.usageId).first<number>('n'), 0)
+  } finally {
+    qFirstRelease.resolve()
+    onDeduct = undefined
+    await Promise.all(qFirstConsumers)
+  }
+  qFirstMsgs.forEach(m => { assert.equal(m.acked, 1); assert.equal(m.retries.length, 0) })
+  for (const usageId of qFirstUsages) {
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(usageId).first('status'), 'settled')
+  }
+  // Once queue slots are free, synchronous debt collection persists 'sending' before calling deduct, clears debt, and admits.
+  let observedDebtSendingBeforeDeduct = false
+  const debitsBeforeUser33Recover = debits.length
+  onDeduct = async req => {
+    if (req.userId === 133) {
+      const row = await db.prepare('SELECT status, kind FROM billing_payments WHERE request_id = ?')
+        .bind(req.requestId).first<{ status: string; kind: string }>()
+      observedDebtSendingBeforeDeduct = row?.status === 'sending' && row?.kind === 'debt_collection'
+    }
+  }
+  const recoveredUser33Admit = await admitBilling(baseEnv, { subject: 'feishu:user-33', model: 'gpt-5.6-sol' }, providerFetch)
+  onDeduct = undefined
+  assert('id' in recoveredUser33Admit, JSON.stringify(recoveredUser33Admit))
+  assert.equal(observedDebtSendingBeforeDeduct, true)
+  assert.equal(debits.length, debitsBeforeUser33Recover + 1)
+  assert.equal(balances.get(133), 98)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(user33Debt.usageId).first('status'), 'settled')
+  assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(user33Debt.usageId).first('paid_points'), 2)
+
+  //    5f) Synchronous admitBilling debt collection claims FIRST -> Queue, fallback Cron, and other
+  //        synchronous debt collections share the same global concurrency cap AND per-account serialization.
+  //        Verify both default cap (32) and custom low cap (PAYMENT_DISPATCH_CONCURRENCY=2).
+  enqueued.length = 0
+  const debtFirst33 = await seedDebt('feishu:user-33', 2)
+  const debtFirst34 = await seedDebt('feishu:user-34', 2)
+  const user33SameAccountPending = await settlePaid('feishu:user-33', '2')
+  const user33PendingMsg = makeQueueMessage(enqueued.pop()!, 'debt-first-u33-pending')
+  const debtFirstSettled = await Promise.all(
+    Array.from({ length: 32 }, (_, idx) => settlePaid(`feishu:user-${idx + 1}`, '2')),
+  )
+  const debtFirstQueueUsages = debtFirstSettled.map(s => s.usageId)
+  const debtFirstQueueMsgs = enqueued.map((body, idx) => makeQueueMessage(body, `debt-first-q-${idx}`))
+  const debtFirstSlotClaimed = Promise.withResolvers<void>()
+  const debtFirstFull32 = Promise.withResolvers<void>()
+  const debtFirstRelease = Promise.withResolvers<void>()
+  let debtFirstEntered = 0
+  maxActiveTotal = 0
+  maxActiveByUser.set(133, 0)
+  onDeduct = req => {
+    debtFirstEntered++
+    if (req.userId === 133) debtFirstSlotClaimed.resolve()
+    if (debtFirstEntered === 32) debtFirstFull32.resolve()
+    return debtFirstRelease.promise
+  }
+  const user33DebtAdmitPromise = admitBilling(baseEnv, { subject: 'feishu:user-33', model: 'gpt-5.6-sol' }, providerFetch)
+  let debtFirstQueueConsumers: Promise<void>[] = []
+  try {
+    await debtFirstSlotClaimed.promise
+    assert.equal(activeTotal, 1)
+    // Same-account queue message while user-33's debt_collection is sending MUST serialize via billing_one_payment_in_flight.
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [user33PendingMsg] }, baseEnv, providerFetch)
+    assert.equal(user33PendingMsg.acked, 0)
+    assert.deepEqual(user33PendingMsg.retries, [5])
+    assert.equal(maxActiveByUser.get(133), 1)
+
+    // Launch 8 consumers for 32 other accounts: only 31 slots remain (1 debt + 31 queue = 32); 1 queue message must defer.
+    debtFirstQueueConsumers = Array.from({ length: 8 }, (_, idx) =>
+      handlePaymentDispatchQueue(
+        { queue: 'storyflow-payment-dispatch', messages: debtFirstQueueMsgs.slice(idx * 4, (idx + 1) * 4) },
+        baseEnv,
+        providerFetch,
+      ))
+    await debtFirstFull32.promise
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (debtFirstQueueMsgs.some(m => m.retries.length > 0)) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(debtFirstQueueMsgs.filter(m => m.retries.length > 0).length, 1)
+    assert.equal(maxActiveTotal, 32)
+
+    const debitsAtDebtFirstFull = debits.length
+    // Another account's synchronous debt collection AND fallback Cron MUST NOT exceed 32 while 1 debt + 31 queue are in flight.
+    const blockedUser34Admit = await admitBilling(baseEnv, { subject: 'feishu:user-34', model: 'gpt-5.6-sol' }, providerFetch)
+    assert.deepEqual(blockedUser34Admit, { code: 'wallet_payment_due' })
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(maxActiveTotal, 32)
+    assert.equal(debits.length, debitsAtDebtFirstFull)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(debtFirst34.usageId).first('status'), 'debt')
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(debtFirst34.usageId).first<number>('n'), 0)
+  } finally {
+    debtFirstRelease.resolve()
+    onDeduct = undefined
+    await Promise.all([user33DebtAdmitPromise, ...debtFirstQueueConsumers])
+  }
+  const user33DebtAdmitResult = await user33DebtAdmitPromise
+  assert('id' in user33DebtAdmitResult, JSON.stringify(user33DebtAdmitResult))
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(debtFirst33.usageId).first('status'), 'settled')
+  assert.equal(maxActiveByUser.get(133), 1)
+  const debtFirstDeferred = debtFirstQueueMsgs.filter(m => m.retries.length > 0)
+  assert.equal(debtFirstQueueMsgs.filter(m => m.acked === 1).length, 31)
+  assert.equal(debtFirstDeferred.length, 1)
+  assert.deepEqual(debtFirstDeferred[0]!.retries, [5])
+
+  // Re-deliver the 1 deferred queue message + user-33's serialized pending message, and retry user-34's debt collection.
+  const debtFirstRetryMsgs = [
+    makeQueueMessage(debtFirstDeferred[0]!.body, 'debt-first-q-retry', 2),
+    makeQueueMessage(user33PendingMsg.body, 'debt-first-u33-retry', 2),
+  ]
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: debtFirstRetryMsgs }, baseEnv, providerFetch)
+  debtFirstRetryMsgs.forEach(m => { assert.equal(m.acked, 1); assert.equal(m.retries.length, 0) })
+  for (const usageId of [...debtFirstQueueUsages, user33SameAccountPending.usageId]) {
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(usageId).first('status'), 'settled')
+  }
+  const recoveredUser34Admit = await admitBilling(baseEnv, { subject: 'feishu:user-34', model: 'gpt-5.6-sol' }, providerFetch)
+  assert('id' in recoveredUser34Admit, JSON.stringify(recoveredUser34Admit))
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(debtFirst34.usageId).first('status'), 'settled')
+
+  //    5f-2) Custom low cap (PAYMENT_DISPATCH_CONCURRENCY=2) saturated solely by synchronous debt collections:
+  //          queue dispatch, another debt collection, and fallback cron all respect the configured cap of 2.
+  enqueued.length = 0
+  const lowCapEnv: Env = { ...baseEnv, PAYMENT_DISPATCH_CONCURRENCY: '2' }
+  const lowDebt35 = await seedDebt('feishu:user-35', 2)
+  const lowDebt36 = await seedDebt('feishu:user-36', 2)
+  const lowDebt38 = await seedDebt('feishu:user-38', 2)
+  const lowPending37 = await settlePaid('feishu:user-37', '2', lowCapEnv)
+  const lowPending37Msg = makeQueueMessage(enqueued[0]!, 'low-cap-u37')
+  const lowTwoEntered = Promise.withResolvers<void>()
+  const lowTwoRelease = Promise.withResolvers<void>()
+  let lowEntered = 0
+  maxActiveTotal = 0
+  onDeduct = () => {
+    lowEntered++
+    if (lowEntered === 2) lowTwoEntered.resolve()
+    return lowTwoRelease.promise
+  }
+  const lowAdmit35 = admitBilling(lowCapEnv, { subject: 'feishu:user-35', model: 'gpt-5.6-sol' }, providerFetch)
+  const lowAdmit36 = admitBilling(lowCapEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch)
+  try {
+    await lowTwoEntered.promise
+    assert.equal(maxActiveTotal, 2)
+    const debitsAtLowCap = debits.length
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [lowPending37Msg] }, lowCapEnv, providerFetch)
+    assert.equal(lowPending37Msg.acked, 0)
+    assert.deepEqual(lowPending37Msg.retries, [5])
+    const blockedLow38 = await admitBilling(lowCapEnv, { subject: 'feishu:user-38', model: 'gpt-5.6-sol' }, providerFetch)
+    assert.deepEqual(blockedLow38, { code: 'wallet_payment_due' })
+    await maintainPayments(lowCapEnv, providerFetch)
+    assert.equal(maxActiveTotal, 2)
+    assert.equal(debits.length, debitsAtLowCap)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lowDebt38.usageId).first('status'), 'debt')
+  } finally {
+    lowTwoRelease.resolve()
+    onDeduct = undefined
+    await Promise.all([lowAdmit35, lowAdmit36])
+  }
+  assert('id' in await lowAdmit35)
+  assert('id' in await lowAdmit36)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lowDebt35.usageId).first('status'), 'settled')
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lowDebt36.usageId).first('status'), 'settled')
+  const lowPending37Retry = makeQueueMessage(lowPending37Msg.body, 'low-cap-u37-retry', 2)
+  await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [lowPending37Retry] }, lowCapEnv, providerFetch)
+  assert.equal(lowPending37Retry.acked, 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lowPending37.usageId).first('status'), 'settled')
+  assert('id' in await admitBilling(lowCapEnv, { subject: 'feishu:user-38', model: 'gpt-5.6-sol' }, providerFetch))
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(lowDebt38.usageId).first('status'), 'settled')
+
+  //    5g) Unknown outcome on synchronous debt collection is never auto-replayed by subsequent admitBilling or Cron.
+  const unknownDebt39 = await seedDebt('feishu:user-39', 2)
+  const debitsBeforeDebtUnk = debits.length
+  failNextDeduct = true
+  const admitAfterDebtUnk = await admitBilling(baseEnv, { subject: 'feishu:user-39', model: 'gpt-5.6-sol' }, providerFetch)
+  assert('id' in admitAfterDebtUnk, JSON.stringify(admitAfterDebtUnk))
+  assert.equal(debits.length, debitsBeforeDebtUnk + 1)
+  assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE usage_id = ?').bind(unknownDebt39.usageId).first('status'), 'unknown')
+  assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(unknownDebt39.usageId).first('status'), 'debt')
+  assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-39', model: 'gpt-5.6-sol' }, providerFetch))
+  await maintainPayments(baseEnv, providerFetch)
+  assert.equal(debits.length, debitsBeforeDebtUnk + 1)
 
   // 6. Enqueue failure during settleUsage falls back cleanly to Cron without losing the charge.
   const failingQueueEnv: Env = {
