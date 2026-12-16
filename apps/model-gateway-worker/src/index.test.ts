@@ -2083,7 +2083,10 @@ describe('model gateway worker', () => {
         await mf.dispose();
       }
     `
-    const child = Bun.spawn(['node', '--input-type=module', '--eval', script], { stdout: 'pipe', stderr: 'pipe' })
+    // The bundled Worker can exceed Linux's per-argument limit for --eval.
+    const child = Bun.spawn(['node', '--input-type=module', '-'], {
+      stdin: Buffer.from(script), stdout: 'pipe', stderr: 'pipe',
+    })
     const timer = setTimeout(() => child.kill(), 20_000)
     const [stdout, stderr, exit] = await Promise.all([
       new Response(child.stdout).text(),
