@@ -3,7 +3,7 @@
 // pos: Shared desktop/headless startup acceptance
 import { afterAll, expect, mock, test } from 'bun:test'
 import * as os from 'node:os'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { connect, createServer } from 'node:net'
 import { execFileSync } from 'node:child_process'
@@ -36,6 +36,95 @@ test('damaged Host configuration is preserved instead of initialized as an empty
   } finally {
     await instance?.stop()
     rmSync(configPath, { force: true })
+  }
+})
+
+test.each(['workspace model read', 'retired OAuth config replacement'])('loads and creates sessions after a Windows sharing violation during %s', (scenario) => {
+  const hostBusy = scenario === 'retired OAuth config replacement'
+  const parent = realpathSync(mkdtempSync(join(root, 'busy-model-')))
+  const hostDir = join(parent, 'host')
+  const roots = [join(parent, 'busy'), join(parent, 'healthy')] as const
+  try {
+    mkdirSync(hostDir)
+    const workspaces = roots.map((rootPath, i) => {
+      const id = 'project-' + i
+      const state = join(rootPath, '.craft-agent')
+      mkdirSync(state, { recursive: true })
+      writeFileSync(join(state, 'config.json'), JSON.stringify({
+        id, name: id, slug: id, createdAt: 1, updatedAt: 1,
+        defaults: { model: 'claude-sonnet-4-5-20250929' },
+      }))
+      return { id, name: id, rootPath, directoryConfigId: id, createdAt: 1 }
+    })
+    writeFileSync(join(hostDir, 'config.json'), JSON.stringify({
+      workspaces, activeWorkspaceId: 'project-0', activeSessionId: null,
+      llmConnections: hostBusy ? [{
+        slug: 'chatgpt-plus', name: 'ChatGPT Plus', createdAt: 1,
+        providerType: 'pi', piAuthProvider: 'openai-codex', authType: 'oauth',
+      }] : [],
+      defaultLlmConnection: hostBusy ? 'chatgpt-plus' : undefined,
+    }))
+    const history = join(roots[0], '.craft-agent', 'sessions', 'history')
+    mkdirSync(history, { recursive: true })
+    writeFileSync(join(history, 'session.jsonl'), JSON.stringify({
+      id: 'history', createdAt: 1, lastUsedAt: 1, messageCount: 1, workspaceRootPath: roots[0],
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 0, costUsd: 0 },
+    }) + '\n')
+
+    const run = Bun.spawnSync([process.execPath, '--eval', `
+      import { mock } from 'bun:test';
+      import * as fs from 'fs';
+      import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol';
+      import { SessionManager } from '${pathToFileURL(join(import.meta.dir, '../sessions/SessionManager.ts')).href}';
+      const read = fs.readFileSync;
+      const rename = fs.renameSync;
+      const busy = ${JSON.stringify(hostBusy ? join(hostDir, 'config.json') : join(roots[0], '.craft-agent', 'config.json'))};
+      let failures = 0;
+      function checkLock(path) {
+        // Release the file after the initial attempt and all five synchronous retries.
+        if (path === busy && failures < 6) {
+          failures++;
+          throw Object.assign(new Error('sharing violation'), { code: 'EBUSY', path });
+        }
+      }
+      mock.module('fs', () => ({
+        ...fs,
+        readFileSync(path, ...args) {
+          if (!${hostBusy}) checkLock(path);
+          return read(path, ...args);
+        },
+        renameSync(from, to) {
+          if (${hostBusy}) checkLock(to);
+          return rename(from, to);
+        },
+      }));
+      const manager = new SessionManager();
+      manager.setupConfigWatcher = () => {};
+      manager.reinitializeAuth = async () => {};
+      await manager.initialize();
+      await manager.waitForInit();
+      for (const id of ['project-0', 'project-1', FREE_CONVERSATION_WORKSPACE_ID]) {
+        await manager.waitForInit(id);
+        const created = await manager.createSession(id);
+        if (!manager.getSessions(id).some(s => s.id === created.id)) throw new Error(id);
+      }
+      console.log('BUSY_RESULT=' + JSON.stringify({
+        failures, restored: manager.getSessions('project-0').some(s => s.id === 'history'),
+      }));
+      await manager.cleanup();
+    `], {
+      env: { ...process.env, CRAFT_CONFIG_DIR: hostDir },
+      stdout: 'pipe', stderr: 'pipe',
+    })
+    if (run.exitCode !== 0) throw new Error(run.stderr.toString())
+    expect(run.stdout.toString()).toContain('BUSY_RESULT={"failures":6,"restored":true}')
+    const models = roots.map(project => JSON.parse(readFileSync(join(project, '.craft-agent', 'config.json'), 'utf8')).defaults.model)
+    expect(models).toEqual([hostBusy ? 'claude-sonnet-4-6' : 'claude-sonnet-4-5-20250929', 'claude-sonnet-4-6'])
+    const host = JSON.parse(readFileSync(join(hostDir, 'config.json'), 'utf8'))
+    expect(host.llmConnections.some((c: { slug: string }) => c.slug === 'chatgpt-plus')).toBe(false)
+    expect(host.defaultLlmConnection).not.toBe('chatgpt-plus')
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
   }
 })
 

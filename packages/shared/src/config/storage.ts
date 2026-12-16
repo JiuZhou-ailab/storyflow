@@ -2028,38 +2028,24 @@ function migrateSonnet45ToSonnet46(config: StoredConfig): boolean {
   return changed;
 }
 
-/**
- * Migrate Sonnet 4.5 to Sonnet 4.6 in workspace default models.
- */
-function migrateWorkspaceSonnet45ToSonnet46(config: StoredConfig): void {
-  if (!config.workspaces) return;
-
-  const SONNET_45_ID = 'claude-sonnet-4-5-20250929';
-  const SONNET_46_ID = 'claude-sonnet-4-6';
-
+/** A busy Project must not fail the global session gate before discovery starts. */
+function migrateWorkspaceDefaultModels(config: StoredConfig): void {
   for (const workspace of config.workspaces) {
-    const wsConfig = loadWorkspaceConfig(workspace.rootPath);
-    if (!wsConfig?.defaults?.model) continue;
+    if (workspace.remoteServer || !workspace.directoryConfigId) continue;
+    try {
+      const wsConfig = inspectWorkspaceStateConfig(workspace.rootPath);
+      if (wsConfig?.id !== workspace.directoryConfigId || !wsConfig.defaults?.model) continue;
 
-    if (wsConfig.defaults.model === SONNET_45_ID) {
-      wsConfig.defaults.model = SONNET_46_ID;
-      saveWorkspaceConfig(workspace.rootPath, wsConfig);
-    }
-  }
-}
-
-function migrateWorkspaceLegacyOpusToDefaultOpus(config: StoredConfig): void {
-  if (!config.workspaces) return;
-
-  for (const workspace of config.workspaces) {
-    const wsConfig = loadWorkspaceConfig(workspace.rootPath);
-    if (!wsConfig?.defaults?.model) continue;
-
-    const normalized = normalizeDeprecatedModelId(wsConfig.defaults.model);
-    const nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
-    if (nextModel !== wsConfig.defaults.model) {
-      wsConfig.defaults.model = nextModel;
-      saveWorkspaceConfig(workspace.rootPath, wsConfig);
+      const normalized = normalizeDeprecatedModelId(wsConfig.defaults.model);
+      let nextModel = normalized === OPUS_FALLBACK_ID ? OPUS_DEFAULT_ID : normalized;
+      if (nextModel === 'claude-sonnet-4-5-20250929') nextModel = 'claude-sonnet-4-6';
+      if (nextModel !== wsConfig.defaults.model) {
+        wsConfig.defaults.model = nextModel;
+        saveWorkspaceConfig(workspace.rootPath, wsConfig);
+      }
+    } catch (error) {
+      // Leave the original config intact and retry this migration on the next launch.
+      console.warn(`Failed to migrate default model for Project ${workspace.id}:`, error);
     }
   }
 }
@@ -2280,14 +2266,12 @@ export function migrateLegacyLlmConnectionsConfig(): void {
     if (migrateLegacyOpusToDefaultOpus(config)) {
       needsSave = true;
     }
-    // Phase 1f: Migrate legacy Opus IDs in workspace default models.
-    migrateWorkspaceLegacyOpusToDefaultOpus(config);
-    // Phase 1g: Migrate Sonnet 4.5 → Sonnet 4.6 for direct Anthropic connections
+    // Phase 1f: Migrate Sonnet 4.5 → Sonnet 4.6 for direct Anthropic connections
     if (migrateSonnet45ToSonnet46(config)) {
       needsSave = true;
     }
-    // Phase 1h: Migrate Sonnet 4.5 → Sonnet 4.6 in workspace default models
-    migrateWorkspaceSonnet45ToSonnet46(config);
+    // Phase 1g: Migrate workspace Opus and Sonnet defaults in one pass.
+    migrateWorkspaceDefaultModels(config);
 
     if (needsSave) {
       saveConfig(config);

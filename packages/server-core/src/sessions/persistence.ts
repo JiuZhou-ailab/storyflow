@@ -3,6 +3,7 @@
 // pos: Persistence subdomain under the SessionManager facade; owns initGate and message-loading dedup state
 
 import { mkdirSync } from 'node:fs'
+import { retryTransientFs } from '@craft-agent/shared/utils'
 import {
   listSessionsAsync as listStoredSessions,
   loadSession as loadStoredSession,
@@ -88,15 +89,13 @@ export class SessionPersistence {
 
   async initialize(): Promise<void> {
     try {
-      // Backfill missing `models` arrays on existing LLM connections
-      migrateLegacyLlmConnectionsConfig()
-
-      // Fix defaultLlmConnection if it points to a non-existent connection
-      migrateOrphanedDefaultConnections()
-
-      // Sync distribution-provided connection metadata after legacy migration.
-      // Managed credentials are projected separately from client auth sessions.
-      await seedBuiltinLlmConnectionFromDefaults()
+      // A Windows sharing violation can outlast the atomic rename retries on upgrade.
+      // Re-read each config on retry so we never commit a stale snapshot after yielding.
+      await retryTransientFs(async () => {
+        migrateLegacyLlmConnectionsConfig()
+        migrateOrphanedDefaultConnections()
+        await seedBuiltinLlmConnectionFromDefaults()
+      }, { attempts: 3, delays: [100, 300] })
 
       // Migrate legacy credentials to LLM connection format (one-time migration).
       // Credential store / OS machine-id errors must not block local session history discovery.
