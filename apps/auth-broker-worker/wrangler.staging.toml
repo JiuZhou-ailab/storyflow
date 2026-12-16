@@ -17,8 +17,20 @@ migrations_dir = "migrations"
 binding = "METRICS"
 dataset = "storyflow_metrics_staging"
 
+[[queues.producers]]
+binding = "PAYMENT_DISPATCH_QUEUE"
+queue = "storyflow-payment-dispatch-staging"
+
+[[queues.consumers]]
+queue = "storyflow-payment-dispatch-staging"
+max_batch_size = 4
+max_batch_timeout = 0
+max_retries = 5
+max_concurrency = 8
+retry_delay = 10
+
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true
@@ -36,3 +48,4 @@ STORYFLOW_GATEWAY_JWT_AUDIENCE = "storyflow-model-gateway-staging"
 STORYFLOW_GATEWAY_JWT_ISSUER = "storyflow-auth-broker-staging"
 STORYFLOW_TOOL_GATEWAY_JWT_AUDIENCE = "storyflow-tool-gateway-staging"
 STORYFLOW_TOOL_GATEWAY_JWT_ISSUER = "storyflow-auth-broker-staging"
+PAYMENT_DISPATCH_CONCURRENCY = "32"

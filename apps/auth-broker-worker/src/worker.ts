@@ -1,10 +1,21 @@
-// input: Cloudflare HTTP requests and private service-binding authorization calls
-// output: Public identity routes and private current-access decisions
-// pos: Platform entrypoint; authorization RPC is never exposed over HTTP
+// input: Cloudflare HTTP requests, queue payment-dispatch batches, cron sweeps, and private service-binding RPCs
+// output: Public identity routes, private current-access/billing RPCs, and event-driven Jumeng payment dispatch
+// pos: Platform entrypoint; authorization and billing RPCs are never exposed over HTTP
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import broker, { type Env } from './index'
 import { authorizeAccess, consumeReleaseGeminiCanary } from './access-state'
-import { admitBilling, billingReady, deferUsage, maintainPayments, pendingUsage, recordUnchargedUsage, recordUsage, settleUsage } from './billing'
+import {
+  admitBilling,
+  billingReady,
+  deferUsage,
+  handlePaymentDispatchQueue,
+  maintainPayments,
+  pendingUsage,
+  recordUnchargedUsage,
+  recordUsage,
+  settleUsage,
+  type PaymentDispatchMessage,
+} from './billing'
 import type { BillingAdmission, BillingAuthority as BillingContract } from '../../../packages/shared/src/billing'
 import type { AccessIdentity } from '../../../packages/shared/src/auth/managed-access'
 
@@ -29,4 +40,5 @@ export class BillingAuthority extends WorkerEntrypoint<Env> implements BillingCo
 export default {
   fetch: broker.fetch,
   scheduled(_event: ScheduledController, env: Env) { return maintainPayments(env) },
+  queue(batch: MessageBatch<PaymentDispatchMessage>, env: Env) { return handlePaymentDispatchQueue(batch, env) },
 }

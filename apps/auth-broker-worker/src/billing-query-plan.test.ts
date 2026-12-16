@@ -135,7 +135,10 @@ describe('Core SQL EXPLAIN QUERY PLAN CI gate (0 big-table SCAN)', () => {
       const checks = buildCoreQueryPlanChecks(sample).filter(c =>
         c.name === 'billing.admitReadAccount'
         || c.name === 'billing.pendingUsageSelect'
-        || c.name === 'billing.maintainPaymentsCandidates',
+        || c.name === 'billing.maintainPaymentsActiveSending'
+        || c.name === 'billing.maintainPaymentsCandidates'
+        || c.name === 'billing.paymentDispatchClaim'
+        || c.name === 'billing.paymentDispatchInspect',
       )
       for (const check of checks) {
         const rows = db.query(`EXPLAIN QUERY PLAN ${check.sql}`).all(...(check.params as [])) as Array<{ detail: string }>
