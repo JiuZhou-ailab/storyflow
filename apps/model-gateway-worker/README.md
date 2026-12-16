@@ -25,14 +25,30 @@ For `wallet_usage_defer_failed`, the scheduled scan receives only `usage_id` and
 `receipt_id`. Use `usage_id` to look up the billing row. The request context
 (`user`, `model_call_id`, `billing_tier`) is null and the gateway does not retry deferral.
 
-For successful `/v1/messages` SSE responses, find `phase: anthropic_stream`
-in the same Worker invocation as the headers log. Compare the first 64 events'
-block types and indices with the final `stop_reason` and aggregate `text_length`
-(UTF-16 units across text starts and deltas, including unmatched indices).
-The observer forwards bytes on demand and logs no payload strings. Treat missing
-`message_stop`, nonzero `omitted`, or unknown, invalid, incomplete or oversized
-events as partial evidence. Events over 64 Ki UTF-16 units may be skipped.
-A zero length counts only parsed text and does not establish what the model generated.
+For successful SSE responses on Messages, Responses, Chat Completions and
+Gemini `streamGenerateContent`, look for one `phase: stream_end` in the same
+invocation. Gemini JSON streams are also supported. Match `model_call_id`
+and the validated NewAPI `upstream_request_id` to the headers log when present.
+
+- `end_reason` is `completed` on EOF after a protocol terminator (Anthropic
+  `message_stop`, Responses completed or incomplete, Chat `[DONE]`, Gemini
+  finish or block reason). Read errors, in-band failures and premature EOF
+  yield `upstream_interrupted`. Stream cancellation or request abort yields
+  `client_disconnected`. Keep `enable_request_signal` enabled for HTTP disconnects.
+- Stream `duration_ms` and `first_text_ms` run from upstream headers, including
+  usage registration. First text means the first parsed nonempty visible text
+  event, or null if absent. `text_length` counts UTF-16 units across text
+  starts and deltas, excluding thinking, tool arguments and repeated final output.
+- `stop_reason` is allowlisted, `unknown` for unrecognized values, or null
+  if absent. `input_tokens` and `output_tokens` use the last reported valid
+  counts per field. Missing counts are omitted.
+- Messages also retains the first 64 events' types, block types, indices and
+  text lengths plus the number `omitted`. Counts include later events and
+  unmatched block indices. Invalid, incomplete or oversized events can leave
+  gaps in any summary. The limit is 64 Ki UTF-16 units per event, or 1 Mi for
+  Responses because terminal events repeat the output. A zero length
+  only describes parsed text. The observer forwards bytes on demand and logs
+  no payload strings.
 
 Upstream 401/403, request/policy errors, quota exhaustion and unknown-scope 429
 are terminal (`retryable: false`); upstream access denial is separate from a

@@ -6,7 +6,7 @@ import { describe, expect, it, spyOn } from 'bun:test'
 import { build } from 'esbuild'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { observeAnthropicStream } from './anthropic-stream'
+import { observeModelStream } from './model-stream'
 import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
 import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
@@ -109,7 +109,217 @@ function modelPost(token: string, model = 'gpt-5.6-sol', userAgent: string | nul
   })
 }
 
+describe('model stream diagnostics', () => {
+  const modelCallId = crypto.randomUUID()
+  const headers = { 'content-type': 'text/event-stream', 'x-oneapi-request-id': 'req-399' }
+  const samples = [
+    {
+      api: 'anthropic-messages', path: '/v1/messages', model: 'claude-opus-5-5', stop: 'end_turn',
+      start: [
+        { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'private' } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'private字' } },
+      ],
+      end: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+        { type: 'message_stop' }],
+    },
+    {
+      api: 'openai-responses', path: '/v1/responses', model: 'gpt-5.5', stop: 'completed',
+      start: [{ type: 'response.function_call_arguments.delta', delta: 'private' },
+        { type: 'response.output_text.delta', delta: 'private字' }],
+      end: [{ type: 'response.output_text.done', text: 'private字' },
+        { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 2 } } }],
+    },
+    {
+      api: 'openai-completions', path: '/v1/chat/completions', model: 'deepseek-v4-pro', stop: 'stop',
+      start: [{ choices: [{ delta: { content: 'private字', reasoning_content: 'private', tool_calls: ['private'] } }] }],
+      end: [{ choices: [{ delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } }, '[DONE]'],
+    },
+    {
+      api: 'google-generative-ai', path: '/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse',
+      model: 'gemini-3.8-flash', stop: 'STOP',
+      start: [{ candidates: [{ content: { parts: [
+        { text: 'private', thought: true }, { functionCall: { args: 'private' } }, { text: 'private字' },
+      ] } }] }],
+      end: [{ candidates: [{ finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } }],
+    },
+  ]
+
+  function sse(events: unknown[]) {
+    return new TextEncoder().encode(events.map(event =>
+      'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n').join(''))
+  }
+
+  for (const { api, path, model, start, end, stop } of samples) {
+    it.each(['completed', 'upstream_interrupted', 'client_disconnected', 'abort', 'truncated'])(
+      api + ' emits one sanitized stream_end on %s', async outcome => {
+        const token = await signTestJwt(CURRENT_MODEL_SECRET)
+        const abort = new AbortController()
+        const request = new Request('https://model.storyflow.example.com' + path, {
+          signal: abort.signal,
+          method: 'POST', headers: { authorization: 'Bearer ' + token, 'x-storyflow-model-call-id': modelCallId },
+          body: JSON.stringify({ model, stream: true, prompt: 'private' }),
+        })
+        let source!: ReadableStreamDefaultController<Uint8Array>
+        let cancelled = false
+        const upstream = new Response(new ReadableStream<Uint8Array>({
+          start(controller) { source = controller },
+          cancel() { cancelled = true },
+        }), { headers })
+        const log = spyOn(console, 'log').mockImplementation(() => {})
+        try {
+          const response = await handleRequest(request, makeEnv(), async () => upstream)
+          const reader = response.body!.getReader()
+          const first = sse(start)
+          source.enqueue(first)
+          expect((await reader.read()).value).toEqual(first)
+          const context = { api, model, model_call_id: modelCallId, upstream_request_id: 'req-399' }
+          expect(log.mock.calls).toHaveLength(1)
+          expect(log.mock.calls[0]?.[0]).toMatchObject({ ...context, phase: 'headers' })
+          if (outcome === 'client_disconnected' || outcome === 'abort') {
+            if (outcome === 'abort') {
+              abort.abort('private')
+              expect(log.mock.calls).toHaveLength(2)
+            }
+            await reader.cancel('private')
+            expect(cancelled).toBe(true)
+          } else if (outcome === 'upstream_interrupted') {
+            source.error(new Error('private'))
+            await expect(reader.read()).rejects.toThrow('private')
+          } else {
+            if (outcome === 'completed') {
+              const last = sse(end)
+              source.enqueue(last)
+              expect((await reader.read()).value).toEqual(last)
+            }
+            source.close()
+            expect((await reader.read()).done).toBe(true)
+          }
+          expect(log.mock.calls).toHaveLength(2)
+          const summary = log.mock.calls[1]?.[0]
+          expect(summary).toMatchObject({
+            ...context, phase: 'stream_end', text_length: 8,
+            end_reason: outcome === 'truncated' ? 'upstream_interrupted'
+              : outcome === 'abort' ? 'client_disconnected' : outcome,
+            stop_reason: outcome === 'completed' ? stop : null,
+          })
+          expect(summary.first_text_ms).toBeGreaterThanOrEqual(0)
+          expect(summary.duration_ms).toBeGreaterThanOrEqual(summary.first_text_ms)
+          if (outcome === 'completed') {
+            expect(summary).toMatchObject({ input_tokens: 10, output_tokens: 2 })
+          } else if (api === 'anthropic-messages') {
+            expect(summary).toMatchObject({ input_tokens: 10, output_tokens: 0 })
+          } else {
+            expect(summary).not.toHaveProperty('input_tokens')
+            expect(summary).not.toHaveProperty('output_tokens')
+          }
+          if (api !== 'anthropic-messages') expect(summary).not.toHaveProperty('events')
+          const logs = JSON.stringify(log.mock.calls)
+          for (const secret of ['private', token, makeEnv().NEWAPI_API_KEY]) expect(logs).not.toContain(secret)
+        } finally {
+          log.mockRestore()
+        }
+      })
+  }
+
+  it('measures from headers through usage registration, ignores invalid IDs and sanitizes in-band failures', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const request = modelPost(token)
+    request.headers.set('x-storyflow-model-call-id', 'private')
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    const now = spyOn(Date, 'now').mockReturnValue(Date.now())
+    let receipt: string | null | undefined
+    try {
+      const env = billingEnv({ async recordUsage(_, id) { receipt = id; now.mockReturnValue(1030) } })
+      const response = await handleRequest(request, env, async () => {
+        now.mockReturnValue(1000)
+        return new Response(sse([
+          { type: 'response.output_text.delta', delta: 'private' },
+          { type: 'response.failed', response: { error: { message: 'private' },
+            usage: { input_tokens: -1, output_tokens: 'private' } } },
+        ]), { headers: { ...headers, 'x-oneapi-request-id': 'private/invalid' } })
+      })
+      await response.text()
+      expect(receipt).toBeNull()
+      expect(log.mock.calls).toHaveLength(2)
+      const summary = log.mock.calls[1]?.[0]
+      expect(summary).toMatchObject({
+        phase: 'stream_end', end_reason: 'upstream_interrupted', stop_reason: 'failed',
+        duration_ms: 30, first_text_ms: 30, text_length: 7,
+      })
+      expect(summary).not.toHaveProperty('input_tokens')
+      expect(summary).not.toHaveProperty('output_tokens')
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      now.mockRestore()
+      log.mockRestore()
+    }
+  })
+
+  it('reads usage after a long repeated Responses output without double-counting text', async () => {
+    const delta = 'private'.repeat(6000)
+    const data = sse([
+      { type: 'response.output_text.delta', delta },
+      { type: 'response.output_text.delta', delta },
+      { type: 'response.incomplete', response: {
+        output: [{ content: [{ type: 'output_text', text: delta + delta }] }],
+        incomplete_details: { reason: 'max_output_tokens' }, usage: { output_tokens: 12000 },
+      } },
+    ])
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const result = observeModelStream(new Response(data, { headers }),
+        { api: 'openai-responses', model: 'gpt-5.5' }, Date.now())
+      expect(new Uint8Array(await result.arrayBuffer())).toEqual(data)
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        end_reason: 'completed', stop_reason: 'max_output_tokens', text_length: delta.length * 2, output_tokens: 12000,
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('handles fragmented Gemini JSON arrays only for streamGenerateContent', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET)
+    const text = 'private字}"\\{'
+    const json = JSON.stringify([
+      { candidates: [{ content: { parts: [{ text }] } }] },
+      { candidates: [{ finishReason: 'private' }], usageMetadata: { promptTokenCount: 5 } },
+    ])
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      for (const action of ['generateContent', 'streamGenerateContent']) {
+        const upstream = new Response(new ReadableStream({
+          start(controller) {
+            for (const byte of new TextEncoder().encode(json)) controller.enqueue(Uint8Array.of(byte))
+            controller.close()
+          },
+        }), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+        const response = await handleRequest(new Request(
+          'https://model.storyflow.example.com/v1beta/models/gemini-3.8-flash:' + action, {
+            method: 'POST', headers: { authorization: 'Bearer ' + token }, body: '{}',
+          }), makeEnv(), async () => upstream)
+        if (action === 'generateContent') expect(response).toBe(upstream)
+        expect(await response.text()).toBe(json)
+      }
+      expect(log.mock.calls).toHaveLength(3)
+      expect(log.mock.calls[2]?.[0]).toMatchObject({
+        phase: 'stream_end', end_reason: 'completed', text_length: text.length, stop_reason: 'unknown', input_tokens: 5,
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      log.mockRestore()
+    }
+  })
+})
+
 describe('Anthropic stream diagnostics', () => {
+  function observeAnthropicStream(response: Response) {
+    return observeModelStream(response, { api: 'anthropic-messages', model: 'claude-opus-5-5' }, Date.now())
+  }
+
   const headers = { 'content-type': 'text/event-stream; charset=utf-8', 'x-oneapi-request-id': 'request-294' }
 
   it.each([false, true])('preserves fragmented SSE and records only safe metadata (canary=%s)', async canary => {
@@ -144,8 +354,8 @@ describe('Anthropic stream diagnostics', () => {
       expect(result.status).toBe(200)
       expect(result.headers.get('x-oneapi-request-id')).toBe('request-294')
       expect(await result.text()).toBe(raw)
-      expect(log.mock.calls.at(-1)?.[0]).toEqual({
-        phase: 'anthropic_stream', omitted: 0, text_length: 8, stop_reason: 'end_turn',
+      expect(log.mock.calls.at(-1)?.[0]).toMatchObject({
+        phase: 'stream_end', omitted: 0, text_length: 8, stop_reason: 'end_turn',
         events: [
           { type: 'content_block_start', index: 0, block: 'text', text_length: 1 },
           { type: 'content_block_delta', index: 1, block: 'text_delta', text_length: 7 },
@@ -163,15 +373,15 @@ describe('Anthropic stream diagnostics', () => {
     }
   })
 
-  it('distinguishes thinking-only output from text and ignores token counts', async () => {
+  it('distinguishes thinking-only output from text and records reported token counts', async () => {
     const raw = 'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}\n\n'
       + 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n'
       + 'data: {"type":"message_stop"}\n\n'
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
       expect(await observeAnthropicStream(new Response(raw, { headers })).text()).toBe(raw)
-      expect(log.mock.calls[0]?.[0]).toEqual({
-        phase: 'anthropic_stream', omitted: 0, text_length: 0, stop_reason: 'end_turn',
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        phase: 'stream_end', first_text_ms: null, output_tokens: 1, omitted: 0, text_length: 0, stop_reason: 'end_turn',
         events: [
           { type: 'content_block_start', index: 0, block: 'thinking' },
           { type: 'message_delta' },
@@ -258,7 +468,7 @@ describe('model gateway wallet', () => {
       return upstream
     })
     expect(order).toEqual(['authorize', 'admit', 'forward', 'record'])
-    expect(response).toBe(upstream)
+    expect(response.headers.get('x-oneapi-request-id')).toBe('newapi-1')
     expect(await response.text()).toBe('data: done\n\n')
   })
 
@@ -1472,7 +1682,7 @@ describe('model gateway worker', () => {
         makeEnv(),
         async () => new Response(`error code: ${upstreamStatus}`, {
           status: upstreamStatus,
-          headers: { 'cf-ray': 'upstream-request-ray' },
+          headers: { 'cf-ray': 'upstream-request-ray', 'x-oneapi-request-id': 'req-error' },
         }),
       )
 
@@ -1488,6 +1698,7 @@ describe('model gateway worker', () => {
         upstream_status: upstreamStatus,
         upstream_code: 'upstream_origin_error',
         upstream_ray: 'upstream-request-ray',
+        upstream_request_id: 'req-error',
         user: 'feishu:ou_debug',
         user_name: '飞书用户',
         model_call_id: '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4',
@@ -1516,6 +1727,7 @@ describe('model gateway worker', () => {
         'upstream_code',
         'upstream_headers_ms',
         'upstream_ray',
+        'upstream_request_id',
         'upstream_status',
         'user',
         'user_name',
