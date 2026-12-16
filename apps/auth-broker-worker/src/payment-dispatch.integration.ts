@@ -1062,6 +1062,59 @@ try {
     assert.equal(debits.length, debitsBeforeQueueStall + 1)
     assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueStallCharge.usageId).first('status'), 'settled')
 
+    // 5j-3: Queue claim stalling 125s while Cron sweeps it to unknown: the row stays for reconciliation, 0 pointDeduct,
+    //       the charge stays pending (not flipped to debt) and the message is acked instead of replayed.
+    enqueued.length = 0
+    const queueSweptCharge = await settlePaid('feishu:user-37', '2')
+    const queueSweptMsg = makeQueueMessage(enqueued[0]!, 'queue-swept-1')
+    const debitsBeforeQueueSwept = debits.length
+    const balanceBeforeQueueSwept = balances.get(137)!
+    let queueSweptRequestId: string | undefined
+    const queueSweptEnv: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed, params) => {
+        const res = await proceed()
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes("c.status = 'pending'")) {
+          queueSweptRequestId = String(params[0])
+          fakeNow += 125_000
+          await maintainPayments(baseEnv, providerFetch)
+        }
+        return res
+      }),
+    }
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [queueSweptMsg] }, queueSweptEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeQueueSwept)
+    assert.equal(queueSweptMsg.acked, 1)
+    assert.deepEqual(queueSweptMsg.retries, [])
+    const queueSweptRows = (await db.prepare('SELECT id, request_id, status FROM billing_payments WHERE usage_id = ?')
+      .bind(queueSweptCharge.usageId).all<{ id: number; request_id: string; status: string }>()).results
+    assert.equal(queueSweptRows.length, 1)
+    assert.equal(queueSweptRows[0]!.request_id, queueSweptRequestId)
+    assert.equal(queueSweptRows[0]!.status, 'unknown')
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueSweptCharge.usageId).first('status'), 'pending')
+    assert.deepEqual(
+      [windowExhaustedLogs.at(-1)?.request_id, windowExhaustedLogs.at(-1)?.dispatch_source, windowExhaustedLogs.at(-1)?.released, windowExhaustedLogs.at(-1)?.payment_status],
+      [queueSweptRequestId, 'queue', false, 'unknown'],
+    )
+    const queueSweptDup = makeQueueMessage(queueSweptMsg.body, 'queue-swept-1-dup', 2)
+    await handlePaymentDispatchQueue({ queue: 'storyflow-payment-dispatch', messages: [queueSweptDup] }, baseEnv, providerFetch)
+    assert.equal(queueSweptDup.acked, 1)
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeQueueSwept)
+    // Reconciled as not_applied (bound to its request_id), the unpaid charge becomes known debt collected once.
+    const queueSweptReconciled = await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?,
+      reconciliation_note = 'test: claim window exhausted, pointDeduct never sent'
+      WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+      .bind(fakeNow, queueSweptRows[0]!.id, queueSweptRows[0]!.request_id).all()
+    assert.equal(queueSweptReconciled.results.length, 1)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueSweptCharge.usageId).first('status'), 'debt')
+    assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-37', model: 'gpt-5.6-sol' }, providerFetch))
+    const queueSweptDue = (await db.prepare('SELECT due_points FROM billing_charges WHERE usage_id = ?').bind(queueSweptCharge.usageId).first<number>('due_points'))!
+    assert.equal(debits.length, debitsBeforeQueueSwept + 1)
+    assert.equal(debits.at(-1)!.amount, queueSweptDue)
+    assert.equal(balances.get(137), balanceBeforeQueueSwept - queueSweptDue)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueSweptCharge.usageId).first('status'), 'settled')
+
     //    5k) A released 'sending' claim frees its INTEGER PRIMARY KEY, so the next claim can reuse the id. Stale
     //        reconciliation evidence about the released attempt A must not resolve the new unknown attempt B:
     //        the documented update binds the inspected request_id and returns no rows.
