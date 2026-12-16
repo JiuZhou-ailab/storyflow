@@ -26,7 +26,7 @@ const MAX_EVENTS = 64
 
 type StreamOutcome = 'eof' | 'upstream_interrupted' | 'client_disconnected'
 
-function streamSummary(context: StreamContext, headersAt: number) {
+function streamSummary(context: StreamContext, headersAt: number, jsonArray: boolean) {
   const { api } = context
   const events: object[] = []
   let omitted = 0
@@ -64,15 +64,17 @@ function streamSummary(context: StreamContext, headersAt: number) {
     else omitted++
   }
 
-  function dispatch(data: string) {
-    if (api === 'openai-completions' && data.trim() === '[DONE]') {
+  function dispatch(data: string | object) {
+    if (api === 'openai-completions' && typeof data === 'string' && data.trim() === '[DONE]') {
       terminal = true
       return
     }
     let event
     try {
-      event = JSON.parse(data)
+      event = typeof data === 'string' ? JSON.parse(data) : data
     } catch {
+      // A malformed member invalidates the entire Gemini JSON response.
+      if (jsonArray) failed = true
       skipped('invalid')
       return
     }
@@ -144,10 +146,10 @@ function streamSummary(context: StreamContext, headersAt: number) {
     }
   }
 
-  function finish(outcome: StreamOutcome) {
+  function finish(outcome: StreamOutcome, complete: boolean) {
     console.log({
       phase: 'stream_end', ...context,
-      end_reason: outcome === 'eof' ? (terminal && !failed ? 'completed' : 'upstream_interrupted') : outcome,
+      end_reason: outcome === 'eof' ? (complete && terminal && !failed ? 'completed' : 'upstream_interrupted') : outcome,
       duration_ms: elapsed(), first_text_ms: firstTextMs, text_length: textLength, stop_reason: stopReason,
       ...tokens,
       ...(api === 'anthropic-messages' && { events, omitted }),
@@ -168,7 +170,7 @@ export function observeModelStream(
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
-  const summary = streamSummary(context, headersAt)
+  const summary = streamSummary(context, headersAt, json)
   // Responses repeats the entire output alongside usage in the terminal event.
   const limit = context.api === 'openai-responses' ? 1024 * 1024 : undefined
   const events = json ? geminiJsonEvents(summary.dispatch) : sseEvents(summary.dispatch, summary.skipped, limit)
@@ -180,8 +182,8 @@ export function observeModelStream(
     if (finished) return
     finished = true
     signal?.removeEventListener('abort', disconnect)
-    events.finish()
-    summary.finish(outcome)
+    if (outcome === 'eof') events.feed(decoder.decode())
+    summary.finish(outcome, events.finish())
   }
 
   const body = new ReadableStream<Uint8Array>({
