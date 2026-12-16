@@ -134,6 +134,8 @@ try {
   const maxActiveByUser = new Map<number, number>()
   let onDeduct: ((req: { userId: number; amount: number; requestId: string }) => Promise<void> | void) | undefined
   let failNextDeduct = false
+  // Jumeng applies the debit but the response is lost (receipt unknown to Storyflow).
+  let loseNextDeductResponse = false
 
   const providerFetch = async (input: Request | string | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(input instanceof Request ? input.url : input).pathname
@@ -166,6 +168,10 @@ try {
       if (current === 0) return Response.json({ code: '500', msg: 'point balance is insufficient' })
       const amount = Math.min(body.amount, current)
       balances.set(body.userId, current - amount)
+      if (loseNextDeductResponse) {
+        loseNextDeductResponse = false
+        throw new Error('provider response lost after deduct')
+      }
       return Response.json({
         code: '0',
         result: { amount, balance: current - amount, operation: 'deduct' },
@@ -777,6 +783,7 @@ try {
   //        from the FIRST attempt MUST keep the claim active in the 32-debit cap and protected from Cron sweep.
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM billing_payments WHERE status = 'sending'").first<number>('n'), 0)
   const realDateNow = Date.now
+  const realConsoleWarn = console.warn
   try {
     let fakeNow = realDateNow() - 15 * 60 * 1000
     Date.now = () => fakeNow
@@ -927,8 +934,17 @@ try {
     assert.equal(balances.get(135), 97)
 
     //    5j) Single claim taking so long that remaining confirmation window cannot cover full 10s WALLET_TIMEOUT_MS:
-    //        safely abort before calling pointDeduct, delete unissued claim (even if Cron already swept it to unknown),
-    //        and preserve partial debt / pending status intact.
+    //        safely abort before calling pointDeduct and delete the unissued claim only while it is still 'sending'.
+    //        A claim Cron already swept to 'unknown' stays for evidence-based reconciliation. Partial debt and
+    //        pending status are preserved either way.
+    const windowExhaustedLogs: Array<Record<string, unknown>> = []
+    console.warn = (...args: unknown[]) => {
+      const [first] = args
+      if (first && typeof first === 'object' && (first as { error?: unknown }).error === 'wallet_payment_claim_window_exhausted') {
+        windowExhaustedLogs.push(first as Record<string, unknown>)
+      }
+      realConsoleWarn(...args)
+    }
     fakeNow = realDateNow() - 8 * 60 * 1000
     balances.set(136, 100)
     const partialDebt = await seedDebt('feishu:user-36', 5, 2) // 2/5 paid, 3 points remaining
@@ -962,29 +978,54 @@ try {
         && p.blobs?.[9] === 'admit'),
       'Expected claim window exhausted metric',
     )
+    assert.equal(windowExhaustedLogs.at(-1)?.released, true)
+    assert.equal(windowExhaustedLogs.at(-1)?.point_deduct_sent, false)
 
-    // 5j-1b: 125s single INSERT stall + Cron sweeps the unissued row to unknown before INSERT returns -> still safely deleted, 0 pointDeduct.
+    // 5j-1b: 125s single INSERT stall + Cron sweeps the unissued row to unknown before INSERT returns.
+    //        The worker must not delete an 'unknown' row: it stays (same id and request_id) for reconciliation,
+    //        isolates only its own charge, and 0 pointDeduct is sent.
+    const sweptClaim: { requestId?: string } = {}
     const stall125CronEnv: Env = {
       ...baseEnv,
-      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed) => {
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed, params) => {
         const res = await proceed()
         if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          sweptClaim.requestId = String(params[0])
           fakeNow += 125_000
           await maintainPayments(baseEnv, providerFetch)
         }
         return res
       }),
     }
-    assert.deepEqual(
-      await admitBilling(stall125CronEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch),
-      { code: 'wallet_payment_due' },
-    )
+    const sweptAdmit = await admitBilling(stall125CronEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch)
+    // The isolated charge no longer blocks admission, exactly like any other unknown attempt.
+    assert('id' in sweptAdmit, JSON.stringify(sweptAdmit))
     assert.equal(debits.length, debitsBeforeWindowGuard)
-    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(partialDebt.usageId).first<number>('n'), 0)
+    const sweptRow = await db.prepare('SELECT id, request_id, status FROM billing_payments WHERE usage_id = ?')
+      .bind(partialDebt.usageId).all<{ id: number; request_id: string; status: string }>()
+    assert.equal(sweptRow.results.length, 1)
+    assert.equal(sweptRow.results[0]!.request_id, sweptClaim.requestId)
+    assert.equal(sweptRow.results[0]!.status, 'unknown')
     assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('status'), 'debt')
     assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('paid_points'), 2)
+    assert.deepEqual(
+      [windowExhaustedLogs.at(-1)?.request_id, windowExhaustedLogs.at(-1)?.released, windowExhaustedLogs.at(-1)?.payment_status, windowExhaustedLogs.at(-1)?.point_deduct_sent],
+      [sweptClaim.requestId, false, 'unknown', false],
+    )
+    // Neither admission, Cron nor the unique unresolved-charge index lets the charge be claimed again meanwhile.
+    assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch))
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeWindowGuard)
 
-    // Once D1 is healthy, synchronous collection deducts ONLY the remaining 3 points and admits cleanly.
+    // Operator reconciles with the logged evidence (no pointDeduct sent) using the documented id + request_id update.
+    const sweptReconciled = await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?,
+      reconciliation_note = 'test: claim window exhausted, pointDeduct never sent'
+      WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+      .bind(fakeNow, sweptRow.results[0]!.id, sweptRow.results[0]!.request_id).all()
+    assert.equal(sweptReconciled.results.length, 1)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(partialDebt.usageId).first('status'), 'debt')
+
+    // Synchronous collection then deducts ONLY the remaining 3 points and admits cleanly.
     const recoveredPartialAdmit = await admitBilling(baseEnv, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch)
     assert('id' in recoveredPartialAdmit, JSON.stringify(recoveredPartialAdmit))
     assert.equal(debits.length, debitsBeforeWindowGuard + 1)
@@ -1020,8 +1061,86 @@ try {
     assert.equal(queueStallRetry.acked, 1)
     assert.equal(debits.length, debitsBeforeQueueStall + 1)
     assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(queueStallCharge.usageId).first('status'), 'settled')
+
+    //    5k) A released 'sending' claim frees its INTEGER PRIMARY KEY, so the next claim can reuse the id. Stale
+    //        reconciliation evidence about the released attempt A must not resolve the new unknown attempt B:
+    //        the documented update binds the inspected request_id and returns no rows.
+    balances.set(140, 100)
+    const reuseDebt = await seedDebt('feishu:user-40', 2)
+    const debitsBeforeReuse = debits.length
+    let releasedAttempt: { id: number; requestId: string } | undefined
+    const stall112Env: Env = {
+      ...baseEnv,
+      ACCESS_DB: wrapD1(db, async (sql, _kind, proceed, params) => {
+        const res = await proceed()
+        if (sql.includes('INSERT INTO billing_payments') && sql.includes('c.status = ?')) {
+          // An operator inspects attempt A while it is held.
+          const requestId = String(params[0])
+          const id = await db.prepare('SELECT id FROM billing_payments WHERE request_id = ?').bind(requestId).first<number>('id')
+          releasedAttempt = { id: id!, requestId }
+          fakeNow += 112_000
+        }
+        return res
+      }),
+    }
+    assert.deepEqual(
+      await admitBilling(stall112Env, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch),
+      { code: 'wallet_payment_due' },
+    )
+    assert(releasedAttempt)
+    assert.equal(debits.length, debitsBeforeReuse)
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(reuseDebt.usageId).first<number>('n'), 0)
+    assert.equal(windowExhaustedLogs.at(-1)?.request_id, releasedAttempt.requestId)
+    assert.equal(windowExhaustedLogs.at(-1)?.released, true)
+
+    // Attempt B for the same debt reuses A's id; Jumeng applies it but the response is lost -> unknown.
+    loseNextDeductResponse = true
+    const reuseAdmit = await admitBilling(baseEnv, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch)
+    assert('id' in reuseAdmit, JSON.stringify(reuseAdmit))
+    assert.equal(loseNextDeductResponse, false)
+    assert.equal(debits.length, debitsBeforeReuse + 1)
+    assert.equal(balances.get(140), 98)
+    const attemptB = (await db.prepare('SELECT id, request_id, status FROM billing_payments WHERE usage_id = ?')
+      .bind(reuseDebt.usageId).first<{ id: number; request_id: string; status: string }>())!
+    assert.equal(attemptB.id, releasedAttempt.id, 'precondition: the released id is reused')
+    assert.notEqual(attemptB.request_id, releasedAttempt.requestId)
+    assert.equal(attemptB.status, 'unknown')
+
+    // Stale evidence for A ("no pointDeduct sent") or a mistaken confirmation must not touch B.
+    const staleNotApplied = await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?,
+      reconciliation_note = 'test: stale evidence for released attempt'
+      WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+      .bind(fakeNow, releasedAttempt.id, releasedAttempt.requestId).all()
+    assert.equal(staleNotApplied.results.length, 0)
+    const staleConfirmed = await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 2, finished_at = ?,
+      reconciliation_note = 'test: stale evidence for released attempt'
+      WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+      .bind(fakeNow, releasedAttempt.id, releasedAttempt.requestId).all()
+    assert.equal(staleConfirmed.results.length, 0)
+    assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE id = ?').bind(attemptB.id).first('status'), 'unknown')
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(reuseDebt.usageId).first('status'), 'debt')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(reuseDebt.usageId).first('paid_points'), 0)
+
+    // B stays isolated: later admissions and Cron never deduct it again.
+    assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch))
+    await maintainPayments(baseEnv, providerFetch)
+    assert.equal(debits.length, debitsBeforeReuse + 1)
+    assert.equal(balances.get(140), 98)
+
+    // Evidence for B itself, bound to B's request_id, settles the charge exactly once.
+    const confirmedB = await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 2, trace_id = ?, finished_at = ?,
+      reconciliation_note = 'test: operator verified Jumeng transaction'
+      WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+      .bind(`trace-${attemptB.request_id}`, fakeNow, attemptB.id, attemptB.request_id).all()
+    assert.equal(confirmedB.results.length, 1)
+    assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(reuseDebt.usageId).first('status'), 'settled')
+    assert.equal(await db.prepare('SELECT paid_points FROM billing_charges WHERE usage_id = ?').bind(reuseDebt.usageId).first('paid_points'), 2)
+    assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch))
+    assert.equal(debits.length, debitsBeforeReuse + 1)
+    assert.equal(balances.get(140), 98)
   } finally {
     Date.now = realDateNow
+    console.warn = realConsoleWarn
   }
 
   // 6. Enqueue failure during settleUsage falls back cleanly to Cron without losing the charge.

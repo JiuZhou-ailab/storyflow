@@ -183,7 +183,10 @@ export const BILLING_CORE_SQL = {
             trace_id = ?, finished_at = ? WHERE request_id = ? AND status = 'sending' RETURNING id`,
   paymentCommitNotApplied: `UPDATE billing_payments SET status = 'not_applied', finished_at = ?
             WHERE request_id = ? AND status = 'sending' RETURNING id`,
-  paymentReleaseUnissued: `DELETE FROM billing_payments WHERE request_id = ? AND status IN ('sending', 'unknown')`,
+  // Delete only a claim this worker still holds as 'sending'. After Cron sweeps it to 'unknown' the attempt is
+  // visible to the account and to operators and only evidence-based reconciliation may resolve it; deleting it
+  // there would also let a later claim reuse an id an operator has already inspected (INTEGER PRIMARY KEY).
+  paymentReleaseUnissued: `DELETE FROM billing_payments WHERE request_id = ? AND status = 'sending' RETURNING id`,
 } as const
 
 export function isRetryableD1Error(error: unknown): boolean {
@@ -879,11 +882,19 @@ async function executeClaimedPayment(
   if (providerStartedAt + WALLET_TIMEOUT_MS >= startedAt + PAYMENT_CONFIRMATION_WINDOW) {
     // Confirmation window can no longer cover a full wallet timeout; provider.deduct() has not been issued,
     // so remove the unissued claim without firing the charge-status trigger and leave the receivable intact.
+    // A claim Cron already swept to 'unknown' stays for reconciliation; this log is the evidence that
+    // pointDeduct was never sent for request_id.
     let released = false
+    let paymentStatus: string | undefined
     try {
-      await withD1Retry(env, 'payment_release_unissued', db =>
-        db.prepare(BILLING_CORE_SQL.paymentReleaseUnissued).bind(requestId).run())
-      released = true
+      paymentStatus = await withD1Retry(env, 'payment_release_unissued', async db => {
+        if (await db.prepare(BILLING_CORE_SQL.paymentReleaseUnissued).bind(requestId).first('id') !== null) return undefined
+        // Zero rows: an earlier attempt whose response was lost already deleted it, or Cron swept it to 'unknown'.
+        const current = await db.prepare('SELECT status FROM billing_payments WHERE request_id = ?')
+          .bind(requestId).first<{ status: string }>()
+        return current?.status
+      })
+      released = paymentStatus === undefined
     } catch (error) {
       console.warn({ error: 'wallet_payment_claim_release_failed', request_id: requestId, reason: errorSummary(error) })
     }
@@ -894,7 +905,9 @@ async function executeClaimedPayment(
       dispatch_source: dispatchSource,
       claim_ms: claimMs,
       remaining_window_ms: Math.max(0, startedAt + PAYMENT_CONFIRMATION_WINDOW - providerStartedAt),
+      point_deduct_sent: false,
       released,
+      ...(paymentStatus ? { payment_status: paymentStatus } : {}),
     })
     writeBackendMetric(env.METRICS, {
       event: 'billing_payment',
