@@ -462,6 +462,11 @@ export async function handleRequest(
     }
   }
 
+  const usageLogContext = {
+    user: modelLogContext.user,
+    model_call_id: modelLogContext.model_call_id ?? null,
+    billing_tier: billingTier,
+  }
   let upstreamResponse: Response | undefined
   const upstreamStartedAt = Date.now()
 
@@ -470,7 +475,7 @@ export async function handleRequest(
     const upstreamHeadersMs = Math.max(0, Date.now() - upstreamStartedAt)
     if (upstreamResponse.status >= 300 && upstreamResponse.status < 400) {
       const recordStartedAt = Date.now()
-      await recordModelUsage(billing, usage, paidUsageId, null, env.METRICS)
+      await recordModelUsage(billing, usage, paidUsageId, null, usageLogContext, env.METRICS)
       const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
       void upstreamResponse.body?.cancel().catch(() => {})
       const { gatewayOverheadMs } = emitModelCallMetric({
@@ -499,7 +504,7 @@ export async function handleRequest(
       return Response.json({ error: 'NewAPI gateway returned a redirect' }, { status: 502, headers: { 'x-should-retry': 'false' } })
     }
     const recordStartedAt = Date.now()
-    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'), env.METRICS)
+    await recordModelUsage(billing, usage, paidUsageId, upstreamResponse.headers.get('x-oneapi-request-id'), usageLogContext, env.METRICS)
     const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     const normalized = upstreamResponse.ok ? undefined : await normalizeUpstreamError(upstreamResponse)
     const finalStatus = normalized?.response.status ?? upstreamResponse.status
@@ -539,7 +544,7 @@ export async function handleRequest(
     let recordUsageMs = 0
     if (!upstreamResponse) {
       const recordStartedAt = Date.now()
-      await recordModelUsage(billing, usage, paidUsageId, null, env.METRICS)
+      await recordModelUsage(billing, usage, paidUsageId, null, usageLogContext, env.METRICS)
       recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     }
     const { gatewayOverheadMs } = emitModelCallMetric({
@@ -633,8 +638,18 @@ async function settleOrDeferUsage(
   }
   try {
     await billing.deferUsage(id)
-  } catch {
-    console.error({ error: 'wallet_usage_defer_failed', usage_id: id })
+  } catch (error) {
+    console.error({
+      error: 'wallet_usage_defer_failed',
+      usage_id: id,
+      receipt_id: validNewApiRequestId(requestId) ? requestId : null,
+      // The scheduled pendingUsage RPC returns only the two IDs.
+      user: null,
+      model_call_id: null,
+      billing_tier: null,
+      reason: billingFailureReason(error),
+      retry_exhausted: false,
+    })
   }
 }
 
@@ -642,26 +657,56 @@ function validNewApiRequestId(requestId: string | null): requestId is string {
   return requestId !== null && /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/.test(requestId)
 }
 
+function billingFailureReason(error: unknown): string {
+  // Only emit fixed categories. RPC messages and even custom error names can contain payloads.
+  try {
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+    if (NON_RETRYABLE_SQLITE_RE.test(message)) return 'sqlite_error'
+    if (isRetryableBillingRpcError(error)) return 'transient_rpc'
+    const name = error instanceof Error ? error.name : ''
+    if (['TypeError', 'RangeError', 'SyntaxError', 'TimeoutError', 'AbortError'].includes(name)) return name
+  } catch {
+    // An unreadable RPC error must not replace the upstream response.
+  }
+  return 'rpc_error'
+}
+
 async function recordModelUsage(
   billing: BillingAuthority | undefined,
   usage: BillingAdmission,
   paidUsageId: string | undefined,
   requestId: string | null,
+  logContext: { user: string; model_call_id: string | null; billing_tier: BillingMetricTier },
   metrics?: MetricsEnv['METRICS'],
 ): Promise<void> {
   const receiptId = validNewApiRequestId(requestId) ? requestId : null
+  let attempts = 0
   try {
     if (!billing) throw new Error('Billing authority is not configured')
     if (paidUsageId) {
-      await retryBillingRpc('record_usage', () => billing.recordUsage(paidUsageId, receiptId), metrics)
+      await retryBillingRpc('record_usage', () => {
+        attempts++
+        return billing.recordUsage(paidUsageId, receiptId)
+      }, metrics)
     } else if (receiptId !== null) {
-      await retryBillingRpc('record_uncharged_usage', () => billing.recordUnchargedUsage(usage, receiptId), metrics)
+      await retryBillingRpc('record_uncharged_usage', () => {
+        attempts++
+        return billing.recordUnchargedUsage(usage, receiptId)
+      }, metrics)
     } else {
       await billing.recordUnchargedUsage(usage, null)
     }
-  } catch {
+  } catch (error) {
     // Registration failure cannot undo an already-forwarded model request.
-    console.error({ error: 'wallet_usage_record_failed', usage_id: paidUsageId, model: usage.model })
+    console.error({
+      error: 'wallet_usage_record_failed',
+      usage_id: paidUsageId ?? null,
+      model: usage.model,
+      receipt_id: receiptId,
+      ...logContext,
+      reason: billing ? billingFailureReason(error) : 'billing_not_configured',
+      retry_exhausted: attempts > 1,
+    })
   }
 }
 

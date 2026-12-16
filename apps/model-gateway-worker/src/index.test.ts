@@ -473,6 +473,97 @@ describe('model gateway wallet', () => {
     expect(recorded).toEqual([['billing-1', null], ['billing-1', null]])
   })
 
+  it.each([
+    { tier: 'paid', model: 'gpt-5.6-sol', receipt: 'jz-paid', reason: 'sqlite_error', attempts: 2 },
+    { tier: 'free', model: 'deepseek-v4-flash', receipt: 'jz-free', reason: 'TypeError', attempts: 1 },
+    { tier: 'canary', model: 'gpt-5.6-sol', receipt: 'jz-canary', reason: 'TypeError', attempts: 1 },
+    { tier: 'free', model: 'deepseek-v4-flash', receipt: 'invalid/receipt', reason: 'transient_rpc', attempts: 1 },
+    { tier: 'free', model: 'deepseek-v4-flash', receipt: null, reason: 'rpc_error', attempts: 1 },
+  ])('logs safe reconciliation fields on $tier registration failure ($receipt)', async ({ tier, model, receipt, reason, attempts }) => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, {
+      sid: 'session-1',
+      scopes: tier === 'canary' ? ['model:chat', 'model:release-canary'] : ['model:chat'],
+    })
+    const callId = '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4'
+    const invalid = receipt === 'invalid/receipt'
+    const request = new Request(`https://model.storyflow.example.com/v1/${tier === 'free' ? 'chat/completions' : 'responses'}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-storyflow-model-call-id': invalid ? 'invalid/call' : callId },
+      body: JSON.stringify({ model, input: 'private-prompt' }),
+    })
+    const upstream = new Response('private-reply', { headers: receipt ? { 'x-oneapi-request-id': receipt } : {} })
+    const calls: string[] = []
+    const env = billingEnv({
+      async recordUsage() {
+        calls.push('paid')
+        if (calls.length === 1) throw new Error('D1 DB is overloaded')
+        throw new Error(`SQLITE_CONSTRAINT: private-prompt ${token}`)
+      },
+      async recordUnchargedUsage() {
+        calls.push('uncharged')
+        if (invalid) throw new Error('D1 DB is overloaded')
+        if (!receipt) throw 'private-prompt'
+        throw new TypeError(`private-reply ${makeEnv().NEWAPI_API_KEY}`)
+      },
+    })
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    const warnings = spyOn(console, 'warn').mockImplementation(() => {})
+    const logs = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const response = await handleRequest(request, env, async () => upstream)
+      expect(response).toBe(upstream)
+      expect(await response.text()).toBe('private-reply')
+      expect(calls).toEqual(Array(attempts).fill(tier === 'paid' ? 'paid' : 'uncharged'))
+      expect(errors.mock.calls).toEqual([[{
+        error: 'wallet_usage_record_failed',
+        usage_id: tier === 'paid' ? 'billing-1' : null,
+        receipt_id: invalid ? null : receipt,
+        user: 'neon:neon_user_123',
+        model_call_id: invalid ? null : callId,
+        model,
+        billing_tier: tier,
+        reason,
+        retry_exhausted: attempts === 2,
+      }]])
+      const output = JSON.stringify([errors.mock.calls, warnings.mock.calls, logs.mock.calls])
+      for (const secret of [token, makeEnv().NEWAPI_API_KEY, 'private-prompt', 'private-reply', 'invalid/receipt', 'invalid/call']) {
+        expect(output).not.toContain(secret)
+      }
+    } finally {
+      errors.mockRestore()
+      warnings.mockRestore()
+      logs.mockRestore()
+    }
+  })
+
+  it('logs only validated pending IDs and a bounded reason when deferral fails', async () => {
+    const env = billingEnv({
+      async pendingUsage() { return [{ id: 'bill-1', requestId: 'jz-1' }, { id: 'bill-2', requestId: '../private' }] },
+      async deferUsage() {
+        throw Object.assign(new Error('private-receipt'), { name: makeEnv().NEWAPI_API_KEY })
+      },
+    })
+    const errors = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await handleScheduled(env, async () => new Response(null, { status: 404 }))
+      expect(errors).toHaveBeenCalledTimes(2)
+      for (const [id, receipt] of [['bill-1', 'jz-1'], ['bill-2', null]]) {
+        expect(errors).toHaveBeenCalledWith({
+          error: 'wallet_usage_defer_failed',
+          usage_id: id,
+          receipt_id: receipt,
+          user: null,
+          model_call_id: null,
+          billing_tier: null,
+          reason: 'rpc_error',
+          retry_exhausted: false,
+        })
+      }
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('retries billing RPC once on transient D1 overload or runtime cancellation without retrying terminal wallet errors', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     let admitAttempts = 0
