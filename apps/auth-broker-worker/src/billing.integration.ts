@@ -308,10 +308,13 @@ try {
   assert.deepEqual(await admit(), { code: 'wallet_jumeng_insufficient_balance' })
   balance = 6
 
-  // The documented operator action accepts independent transaction evidence, not a balance delta.
-  await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 1, trace_id = ?,
-    finished_at = ?, reconciliation_note = 'operator verified Jumeng transaction' WHERE request_id = ? AND status = 'unknown'`)
-    .bind(`receipt-${unknown.id}`, clock, unknown.id).run()
+  // The documented operator action accepts independent transaction evidence, not a balance delta,
+  // and binds both the inspected id and its request_id because ids can be reused.
+  const unknownAttemptId = await db.prepare('SELECT id FROM billing_payments WHERE request_id = ?').bind(unknown.id).first<number>('id')
+  assert.equal((await db.prepare(`UPDATE billing_payments SET status = 'confirmed', confirmed_points = 1, trace_id = ?,
+    finished_at = ?, reconciliation_note = 'operator verified Jumeng transaction'
+    WHERE id = ? AND request_id = ? AND status = 'unknown' RETURNING id`)
+    .bind(`receipt-${unknown.id}`, clock, unknownAttemptId, unknown.id).all()).results.length, 1)
   assert.equal((await view()).paymentStatus, 'ready')
   omitBalance = true
   await maintainPayments(env, external)
@@ -328,8 +331,9 @@ try {
   assert('id' in await admit())
   await maintainPayments(env, external)
   assert.equal((await entries()).items[0]?.amount, null)
-  await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?, reconciliation_note = 'provider confirmed no transaction'
-    WHERE request_id = 'crashed-claim' AND status = 'unknown'`).bind(clock).run()
+  const crashedAttemptId = await db.prepare(`SELECT id FROM billing_payments WHERE request_id = 'crashed-claim'`).first<number>('id')
+  assert.equal((await db.prepare(`UPDATE billing_payments SET status = 'not_applied', finished_at = ?, reconciliation_note = 'provider confirmed no transaction'
+    WHERE id = ? AND request_id = 'crashed-claim' AND status = 'unknown' RETURNING id`).bind(clock, crashedAttemptId).all()).results.length, 1)
   assert.equal((await view()).paymentStatus, 'payment_due')
   const allowed = await admit()
   assert('id' in allowed)

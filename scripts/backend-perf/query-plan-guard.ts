@@ -188,7 +188,8 @@ export function buildCoreQueryPlanChecks(sample: {
     {
       name: 'billing.paymentClaim',
       sql: BILLING_CORE_SQL.paymentClaim,
-      params: ['new-req-id', 'model_usage', nowMs, usageId, userId, 'pending'],
+      params: ['new-req-id', 'debt_collection', nowMs, usageId, userId, 'debt', nowMs - 120_000, 32],
+      mustUseAnyOf: ['billing_sending_payments'],
     },
     {
       name: 'billing.paymentDispatchClaim',
@@ -211,6 +212,11 @@ export function buildCoreQueryPlanChecks(sample: {
       name: 'billing.paymentCommitNotApplied',
       sql: BILLING_CORE_SQL.paymentCommitNotApplied,
       params: [nowMs, requestId],
+    },
+    {
+      name: 'billing.paymentReleaseUnissued',
+      sql: BILLING_CORE_SQL.paymentReleaseUnissued,
+      params: [requestId],
     },
   ]
 }
