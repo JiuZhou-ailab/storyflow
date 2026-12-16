@@ -1174,7 +1174,7 @@
   "settings.freeStorage.backup": "Previous storage backup",
   "settings.freeStorage.cancel": "Cancel move",
   "settings.freeStorage.choose": "Choose folder",
-  "settings.freeStorage.description": "Files persist with each conversation. The selected folder gets a storyflow-free-conversations subfolder. Restart the app to copy and verify existing files; the original storage is retained as a backup.",
+  "settings.freeStorage.description": "Wszystkie swobodne rozmowy są zapisywane tutaj. Wybierz folder, który nie zostanie przeniesiony ani usunięty.",
   "settings.freeStorage.location": "Current location",
   "settings.freeStorage.pending": "Move on next startup",
   "settings.freeStorage.reconnect": "Restart and reconnect",

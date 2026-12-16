@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { SUPPORTED_LANGUAGE_CODES } from '../languages'
 import { setupI18n } from '../setupI18n'
 
 describe('localized shared UI strings', () => {
@@ -22,6 +23,26 @@ describe('localized shared UI strings', () => {
     expect(i18n.t('menu.helpAutomations')).toBe('自动化')
     expect(i18n.t('errors.somethingWentWrong')).toBe('出错了')
     expect(i18n.t('errors.restartAppReported')).toBe('请重启应用。错误已被报告。')
+  })
+
+  it('reminds users to pick a stable folder for Free Conversation storage across all locales', () => {
+    const i18n = setupI18n()
+
+    i18n.changeLanguage('zh-Hans')
+    expect(i18n.t('settings.freeStorage.description')).toBe(
+      '所有自由对话都存在这里，请选一个不会移走或删除的文件夹。',
+    )
+
+    const localizedDescriptions = new Set<string>()
+    for (const code of SUPPORTED_LANGUAGE_CODES) {
+      i18n.changeLanguage(code)
+      const description = i18n.t('settings.freeStorage.description')
+      expect(description.trim().length).toBeGreaterThan(0)
+      expect(description).not.toContain('storyflow-free-conversations')
+      localizedDescriptions.add(description)
+    }
+
+    expect(localizedDescriptions.size).toBe(SUPPORTED_LANGUAGE_CODES.length)
   })
 
   it('uses locale-aware match count plurals', () => {
