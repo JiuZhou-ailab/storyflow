@@ -849,6 +849,15 @@ export function ActivityRail({
                     >
                       {t('common.retry')}
                     </button>
+                    {onOpenSettings && window.electronAPI.getRuntimeEnvironment() === 'electron' && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSettings('app')}
+                        className="ml-3 mt-1 rounded underline focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        {t('settings.freeStorage.title')}
+                      </button>
+                    )}
                   </div>
                 ) : loadingFreeSessions && !hasLoadedFreeSessions ? (
                   <div className="px-3 py-2 text-xs text-muted-foreground/70" role="status">

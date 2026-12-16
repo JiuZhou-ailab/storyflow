@@ -91,5 +91,5 @@ export {
   DEFAULT_WORKSPACES_DIR,
 } from './storage.ts';
 
-export { getFreeConversationStorage, scheduleFreeConversationStorage, applyPendingFreeConversationStorage } from './free-conversation-storage.ts';
+export { ensureFreeConversationRoot, getFreeConversationStorage, scheduleFreeConversationStorage, applyPendingFreeConversationStorage } from './free-conversation-storage.ts';
 export type { FreeConversationStorage } from './free-conversation-storage.ts';

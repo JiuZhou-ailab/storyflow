@@ -2,7 +2,6 @@
 // output: Startup gating, lazy hydration, debounced writes, and durable queued-message transitions
 // pos: Persistence subdomain under the SessionManager facade; owns initGate and message-loading dedup state
 
-import { mkdirSync } from 'node:fs'
 import { retryTransientFs } from '@craft-agent/shared/utils'
 import {
   listSessionsAsync as listStoredSessions,
@@ -28,6 +27,7 @@ import {
   getActiveWorkspace,
 } from '@craft-agent/shared/config'
 import {
+  ensureFreeConversationRoot,
   getFreeConversationWorkspace,
   isFreeConversationWorkspaceId,
   listSessionWorkspaces,
@@ -58,7 +58,7 @@ export interface PersistenceDeps {
    */
   onQueuedRecovery: (sessionId: string) => void
   /** Boot services that stay in the Facade: auth env vars + per-workspace watchers/automations. */
-  prepareBootServices: () => Promise<void>
+  prepareBootServices: (skipFree: boolean) => Promise<void>
   setInitialAutomationMetadata: (workspaceRootPath: string, sessionId: string, metadata: InitialAutomationMetadata) => void
   onWorkspaceSessionsReady?: (workspaceId: string) => void
   onInitReady?: () => void
@@ -79,6 +79,7 @@ export class SessionPersistence {
   }>()
   // Coordinates startup initialization waiters from IPC handlers.
   private initGate = new InitGate()
+  private freeRootFailed = false
 
   constructor(private deps: PersistenceDeps) {}
 
@@ -105,12 +106,16 @@ export class SessionPersistence {
         getSessionLog().error('Failed to migrate legacy credentials during startup (continuing):', error)
       }
 
-      // Set up authentication environment variables (critical for SDK to work)
-      await this.deps.prepareBootServices()
-
-      // Free Conversations is application-owned storage, so unlike user-owned
-      // Project roots it is safe to create before fail-closed session discovery.
-      mkdirSync(getFreeConversationWorkspace().rootPath, { recursive: true })
+      // Prepare Free before watchers can write to it. A disconnected junction
+      // must fail only its own waiters, including requests arriving during boot.
+      try {
+        ensureFreeConversationRoot()
+      } catch (error) {
+        this.freeRootFailed = true
+        this.initGate.markScopeFailed(getFreeConversationWorkspace().id, error)
+        getSessionLog().error('Free Conversation storage is unavailable:', error)
+      }
+      await this.deps.prepareBootServices(this.freeRootFailed)
 
       // Load existing sessions from disk
       await this.loadSessionsFromDisk()
@@ -141,6 +146,10 @@ export class SessionPersistence {
 
       // Iterate over each workspace and load its sessions
       for (const workspace of workspaces) {
+        if (this.freeRootFailed && isFreeConversationWorkspaceId(workspace.id)) {
+          if (workspaceId) await this.waitForInit(workspaceId)
+          continue
+        }
         const loadedSessionIds: string[] = []
         try {
           const workspaceRootPath = workspace.rootPath

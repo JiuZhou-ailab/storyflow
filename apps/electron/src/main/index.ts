@@ -15,7 +15,7 @@ setupI18n()
 
 import { dirname, join, delimiter } from 'path'
 import { existsSync, mkdirSync } from 'fs'
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { FREE_CONVERSATION_WORKSPACE_ID, RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { registerAllRpcHandlers } from './handlers/index'
 import { registerShellIpc } from './handlers/shell-ipc'
@@ -763,6 +763,9 @@ app.whenReady().then(async () => {
           // Agent creation awaits it via the whenSubprocessEnvReady hook.
           startShellEnvLoad()
           await sm.initialize()
+          await sm.waitForInit(FREE_CONVERSATION_WORKSPACE_ID).catch(error => {
+            recordStartupFailure(error, 'free-conversation-storage')
+          })
         },
         cleanupSessionManager: async (sm, requestsDrained) => {
           await Promise.all([sm.shutdown(requestsDrained), messagingHandle?.dispose()])

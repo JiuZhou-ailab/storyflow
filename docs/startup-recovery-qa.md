@@ -55,3 +55,31 @@ Windows NSIS 安装升级与 Linux/Windows matrix 在本机不能执行，需 CI
 PR 的共享合同 matrix 不等同于 release job 的真实安装升级验收。
 用户原始 Windows 故障的弹窗原文、安装版本与 owner 状态仍未取得，不能认定现场已归因。
 在 Windows 原生验收通过前，不关闭 #45，也不将本地构建通过称为修复版本已发布。
+
+## Windows 自由对话存储断开（#383）
+
+若出现 `mkdir ...\.craft-agent\runtime\free` 的 `ENOENT`，先保存工作并完全退出 Storyflow。
+不要卸载、删除链接、重置配置或新建空目录覆盖原位置。先复制留存
+`%APPDATA%\Storyflow\logs`、现有的 `free-conversation-storage.json` 和可访问的原数据、备份目录。
+默认配置下在 PowerShell 执行以下只读检查（自定义配置目录时替换第一行）。
+
+```powershell
+$root = Join-Path $env:USERPROFILE '.craft-agent'
+Get-ChildItem -LiteralPath (Join-Path $root 'runtime') -Force |
+  Where-Object Name -eq 'free' | Format-List FullName,Attributes,LinkType,Target
+Test-Path -LiteralPath (Join-Path $root 'runtime\free') -PathType Container
+$record = Join-Path $root 'free-conversation-storage.json'
+if (Test-Path -LiteralPath $record) { Get-Content -LiteralPath $record -Raw }
+```
+
+- 若 `LinkType` 是 `Junction` 或 `SymbolicLink`，核对 `Target` 指向的磁盘、盘符和目录。
+  若目标不可访问，接回原盘、恢复原盘符或把确认过的原文件夹完整放回原路径。
+  `backupPath` 可能只有迁移当时的数据，`pendingPath` 可能尚未启用，不能直接当作当前目录。
+- 若链接目标不明、路径是普通文件、权限异常、记录里有 `phase: switching` 或只找到备份，
+  保留原状，向支持人员提供脱敏后的检查结果和诊断回执，避免覆盖较新的会话。
+- 恢复后重新打开 Storyflow。若修复版仍在运行，保存工作后在「设置 → 自由对话存储」
+  点「重启并重新连接」。核对历史对话和文件后再新建对话。原盘离线时修复版仍能使用项目对话。
+
+正式版默认关闭 `main.log`。查看 `logs/startup.jsonl` 中 `stage=free-conversation-storage` 的记录，
+其中 `code=ENOENT` 和 `syscall=mkdir` 表示创建目录失败，单凭错误码无法确认目标为何不可用。
+构建后用 `bun e2e/core/free-conversation-storage.ts` 验证断盘、设置入口、回执及接回原盘后的历史。
