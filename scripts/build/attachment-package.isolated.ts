@@ -1,12 +1,14 @@
 // input: Production attachment storage bundled with locked document converters
-// output: PDF dependency selection and immutable document conversion regression coverage
+// output: Bundled Office and PDF conversion, original preservation, and rollback coverage
 // pos: Real attachment seam isolated from other suites' module mocks
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { build } from 'esbuild';
+import { strToU8, zipSync } from 'fflate';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildXlsxBlob } from '../../packages/ui/src/components/markdown/table-export';
 import type { storeAttachmentFiles } from '../../packages/server-core/src/services/attachment-storage';
 
 // Small, authored PDF with a real cross-reference table and Unicode map. No font
@@ -42,43 +44,89 @@ endcmap CMapName currentdict /CMap defineresource pop end end`;
   return Buffer.from(result);
 }
 
-test('production attachments bundle only the default PDF parser and preserve real PDF originals', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'storyflow-attachment-package-'));
-  try {
-    const outfile = join(dir, 'attachments.cjs');
-    const bundle = await build({
-      entryPoints: [join(import.meta.dir, '../../packages/server-core/src/services/attachment-storage.ts')],
-      bundle: true, platform: 'node', format: 'cjs', outfile, metafile: true, external: ['@aws-sdk/client-s3'],
-      minifySyntax: true, minifyWhitespace: true, legalComments: 'inline',
-    });
-    const versions = Object.keys(bundle.metafile!.inputs).filter(path => /pdf-parse.*\/build\/pdf\.js$/.test(path));
-    expect(versions).toHaveLength(1);
-    expect(versions[0]).toContain('/v1.10.100/');
-    const store = (await import(outfile)).storeAttachmentFiles as typeof storeAttachmentFiles;
-    for (const pages of [['Hello PDF'], ['First page', 'Second page 中文']]) {
-      const bytes = pdf(pages);
-      const result = await store({
-        attachment: { type: 'pdf', path: 'sample.pdf', name: 'sample.pdf', mimeType: 'application/pdf', size: bytes.length, base64: bytes.toString('base64') },
-        attachmentsDir: dir, id: `pdf-${pages.length}`, safeName: 'sample.pdf', validateWritePath: async path => path,
-        imageProcessor: { getMetadata: async () => { throw new Error('No image processor'); }, process: async () => { throw new Error('No thumbnail'); } },
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-      });
-      expect(readFileSync(result.attachment.storedPath!)).toEqual(bytes);
-      expect(result.attachment.representations?.find(r => r.kind === 'original')?.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
-      const markdown = readFileSync(result.attachment.markdownPath!, 'utf8');
-      for (const text of pages) expect(markdown).toContain(text);
-      if (pages.length > 1) expect(markdown.indexOf(pages[0]!)).toBeLessThan(markdown.indexOf(pages[1]!));
-    }
-    const bytes = Buffer.from('%PDF-1.4\ncorrupt');
-    const broken = await store({
-      attachment: { type: 'pdf', path: 'broken.pdf', name: 'broken.pdf', mimeType: 'application/pdf', size: bytes.length, base64: bytes.toString('base64') },
-      attachmentsDir: dir, id: 'broken', safeName: 'broken.pdf', validateWritePath: async path => path,
-      imageProcessor: { getMetadata: async () => { throw new Error('No image processor'); }, process: async () => { throw new Error('No thumbnail'); } },
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-    });
-    expect(readFileSync(broken.attachment.storedPath!)).toEqual(bytes);
-    expect(broken.attachment.markdownPath).toBeUndefined();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+const dir = mkdtempSync(join(tmpdir(), 'storyflow-attachment-package-'));
+let store: typeof storeAttachmentFiles;
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+beforeAll(async () => {
+  const outfile = join(dir, 'attachments.cjs');
+  const bundle = await build({
+    entryPoints: [join(import.meta.dir, '../../packages/server-core/src/services/attachment-storage.ts')],
+    bundle: true, platform: 'node', format: 'cjs', outfile, metafile: true, external: ['@aws-sdk/client-s3'],
+    minifySyntax: true, minifyWhitespace: true, legalComments: 'inline',
+  });
+  const versions = Object.keys(bundle.metafile!.inputs).filter(path => /pdf-parse.*\/build\/pdf\.js$/.test(path));
+  expect(versions).toHaveLength(1);
+  expect(versions[0]).toContain('/v1.10.100/');
+  store = (await import(outfile)).storeAttachmentFiles;
+}, 30_000);
+
+const mimeTypes = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
+};
+
+async function save(id: string, extension: keyof typeof mimeTypes, bytes: Buffer) {
+  const name = `sample.${extension}`;
+  const result = await store({
+    attachment: {
+      type: extension === 'pdf' ? 'pdf' : 'office', path: name, name,
+      mimeType: mimeTypes[extension], size: bytes.length, base64: bytes.toString('base64'),
+    },
+    attachmentsDir: dir, id, safeName: name, validateWritePath: async path => path,
+    imageProcessor: { getMetadata: async () => { throw new Error('No image processor'); }, process: async () => { throw new Error('No thumbnail'); } },
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  const { storedPath, representations, markdownPath } = result.attachment;
+  expect(readFileSync(storedPath!)).toEqual(bytes);
+  expect(representations?.find(r => r.kind === 'original')?.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+  return markdownPath && readFileSync(markdownPath, 'utf8');
+}
+
+test('bundled DOCX conversion decodes XML entities and preserves the original', async () => {
+  const docx = zipSync({
+    'word/document.xml': strToU8(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body><w:p><w:r><w:t>第一章 &amp; Introduction</w:t></w:r></w:p></w:body></w:document>`),
+  });
+  expect(await save('word', 'docx', Buffer.from(docx))).toBe('第一章 & Introduction');
+});
+
+test('bundled XLSX conversion reads a Storyflow export from disk', async () => {
+  const xlsx = buildXlsxBlob(
+    [{ key: 'city', label: 'City' }, { key: 'count', label: 'Count' }],
+    [{ city: '上海', count: 42 }],
+  );
+  expect(await save('excel', 'xlsx', Buffer.from(await xlsx.arrayBuffer()))).toBe('## Sheet1\n|City|Count\n----|-----\n|上海 | 42|');
+});
+
+test('bundled PPTX conversion resolves slide relationships and extracts text', async () => {
+  const pptx = zipSync({
+    'ppt/presentation.xml': strToU8('<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'),
+    'ppt/_rels/presentation.xml.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+    </Relationships>`),
+    'ppt/slides/slide1.xml': strToU8(`<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+      xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>开场</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+    </p:sld>`),
+  });
+  expect(await save('slides', 'pptx', Buffer.from(pptx))).toBe('## slide1 - rId1\n开场');
+});
+
+test('failed Office conversion rolls back the attachment', async () => {
+  await expect(save('broken-office', 'xlsx', Buffer.from('PK\x03\x04corrupt'))).rejects.toThrow('Failed to convert');
+  expect(readdirSync(dir).filter(file => file.startsWith('broken-office_'))).toEqual([]);
+});
+
+test('bundled PDF parser preserves originals even when conversion fails', async () => {
+  for (const pages of [['Hello PDF'], ['First page', 'Second page 中文']]) {
+    const markdown = await save(`pdf-${pages.length}`, 'pdf', pdf(pages));
+    for (const text of pages) expect(markdown).toContain(text);
+    if (pages.length > 1) expect(markdown!.indexOf(pages[0]!)).toBeLessThan(markdown!.indexOf(pages[1]!));
   }
+  expect(await save('broken-pdf', 'pdf', Buffer.from('%PDF-1.4\ncorrupt'))).toBeUndefined();
+  expect(readdirSync(dir)).not.toContain('broken-pdf_sample.pdf.md');
 }, 30_000);

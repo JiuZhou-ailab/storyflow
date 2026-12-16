@@ -10,6 +10,12 @@ the Windows hoisted install. No install-time scripts or credentials are required
   when the locked electron-builder release includes this fix; the installed-code
   regression in `scripts/build/macos-keychain-password.test.ts` must still pass.
 
+- `markitdown-js@0.0.14.patch` gives SheetJS 0.20.3's ESM entry point the
+  Node filesystem already imported by MarkItDown as `fs16`. Without `set_fs`,
+  `XLSX.readFile` fails even for valid workbooks. The CommonJS entry point
+  already loads `fs`. Recheck the patch when upgrading either dependency
+  with `bun test ./scripts/build/attachment-package.isolated.ts`.
+
 - `pdf-parse-tt-message-gone@1.1.2.patch` makes MarkItDown's existing default
   PDF.js (`v1.10.100`) import static so esbuild does not ship four parser versions.
   Storyflow does not select other versions; explicit unsupported versions fail.
