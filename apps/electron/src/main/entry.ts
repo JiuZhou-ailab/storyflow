@@ -6,6 +6,10 @@ import { setupI18n, i18n } from '@craft-agent/shared/i18n'
 import { recordStartupFailure } from './startup-diagnostics'
 import { getStartupRecoveryDownloadUrl } from './startup-state'
 
+// The main module or one of its dependencies can fail before app.whenReady().
+// Name the profile before loading them or writing a startup receipt.
+app.setName(process.env.CRAFT_APP_NAME || 'Storyflow')
+
 void import('./index').catch(async error => {
   await app.whenReady()
   const receipt = recordStartupFailure(error, 'main-module')

@@ -43,13 +43,21 @@ function Install-Version([string]$path) {
     $script:installedCodePath = Join-Path $installDir 'resources/app/dist/main.cjs'
   }
   $script:installedCodeHash = (Get-FileHash $script:installedCodePath -Algorithm SHA256).Hash
+  # Verify the generated config before replacing the feed for this offline test.
+  $updateConfig = Join-Path $installDir 'resources/app-update.yml'
+  if ($path -eq $Installer) {
+    if (!(Select-String -LiteralPath $updateConfig -Pattern '^updaterCacheDirName:\s+storyflow-updater\s*$' -CaseSensitive -Quiet)) {
+      throw 'Unexpected updater cache directory in the installed Storyflow package'
+    }
+    Write-Host 'PASS: installed updater uses storyflow-updater'
+  }
   # Older upgrade baselines predate CRAFT_DISABLE_AUTO_UPDATE. Keep their feed
   # offline too, so this startup gate never depends on the current live release.
   @"
 provider: generic
 url: http://127.0.0.1:9/startup-gate
 updaterCacheDirName: storyflow-startup-gate
-"@ | Set-Content -Encoding utf8 (Join-Path $installDir 'resources/app-update.yml')
+"@ | Set-Content -Encoding utf8 $updateConfig
 }
 
 function Test-UninstallPreservesUserData {

@@ -33,15 +33,6 @@ const SESSION_DIR = process.env.CRAFT_SESSION_DIR || null;
 export const LOG_DIR = join(homedir(), '.craft-agent', 'logs');
 export const LOG_FILE = join(LOG_DIR, 'provider-diagnostics.log');
 
-// Ensure log directory exists at module load
-try {
-  if (!existsSync(LOG_DIR)) {
-    mkdirSync(LOG_DIR, { recursive: true });
-  }
-} catch {
-  // Ignore - logging will silently fail if dir can't be created
-}
-
 // Rotate log file if older than 1 day
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000;
 try {
@@ -71,6 +62,7 @@ export function debugLog(...args: unknown[]) {
     return String(a);
   }).join(' ')}`;
   try {
+    mkdirSync(LOG_DIR, { recursive: true });
     appendFileSync(LOG_FILE, message + '\n');
   } catch {
     // Silently fail if can't write to log file

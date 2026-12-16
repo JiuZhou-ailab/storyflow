@@ -21,6 +21,8 @@ directories:
 # `@vscode/ripgrep` and staged as the stable `ripgrep-binary` alias.
 
 extraMetadata:
+  # electron-builder derives updaterCacheDirName from the packaged npm name.
+  name: storyflow
   main: dist/main.cjs
 
 # Auto-update: electron-updater fetches public manifests from Cloudflare R2.
