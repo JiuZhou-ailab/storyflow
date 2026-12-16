@@ -160,12 +160,16 @@ apps/electron/src/renderer/components/writing/
 
 独立服务端可以在没有 Electron UI 的情况下运行 Agent 会话和工具。
 
-从源码运行时，先安装依赖并构建 Pi 子进程，再启动服务端。
+在同一台机器上打开两个终端，都进入仓库根目录。终端 A 安装依赖并构建 Pi 子进程，然后生成随机令牌并启动服务端。保持服务端运行，把打印的临时文件路径复制到终端 B。
 
 ```bash
 bun install
 bun run server:build:subprocess
-CRAFT_SERVER_TOKEN=$(openssl rand -hex 32) bun run server:start
+token_file=$(mktemp)
+openssl rand -hex 32 > "$token_file"
+echo "$token_file"
+export CRAFT_SERVER_TOKEN="$(cat "$token_file")"
+bun run server:start
 ```
 
 常见环境变量：
@@ -179,29 +183,43 @@ CRAFT_SERVER_TOKEN=$(openssl rand -hex 32) bun run server:start
 | `CRAFT_RPC_TLS_KEY` | 否 | - | PEM 私钥路径 |
 | `CRAFT_DEBUG` | 否 | `false` | 启用 debug 日志 |
 
-让 Electron 应用连接远程服务端：
-
-```bash
-CRAFT_SERVER_URL=ws://127.0.0.1:9100 \
-CRAFT_SERVER_TOKEN=<token> \
-bun run electron:start
-```
-
 ## CLI 客户端
 
-CLI 位于 `apps/cli`，用于访问无头服务端。
+CLI 位于 `apps/cli`，运行 `bun run apps/cli/src/index.ts --help` 可查看完整命令。
+
+在终端 B 把下面的路径替换为终端 A 打印的路径。读取令牌后即可删除临时文件。后续命令都在这个终端运行，复用同一组连接参数。
 
 ```bash
-bun run apps/cli/src/index.ts --help
-bun run apps/cli/src/index.ts --url ws://127.0.0.1:9100 --token <token> ping
+token_file='/替换为终端A打印的路径'
+export CRAFT_SERVER_URL=ws://127.0.0.1:9100
+export CRAFT_SERVER_TOKEN="$(cat "$token_file")"
+rm "$token_file"
+
+bun run apps/cli/src/index.ts ping
+bun run apps/cli/src/index.ts workspaces
 ```
 
-常见命令：
+从 `workspaces` 输出的第一列复制目标工作区 ID。如果列表为空，先在服务端所在机器的 Storyflow 中创建工作区，再重新查询。
 
 ```bash
-bun run apps/cli/src/index.ts workspaces
-bun run apps/cli/src/index.ts sessions
-bun run apps/cli/src/index.ts send <session-id> "Summarize this workspace"
+workspace_id='替换为工作区ID'
+bun run apps/cli/src/index.ts --workspace "$workspace_id" sessions
+```
+
+从 `sessions` 第一列复制会话 ID。若没有会话，运行 `bun run apps/cli/src/index.ts --workspace "$workspace_id" session create`，使用返回的 `id`。发送消息前，确保服务端已配置可用的模型连接。
+
+```bash
+session_id='替换为会话ID'
+bun run apps/cli/src/index.ts --workspace "$workspace_id" send "$session_id" "Summarize this workspace"
+```
+
+要让 Electron 连接同一服务端，在终端 B 运行 `bun run electron:start`。连接远程服务端时，将 `CRAFT_SERVER_URL` 和 `CRAFT_SERVER_TOKEN` 换成远程地址和对应令牌。
+
+### 本地运行单条消息
+
+完成依赖安装和 Pi 子进程构建后，`run` 会自行启动临时服务端，无需上述连接参数。首次配置默认的 Anthropic 连接时，先在当前终端设置 `ANTHROPIC_API_KEY` 或 `LLM_API_KEY`。使用 `--provider openai` 时，设置 `OPENAI_API_KEY` 或 `LLM_API_KEY`。
+
+```bash
 bun run apps/cli/src/index.ts run --workspace-dir . "Inspect this repository"
 ```
 
