@@ -18,9 +18,9 @@
  * quitAndInstall() handles restart natively — no external scripts.
  */
 
-import { autoUpdater } from 'electron-updater'
+import { autoUpdater, type UpdateInfo as ReleaseInfo } from 'electron-updater'
 import { app } from 'electron'
-import { platform } from 'os'
+import { getAppCacheDir } from 'electron-updater/out/AppAdapter'
 import * as path from 'path'
 import * as fs from 'fs'
 import { mainLog } from './logger'
@@ -33,29 +33,9 @@ import { readJsonFileSync } from '@craft-agent/shared/utils/files'
 import { RPC_CHANNELS, type UpdateInfo } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
 
-// Platform detection
-const PLATFORM = platform()
-const IS_MAC = PLATFORM === 'darwin'
-const IS_WINDOWS = PLATFORM === 'win32'
-
-// Get the update cache directory path (for file watcher fallback on macOS)
-// electron-updater uses these paths:
-// - Windows: %LOCALAPPDATA%/{appName}-updater/pending
-// - macOS: ~/Library/Caches/{appName}-updater/pending
-// - Linux: ~/.cache/{appName}-updater/pending
-function getUpdateCacheDir(): string {
-  const appName = app.getName()
-  if (IS_MAC) {
-    return path.join(app.getPath('home'), 'Library', 'Caches', `${appName}-updater`, 'pending')
-  } else if (IS_WINDOWS) {
-    // Windows uses LOCALAPPDATA, not APPDATA (roaming)
-    const localAppData = process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local')
-    return path.join(localAppData, `${appName}-updater`, 'pending')
-  } else {
-    // Linux
-    return path.join(app.getPath('home'), '.cache', `${appName}-updater`, 'pending')
-  }
-}
+// electron-builder lowercases extraMetadata.name when generating app-update.yml.
+const UPDATE_CACHE = 'storyflow-updater'
+const LEGACY_CACHES = ['@craft-agentelectron-updater', 'Storyflow-updater']
 
 // Module state — keeps track of update info for IPC queries
 let updateInfo: UpdateInfo = {
@@ -168,20 +148,9 @@ autoUpdater.on('update-available', (info) => {
     return
   }
 
-  // Fallback: check if file exists in cache directory
-  const existing = checkForExistingDownload(info)
-  if (existing.exists) {
-    mainLog.info(`[auto-update] Update already downloaded (file check), setting state to ready`)
-    updateInfo = {
-      ...updateInfo,
-      available: true,
-      latestVersion: info.version,
-      downloadState: 'ready',
-      downloadProgress: 100,
-    }
-    broadcastUpdateInfo()
-    return
-  }
+  // This event runs synchronously before electron-updater starts its download.
+  // Only update-downloaded can confirm the archive's hash and installer state.
+  if (autoUpdater.autoDownload) reusePendingUpdate(info)
 
   updateInfo = {
     ...updateInfo,
@@ -279,22 +248,6 @@ interface CheckOptions {
   autoDownload?: boolean
 }
 
-interface ExpectedUpdateFile {
-  fileName: string
-  sha512?: string
-}
-
-interface ExpectedUpdateInfo {
-  version?: string
-  files?: Array<{
-    url?: string
-    path?: string
-    sha512?: string
-  }>
-  path?: string
-  sha512?: string
-}
-
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
@@ -311,111 +264,47 @@ function updateFileName(value: unknown): string | undefined {
   }
 }
 
-function expectedUpdateFiles(update: ExpectedUpdateInfo): ExpectedUpdateFile[] {
-  const files: ExpectedUpdateFile[] = []
-
-  for (const file of update.files ?? []) {
-    const fileName = updateFileName(file.url ?? file.path)
-    if (!fileName) continue
-    files.push({
-      fileName,
-      sha512: asNonEmptyString(file.sha512),
-    })
-  }
-
-  const topLevelFileName = updateFileName(update.path)
-  if (topLevelFileName) {
-    files.push({
-      fileName: topLevelFileName,
-      sha512: asNonEmptyString(update.sha512),
-    })
-  }
-
-  const seen = new Set<string>()
-  return files.filter((file) => {
-    const key = `${file.fileName}:${file.sha512 ?? ''}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-}
-
-function matchesExpectedDownload(params: {
-  fileName: string
-  sha512?: string
-  expectedFiles: ExpectedUpdateFile[]
-}): boolean {
-  // A filename with no checksum can be a stale or swapped archive.
-  if (params.expectedFiles.length === 0 || !params.sha512) return false
-
-  return params.expectedFiles.some((expected) => {
-    if (expected.fileName !== params.fileName || !expected.sha512) return false
-    return params.sha512 === expected.sha512
-  })
-}
-
 /**
- * Check if a downloaded update already exists in the cache directory.
- * This helps detect updates that were downloaded in a previous session.
+ * Let electron-updater validate a previous release's pending package in its
+ * normal download flow. Never point it at an old directory: it empties pending
+ * on a checksum mismatch. Link only the matching archive, leaving originals in
+ * place and avoiding a second copy of a large installer on the main thread.
  */
-function checkForExistingDownload(expectedUpdate?: ExpectedUpdateInfo): { exists: boolean; version?: string } {
-  try {
-    const cacheDir = getUpdateCacheDir()
-    const expectedFiles = expectedUpdate ? expectedUpdateFiles(expectedUpdate) : []
-    mainLog.info(`[auto-update] Checking cache directory: ${cacheDir}`)
+function reusePendingUpdate(update: ReleaseInfo): void {
+  const base = getAppCacheDir()
+  const pending = path.join(base, UPDATE_CACHE, 'pending')
+  const metadata = path.join(pending, 'update-info.json')
+  if (fs.existsSync(metadata)) return
 
-    if (!fs.existsSync(cacheDir)) {
-      mainLog.info(`[auto-update] Cache directory does not exist`)
-      return { exists: false }
-    }
+  const files = [...(update.files ?? []), { url: update.path, sha512: update.sha512 }]
+  for (const name of LEGACY_CACHES) {
+    const legacy = path.join(base, name, 'pending')
+    const source = path.join(legacy, 'update-info.json')
+    if (!fs.existsSync(source)) continue
 
-    const files = fs.readdirSync(cacheDir)
-    mainLog.info(`[auto-update] Files in cache: ${JSON.stringify(files)}`)
+    try {
+      const info = readJsonFileSync<Record<string, unknown>>(source)
+      const fileName = asNonEmptyString(info.fileName)
+      if (!fileName || /[\\/]/.test(fileName) || !info.sha512) continue
+      if (!files.some(file => file.sha512 === info.sha512 && updateFileName(file.url) === fileName)) continue
 
-    // Look for update info file that electron-updater creates
-    const updateInfoFile = files.find(f => f === 'update-info.json')
-    if (updateInfoFile) {
-      const infoPath = path.join(cacheDir, updateInfoFile)
-      const info = readJsonFileSync(infoPath) as Record<string, unknown> | null
-      mainLog.info(`[auto-update] update-info.json contents: ${JSON.stringify(info)}`)
-
-      // electron-updater uses 'fileName' (not 'path') in update-info.json
-      const fileName = (info?.fileName || info?.path) as string | undefined
-      if (fileName && fs.existsSync(path.join(cacheDir, fileName))) {
-        const sha512 = asNonEmptyString(info?.sha512)
-        if (!matchesExpectedDownload({ fileName, sha512, expectedFiles })) {
-          mainLog.info(`[auto-update] Ignoring stale pending download: ${fileName}`)
-          return { exists: false }
-        }
-
-        mainLog.info(`[auto-update] Found existing download via update-info.json: ${fileName}`)
-        return { exists: true, version: info?.version as string }
+      const archive = path.join(legacy, fileName)
+      if (!fs.lstatSync(archive).isFile()) continue
+      fs.mkdirSync(pending, { recursive: true })
+      const destination = path.join(pending, fileName)
+      try {
+        fs.linkSync(archive, destination)
+      } catch (error) {
+        // Redirected profiles and some filesystems do not support hard links.
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
+        fs.copyFileSync(archive, destination, fs.constants.COPYFILE_EXCL)
       }
+      fs.writeFileSync(metadata, JSON.stringify(info), { flag: 'wx' })
+      mainLog.info(`[auto-update] Reusing pending package from ${name}`)
+      return
+    } catch (error) {
+      mainLog.warn('[auto-update] Could not reuse pending package:', error)
     }
-
-    // Fallback: check for any installer/zip/dmg file
-    const downloadFile = files.find(f =>
-      f.endsWith('.zip') ||
-      f.endsWith('.exe') ||
-      f.endsWith('.AppImage') ||
-      f.endsWith('.dmg') ||
-      f.endsWith('.nupkg')
-    )
-    if (downloadFile) {
-      if (!matchesExpectedDownload({ fileName: downloadFile, expectedFiles })) {
-        mainLog.info(`[auto-update] Ignoring unverified pending download: ${downloadFile}`)
-        return { exists: false }
-      }
-
-      mainLog.info(`[auto-update] Found existing download file: ${downloadFile}`)
-      return { exists: true }
-    }
-
-    mainLog.info(`[auto-update] No existing download found in cache`)
-    return { exists: false }
-  } catch (error) {
-    mainLog.warn('[auto-update] Error checking for existing download:', error)
-    return { exists: false }
   }
 }
 
@@ -458,20 +347,6 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
     if (result?.updateInfo) {
       // Give electron-updater time to fire update-downloaded if file exists
       await new Promise(resolve => setTimeout(resolve, 500))
-
-      // Double-check: if we're still showing 'downloading' but file exists, update state
-      if (updateInfo.downloadState === 'downloading') {
-        const existing = checkForExistingDownload(result.updateInfo)
-        if (existing.exists) {
-          mainLog.info('[auto-update] Update already downloaded, updating state to ready')
-          updateInfo = {
-            ...updateInfo,
-            downloadState: 'ready',
-            downloadProgress: 100,
-          }
-          broadcastUpdateInfo()
-        }
-      }
     }
   } catch (error) {
     mainLog.error('[auto-update] Check failed:', error)

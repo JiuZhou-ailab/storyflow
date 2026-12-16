@@ -23,7 +23,7 @@
  */
 
 import { watch, existsSync, readdirSync, statSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { basename, dirname, join } from 'path';
 import { homedir, platform } from 'os';
 import type { FSWatcher } from 'fs';
 import { CONFIG_DIR } from './paths.ts';
@@ -222,7 +222,7 @@ export function loadPreferences(): UserPreferences | null {
  * Uses recursive directory watching for workspace files.
  */
 export class ConfigWatcher {
-  private static globalWatchers: FSWatcher[] = [];
+  private static globalWatchers: Pick<FSWatcher, 'close'>[] = [];
   private static globalSubscribers: Set<ConfigWatcher> = new Set();
   private static globalDebounceTimers: Map<string, NodeJS.Timeout> = new Map();
   private static globalStarted = false;
@@ -519,38 +519,53 @@ export class ConfigWatcher {
   }
 
   private static watchGlobalSkillsDirOnce(): void {
+    const refresh = () => ConfigWatcher.debounceGlobal('global-skills', () => {
+      ConfigWatcher.forEachGlobalSubscriber(w => w.handleSkillsChange());
+    });
+
     for (const skillsDir of GLOBAL_AGENT_SKILLS_DIRS) {
-      if (!existsSync(skillsDir)) {
-        mkdirSync(skillsDir, { recursive: true });
-      }
+      let watcher: FSWatcher | undefined;
+      const attach = () => {
+        // Only watch the nearest existing ancestor non-recursively. Even .agents
+        // may be missing, and a recursive watch on the entire home is expensive.
+        let target = skillsDir;
+        let missing: string | undefined;
+        while (!existsSync(target)) {
+          missing = target;
+          const parent = dirname(target);
+          if (parent === target) return;
+          target = parent;
+        }
 
-      try {
-        const watcher = watch(
-          skillsDir,
-          { recursive: true },
-          (_eventType, filename) => {
-            if (!filename) return;
-
-            const normalizedPath = filename.replace(/\\/g, '/');
-            const parts = normalizedPath.split('/');
-            const file = parts[1];
-            if (
-              parts.length === 1
-              || file === 'SKILL.md'
-              || (file && /^icon\.(svg|png|jpg|jpeg)$/i.test(file))
-            ) {
-              ConfigWatcher.debounceGlobal('global-skills', () => {
-                ConfigWatcher.forEachGlobalSubscriber(w => w.handleSkillsChange());
-              });
+        try {
+          const next = watch(target, { recursive: !missing }, (_eventType, filename) => {
+            if (watcher !== next) return;
+            if (missing) {
+              if (filename && filename !== basename(missing)) return;
+              if (existsSync(missing)) attach();
+              return;
             }
-          },
-        );
 
-        ConfigWatcher.globalWatchers.push(watcher);
-        debug('[ConfigWatcher] Watching global Skills once:', skillsDir);
-      } catch (error) {
-        debug('[ConfigWatcher] Error watching global Skills directory:', skillsDir, error);
-      }
+            const parts = filename?.split(/[\\/]/);
+            const file = parts?.[1];
+            if (!parts || parts.length === 1 || file === 'SKILL.md'
+              || (file && /^icon\.(svg|png|jpg|jpeg)$/i.test(file))) {
+              refresh();
+            }
+          });
+          const previous = watcher;
+          previous?.close();
+          watcher = next;
+          // A whole populated tree can appear between the probe and watch().
+          if (missing && existsSync(missing)) attach();
+          else if (!missing && previous) refresh();
+        } catch (error) {
+          debug('[ConfigWatcher] Error watching global Skills directory:', target, error);
+        }
+      };
+
+      attach();
+      ConfigWatcher.globalWatchers.push({ close() { watcher?.close(); watcher = undefined; } });
     }
   }
 

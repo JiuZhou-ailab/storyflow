@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -54,15 +54,14 @@ mock.module('electron-updater', () => ({
   autoUpdater,
 }))
 
+mock.module('electron-updater/out/AppAdapter', () => ({
+  getAppCacheDir: () => join(homeDir, 'Library', 'Caches'),
+}))
+
 mock.module('electron', () => ({
   app: {
     get isPackaged() {
       return isPackaged
-    },
-    getName: () => 'Storyflow',
-    getPath: (name: string) => {
-      if (name === 'home') return homeDir
-      return join(homeDir, name)
     },
   },
 }))
@@ -102,14 +101,14 @@ afterEach(() => {
   }
 })
 
-function createStalePendingDownload(): void {
-  const pendingDir = join(homeDir, 'Library', 'Caches', 'Storyflow-updater', 'pending')
+function createPendingDownload(sha512?: string): void {
+  const pendingDir = join(homeDir, 'Library', 'Caches', '@craft-agentelectron-updater', 'pending')
   mkdirSync(pendingDir, { recursive: true })
   writeFileSync(
     join(pendingDir, 'update-info.json'),
     JSON.stringify({
       fileName: 'Storyflow-arm64.zip',
-      sha512: 'old-release-sha512',
+      sha512,
       isAdminRightsRequired: false,
     }),
   )
@@ -138,18 +137,31 @@ describe('auto-update stale cache handling', () => {
   it('does not mark a mismatched pending download as ready for the latest update', async () => {
     homeDir = join(tmpdir(), `storyflow-update-cache-${Date.now()}`)
     tempDirs.push(homeDir)
-    createStalePendingDownload()
+    createPendingDownload('old-release-sha512')
 
     const { checkForUpdates } = await import('../auto-update')
 
     const info = await checkForUpdates({ autoDownload: true })
 
+    expect(existsSync(join(homeDir, 'Library', 'Caches', 'storyflow-updater'))).toBe(false)
     expect(info).toMatchObject({
       available: true,
       latestVersion: '0.9.24',
       downloadState: 'downloading',
       downloadProgress: 0,
     })
+  })
+
+  it('leaves a matching Mac zip pending until electron-updater validates its bytes', async () => {
+    homeDir = join(tmpdir(), `storyflow-update-zip-${Date.now()}`)
+    tempDirs.push(homeDir)
+    createPendingDownload(latestUpdateInfo.sha512)
+
+    const { checkForUpdates } = await import('../auto-update')
+    const info = await checkForUpdates()
+    const pending = join(homeDir, 'Library', 'Caches', 'storyflow-updater', 'pending')
+    expect(existsSync(join(pending, latestUpdateInfo.path))).toBe(true)
+    expect(info.downloadState).toBe('downloading')
   })
 
   it('finishes application cleanup before handing off to the native updater', async () => {
@@ -313,17 +325,12 @@ describe('auto-update stale cache handling', () => {
   it('does not treat a cached file without a checksum as downloaded', async () => {
     homeDir = join(tmpdir(), `storyflow-update-nosha-${Date.now()}`)
     tempDirs.push(homeDir)
-    const pendingDir = join(homeDir, 'Library', 'Caches', 'Storyflow-updater', 'pending')
-    mkdirSync(pendingDir, { recursive: true })
-    writeFileSync(join(pendingDir, 'update-info.json'), JSON.stringify({
-      fileName: 'Storyflow-arm64.zip',
-      isAdminRightsRequired: false,
-    }))
-    writeFileSync(join(pendingDir, 'Storyflow-arm64.zip'), 'unverified archive')
+    createPendingDownload()
 
     const { checkForUpdates } = await import('../auto-update')
     const info = await checkForUpdates({ autoDownload: true })
 
+    expect(existsSync(join(homeDir, 'Library', 'Caches', 'storyflow-updater'))).toBe(false)
     expect(info).toMatchObject({
       available: true,
       latestVersion: '0.9.24',
