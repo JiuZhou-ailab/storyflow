@@ -281,6 +281,62 @@ describe('model stream diagnostics', () => {
     }
   })
 
+  const geminiStop = '{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"hey"}]}}]}'
+  const jsonHeaders = { 'content-type': 'application/json' }
+  const gemini = { api: 'google-generative-ai', model: 'gemini-3.8-flash' } as const
+
+  it.each([
+    ['missing closing bracket', '[' + geminiStop, 'upstream_interrupted'],
+    ['partial next object', '[' + geminiStop + ',{"usageMetadata":{', 'upstream_interrupted'],
+    ['malformed next object', '[' + geminiStop + ',{"usageMetadata":}]', 'upstream_interrupted'],
+    ['closed array', '[' + geminiStop + ']', 'completed'],
+    ['multiple complete objects', '[' + geminiStop + ',{},{}]', 'completed'],
+    ['nested separator', '[' + geminiStop + ',{"nested":[{},{}]}]', 'completed'],
+    ['separator inside text', '[' + geminiStop + ',{"value":"},{"}]', 'completed'],
+    ['non-object member', '[' + geminiStop + ',null,{},{}]', 'upstream_interrupted'],
+    ['blocked prompt', '[{"promptFeedback":{"blockReason":"SAFETY"}}]', 'completed'],
+    ['missing opening bracket', geminiStop + ']', 'upstream_interrupted'],
+    ['trailing comma', '[' + geminiStop + ',]', 'upstream_interrupted'],
+    ['trailing data', '[' + geminiStop + ']{}', 'upstream_interrupted'],
+    ['missing terminator', '[{"candidates":[]}]', 'upstream_interrupted'],
+    ['oversized event before stop', '[{"padding":"' + 'x'.repeat(70000) + '","usageMetadata":{"promptTokenCount":1}},\n'
+      + geminiStop + ']\r\n', 'completed'],
+  ])('checks Gemini JSON framing at EOF with %s', async (_, input, expected) => {
+    const bytes = new TextEncoder().encode(input)
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const result = observeModelStream(new Response(bytes, { headers: jsonHeaders }), gemini, Date.now())
+      expect(new Uint8Array(await result.arrayBuffer())).toEqual(bytes)
+      expect(log.mock.calls).toHaveLength(1)
+      const summary = log.mock.calls[0]?.[0]
+      expect(summary).toMatchObject({ phase: 'stream_end', end_reason: expected })
+      expect(summary).not.toHaveProperty('input_tokens')
+      expect(JSON.stringify(summary)).not.toContain('hey')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('prioritizes client cancellation while waiting for the Gemini array to close', async () => {
+    const first = new TextEncoder().encode('[' + geminiStop)
+    const upstream = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(first) },
+    }), { headers: jsonHeaders })
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const reader = observeModelStream(upstream, gemini, Date.now()).body!.getReader()
+      expect((await reader.read()).value).toEqual(first)
+      expect(log.mock.calls).toHaveLength(0)
+      await reader.cancel()
+      expect(log.mock.calls).toHaveLength(1)
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        phase: 'stream_end', end_reason: 'client_disconnected', stop_reason: 'STOP', text_length: 3,
+      })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it('handles fragmented Gemini JSON arrays only for streamGenerateContent', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)
     const text = 'private字}"\\{'
@@ -368,6 +424,23 @@ describe('Anthropic stream diagnostics', () => {
         ],
       })
       expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('records a truncated UTF-8 character after message_stop without changing the bytes', async () => {
+    const stop = new TextEncoder().encode('data: {"type":"message_stop"}\n\n')
+    const bytes = Uint8Array.of(...stop, 0xe4, 0xb8)
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const result = observeAnthropicStream(new Response(bytes, { headers }))
+      expect(new Uint8Array(await result.arrayBuffer())).toEqual(bytes)
+      expect(log.mock.calls).toHaveLength(1)
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        phase: 'stream_end', end_reason: 'upstream_interrupted', omitted: 0,
+        events: [{ type: 'message_stop' }, { type: 'incomplete' }],
+      })
     } finally {
       log.mockRestore()
     }

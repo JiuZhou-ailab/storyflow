@@ -32,8 +32,10 @@ and the validated NewAPI `upstream_request_id` to the headers log when present.
 
 - `end_reason` is `completed` on EOF after a protocol terminator (Anthropic
   `message_stop`, Responses completed or incomplete, Chat `[DONE]`, Gemini
-  finish or block reason). Read errors, in-band failures and premature EOF
-  yield `upstream_interrupted`. Stream cancellation or request abort yields
+  finish or block reason). Gemini JSON also requires a closed top-level array.
+  A partial SSE event or truncated UTF-8 sequence at EOF, read errors, in-band
+  failures and premature EOF yield `upstream_interrupted`, even if a stop reason
+  was already reported. Stream cancellation or request abort yields
   `client_disconnected`. Keep `enable_request_signal` enabled for HTTP disconnects.
 - Stream `duration_ms` and `first_text_ms` run from upstream headers, including
   usage registration. First text means the first parsed nonempty visible text

@@ -53,14 +53,29 @@ export function sseEvents(
   }
 
   function finish() {
-    if (line || data || oversized) skipped('incomplete')
+    if (!line && !data && !oversized) return true
+    skipped('incomplete')
+    return false
   }
   return { feed, finish }
 }
 
+// Compact streams often contain many complete objects in one chunk. Try a
+// bounded batch once per chunk, falling back to scanning if "},{" is nested
+// or inside a string. Only JSON.parse can confirm the candidate boundary.
+function parseBatch(input: string, start: number, end: number): object[] | undefined {
+  try {
+    const items = JSON.parse('[' + input.slice(start, end) + ']')
+    if (items.every((item: unknown) => item && typeof item === 'object' && !Array.isArray(item))) return items
+  } catch {
+    // The candidate wasn't a complete sequence of objects.
+  }
+}
+
 // Without alt=sse, streamGenerateContent can send a JSON array of objects.
 // Track object boundaries even when a part contains escaped quotes or braces.
-export function geminiJsonEvents(dispatch: (data: string) => void) {
+export function geminiJsonEvents(dispatch: (data: string | object) => void) {
+  let state: 'start' | 'first' | 'next' | 'separator' | 'closed' | 'invalid' = 'start'
   let depth = 0
   let quoted = false
   let escaped = false
@@ -68,19 +83,44 @@ export function geminiJsonEvents(dispatch: (data: string) => void) {
   let oversized = false
 
   function feed(input: string) {
+    if (state === 'invalid') return
     let start = 0
+    let batchEnd = input.length <= MAX_EVENT_SIZE ? input.lastIndexOf('},{') + 1 : 0
     for (let i = 0; i < input.length; i++) {
       const ch = input[i]
-      if (quoted) {
+      if (!depth) {
+        if (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') continue
+        if (state === 'start' && ch === '[') state = 'first'
+        else if (state === 'separator' && ch === ',') state = 'next'
+        else if ((state === 'first' || state === 'separator') && ch === ']') state = 'closed'
+        else if ((state === 'first' || state === 'next') && ch === '{') {
+          if (batchEnd > i) {
+            const items = parseBatch(input, i, batchEnd)
+            if (items) {
+              for (const item of items) dispatch(item)
+              i = batchEnd - 1
+              state = 'separator'
+              continue
+            }
+            batchEnd = 0
+          }
+          start = i
+          depth = 1
+        } else {
+          state = 'invalid'
+          return
+        }
+      } else if (quoted) {
         if (escaped) escaped = false
         else if (ch === '\\') escaped = true
         else if (ch === '"') quoted = false
       } else if (ch === '"') {
         quoted = true
       } else if (ch === '{') {
-        if (depth++ === 0) start = i
-      } else if (ch === '}' && depth && --depth === 0) {
+        depth++
+      } else if (ch === '}' && --depth === 0) {
         if (!oversized && data.length + i + 1 - start <= MAX_EVENT_SIZE) dispatch(data + input.slice(start, i + 1))
+        state = 'separator'
         data = ''
         oversized = false
       }
@@ -90,5 +130,5 @@ export function geminiJsonEvents(dispatch: (data: string) => void) {
       else data += input.slice(start)
     }
   }
-  return { feed, finish() {} }
+  return { feed, finish: () => state === 'closed' }
 }
