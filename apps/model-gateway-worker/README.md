@@ -16,6 +16,15 @@ Files: `wrangler.toml`, `package.json`, and `src/` for the Worker entrypoint plu
 public error codes and response shapes. Logs mark `phase: headers`; HTTP 200 is
 not stream completion. Model selection/retries live in Pi, never in this Worker.
 
+For `wallet_usage_record_failed`, match `receipt_id` to NewAPI's
+`x-oneapi-request-id` and `user` / `model_call_id` to the gateway request log.
+Missing or invalid IDs are null. Free and canary requests have no paid `usage_id`.
+`retry_exhausted` means the gateway retried the RPC and the second call failed.
+`reason` describes the final failure using fixed categories or known error names.
+For `wallet_usage_defer_failed`, the scheduled scan receives only `usage_id` and
+`receipt_id`. Use `usage_id` to look up the billing row. The request context
+(`user`, `model_call_id`, `billing_tier`) is null and the gateway does not retry deferral.
+
 For successful `/v1/messages` SSE responses, find `phase: anthropic_stream`
 in the same Worker invocation as the headers log. Compare the first 64 events'
 block types and indices with the final `stop_reason` and aggregate `text_length`
