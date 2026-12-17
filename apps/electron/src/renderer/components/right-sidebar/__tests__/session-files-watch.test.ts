@@ -28,7 +28,7 @@ describe('session file refresh', () => {
   })
 
   it('retries the legacy call when the host rejects the tree view', async () => {
-    const files = [{ name: 'draft.md', path: '/draft.md', type: 'file' }]
+    const files = [{ name: 'draft.md', path: '/draft.md', type: 'file' as const }]
     const calls: Array<string | undefined> = []
     globalThis.window = {
       electronAPI: {
