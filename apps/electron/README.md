@@ -87,34 +87,15 @@ new CraftAgent({ workspace, model })
 
 ## Environment Variables
 
-### Gmail OAuth (via 1Password CLI)
+### Gmail OAuth for local development
 
-Gmail OAuth credentials are synced from 1Password to a local `.env` file.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a **Desktop app** OAuth client and configure the consent screen for the [Gmail scopes in `GOOGLE_SERVICE_SCOPES.gmail`](../../packages/shared/src/auth/google-oauth.ts).
+2. In the repository root, create or edit the gitignored `.env.local` file. Add one `KEY=value` line for each credential. You can also export both variables in the shell that starts Electron. Exported values take precedence.
+   - `GOOGLE_OAUTH_CLIENT_ID` holds the client ID.
+   - `GOOGLE_OAUTH_CLIENT_SECRET` holds the client secret.
+3. Run `bun run electron:dev` from the repository root. Restart this command after changing either value.
 
-**One-time setup:**
-```bash
-# 1. Install 1Password CLI
-brew install 1password-cli
-
-# 2. Enable CLI integration: 1Password app → Settings → Developer → CLI Integration
-
-# 3. Sync secrets (requires Touch ID once)
-bun run sync-secrets
-```
-
-**That's it!** Now `bun run electron:dev` and `bun run electron:start` work without prompts.
-
-**How it works:**
-- `.env.1password` contains `op://` references to the `Dev_Craft_Agents` vault
-- `bun run sync-secrets` resolves references → writes `.env` (gitignored)
-- Secrets are baked into the build at compile time via esbuild `--define` flags
-
-**Creating your own OAuth credentials:**
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials
-2. Create OAuth Client ID (Desktop app type)
-3. Enable required scopes in OAuth consent screen:
-   - `https://www.googleapis.com/auth/gmail.readonly`
-   - `https://www.googleapis.com/auth/userinfo.email`
+The dev build embeds both values in the Electron main process bundle. Keep `.env.local` and the generated bundle private.
 
 ## Build Process
 
