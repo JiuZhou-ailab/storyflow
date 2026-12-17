@@ -238,8 +238,9 @@ export const mockElectronAPI = {
   },
 
   // Session files API used by SessionFilesSection (Info popover)
-  getSessionFiles: async (sessionId: string, view?: 'conversation') => {
+  getSessionFiles: async (sessionId: string, view?: 'conversation' | 'tree') => {
     console.log('[Playground] getSessionFiles called:', sessionId)
+    if (view === 'tree') return { files: [], truncated: false }
     return view === 'conversation' ? { groups: [], truncated: false } : []
   },
 
@@ -250,6 +251,8 @@ export const mockElectronAPI = {
   unwatchSessionFiles: () => {
     console.log('[Playground] unwatchSessionFiles called')
   },
+
+  onReconnected: () => () => undefined,
 
   onSessionFilesChanged: (callback: (sessionId: string) => void) => {
     console.log('[Playground] onSessionFilesChanged subscribed')

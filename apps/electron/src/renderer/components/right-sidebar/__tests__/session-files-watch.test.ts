@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
-import { restoreSessionFileWatch } from '../session-files-watch'
+import { loadSessionFileTree, restoreSessionFileWatch } from '../session-files-watch'
 
-describe('restoreSessionFileWatch', () => {
+describe('session file refresh', () => {
   const originalWindow = globalThis.window
   const originalConsoleError = console.error
 
@@ -17,6 +17,44 @@ describe('restoreSessionFileWatch', () => {
       // @ts-expect-error test cleanup for window shim
       delete globalThis.window
     }
+  })
+
+  it('accepts an array when the host ignores the view argument', async () => {
+    globalThis.window = {
+      electronAPI: { getSessionFiles: async () => [] },
+    } as unknown as typeof window
+
+    expect(await loadSessionFileTree('session-1')).toEqual({ files: [], truncated: false })
+  })
+
+  it('retries the legacy call when the host rejects the tree view', async () => {
+    const files = [{ name: 'draft.md', path: '/draft.md', type: 'file' }]
+    const calls: Array<string | undefined> = []
+    globalThis.window = {
+      electronAPI: {
+        getSessionFiles: async (_sessionId: string, view?: string) => {
+          calls.push(view)
+          if (view) throw new Error('Invalid session files view')
+          return files
+        },
+      },
+    } as unknown as typeof window
+
+    expect(await loadSessionFileTree('session-1')).toEqual({ files, truncated: false })
+    expect(calls).toEqual(['tree', undefined])
+  })
+
+  it('propagates read failures without replacing the tree with a legacy response', async () => {
+    globalThis.window = {
+      electronAPI: {
+        getSessionFiles: async (_sessionId: string, view?: string) => {
+          if (view === 'tree') throw new Error('permission denied')
+          return []
+        },
+      },
+    } as unknown as typeof window
+
+    await expect(loadSessionFileTree('session-1')).rejects.toThrow('permission denied')
   })
 
   it('re-establishes the file watch and reloads files', async () => {

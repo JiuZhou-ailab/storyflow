@@ -435,6 +435,12 @@ export interface SessionFile {
   children?: SessionFile[]
 }
 
+/** Session info tree with a shared entry limit across all directories. */
+export interface SessionFileTree {
+  files: SessionFile[]
+  truncated: boolean
+}
+
 /** User-facing files owned by one conversation, not its runtime storage tree. */
 export interface ConversationFile extends SessionFile {
   modifiedAt?: number

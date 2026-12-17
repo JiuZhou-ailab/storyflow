@@ -305,6 +305,7 @@ import type {
   TestLlmConnectionResult,
   SkillFile,
   SessionFile,
+  SessionFileTree,
   OAuthResult,
   McpToolsResult,
   GitBashStatus,
@@ -614,6 +615,7 @@ export interface ElectronAPI {
 
   // Session Info Panel
   getSessionFiles(sessionId: string): Promise<SessionFile[]>
+  getSessionFiles(sessionId: string, view: 'tree'): Promise<SessionFileTree>
   getSessionFiles(sessionId: string, view: 'conversation'): Promise<ConversationFiles>
   getSessionNotes(sessionId: string): Promise<string>
   setSessionNotes(sessionId: string, content: string): Promise<void>

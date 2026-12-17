@@ -5,7 +5,7 @@
 import { readFile, writeFile } from 'fs/promises'
 import { watch } from 'fs'
 import { join } from 'path'
-import { RPC_CHANNELS, type FileAttachment, type NovelSelectionRewriteRequest, type SendMessageOptions, type SessionEvent, type SessionFile, type SessionRewindResult } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type FileAttachment, type NovelSelectionRewriteRequest, type SendMessageOptions, type SessionEvent, type SessionFile, type SessionFileTree, type SessionRewindResult } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
@@ -66,60 +66,45 @@ export function cleanupSessionFileWatchForClient(clientId: string, consumerId?: 
   if (consumers.size === 0) clientSessionWatches.delete(clientId)
 }
 
-// Recursive directory scanner for session files.
-// ponytail: process at most 500 non-hidden entries; each directory is still fully
-// enumerated and sorted. Use lazy children when a reproduced browsing task needs omitted
-// entries. This legacy array has no truncation flag; an expanded contract must expose
-// omissions and bound directory enumeration as well as returned nodes.
-async function scanSessionDirectory(
-  dirPath: string,
-  budget = { remaining: SESSION_FILE_TREE_MAX_ENTRIES },
-): Promise<SessionFile[]> {
+// Each directory is enumerated and sorted eagerly. Share the scan budget across
+// levels, counting non-hidden directories even when their children are empty.
+async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTree> {
   const { readdir, stat } = await import('fs/promises')
-  const entries = await readdir(dirPath, { withFileTypes: true })
-  const files: SessionFile[] = []
+  let remaining = SESSION_FILE_TREE_MAX_ENTRIES
+  let truncated = false
 
-  entries.sort((a, b) => {
-    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
-    return a.name.localeCompare(b.name)
-  })
-
-  for (const entry of entries) {
-    // Skip internal and hidden files
-    if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
-    if (budget.remaining <= 0) break
-
-    const fullPath = join(dirPath, entry.name)
-    budget.remaining -= 1
-
-    if (entry.isDirectory()) {
-      // Recursively scan subdirectory
-      const children = await scanSessionDirectory(fullPath, budget)
-      // Only include non-empty directories
-      if (children.length > 0) {
-        files.push({
-          name: entry.name,
-          path: fullPath,
-          type: 'directory',
-          children,
-        })
+  async function scan(dirPath: string): Promise<SessionFile[]> {
+    const entries = await readdir(dirPath, { withFileTypes: true })
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+    const files: SessionFile[] = []
+    for (const entry of entries) {
+      if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
+      if (remaining === 0) {
+        truncated = true
+        break
       }
-    } else {
-      const stats = await stat(fullPath)
-      files.push({
-        name: entry.name,
-        path: fullPath,
-        type: 'file',
-        size: stats.size,
-      })
+
+      const path = join(dirPath, entry.name)
+      remaining -= 1
+      try {
+        if (entry.isDirectory()) {
+          const children = await scan(path)
+          if (children.length) files.push({ name: entry.name, path, type: 'directory', children })
+        } else {
+          const { size } = await stat(path)
+          files.push({ name: entry.name, path, type: 'file', size })
+        }
+      } catch (error) {
+        // Only a child that vanished after readdir is skippable. Root failures propagate.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        remaining += 1
+      }
     }
+    return files
   }
 
-  // Sort: directories first, then alphabetically
-  return files.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
-    return a.name.localeCompare(b.name)
-  })
+  const files = await scan(sessionPath)
+  return { files, truncated }
 }
 
 export const HANDLED_CHANNELS = [
@@ -534,20 +519,13 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   // ============================================================
 
   // Get files in session directory (recursive tree structure)
-  server.handle(RPC_CHANNELS.sessions.GET_FILES, async (_ctx, sessionId: string, view?: 'conversation') => {
-    if (view !== undefined && view !== 'conversation') throw new Error('Invalid session files view')
+  server.handle(RPC_CHANNELS.sessions.GET_FILES, async (_ctx, sessionId: string, view?: 'conversation' | 'tree') => {
     if (view === 'conversation') {
       return sessionManager.withSessionPathOperation(sessionId, getConversationFiles)
     }
-    try {
-      return await sessionManager.withSessionPathOperation(
-        sessionId,
-        sessionPath => scanSessionDirectory(sessionPath),
-      )
-    } catch (error) {
-      log.error('Failed to get session files:', error)
-      return []
-    }
+    if (view !== undefined && view !== 'tree') throw new Error('Invalid session files view')
+    const tree = await sessionManager.withSessionPathOperation(sessionId, scanSessionDirectory)
+    return view === 'tree' ? tree : tree.files
   })
 
   // Start watching a session directory for file changes (per client)
