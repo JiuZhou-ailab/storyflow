@@ -380,7 +380,10 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
         return { code: 'wallet_payment_due' }
       }
       const debtStartedAt = Date.now()
-      const deadline = Date.now() + 8_000
+      // Check only before starting each collection attempt. A debit started just before 8s
+      // can use the full 10s wallet timeout, so admission can wait ~18s for collection
+      // plus time for balance checks, D1 retries and recording the receipt.
+      const debtAttemptStartCutoff = Date.now() + 8_000
       for (;;) {
         const charge = await withWalletD1(env, 'admit_next_debt', db =>
           db.prepare(BILLING_CORE_SQL.admitNextDebt).bind(subject)
@@ -390,7 +393,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
           balance = await provider.balance(account.user_id, subject)
           break
         }
-        if (balance < charge.remainder || Date.now() >= deadline) {
+        if (balance < charge.remainder || Date.now() >= debtAttemptStartCutoff) {
           debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
           emitAdmitTelemetry('payment_due', 'wallet_payment_due')
           return { code: 'wallet_payment_due' }

@@ -1191,6 +1191,40 @@ try {
     assert('id' in await admitBilling(baseEnv, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch))
     assert.equal(debits.length, debitsBeforeReuse + 1)
     assert.equal(balances.get(140), 98)
+
+    // 5l) The second debit starts before 8s and finishes at or beyond the cutoff.
+    // Admission must record both receipts and leave the third debt unclaimed.
+    for (const { userId, firstMs, secondMs } of [
+      { userId: 141, firstMs: 7_999, secondMs: 1 },
+      { userId: 142, firstMs: 7_900, secondMs: 9_900 },
+    ]) {
+      const subject = `feishu:debt-cutoff-${userId}`
+      await seedUser(subject, userId, 'Slow wallet')
+      balances.set(userId, 100)
+      for (let i = 0; i < 3; i++) await seedDebt(subject, 2)
+
+      const start = fakeNow
+      const debitStartMs: number[] = []
+      onDeduct = () => {
+        debitStartMs.push(fakeNow - start)
+        fakeNow += debitStartMs.length === 1 ? firstMs : secondMs
+      }
+      try {
+        assert.deepEqual(await admitBilling(baseEnv, { subject, model: 'gpt-5.6-sol' }, providerFetch), { code: 'wallet_payment_due' })
+      } finally {
+        onDeduct = undefined
+      }
+      assert.deepEqual(debitStartMs, [0, firstMs])
+      const charges = await db.prepare(`SELECT c.status, c.paid_points, p.status AS payment, p.confirmed_points,
+          p.started_at, p.finished_at
+        FROM billing_charges c LEFT JOIN billing_payments p ON p.usage_id = c.usage_id
+        WHERE c.subject = ? ORDER BY c.rowid`).bind(subject).all()
+      assert.deepEqual(charges.results, [
+        { status: 'settled', paid_points: 2, payment: 'confirmed', confirmed_points: 2, started_at: start, finished_at: start + firstMs },
+        { status: 'settled', paid_points: 2, payment: 'confirmed', confirmed_points: 2, started_at: start + firstMs, finished_at: start + firstMs + secondMs },
+        { status: 'debt', paid_points: 0, payment: null, confirmed_points: null, started_at: null, finished_at: null },
+      ])
+    }
   } finally {
     Date.now = realDateNow
     console.warn = realConsoleWarn
