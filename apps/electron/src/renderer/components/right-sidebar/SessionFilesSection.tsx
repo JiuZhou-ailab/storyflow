@@ -29,11 +29,11 @@ import {
   StyledContextMenuContent,
   StyledContextMenuItem,
 } from '@/components/ui/styled-context-menu'
-import type { SessionFile } from '../../../shared/types'
+import type { SessionFile, SessionFileTree } from '../../../shared/types'
 import { cn } from '@/lib/utils'
 import * as storage from '@/lib/local-storage'
 import { getFileManagerName } from '@/lib/platform'
-import { restoreSessionFileWatch } from './session-files-watch'
+import { loadSessionFileTree, restoreSessionFileWatch } from './session-files-watch'
 
 /**
  * Stagger animation variants for child items - matches LeftSidebar pattern
@@ -400,91 +400,55 @@ function FileTreeItem({
 /**
  * Section displaying session files as a tree
  */
-export function SessionFilesSection({ sessionId, className, sessionFolderPath, onOpenFile, hideHeader = false }: SessionFilesSectionProps) {
+export function SessionFilesSection(props: SessionFilesSectionProps) {
+  // Retain the last successful tree only within its own session.
+  if (!props.sessionId) return null
+  return <SessionFilesContent key={props.sessionId} {...props} sessionId={props.sessionId} />
+}
+
+function SessionFilesContent({ sessionId, className, sessionFolderPath, onOpenFile, hideHeader = false }: SessionFilesSectionProps & { sessionId: string }) {
   const { t } = useTranslation()
-  const [files, setFiles] = useState<SessionFile[]>([])
-  const [isLoading, setIsLoading] = useState(false)
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set())
-  const mountedRef = useRef(true)
+  const [{ files, truncated }, setTree] = useState<SessionFileTree>({ files: [], truncated: false })
+  const [isLoading, setIsLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [expandedPaths, setExpandedPaths] = useState(() => {
+    const saved = storage.get<string[]>(storage.KEYS.sessionFilesExpandedFolders, [], sessionId)
+    return new Set(saved.slice(0, MAX_RESTORED_EXPANDED_FOLDERS))
+  })
+  const request = useRef(0)
 
-  // Load expanded paths from storage when session changes.
-  useEffect(() => {
-    if (sessionId) {
-      const raw = storage.getRaw(storage.KEYS.sessionFilesExpandedFolders, sessionId)
-      if (raw !== null) {
-        const saved = storage.get<string[]>(storage.KEYS.sessionFilesExpandedFolders, [], sessionId)
-        setExpandedPaths(new Set(saved.slice(0, MAX_RESTORED_EXPANDED_FOLDERS)))
-      } else {
-        setExpandedPaths(new Set())
-      }
-    } else {
-      setExpandedPaths(new Set())
-    }
-  }, [sessionId])
-
-  // Save expanded paths to storage when they change
-  const saveExpandedPaths = useCallback((paths: Set<string>) => {
-    if (sessionId) {
-      storage.set(storage.KEYS.sessionFilesExpandedFolders, Array.from(paths), sessionId)
-    }
-  }, [sessionId])
-
-  // Load files
   const loadFiles = useCallback(async () => {
-    if (!sessionId) {
-      setFiles([])
-      return
-    }
-
+    const version = ++request.current
     setIsLoading(true)
     try {
-      const sessionFiles = await window.electronAPI.getSessionFiles(sessionId)
-      if (mountedRef.current) {
-        setFiles(sessionFiles)
-      }
+      const tree = await loadSessionFileTree(sessionId)
+      if (version !== request.current) return
+      setTree(tree)
+      setFailed(false)
     } catch (error) {
+      if (version !== request.current) return
       console.error('Failed to load session files:', error)
-      if (mountedRef.current) {
-        setFiles([])
-      }
+      setFailed(true)
     } finally {
-      if (mountedRef.current) {
-        setIsLoading(false)
-      }
+      if (version === request.current) setIsLoading(false)
     }
   }, [sessionId])
 
-  // Initial load and file watcher setup
   useEffect(() => {
-    mountedRef.current = true
-    loadFiles()
-
-    if (sessionId) {
-      // Start watching for file changes
-      void window.electronAPI.watchSessionFiles(sessionId)
-
-      // Listen for file change events
-      const unsubscribe = window.electronAPI.onSessionFilesChanged((changedSessionId) => {
-        if (changedSessionId === sessionId && mountedRef.current) {
-          void loadFiles()
-        }
-      })
-
-      const unsubscribeReconnect = window.electronAPI.onReconnected(() => {
-        if (!mountedRef.current) return
-        void restoreSessionFileWatch(sessionId, loadFiles)
-      })
-
-      return () => {
-        mountedRef.current = false
-        unsubscribe()
-        unsubscribeReconnect()
-        void window.electronAPI.unwatchSessionFiles()
-      }
-    }
+    void loadFiles()
+    void window.electronAPI.watchSessionFiles(sessionId)
+    const unsubscribe = window.electronAPI.onSessionFilesChanged((changedSessionId) => {
+      if (changedSessionId === sessionId) void loadFiles()
+    })
+    const unsubscribeReconnect = window.electronAPI.onReconnected(() => {
+      void restoreSessionFileWatch(sessionId, loadFiles)
+    })
 
     return () => {
-      mountedRef.current = false
+      request.current += 1
+      unsubscribe()
+      unsubscribeReconnect()
+      void window.electronAPI.unwatchSessionFiles()
     }
   }, [sessionId, loadFiles])
 
@@ -524,14 +488,10 @@ export function SessionFilesSection({ sessionId, className, sessionFolderPath, o
       } else {
         next.add(path)
       }
-      saveExpandedPaths(next)
+      storage.set(storage.KEYS.sessionFilesExpandedFolders, Array.from(next), sessionId)
       return next
     })
-  }, [saveExpandedPaths])
-
-  if (!sessionId) {
-    return null
-  }
+  }, [sessionId])
 
   return (
     <div className={cn('flex flex-col h-full min-h-0', className)}>
@@ -551,16 +511,34 @@ export function SessionFilesSection({ sessionId, className, sessionFolderPath, o
         </div>
       )}
 
+      {failed && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 text-xs">
+          <span className="text-destructive">{t('conversationFiles.loadFailed')}</span>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => void loadFiles()}
+            className="shrink-0 underline underline-offset-2 disabled:opacity-50"
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+      {truncated && (
+        <p role="status" className="shrink-0 px-4 pb-2 text-xs text-muted-foreground">{t('conversationFiles.truncated')}</p>
+      )}
+
       {/* File tree - px-2 is on nav to match LeftSidebar exactly (constrains grid width) */}
       {/* overflow-x-hidden prevents horizontal scroll, forcing truncation */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-2 min-h-0">
-        {files.length === 0 ? (
+        {files.length === 0 && !failed && !truncated && (
           <div className="px-4 text-muted-foreground select-none">
             <p className="text-xs">
               {isLoading ? t('chat.sessionFilesLoading') : t('chat.sessionFilesEmpty')}
             </p>
           </div>
-        ) : (
+        )}
+        {files.length > 0 && (
           /* Root nav has px-2 to match LeftSidebar exactly - this constrains grid width */
           <nav className="grid gap-0.5 px-2">
             {files.map((file) => (
