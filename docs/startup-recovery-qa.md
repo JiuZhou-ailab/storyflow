@@ -20,6 +20,8 @@
 Windows release job 在上传资产前执行 `scripts/verify-windows-startup.ps1`，安装当前 NSIS，
 通过安装器创建的快捷方式验证首屏、二次启动、正常退出重开和强制结束后重开；再使用独立
 Host/profile 从上一个已发布安装器升级到当前安装器。升级链中不删锁、不换 profile。
+升级重启通过后，仅 PR 额外运行安装后的桌面功能测试。PR 和 Windows 发版都会在卸载前停止应用，
+并在卸载后、重装后分别确认启动日志中的标记仍在，且仍能通过自由对话目录的 Junction 读到原文件内容。
 CDP 必须看到可见应用页面并成功执行工作区 RPC；进程存在或出现任意窗口均不算成功。
 二次启动须先完成进程交接，再通过首个 owner 已验证的 CDP endpoint 检查页面和正常退出；
 重复进程可能覆盖 profile 的 `DevToolsActivePort`，真正重启时才重新发现 endpoint。
