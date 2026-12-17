@@ -202,8 +202,8 @@ try {
       Set-Content (Join-Path $EvidenceDirectory 'installer-hash.json')
     & bun e2e/core/installed-desktop-features.ts $exe | Tee-Object -FilePath (Join-Path $EvidenceDirectory 'installed-desktop-features.log')
     if ($LASTEXITCODE -ne 0) { throw 'Installed desktop feature verification failed' }
-    Test-UninstallPreservesUserData
   }
+  Test-UninstallPreservesUserData
 } finally {
   Stop-TestApp
   foreach ($profileName in @('profile', 'upgrade-profile')) {
