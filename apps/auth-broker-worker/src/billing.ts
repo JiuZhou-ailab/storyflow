@@ -14,7 +14,7 @@ import {
   type QueueMessageLike,
   type QueueProducerLike,
 } from './payment-dispatch'
-import { object, WALLET_TIMEOUT_MS, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
+import { JumengBalanceError, object, WALLET_TIMEOUT_MS, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
 export {
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
@@ -227,7 +227,7 @@ export async function withD1Retry<T>(
       if (attempt >= maxRetries || !isRetryableD1Error(error)) throw error
       const base = baseDelays[attempt]!
       const delayMs = Math.max(1, Math.round(base * (0.5 + random() * 0.5)))
-      console.warn({ error: 'wallet_d1_retry', op, attempt: attempt + 1, delay_ms: delayMs, reason: errorSummary(error) })
+      console.warn({ error: 'wallet_d1_retry', op, attempt: attempt + 1, delay_ms: delayMs })
       writeBackendMetric(env.METRICS, {
         event: 'd1_retry',
         service: 'auth-broker',
@@ -281,6 +281,32 @@ export async function bindJumengFromFeishu(env: BillingEnv, subject: string, fei
   }
 }
 
+// Identify D1 at the call boundary. Network errors from Jumeng can match the D1 retry rules too.
+class WalletD1Error extends Error {}
+
+async function withWalletD1<T>(
+  env: BillingEnv,
+  op: string,
+  run: (db: Database, attempt: number) => Promise<T>,
+  options?: D1RetryOptions,
+): Promise<T> {
+  try {
+    return await withD1Retry(env, op, run, options)
+  } catch (cause) {
+    throw new WalletD1Error('Wallet database unavailable', { cause })
+  }
+}
+
+function walletFailureDetails(error: unknown) {
+  if (error instanceof WalletD1Error) return { reason: 'd1' }
+  if (error instanceof JumengBalanceError) {
+    return error.reason === 'jumeng_http'
+      ? { reason: error.reason, http_status: error.httpStatus }
+      : { reason: error.reason }
+  }
+  return { reason: 'other' }
+}
+
 export async function admitBilling(env: BillingEnv, { subject, model }: BillingAdmission, fetchImpl: FetchLike = fetch): Promise<BillingAdmissionResult> {
   const startedAt = Date.now()
   let d1ReadMs = 0
@@ -296,7 +322,6 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     const providerMs = providerBalanceMs + debtCollectMs
     console.log(JSON.stringify({
       event: 'billing_admit_timing',
-      subject,
       model,
       outcome,
       ...(errorCode ? { code: errorCode } : {}),
@@ -337,7 +362,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       return { code: 'wallet_unavailable' }
     }
     const readStartedAt = Date.now()
-    const account = await withD1Retry(env, 'admit_read_account', db =>
+    const account = await withWalletD1(env, 'admit_read_account', db =>
       db.prepare(BILLING_CORE_SQL.admitReadAccount).bind(subject).first<AccountDebt>())
     d1ReadMs = Math.max(0, Date.now() - readStartedAt)
     if (!account) {
@@ -357,7 +382,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       const debtStartedAt = Date.now()
       const deadline = Date.now() + 8_000
       for (;;) {
-        const charge = await withD1Retry(env, 'admit_next_debt', db =>
+        const charge = await withWalletD1(env, 'admit_next_debt', db =>
           db.prepare(BILLING_CORE_SQL.admitNextDebt).bind(subject)
             .first<{ usage_id: string; remainder: number }>())
         if (!charge) {
@@ -402,7 +427,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     const id = crypto.randomUUID()
     const now = Date.now()
     const insertStartedAt = Date.now()
-    const admitted = await withD1Retry(env, 'admit_insert_usage', async (db, attempt) => {
+    const admitted = await withWalletD1(env, 'admit_insert_usage', async (db, attempt) => {
       const result = await db.prepare(BILLING_CORE_SQL.admitInsertUsage)
         .bind(id, model, now, now + LATE_HEADERS, subject, account.user_id).run()
       if (result.meta.changes === 1) return true
@@ -426,8 +451,8 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     emitAdmitTelemetry('unavailable', 'wallet_unavailable')
     return { code: 'wallet_unavailable' }
   } catch (error) {
-    const retryableD1 = isRetryableD1Error(error)
-    console.error({ error: 'wallet_admit_unavailable', retryable_d1: retryableD1, reason: errorSummary(error) })
+    const retryableD1 = error instanceof WalletD1Error && isRetryableD1Error(error.cause)
+    console.warn({ error: 'wallet_admit_unavailable', ...walletFailureDetails(error) })
     emitAdmitTelemetry('unavailable', 'wallet_unavailable', retryableD1 ? 'retryable_d1' : 'non_retryable')
     return { code: 'wallet_unavailable' }
   }
@@ -662,7 +687,7 @@ export async function walletRequest(
   try {
     if (!path) {
       const d1Start = Date.now()
-      const { account, state } = await withD1Retry(env, 'wallet_view', async db => ({
+      const { account, state } = await withWalletD1(env, 'wallet_view', async db => ({
         account: await binding(db, subject),
         state: await debits(db, subject),
       }))
@@ -677,7 +702,7 @@ export async function walletRequest(
     }
     if (path === '/jumeng') {
       const bindStart = Date.now()
-      const account = await withD1Retry(env, 'wallet_jumeng_binding', db => binding(db, subject))
+      const account = await withWalletD1(env, 'wallet_jumeng_binding', db => binding(db, subject))
       d1Ms += Math.max(0, Date.now() - bindStart)
       if (!account) {
         emitWalletMetric('unbound', 409, 'wallet_jumeng_unbound')
@@ -691,13 +716,14 @@ export async function walletRequest(
           providerMs = Math.max(0, Date.now() - provStart)
           emitWalletMetric('ok', 200, '', 'live')
           return Response.json({ balance: String(balance), asOf: Date.now(), stale: false } satisfies WalletBalance, { headers })
-        } catch {
+        } catch (error) {
+          console.warn({ error: 'wallet_balance_unavailable', ...walletFailureDetails(error) })
           providerMs = Math.max(0, Date.now() - provStart)
           /* Display only a confirmed snapshot; never treat it as a fresh balance. */
         }
       }
       const snapStart = Date.now()
-      const snapshot = await withD1Retry(env, 'wallet_jumeng_snapshot', db =>
+      const snapshot = await withWalletD1(env, 'wallet_jumeng_snapshot', db =>
         db.prepare(BILLING_CORE_SQL.walletJumengSnapshot)
           .bind(subject, account.user_id).first<{ balance: number; asOf: number }>())
       d1Ms += Math.max(0, Date.now() - snapStart)
@@ -725,7 +751,7 @@ export async function walletRequest(
       }
     }
     const entriesStart = Date.now()
-    const results = await withD1Retry(env, 'wallet_entries', async db => {
+    const results = await withWalletD1(env, 'wallet_entries', async db => {
       let before = Number.MAX_SAFE_INTEGER
       if (cursor !== null) {
         const createdAt = usageMatch
@@ -756,8 +782,8 @@ export async function walletRequest(
       nextCursor: results.length > LEDGER_PAGE_SIZE ? items[LEDGER_PAGE_SIZE - 1]!.id : null,
     } satisfies WalletEntriesPage, { headers })
   } catch (error) {
-    const retryableD1 = isRetryableD1Error(error)
-    console.error({ error: 'wallet_request_unavailable', path: routePath, retryable_d1: retryableD1, reason: errorSummary(error) })
+    const retryableD1 = error instanceof WalletD1Error && isRetryableD1Error(error.cause)
+    console.warn({ error: 'wallet_request_unavailable', ...walletFailureDetails(error) })
     emitWalletMetric('unavailable', 503, 'wallet_unavailable', retryableD1 ? 'retryable_d1' : 'non_retryable')
     return walletError('wallet_unavailable', 503)
   }
@@ -773,7 +799,7 @@ function binding(db: Database, subject: string): Promise<Binding | null> {
 }
 
 async function debtTotal(env: BillingEnv, subject: string): Promise<number> {
-  return (await withD1Retry(env, 'admit_read_debt', db =>
+  return (await withWalletD1(env, 'admit_read_debt', db =>
     db.prepare(BILLING_CORE_SQL.admitDebtTotal).bind(subject).first<number>('debt')))!
 }
 
@@ -798,7 +824,7 @@ async function sendPayment(
   // atomically in D1 before any network write, refreshing started_at and the active-window cutoff on each retry
   // while keeping requestId stable so slow retries never write an almost-expired claim.
   // Background dispatch yields on D1 overload instead of retrying claims; interactive debt collection retries briefly.
-  const attempt = await withD1Retry(env, 'payment_claim', async db => {
+  const attempt = await withWalletD1(env, 'payment_claim', async db => {
     const startedAt = Date.now()
     const row = await db.prepare(BILLING_CORE_SQL.paymentClaim)
       .bind(

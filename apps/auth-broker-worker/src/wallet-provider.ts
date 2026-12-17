@@ -36,6 +36,24 @@ function classifyProviderError(error: unknown): string {
   return 'unknown_error'
 }
 
+export class JumengBalanceError extends Error {
+  readonly reason: 'jumeng_timeout' | 'jumeng_http' | 'jumeng_invalid_response' | 'other'
+
+  constructor(error: unknown, readonly httpStatus: number) {
+    super('Jumeng balance unavailable', { cause: error })
+    const name = object(error)?.name
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      this.reason = 'jumeng_timeout'
+    } else if (Number.isInteger(httpStatus) && httpStatus >= 300 && httpStatus <= 599) {
+      this.reason = 'jumeng_http'
+    } else if (error instanceof SyntaxError || (httpStatus >= 200 && httpStatus < 300)) {
+      this.reason = 'jumeng_invalid_response'
+    } else {
+      this.reason = 'other'
+    }
+  }
+}
+
 export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fetch) {
   const key = env.JUMENG_WALLET_INTERNAL_KEY?.trim()
   const deductionType = env.JUMENG_WALLET_DEDUCTION_TYPE?.trim()
@@ -130,8 +148,9 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
       } catch (error) {
         const httpStatus = typeof (error as { httpStatus?: unknown })?.httpStatus === 'number'
           ? (error as { httpStatus: number }).httpStatus : status
-        emitJumengMetric('pointBalance', startedAt, 'unavailable', httpStatus, { subject, errorCode: classifyProviderError(error) })
-        throw error
+        const failure = new JumengBalanceError(error, httpStatus)
+        emitJumengMetric('pointBalance', startedAt, 'unavailable', httpStatus, { subject, errorCode: failure.reason })
+        throw failure
       }
     },
     async deduct(userId: number, amount: number, requestId: string, subject?: string) {

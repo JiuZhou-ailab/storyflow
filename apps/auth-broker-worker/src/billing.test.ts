@@ -7,9 +7,11 @@ import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import {
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
   MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+  admitBilling,
   isRetryableD1Error,
   resolvePaymentDispatchConcurrency,
   resolveWorkerPaymentConcurrency,
+  walletRequest,
   withD1Retry,
   type PaymentDispatchMessage,
   type QueueMessageLike,
@@ -40,6 +42,96 @@ test('Jumeng lookup, balance and debit each use a ten-second timeout', async () 
     expect(signals).toHaveLength(3)
     signals.forEach((signal, index) => expect(timeout.mock.results[index]!.value).toBe(signal))
   } finally { timeout.mockRestore() }
+})
+
+describe('wallet failure diagnostics', () => {
+  const subject = 'feishu:private-subject'
+  const userId = 75319042
+  const balance = 28406193
+  const key = 'private-internal-key'
+  const sensitive = `${subject} userId=${userId} balance=${balance} key=${key}`
+
+  function walletEnv(first: () => unknown, run?: () => unknown) {
+    const statement = { bind: () => statement, first, run }
+    return {
+      ACCESS_DB: { withSession: () => ({ prepare: () => statement }) } as unknown as D1Database,
+      JUMENG_WALLET_BASE_URL: 'https://wallet.test',
+      JUMENG_WALLET_INTERNAL_KEY: key,
+      JUMENG_WALLET_DEDUCTION_TYPE: 'test',
+    }
+  }
+
+  async function checkLogs(run: () => Promise<void>, warnings: object[]) {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await run()
+      expect(warn.mock.calls).toEqual(warnings.map(warning => [warning]))
+      expect(error.mock.calls).toHaveLength(0)
+      const output = JSON.stringify([warn.mock.calls, log.mock.calls, error.mock.calls])
+      for (const secret of [subject, String(userId), String(balance), key]) expect(output).not.toContain(secret)
+    } finally {
+      warn.mockRestore()
+      log.mockRestore()
+      error.mockRestore()
+    }
+  }
+
+  const cases = [
+    { label: 'TimeoutError', reason: 'jumeng_timeout', fetch: async () => { throw new DOMException(sensitive, 'TimeoutError') } },
+    { label: 'AbortError', reason: 'jumeng_timeout', fetch: async () => { throw new DOMException(sensitive, 'AbortError') } },
+    { label: 'HTTP 503', reason: 'jumeng_http', http_status: 503, fetch: async () => new Response(sensitive, { status: 503 }) },
+    { label: 'invalid JSON', reason: 'jumeng_invalid_response', fetch: async () => new Response(sensitive) },
+    { label: 'non-numeric balance', reason: 'jumeng_invalid_response', fetch: async () => Response.json({ code: 0, result: { userId, balance: String(balance) } }) },
+    { label: 'network error', reason: 'other', fetch: async () => { throw new Error('Network connection lost. ' + sensitive) } },
+  ]
+  for (const { label, fetch, ...failure } of cases) {
+    it(`classifies ${label} as ${failure.reason} on admission and balance lookup`, async () => {
+      const env = walletEnv(() => ({ user_id: userId, debt: 0 }))
+      await checkLogs(async () => {
+        expect(await admitBilling(env, { subject, model: 'test' }, fetch)).toEqual({ code: 'wallet_unavailable' })
+        let reads = 0
+        const noSnapshot = walletEnv(() => ++reads === 1 ? { user_id: userId } : null)
+        const response = await walletRequest(new Request('https://broker.test/api/client-auth/wallet/jumeng'), noSnapshot, subject, fetch)
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({ code: 'wallet_unavailable', error: 'wallet_unavailable' })
+      }, [
+        { error: 'wallet_admit_unavailable', ...failure },
+        { error: 'wallet_balance_unavailable', ...failure },
+      ])
+    })
+  }
+
+  it('keeps D1 retry and final usage write warnings free of sensitive data', async () => {
+    let attempts = 0
+    const env = walletEnv(() => ({ user_id: userId, debt: 0 }), () => {
+      if (++attempts === 1) throw new Error('D1 DB is overloaded ' + sensitive)
+      throw new Error(sensitive)
+    })
+    await checkLogs(async () => {
+      const result = await admitBilling(env, { subject, model: 'test' }, async () =>
+        Response.json({ code: 0, result: { userId, balance } }))
+      expect(result).toEqual({ code: 'wallet_unavailable' })
+      expect(attempts).toBe(2)
+    }, [
+      { error: 'wallet_d1_retry', op: 'admit_insert_usage', attempt: 1, delay_ms: expect.any(Number) },
+      { error: 'wallet_admit_unavailable', reason: 'd1' },
+    ])
+  })
+
+  it('classifies D1 failures on admission and wallet summary without logging errors or causes', async () => {
+    const env = walletEnv(() => { throw new Error(sensitive, { cause: new Error(key) }) })
+    await checkLogs(async () => {
+      expect(await admitBilling(env, { subject, model: 'test' })).toEqual({ code: 'wallet_unavailable' })
+      const response = await walletRequest(new Request('https://broker.test/api/client-auth/wallet'), env, subject, fetch)
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ code: 'wallet_unavailable', error: 'wallet_unavailable' })
+    }, [
+      { error: 'wallet_admit_unavailable', reason: 'd1' },
+      { error: 'wallet_request_unavailable', reason: 'd1' },
+    ])
+  })
 })
 
 describe('walletProvider deduct receipt traceId resolution', () => {
