@@ -41,7 +41,7 @@ function setupModelRefreshConfigDir() {
   return configDir
 }
 
-function setupManagedModelRefreshConfigDir() {
+function setupManagedModelRefreshConfigDir({ persistedModels = true }: { persistedModels?: boolean } = {}) {
   const configDir = mkdtempSync(join(tmpdir(), 'craft-managed-model-refresh-'))
   writeFileSync(
     join(configDir, 'config.json'),
@@ -57,7 +57,7 @@ function setupManagedModelRefreshConfigDir() {
         authType: 'api_key_with_endpoint',
         baseUrl: 'https://model.example.com/v1',
         customEndpoint: { api: 'openai-responses' },
-        models: [
+        models: persistedModels ? [
           {
             id: 'gpt-6.1-sol',
             name: 'GPT-6.1 Sol',
@@ -82,8 +82,8 @@ function setupManagedModelRefreshConfigDir() {
             provider: 'pi',
             contextWindow: 131_072,
           },
-        ],
-        defaultModel: 'retired-model',
+        ] : [],
+        ...(persistedModels ? { defaultModel: 'retired-model' } : {}),
         managed: true,
         source: 'builtin',
         createdAt: 0,
@@ -152,6 +152,47 @@ describe('ModelRefreshService credentials', () => {
     const connection = JSON.parse(output)
     expect(connection.models.map((model: { id: string }) => model.id)).toEqual(['gpt-6.1-sol', 'gpt-5.6-sol', 'retired-model'])
     expect(connection.defaultModel).toBe('retired-model')
+  })
+
+  for (const persistedModels of [true, false]) it(`keeps every model and drops only invalid pricing (persisted models: ${persistedModels})`, () => {
+    const configDir = setupManagedModelRefreshConfigDir({ persistedModels })
+    const output = runModelRefreshEval(configDir, `
+      const { getLlmConnection, updateLlmConnection } = await import('@craft-agent/shared/config');
+      const stalePricing = { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 999, outputPerMillion: 999 };
+      updateLlmConnection('storyflow-managed', {
+        models: (getLlmConnection('storyflow-managed').models ?? []).map(model => ({ ...model, pricing: stalePricing })),
+      });
+      const model = (id, pricing) => ({
+        id, name: id, short_name: 'GPT', description: '', provider: 'pi', context_window: 262144,
+        supports_thinking: true, supports_images: true, api: 'openai-responses', pricing,
+      });
+      globalThis.fetch = async () => Response.json({ data: [
+        model('gpt-6.1-sol', { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true }),
+        // An upstream 1e308 ratio overflowed to Infinity in the gateway and reached the wire as null.
+        model('gpt-5.6-sol', { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 1e308 * 10, outputPerMillion: 625 }),
+        model('gpt-6.3-astra', { currency: 'JM_POINT', mode: 'per_second', perSecond: 2 }),
+        model('gpt-7-preview', { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: '62.5', outputPerMillion: '312.5' }),
+      ] });
+      const warns = [];
+      console.warn = (...args) => warns.push(args.join(' '));
+      const service = initModelRefreshService(async () => ({ apiKey: 'managed-token' }));
+      await service.refreshNow('storyflow-managed');
+      console.log(JSON.stringify({ connection: getLlmConnection('storyflow-managed'), warns }));
+    `)
+    const { connection, warns } = JSON.parse(output) as {
+      connection: { models: Array<{ id: string; pricing?: unknown }>; defaultModel?: string }
+      warns: string[]
+    }
+    expect(connection.models.map(model => [model.id, model.pricing ?? null])).toEqual([
+      ['gpt-6.1-sol', { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true }],
+      ['gpt-5.6-sol', null],
+      ['gpt-6.3-astra', null],
+      ['gpt-7-preview', null],
+    ])
+    expect(connection.defaultModel).toBe('gpt-6.1-sol')
+    expect(warns.filter(line => line.includes('ignoring invalid pricing metadata'))).toEqual(
+      ['gpt-5.6-sol', 'gpt-6.3-astra', 'gpt-7-preview'].map(id => `[handler] Managed model catalog: ignoring invalid pricing metadata for model ${id}`),
+    )
   })
   for (const otherFamily of [false, true]) it(`persists an authoritative empty catalog (other family: ${otherFamily}) across builtin seeding`, () => {
     const configDir = setupManagedModelRefreshConfigDir()
@@ -233,6 +274,7 @@ describe('ModelRefreshService credentials', () => {
               supports_thinking: true,
               thinking_level_map: { low: 'low', max: null },
               fallback_capabilities: { maxOutputTokens: 128000, tools: true, structuredOutput: 'prompt' },
+              pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true, extraIgnored: 'x' },
               supports_images: true,
               api: 'openai-responses',
             },
@@ -245,6 +287,7 @@ describe('ModelRefreshService credentials', () => {
               context_window: 262144,
               supports_thinking: true,
               thinking_level_map: { low: 'low', max: 'max' },
+              pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625 },
               supports_images: true,
               api: 'openai-responses',
             },
@@ -281,6 +324,7 @@ describe('ModelRefreshService credentials', () => {
         supportsThinking: true,
         thinkingLevelMap: { low: 'low', max: null },
         fallbackCapabilities: { maxOutputTokens: 128000, tools: true, structuredOutput: 'prompt' },
+        pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true },
         supportsImages: true,
       },
       {
@@ -292,6 +336,7 @@ describe('ModelRefreshService credentials', () => {
         contextWindow: 262_144,
         supportsThinking: true,
         thinkingLevelMap: { low: 'low', max: 'max' },
+        pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625 },
         supportsImages: true,
       },
     ])

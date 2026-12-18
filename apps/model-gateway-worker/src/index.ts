@@ -3,16 +3,16 @@
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessBinding, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
-import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
+import { isFreeHostedModel, parseModelPricing, type BillingAdmission, type BillingAuthority, type ModelPricing, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
 import { extractRayColo, writeBackendMetric, type BackendMetricOutcome, type BillingMetricTier, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 import { observeModelStream } from './model-stream'
 import { normalizeUpstreamError } from './upstream-error'
 import { extractRequestedModelFromStream } from './model-json-scanner'
+import { parseNewApiModelPricing } from './newapi-pricing'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
   getManagedModelCatalogVersion,
   isManagedModelAllowed,
-  MANAGED_MODEL_CATALOG,
   mergeManagedModelCatalog,
 } from '@craft-agent/shared/config/managed-model-catalog'
 import type { CustomEndpointApi } from '@craft-agent/shared/config'
@@ -27,6 +27,7 @@ export interface Env extends AccessEnvironment, MetricsEnv {
   STORYFLOW_GATEWAY_JWT_ISSUER?: string
   NEWAPI_API_KEY?: string
   NEWAPI_UPSTREAM_BASE_URL?: string
+  NEWAPI_PRICING_GROUP?: string
   CATALOG_ORIGIN_URL?: string
   CATALOG_ORIGIN_TOKEN?: string
   BILLING_AUTHORITY?: BillingAuthority
@@ -48,6 +49,7 @@ interface CacheLike {
 
 interface CachedModelCatalog {
   modelIds: string[]
+  pricingByModel?: Record<string, ModelPricing>
   fetchedAt: number
 }
 
@@ -115,6 +117,10 @@ const USAGE_SCAN_CONCURRENCY = 4
 const BILLING_RPC_RETRY_BASE_MS = 150
 const MODEL_CATALOG_CACHE_TTL_MS = 45_000
 const MODEL_CATALOG_CACHE_STALE_MS = 120_000
+const MODEL_CATALOG_UPSTREAM_TIMEOUT_MS = 5_000
+// Pricing is display-only (upstream answers in ~0.1s); a stalled pricing endpoint must not
+// hold the catalog for the full upstream timeout. Timed-out pricing falls back to the cached map.
+const MODEL_PRICING_UPSTREAM_TIMEOUT_MS = 1_500
 const MAX_CACHE_ENTRIES = 16
 const RETRYABLE_BILLING_RPC_RE = /d1 db is overloaded|\bdb overloaded\b|too many resources consumed|too many requests queued|requests queued for too long|\b7429\b|network connection lost|workers runtime canceled this request|storage caused object to be reset|d1 db reset|d1 reset|cannot resolve d1 db due to transient issue|sqlite_busy|database is locked/i
 const NON_RETRYABLE_SQLITE_RE = /sqlite_constraint|unique constraint failed|check constraint failed|foreign key constraint failed|not null constraint failed|sqlite_error|syntax error|no such table|no such column/i
@@ -266,7 +272,8 @@ export async function handleRequest(
   if (isModelCatalogPath) {
     const catalogStartedAt = Date.now()
     const resolvedEdgeCache = edgeCache ?? defaultEdgeCache(fetchImpl)
-    const catalog = await resolveManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, ctx, resolvedEdgeCache)
+    const pricingGroup = readRequiredEnv(env.NEWAPI_PRICING_GROUP) ?? undefined
+    const catalog = await resolveManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, ctx, resolvedEdgeCache, pricingGroup)
     const providerMs = Math.max(0, Date.now() - catalogStartedAt)
     const totalMs = Math.max(0, Date.now() - startedAt)
     writeBackendMetric(env.METRICS, {
@@ -300,6 +307,7 @@ export async function handleRequest(
         supports_images: model.supportsImages,
         api: model.api,
         ...(model.fallbackCapabilities ? { fallback_capabilities: model.fallbackCapabilities } : {}),
+        ...(model.pricing ? { pricing: model.pricing } : {}),
         object: 'model',
         owned_by: 'storyflow',
       })),
@@ -1007,18 +1015,34 @@ function setIsolateCatalogEntry(
   map.set(key, entry)
 }
 
-function buildCatalogEdgeCacheRequest(upstreamBaseUrl: string): Request {
+function buildCatalogEdgeCacheRequest(upstreamBaseUrl: string, pricingGroup?: string): Request {
   const origin = new URL(upstreamBaseUrl).origin
-  return new Request(`https://model-catalog-cache.internal/v1/models?upstream=${encodeURIComponent(origin)}`)
+  const groupParam = pricingGroup ? `&group=${encodeURIComponent(pricingGroup)}` : ''
+  return new Request(`https://model-catalog-cache.internal/v1/models?upstream=${encodeURIComponent(origin)}&v=2${groupParam}`)
+}
+
+function parseCachedPricingMap(value: unknown): Record<string, ModelPricing> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const entries: Record<string, ModelPricing> = {}
+  let count = 0
+  for (const [modelId, rawPricing] of Object.entries(value)) {
+    const parsed = parseModelPricing(rawPricing)
+    if (parsed) {
+      entries[modelId] = parsed
+      count += 1
+    }
+  }
+  return count > 0 ? entries : undefined
 }
 
 async function readEdgeCatalogCache(
   edgeCache: CacheLike | undefined,
   upstreamBaseUrl: string,
+  pricingGroup?: string,
 ): Promise<CachedModelCatalog | null> {
   if (!edgeCache) return null
   try {
-    const cached = await edgeCache.match(buildCatalogEdgeCacheRequest(upstreamBaseUrl))
+    const cached = await edgeCache.match(buildCatalogEdgeCacheRequest(upstreamBaseUrl, pricingGroup))
     if (!cached) return null
     const parsed: unknown = await cached.json()
     if (
@@ -1032,7 +1056,12 @@ async function readEdgeCatalogCache(
     const modelIds = (parsed as { modelIds: unknown[] }).modelIds.filter(
       (id): id is string => typeof id === 'string',
     )
-    return { modelIds, fetchedAt: (parsed as { fetchedAt: number }).fetchedAt }
+    const pricingByModel = parseCachedPricingMap((parsed as { pricingByModel?: unknown }).pricingByModel)
+    return {
+      modelIds,
+      ...(pricingByModel ? { pricingByModel } : {}),
+      fetchedAt: (parsed as { fetchedAt: number }).fetchedAt,
+    }
   } catch {
     return null
   }
@@ -1042,12 +1071,13 @@ async function writeEdgeCatalogCache(
   edgeCache: CacheLike | undefined,
   upstreamBaseUrl: string,
   entry: CachedModelCatalog,
+  pricingGroup?: string,
 ): Promise<void> {
   if (!edgeCache) return
   try {
     const maxAgeSeconds = Math.ceil((MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS) / 1000)
     await edgeCache.put(
-      buildCatalogEdgeCacheRequest(upstreamBaseUrl),
+      buildCatalogEdgeCacheRequest(upstreamBaseUrl, pricingGroup),
       new Response(JSON.stringify(entry), {
         headers: {
           'content-type': 'application/json; charset=utf-8',
@@ -1064,13 +1094,14 @@ async function fetchUpstreamModelIds(
   upstreamBaseUrl: string,
   newApiKey: string,
   fetchImpl: FetchLike,
+  signal: AbortSignal,
 ): Promise<string[] | null> {
   try {
     const response = await fetchImpl(new Request(
       new URL('/v1/models', upstreamBaseUrl),
       {
         headers: { authorization: `Bearer ${newApiKey}` },
-        signal: AbortSignal.timeout(5_000),
+        signal,
       },
     ))
     if (!response.ok) return null
@@ -1089,22 +1120,61 @@ async function fetchUpstreamModelIds(
   }
 }
 
+async function fetchUpstreamModelPricing(
+  upstreamBaseUrl: string,
+  fetchImpl: FetchLike,
+  signal: AbortSignal,
+  pricingGroup?: string,
+): Promise<Record<string, ModelPricing> | null> {
+  try {
+    // Public NewAPI metadata endpoints; never send NEWAPI_API_KEY outside authenticated model routes.
+    const [statusResponse, pricingResponse] = await Promise.all([
+      fetchImpl(new Request(new URL('/api/status', upstreamBaseUrl), { signal })),
+      fetchImpl(new Request(new URL('/api/pricing', upstreamBaseUrl), { signal })),
+    ])
+    if (!statusResponse.ok || !pricingResponse.ok) {
+      await Promise.allSettled([
+        statusResponse.body?.cancel(),
+        pricingResponse.body?.cancel(),
+      ])
+      return null
+    }
+    const [statusBody, pricingBody] = await Promise.all([
+      statusResponse.json(),
+      pricingResponse.json(),
+    ])
+    return parseNewApiModelPricing(statusBody, pricingBody, { group: pricingGroup })
+  } catch {
+    return null
+  }
+}
+
 async function refreshManagedModelCatalog(
   upstreamBaseUrl: string,
   newApiKey: string,
   fetchImpl: FetchLike,
   cacheKey: string,
+  pricingGroup?: string,
+  previousPricing?: Record<string, ModelPricing>,
   ctx?: ExecutionContextLike,
   edgeCache?: CacheLike,
-): Promise<CachedModelCatalog | null> {
-  const modelIds = await fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl)
-  if (!modelIds) return null
-  const entry: CachedModelCatalog = { modelIds, fetchedAt: Date.now() }
+): Promise<{ entry: CachedModelCatalog | null; pricingByModel?: Record<string, ModelPricing> }> {
+  const [modelIds, fetchedPricing] = await Promise.all([
+    fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl, AbortSignal.timeout(MODEL_CATALOG_UPSTREAM_TIMEOUT_MS)),
+    fetchUpstreamModelPricing(upstreamBaseUrl, fetchImpl, AbortSignal.timeout(MODEL_PRICING_UPSTREAM_TIMEOUT_MS), pricingGroup),
+  ])
+  const pricingByModel = fetchedPricing ?? previousPricing
+  if (!modelIds) return { entry: null, pricingByModel }
+  const entry: CachedModelCatalog = {
+    modelIds,
+    ...(pricingByModel ? { pricingByModel } : {}),
+    fetchedAt: Date.now(),
+  }
   setIsolateCatalogEntry(fetchImpl, cacheKey, entry)
-  const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry)
+  const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry, pricingGroup)
   if (ctx) ctx.waitUntil(edgeWrite)
   else await edgeWrite
-  return entry
+  return { entry, pricingByModel }
 }
 
 async function resolveManagedModelCatalog(
@@ -1113,25 +1183,26 @@ async function resolveManagedModelCatalog(
   fetchImpl: FetchLike,
   ctx?: ExecutionContextLike,
   edgeCache?: CacheLike,
+  pricingGroup?: string,
 ) {
   const now = Date.now()
-  const cacheKey = `${upstreamBaseUrl}\0${newApiKey}`
+  const cacheKey = `${upstreamBaseUrl}\0${newApiKey}\0${pricingGroup ?? ''}`
   let cached = getIsolateCatalogMap(fetchImpl).get(cacheKey) ?? null
   if (!cached) {
-    cached = await readEdgeCatalogCache(edgeCache, upstreamBaseUrl)
+    cached = await readEdgeCatalogCache(edgeCache, upstreamBaseUrl, pricingGroup)
     if (cached) setIsolateCatalogEntry(fetchImpl, cacheKey, cached)
   }
 
   if (cached) {
     const ageMs = now - cached.fetchedAt
     if (ageMs < MODEL_CATALOG_CACHE_TTL_MS) {
-      return mergeManagedModelCatalog(cached.modelIds)
+      return mergeManagedModelCatalog(cached.modelIds, cached.pricingByModel)
     }
     if (ageMs < MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS && ctx) {
       ctx.waitUntil(
-        refreshManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, cacheKey, ctx, edgeCache),
+        refreshManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, cacheKey, pricingGroup, cached.pricingByModel, ctx, edgeCache),
       )
-      return mergeManagedModelCatalog(cached.modelIds)
+      return mergeManagedModelCatalog(cached.modelIds, cached.pricingByModel)
     }
   }
 
@@ -1140,12 +1211,14 @@ async function resolveManagedModelCatalog(
     newApiKey,
     fetchImpl,
     cacheKey,
+    pricingGroup,
+    cached?.pricingByModel,
     ctx,
     edgeCache,
   )
-  if (refreshed) return mergeManagedModelCatalog(refreshed.modelIds)
-  if (cached) return mergeManagedModelCatalog(cached.modelIds)
-  return [...MANAGED_MODEL_CATALOG]
+  if (refreshed.entry) return mergeManagedModelCatalog(refreshed.entry.modelIds, refreshed.entry.pricingByModel)
+  if (cached) return mergeManagedModelCatalog(cached.modelIds, refreshed.pricingByModel ?? cached.pricingByModel)
+  return mergeManagedModelCatalog([], refreshed.pricingByModel)
 }
 
 function resolveRequestApi(

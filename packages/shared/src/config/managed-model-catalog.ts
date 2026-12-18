@@ -2,6 +2,8 @@
 // output: Versioned managed model definitions and safe mutable copies
 // pos: Single source of truth for the Storyflow managed model catalog
 
+import type { ModelPricing } from '../billing.ts';
+import { isFreeHostedModel } from '../billing.ts';
 import type { ModelDefinition } from './models.ts';
 import type { CustomEndpointApi } from './llm-connections.ts';
 
@@ -402,15 +404,24 @@ export function getManagedDynamicModel(id: string): ManagedModelDefinition | nul
   };
 }
 
-export function mergeManagedModelCatalog(upstreamModelIds: Iterable<string>): ManagedModelDefinition[] {
-  const catalog = MANAGED_MODEL_CATALOG.filter(model => !isRetiredManagedModel(model.id)).map(model => ({ ...model }));
+export function mergeManagedModelCatalog(
+  upstreamModelIds: Iterable<string>,
+  pricingByModel?: Readonly<Record<string, ModelPricing>>,
+): ManagedModelDefinition[] {
+  const withPricing = (model: ManagedModelDefinition): ManagedModelDefinition => {
+    const pricing = !isFreeHostedModel(model.id) ? pricingByModel?.[model.id] : undefined;
+    return pricing ? { ...model, pricing: { ...pricing } } : { ...model };
+  };
+  const catalog = MANAGED_MODEL_CATALOG
+    .filter(model => !isRetiredManagedModel(model.id))
+    .map(withPricing);
   const knownIds = new Set(catalog.map(model => model.id));
 
   for (const id of upstreamModelIds) {
     if (knownIds.has(id)) continue;
     const model = getManagedDynamicModel(id);
     if (!model) continue;
-    catalog.push(model);
+    catalog.push(withPricing(model));
     knownIds.add(id);
   }
 
@@ -431,6 +442,7 @@ export function cloneManagedModelCatalog(api?: CustomEndpointApi): ModelDefiniti
       ...(model.thinkingLevelMap
         ? { thinkingLevelMap: { ...model.thinkingLevelMap } }
         : {}),
+      ...(model.pricing ? { pricing: { ...model.pricing } } : {}),
     }));
 }
 

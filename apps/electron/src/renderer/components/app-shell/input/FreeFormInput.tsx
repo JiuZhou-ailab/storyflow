@@ -17,7 +17,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
-import { isFreeHostedModel } from '@craft-agent/shared/billing'
+import type { ModelPricing } from '@craft-agent/shared/billing'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 
 import * as storage from '@/lib/local-storage'
@@ -102,6 +102,7 @@ import { CompactPermissionModeSelector } from './CompactPermissionModeSelector'
 import { DesktopPermissionModeSelector } from './DesktopPermissionModeSelector'
 import { WorkingDirectoryBadge } from './WorkingDirectoryBadge'
 import { resolveContextUsage } from './context-usage'
+import { formatManagedModelPrice } from './model-pricing'
 import {
   MAX_DROPPED_ATTACHMENT_FILES,
   assignSharedInputHandle,
@@ -137,6 +138,7 @@ function toModelMenuOption(model: ModelDefinition | string): ModelMenuOption {
     series: model.shortName?.trim() || name,
     description: model.description,
     descriptionKey: model.descriptionKey,
+    pricing: model.pricing,
   }
 }
 
@@ -364,7 +366,7 @@ export function FreeFormInput({
   workspaceRootPath = null,
   isFocusedPanel = true,
 }: FreeFormInputProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
 
   // Default rotating placeholders for onboarding/empty state (i18n-aware)
   const defaultPlaceholders = React.useMemo(() => [
@@ -1738,6 +1740,7 @@ export function FreeFormInput({
     modelId,
     modelName,
     description,
+    pricing,
     connection,
     selected,
     locked = false,
@@ -1747,6 +1750,7 @@ export function FreeFormInput({
     modelId: string
     modelName: string
     description?: string
+    pricing?: ModelPricing
     connection?: LlmConnection
     selected: boolean
     locked?: boolean
@@ -1756,9 +1760,18 @@ export function FreeFormInput({
     const disabled = locked || switchLocked
     const showVisionToggle = !switchLocked && !!connection && isCompatProvider(connection.providerType)
     const visionOn = !!connection && showVisionToggle && modelSupportsImages(connection, modelId)
-    const priceLabel = connection && isManagedLlmConnectionSlug(connection.slug)
-      ? (isFreeHostedModel(modelId) ? t('chat.modelPicker.limitedTimeFree') : '0.50x')
+    const priceDisplay = connection && isManagedLlmConnectionSlug(connection.slug)
+      ? formatManagedModelPrice({ modelId, pricing, t, locale: i18n.language })
       : undefined
+    const priceBadge = priceDisplay ? (
+      <Badge
+        variant="secondary"
+        aria-label={priceDisplay.ariaLabel}
+        className="whitespace-nowrap px-1.5 py-0 text-[11px] font-medium tabular-nums"
+      >
+        {priceDisplay.badge}
+      </Badge>
+    ) : null
 
     const item = (
       <StyledDropdownMenuItem
@@ -1780,9 +1793,23 @@ export function FreeFormInput({
           )}
         </div>
         <div className="ml-3 flex shrink-0 items-center gap-1">
-          {priceLabel && (
-            <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[11px]">{priceLabel}</Badge>
-          )}
+          {priceBadge && (!switchLocked && priceDisplay?.tooltipLines?.length ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex">{priceBadge}</span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="center"
+                className="max-w-xs space-y-0.5 text-left"
+                style={{ zIndex: 'calc(var(--z-floating-menu, 400) + 10)' }}
+              >
+                {priceDisplay.tooltipLines.map((line, index) => (
+                  <div key={index}>{line}</div>
+                ))}
+              </TooltipContent>
+            </Tooltip>
+          ) : priceBadge)}
           {showVisionToggle && connection && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1851,12 +1878,13 @@ export function FreeFormInput({
         )}
       </StyledDropdownMenuSubTrigger>
       <StyledDropdownMenuSubContent minWidth="min-w-0" className={
-        connection && isManagedLlmConnectionSlug(connection.slug) ? 'w-72' : 'w-52'
+        connection && isManagedLlmConnectionSlug(connection.slug) ? 'min-w-80 w-max max-w-[440px]' : 'w-52'
       }>
         {series.models.map(model => renderModelMenuItem({
           modelId: model.id,
           modelName: model.name,
           description: model.descriptionKey ? t(model.descriptionKey) : model.description,
+          pricing: model.pricing,
           connection,
           selected: model.id === selectedModelId,
           selectModel: () => selectModel(model.id),
@@ -2444,6 +2472,7 @@ export function FreeFormInput({
                     modelId: model.id,
                     modelName: model.name,
                     description: connection.name,
+                    pricing: model.pricing,
                     connection,
                     selected: false,
                     switchLocked: true,
