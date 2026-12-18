@@ -202,10 +202,17 @@ try {
       Set-Content (Join-Path $EvidenceDirectory 'installer-hash.json')
     & bun e2e/core/installed-desktop-features.ts $exe | Tee-Object -FilePath (Join-Path $EvidenceDirectory 'installed-desktop-features.log')
     if ($LASTEXITCODE -ne 0) { throw 'Installed desktop feature verification failed' }
+    $releaseDir = Split-Path -Parent (Resolve-Path $Installer)
+    & bun run electron:package:verify -- --platform=win32 --arch=x64 "--release-dir=$releaseDir"
+    if ($LASTEXITCODE -ne 0) { throw "Windows package verification failed: $LASTEXITCODE" }
   }
   Test-UninstallPreservesUserData
 } finally {
   Stop-TestApp
+  if ($releaseDir) {
+    $packageReport = Join-Path $releaseDir 'package-report-win32-x64.json'
+    if (Test-Path $packageReport) { Copy-Item $packageReport (Join-Path $EvidenceDirectory 'package-report-win32-x64.json') -Force }
+  }
   foreach ($profileName in @('profile', 'upgrade-profile')) {
     $logs = Join-Path $root "$profileName/logs"
     if (Test-Path $logs) { Copy-Item $logs (Join-Path $EvidenceDirectory "$profileName-logs") -Recurse -Force }
