@@ -131,6 +131,7 @@ try {
   let feishuOpenId = 'test-author'
   let unionId: string | undefined = 'on_author'
   let bindings = 0
+  let balanceReads = 0
   let lookupResponse: (() => Response) | undefined
   let balance = 40
   let omitBalance = false
@@ -152,6 +153,7 @@ try {
     }
     assert.equal(body.userId, 7)
     if (path.endsWith('/pointBalance')) {
+      balanceReads++
       if (failBalance) return Response.json({ code: 500 }, { status: 503 })
       return Response.json({ code: '0', result: { userId: 7, balance } })
     }
@@ -493,6 +495,75 @@ try {
   assert.equal(await db.prepare('SELECT COUNT(*) FROM billing_usage WHERE id = ?').bind(retriedAdmit.id).first('COUNT(*)'), 1)
   await recordUsage(env, retriedAdmit.id, 'retry-admit-receipt')
 
+  // 2b. Caller-supplied admission ID makes cross-RPC admit retries idempotent without duplicating rows or calling Jumeng again.
+  const replayId = crypto.randomUUID()
+  const firstIdempotent = await admitBilling(env, { ...owner, id: replayId }, external)
+  assert.deepEqual(firstIdempotent, { id: replayId })
+  const readsBeforeReplay = balanceReads
+  const savedBalance = balance
+  balance = 0
+  failBalance = true
+  try {
+    // Even if Jumeng becomes flaky or balance drops after commit, retrying with the same id recovers the committed row.
+    const replayedAdmit = await admitBilling(env, { ...owner, id: replayId }, external)
+    assert.deepEqual(replayedAdmit, { id: replayId })
+    assert.equal(balanceReads, readsBeforeReplay)
+    assert.equal(await db.prepare('SELECT COUNT(*) FROM billing_usage WHERE id = ?').bind(replayId).first('COUNT(*)'), 1)
+    // Conflicting model, conflicting subject, or invalid id must fail closed without touching Jumeng.
+    assert.deepEqual(await admitBilling(env, { subject: owner.subject, model: 'claude-sonnet-5', id: replayId }, external), { code: 'wallet_unavailable' })
+    assert.deepEqual(await admitBilling(env, { subject: 'feishu:lookup-test-author', model: owner.model, id: replayId }, external), { code: 'wallet_unavailable' })
+    for (const badId of ['', 'bad/id', 'a'.repeat(129)]) {
+      assert.deepEqual(await admitBilling(env, { ...owner, id: badId }, external), { code: 'wallet_unavailable' })
+    }
+    assert.equal(balanceReads, readsBeforeReplay)
+  } finally {
+    balance = savedBalance
+    failBalance = false
+  }
+  await recordUsage(env, replayId, 'idempotent-replay-receipt')
+  // Once the row leaves 'started', the same admission ID must never be reused.
+  const readsBeforeUsedConflict = balanceReads
+  assert.deepEqual(await admitBilling(env, { ...owner, id: replayId }, external), { code: 'wallet_unavailable' })
+  assert.equal(balanceReads, readsBeforeUsedConflict)
+  assert(await settleUsage(env, replayId, 'idempotent-replay-receipt', usage('idempotent-replay-receipt', '0')))
+
+  // 2c. Concurrent admit calls racing on the same caller-supplied ID insert only one row and both return the same ID.
+  const raceId = crypto.randomUUID()
+  const secondReadDone = Promise.withResolvers<void>()
+  const releaseSecondInsert = Promise.withResolvers<void>()
+  let raceInsertCount = 0
+  const raceEnv: Env = {
+    ...env,
+    ACCESS_DB: wrapD1(async (sql, _kind, proceed) => {
+      if (sql.includes('INSERT INTO billing_usage(id, subject, model, created_at, next_attempt_at)')) {
+        raceInsertCount++
+        if (raceInsertCount === 1) {
+          // Pause the first arrival so the second finishes admitReadAccount before either inserts.
+          await secondReadDone.promise
+          const out = await proceed()
+          releaseSecondInsert.resolve()
+          return out
+        }
+        await releaseSecondInsert.promise
+      }
+      const out = await proceed()
+      if (sql.includes('FROM billing_jumeng_bindings b WHERE b.subject = ?') && raceInsertCount === 1) {
+        secondReadDone.resolve()
+      }
+      return out
+    }),
+  }
+  const firstRace = admitBilling(raceEnv, { ...owner, id: raceId }, external)
+  // Let the first call reach admitInsertUsage and wait on secondReadDone.
+  while (raceInsertCount === 0) await new Promise(resolve => setTimeout(resolve, 5))
+  const secondRace = admitBilling(raceEnv, { ...owner, id: raceId }, external)
+  const [raceA, raceB] = await Promise.all([firstRace, secondRace])
+  assert.deepEqual(raceA, { id: raceId })
+  assert.deepEqual(raceB, { id: raceId })
+  assert.equal(await db.prepare('SELECT COUNT(*) FROM billing_usage WHERE id = ?').bind(raceId).first('COUNT(*)'), 1)
+  await recordUsage(env, raceId, 'idempotent-race-receipt')
+  assert(await settleUsage(env, raceId, 'idempotent-race-receipt', usage('idempotent-race-receipt', '0')))
+
   // 3. recordUnchargedUsage retries on D1 overload without duplicating rows even when requestId is null.
   const beforeUncharged = (await db.prepare("SELECT COUNT(*) FROM billing_usage WHERE model = 'uncharged-retry-model'").first<number>('COUNT(*)'))!
   let unchargedFaulted = false
@@ -723,13 +794,13 @@ try {
   const receiptCosts: Record<string, string> = { 'native-free': '3', 'native-4': '0.999999999' }
   const redirect = () => new Response(null, { status: 307, headers: { location: 'https://redirect.test/replay', 'x-oneapi-request-id': 'redirect-receipt' } })
   const modelScript = await readFile(join(process.argv[3]!, 'model.js'), 'utf8')
-  const modelWorker = (name: string) => ({
+  const modelWorker = (name: string, billingBinding = { name: 'broker', entrypoint: 'BillingAuthority' }) => ({
     name, modules: true, script: modelScript, compatibilityDate: '2026-05-28',
     routes: [`${name}.test/*`],
     bindings: { STORYFLOW_ACCESS_ENFORCEMENT: 'legacy',
       STORYFLOW_GATEWAY_JWT_CURRENT_SECRET: brokerBindings.STORYFLOW_GATEWAY_JWT_CURRENT_SECRET,
       NEWAPI_API_KEY: 'fake-newapi-key', NEWAPI_UPSTREAM_BASE_URL: 'https://newapi.test' },
-    serviceBindings: { BILLING_AUTHORITY: { name: 'broker', entrypoint: 'BillingAuthority' } },
+    serviceBindings: { BILLING_AUTHORITY: billingBinding },
     outboundService: (request: WorkerRequest) => {
       const url = new URL(request.url)
       if (url.hostname === 'redirect.test') { followed++; return new Response(null, { status: 500 }) }
@@ -754,7 +825,34 @@ try {
         return external(request.url, { headers: [...request.headers], body: await request.text() })
       },
     },
+    { name: 'flaky-billing', modules: true, compatibilityDate: '2026-05-28',
+      routes: ['flaky-billing.test/*'],
+      serviceBindings: { REAL_BILLING: { name: 'broker', entrypoint: 'BillingAuthority' } },
+      script: `import { WorkerEntrypoint } from 'cloudflare:workers';
+        const seen = [];
+        let droppedOnce = false;
+        export class FlakyBillingAuthority extends WorkerEntrypoint {
+          ready() { return this.env.REAL_BILLING.ready(); }
+          async admit(input) {
+            seen.push(input.id ?? null);
+            const decision = await this.env.REAL_BILLING.admit(input);
+            if (!droppedOnce) {
+              droppedOnce = true;
+              if (!('id' in decision)) throw new Error('Expected first admit to commit before RPC drop');
+              throw new Error('Network connection lost.');
+            }
+            return decision;
+          }
+          recordUsage(id, requestId) { return this.env.REAL_BILLING.recordUsage(id, requestId); }
+          recordUnchargedUsage(input, requestId) { return this.env.REAL_BILLING.recordUnchargedUsage(input, requestId); }
+          pendingUsage() { return this.env.REAL_BILLING.pendingUsage(); }
+          settleUsage(id, requestId, receipt) { return this.env.REAL_BILLING.settleUsage(id, requestId, receipt); }
+          deferUsage(id) { return this.env.REAL_BILLING.deferUsage(id); }
+        }
+        export default { fetch() { return Response.json({ seen, droppedOnce }); } };`,
+    },
     modelWorker('model'),
+    modelWorker('flaky-model', { name: 'flaky-billing', entrypoint: 'FlakyBillingAuthority' }),
   ] })
   try {
     const nativeDb = await native.getD1Database('ACCESS_DB', 'broker')
@@ -842,6 +940,50 @@ try {
     assert.equal(followed, 0)
     assert.equal(upstreamCalls, 4)
     assert.equal(debitCalls, 2)
+
+    // End-to-end gateway -> broker RPC retry after D1 commit produces exactly one billing_usage row and no started orphan.
+    const rowsBeforeRetry = (await nativeDb.prepare('SELECT COUNT(*) AS n FROM billing_usage').first<number>('n'))!
+    const sharedModelCallId = crypto.randomUUID()
+    const flakyReply = await native.dispatchFetch(`https://flaky-model.test${modelPath}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${modelAccessToken}`,
+        'content-type': 'application/json',
+        'x-storyflow-model-call-id': sharedModelCallId,
+        'x-storyflow-attempt': '0',
+      },
+      body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'rpc-retry-after-commit' }),
+    })
+    assert.equal(flakyReply.status, 200)
+    const flakyStats = await (await native.dispatchFetch('https://flaky-billing.test/')).json() as { seen: Array<string | null>; droppedOnce: boolean }
+    assert.equal(flakyStats.droppedOnce, true)
+    assert.equal(flakyStats.seen.length, 2)
+    assert(typeof flakyStats.seen[0] === 'string' && flakyStats.seen[0] !== sharedModelCallId)
+    assert.equal(flakyStats.seen[1], flakyStats.seen[0])
+    assert.equal(await nativeDb.prepare('SELECT COUNT(*) AS n FROM billing_usage').first<number>('n'), rowsBeforeRetry + 1)
+    assert.equal(await nativeDb.prepare("SELECT COUNT(*) AS n FROM billing_usage WHERE status = 'started'").first<number>('n'), 0)
+    assert.deepEqual(
+      await nativeDb.prepare('SELECT status, upstream_id FROM billing_usage WHERE id = ?').bind(flakyStats.seen[0]).first(),
+      { status: 'pending', upstream_id: 'native-5' },
+    )
+    // A subsequent client retry sharing x-storyflow-model-call-id still creates a distinct billing row and settles cleanly.
+    const clientRetryReply = await native.dispatchFetch(`https://model.test${modelPath}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${modelAccessToken}`,
+        'content-type': 'application/json',
+        'x-storyflow-model-call-id': sharedModelCallId,
+        'x-storyflow-attempt': '1',
+      },
+      body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'client-retry' }),
+    })
+    assert.equal(clientRetryReply.status, 200)
+    assert.equal(await nativeDb.prepare('SELECT COUNT(*) AS n FROM billing_usage').first<number>('n'), rowsBeforeRetry + 2)
+    await cron('model.test')
+    assert.equal(await nativeDb.prepare('SELECT status FROM billing_usage WHERE id = ?').bind(flakyStats.seen[0]).first('status'), 'settled')
+    assert.equal(await nativeDb.prepare("SELECT status FROM billing_usage WHERE upstream_id = 'native-6'").first('status'), 'settled')
+    await cron('auth.test')
+    assert.equal(balance, 7)
   } finally { await native.dispose() }
 } finally { Date.now = wallClock; await mf.dispose() }
 

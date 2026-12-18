@@ -35,7 +35,8 @@ export interface BillingEnv extends WalletProviderEnv, PaymentDispatchConcurrenc
 type Database = D1DatabaseSession
 type Provider = NonNullable<ReturnType<typeof walletProvider>>
 type Binding = { user_id: number; name: string }
-type AccountDebt = Binding & { debt: number }
+type ExistingAdmissionState = 'reusable' | 'conflict'
+type AccountDebt = Binding & { debt: number; existing_usage?: ExistingAdmissionState | null }
 type PaymentKind = WalletEntriesPage['items'][number]['kind']
 type Debits = { debt: number; unconfirmed: number }
 export interface D1RetryOptions {
@@ -67,7 +68,12 @@ const chargeHasNoUnknownPayment = `NOT EXISTS (SELECT 1 FROM billing_payments p
 export const BILLING_CORE_SQL = {
   admitReadAccount: `SELECT b.user_id, b.name,
         (SELECT COALESCE(SUM(c.due_points - c.paid_points), 0) FROM billing_charges c
-          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt
+          WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment}) AS debt,
+        (SELECT CASE
+          WHEN u.subject = b.subject AND u.model = ? AND u.status = 'started'
+            AND u.charge_user = 1 AND u.upstream_id IS NULL THEN 'reusable'
+          ELSE 'conflict'
+        END FROM billing_usage u WHERE u.id = ?) AS existing_usage
         FROM billing_jumeng_bindings b WHERE b.subject = ?`,
   admitNextDebt: `SELECT usage_id, due_points - paid_points AS remainder FROM billing_charges c
             WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment} ORDER BY rowid LIMIT 1`,
@@ -76,6 +82,8 @@ export const BILLING_CORE_SQL = {
         AND NOT EXISTS (SELECT 1 FROM billing_charges c
           WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment})
         ON CONFLICT(id) DO NOTHING`,
+  admitExistingUsage: `SELECT 1 AS ok FROM billing_usage
+      WHERE id = ? AND subject = ? AND model = ? AND status = 'started' AND charge_user = 1 AND upstream_id IS NULL`,
   admitDebtTotal: `SELECT COALESCE(SUM(due_points - paid_points), 0) AS debt FROM billing_charges c
       WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}`,
   recordUsage: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
@@ -307,7 +315,7 @@ function walletFailureDetails(error: unknown) {
   return { reason: 'other' }
 }
 
-export async function admitBilling(env: BillingEnv, { subject, model }: BillingAdmission, fetchImpl: FetchLike = fetch): Promise<BillingAdmissionResult> {
+export async function admitBilling(env: BillingEnv, { subject, model, id: requestedId }: BillingAdmission, fetchImpl: FetchLike = fetch): Promise<BillingAdmissionResult> {
   const startedAt = Date.now()
   let d1ReadMs = 0
   let providerBalanceMs = 0
@@ -361,15 +369,31 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       emitAdmitTelemetry('unavailable', 'wallet_unavailable', 'provider_unconfigured')
       return { code: 'wallet_unavailable' }
     }
+    if (requestedId !== undefined && !validAdmissionId(requestedId)) {
+      emitAdmitTelemetry('unavailable', 'wallet_unavailable', 'invalid_admission_id')
+      return { code: 'wallet_unavailable' }
+    }
+    const callerProvidedId = requestedId !== undefined
+    const id = requestedId ?? crypto.randomUUID()
     const readStartedAt = Date.now()
     const account = await withWalletD1(env, 'admit_read_account', db =>
-      db.prepare(BILLING_CORE_SQL.admitReadAccount).bind(subject).first<AccountDebt>())
+      db.prepare(BILLING_CORE_SQL.admitReadAccount)
+        .bind(model, callerProvidedId ? id : null, subject)
+        .first<AccountDebt>())
     d1ReadMs = Math.max(0, Date.now() - readStartedAt)
     if (!account) {
       emitAdmitTelemetry('unbound', 'wallet_jumeng_unbound')
       return { code: 'wallet_jumeng_unbound' }
     }
     initialDebtPoints = Number.isSafeInteger(account.debt) && account.debt > 0 ? account.debt : 0
+    if (callerProvidedId && account.existing_usage === 'reusable') {
+      emitAdmitTelemetry('ok', '', 'idempotent_replay')
+      return { id }
+    }
+    if (callerProvidedId && account.existing_usage === 'conflict') {
+      emitAdmitTelemetry('unavailable', 'wallet_unavailable', 'admission_id_conflict')
+      return { code: 'wallet_unavailable' }
+    }
 
     const balanceStartedAt = Date.now()
     let balance = await provider.balance(account.user_id, subject)
@@ -427,23 +451,22 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       return { code: 'wallet_jumeng_insufficient_balance' }
     }
 
-    const id = crypto.randomUUID()
     const now = Date.now()
     const insertStartedAt = Date.now()
     const admitted = await withWalletD1(env, 'admit_insert_usage', async (db, attempt) => {
       const result = await db.prepare(BILLING_CORE_SQL.admitInsertUsage)
         .bind(id, model, now, now + LATE_HEADERS, subject, account.user_id).run()
-      if (result.meta.changes === 1) return true
-      if (attempt > 0) {
-        const existing = await db.prepare('SELECT 1 AS ok FROM billing_usage WHERE id = ? AND subject = ?')
-          .bind(id, subject).first<{ ok: number }>()
-        if (existing?.ok === 1) return true
+      if (result.meta.changes === 1) return 'inserted' as const
+      if (callerProvidedId || attempt > 0) {
+        const existing = await db.prepare(BILLING_CORE_SQL.admitExistingUsage)
+          .bind(id, subject, model).first<{ ok: number }>()
+        if (existing?.ok === 1) return 'reused' as const
       }
-      return false
+      return 'denied' as const
     })
     d1InsertMs = Math.max(0, Date.now() - insertStartedAt)
-    if (admitted) {
-      emitAdmitTelemetry('ok', '', debtAttempts > 0 ? 'debt_cleared' : '')
+    if (admitted !== 'denied') {
+      emitAdmitTelemetry('ok', '', debtAttempts > 0 ? 'debt_cleared' : admitted === 'reused' ? 'idempotent_replay' : '')
       return { id }
     }
     const hasDebt = (await debtTotal(env, subject)) > 0
@@ -483,6 +506,11 @@ export async function recordUnchargedUsage(env: BillingEnv, { subject, model }: 
       VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT DO NOTHING`)
       .bind(usageId, subject, model, upstreamId ? 'pending' : 'unconfirmed', upstreamId, now, now),
   ]))
+}
+
+function validAdmissionId(id: string | undefined): id is string {
+  // Match walletEntriesPage cursor syntax (`usage:([\w-]{1,128})`) so any admitted id stays cursor-safe.
+  return typeof id === 'string' && /^[\w-]{1,128}$/.test(id)
 }
 
 function validNewApiRequestId(requestId: string | null): requestId is string {

@@ -38,6 +38,7 @@ export type WalletRequest =
 export interface BillingAdmission {
   subject: string
   model: string
+  id?: string
 }
 
 export type BillingAdmissionResult = { id: string } | { code: WalletErrorCode }

@@ -450,8 +450,11 @@ export async function handleRequest(
       return walletFailure(code)
     }
     if (!billing) return failWallet('wallet_unavailable')
+    // Generate one admission ID per gateway request rather than reusing the untrusted
+    // client x-storyflow-model-call-id header, which spans client retries and model fallbacks.
+    const admission: BillingAdmission = { ...usage, id: crypto.randomUUID() }
     try {
-      const decision = await retryBillingRpc('admit', () => billing.admit(usage), env.METRICS)
+      const decision = await retryBillingRpc('admit', () => billing.admit(admission), env.METRICS)
       if ('code' in decision) return failWallet(decision.code)
       paidUsageId = decision.id
       admitMs = Math.max(0, Date.now() - admitStartedAt)
