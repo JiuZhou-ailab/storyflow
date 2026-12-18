@@ -15,6 +15,11 @@ import { BUN_VERSION, UV_VERSION, type Platform, type Arch } from './common';
 type Entry = { path: string; bytes: number; link?: string; executableBits?: number };
 const rootDir = resolve(import.meta.dir, '../..');
 
+function normalizeElectronLocale(locale: string): string {
+  const withoutGender = locale.replace(/_(?:FEMININE|MASCULINE|NEUTER)$/, '');
+  return withoutGender === 'es_419' ? 'es' : withoutGender;
+}
+
 function inventory(root: string, checkExecutableBits: boolean): Entry[] {
   const files: Entry[] = [];
   const canonicalRoot = realpathSync(root);
@@ -93,7 +98,7 @@ export function inspectPackage(appPath: string, platform: Platform, arch: Arch) 
   }
   for (const file of locales) {
     const language = platform === 'darwin' ? file.path.split('/').at(-2)!.slice(0, -6) : basename(file.path, '.pak');
-    if (!languages.includes(language)) throw new Error(`Unexpected Electron locale: ${file.path}`);
+    if (!languages.includes(normalizeElectronLocale(language))) throw new Error(`Unexpected Electron locale: ${file.path}`);
   }
   const components: Record<string, number> = {};
   for (const file of files) {

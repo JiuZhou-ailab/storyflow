@@ -26,7 +26,9 @@ function fixture(platform: 'darwin' | 'win32' = 'darwin') {
     'resources/bin/markitdown', 'resources/bin/markitdown.cmd', 'resources/powershell-parser.ps1']) put(join(dist, path));
   for (const path of ['icon.icns', 'Assets.car', 'app/package.json', windows ? 'vendor/bun/bun.exe' : 'app/vendor/bun/bun',
     `app/node_modules/@vscode/ripgrep-binary/bin/rg${windows ? '.exe' : ''}`, 'app/node_modules/@vscode/ripgrep-binary/LICENSE', 'messaging-whatsapp-worker/worker.cjs']) put(join(resources, path));
-  for (const lang of windows ? ['en-US', 'en-GB', 'es', 'zh-CN', 'ja', 'hu', 'de', 'pl'] : ['en', 'en_GB', 'es', 'zh_CN', 'ja', 'hu', 'de', 'pl']) {
+  const languages = windows ? ['en-US', 'en-GB', 'es', 'zh-CN', 'ja', 'hu', 'de', 'pl'] : ['en', 'en_GB', 'es', 'zh_CN', 'ja', 'hu', 'de', 'pl'];
+  const macLanguages = [...languages, 'es_419'];
+  for (const lang of windows ? languages : macLanguages.flatMap(language => [language, `${language}_FEMININE`, `${language}_MASCULINE`, `${language}_NEUTER`])) {
     put(join(app, windows ? `locales/${lang}.pak` : `Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/${lang}.lproj/locale.pak`));
   }
   return { root, app, resources, put };

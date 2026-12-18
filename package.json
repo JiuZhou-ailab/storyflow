@@ -112,7 +112,7 @@
     "@typescript-eslint/parser": "^8.52.0",
     "@vitejs/plugin-react": "^5.1.2",
     "electron": "45.6.1",
-    "electron-builder": "^26.15.0",
+    "electron-builder": "^26.18.1",
     "esbuild": "^0.25.0",
     "eslint": "^9.39.2",
     "eslint-plugin-react": "^7.37.5",
@@ -193,7 +193,6 @@
     "@earendil-works/pi-ai@1.7.0": "packages/pi-agent-server/patches/@earendil-works%2Fpi-ai@1.7.0.patch",
     "@earendil-works/pi-coding-agent@1.7.0": "packages/pi-agent-server/patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch",
     "markitdown-js@0.0.14": "patches/markitdown-js@0.0.14.patch",
-    "pdf-parse-tt-message-gone@1.1.2": "patches/pdf-parse-tt-message-gone@1.1.2.patch",
-    "app-builder-lib@26.15.0": "patches/app-builder-lib@26.15.0.patch"
+    "pdf-parse-tt-message-gone@1.1.2": "patches/pdf-parse-tt-message-gone@1.1.2.patch"
   }
 }
