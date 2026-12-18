@@ -117,6 +117,10 @@ const USAGE_SCAN_CONCURRENCY = 4
 const BILLING_RPC_RETRY_BASE_MS = 150
 const MODEL_CATALOG_CACHE_TTL_MS = 45_000
 const MODEL_CATALOG_CACHE_STALE_MS = 120_000
+const MODEL_CATALOG_UPSTREAM_TIMEOUT_MS = 5_000
+// Pricing is display-only (upstream answers in ~0.1s); a stalled pricing endpoint must not
+// hold the catalog for the full upstream timeout. Timed-out pricing falls back to the cached map.
+const MODEL_PRICING_UPSTREAM_TIMEOUT_MS = 1_500
 const MAX_CACHE_ENTRIES = 16
 const RETRYABLE_BILLING_RPC_RE = /d1 db is overloaded|\bdb overloaded\b|too many resources consumed|too many requests queued|requests queued for too long|\b7429\b|network connection lost|workers runtime canceled this request|storage caused object to be reset|d1 db reset|d1 reset|cannot resolve d1 db due to transient issue|sqlite_busy|database is locked/i
 const NON_RETRYABLE_SQLITE_RE = /sqlite_constraint|unique constraint failed|check constraint failed|foreign key constraint failed|not null constraint failed|sqlite_error|syntax error|no such table|no such column/i
@@ -1155,10 +1159,9 @@ async function refreshManagedModelCatalog(
   ctx?: ExecutionContextLike,
   edgeCache?: CacheLike,
 ): Promise<{ entry: CachedModelCatalog | null; pricingByModel?: Record<string, ModelPricing> }> {
-  const signal = AbortSignal.timeout(5_000)
   const [modelIds, fetchedPricing] = await Promise.all([
-    fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl, signal),
-    fetchUpstreamModelPricing(upstreamBaseUrl, fetchImpl, signal, pricingGroup),
+    fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl, AbortSignal.timeout(MODEL_CATALOG_UPSTREAM_TIMEOUT_MS)),
+    fetchUpstreamModelPricing(upstreamBaseUrl, fetchImpl, AbortSignal.timeout(MODEL_PRICING_UPSTREAM_TIMEOUT_MS), pricingGroup),
   ])
   const pricingByModel = fetchedPricing ?? previousPricing
   if (!modelIds) return { entry: null, pricingByModel }

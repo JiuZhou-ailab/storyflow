@@ -38,8 +38,14 @@ function finiteNumber(value: unknown): number | null {
   return null
 }
 
-function normalizePoints(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000
+/**
+ * Rounds a JM_POINT unit price for display. Returns null when the result is not a finite,
+ * non-negative number (e.g. an extreme upstream ratio overflowing to Infinity), so the caller
+ * omits that model's pricing instead of serializing Infinity as JSON null.
+ */
+function normalizePoints(value: number): number | null {
+  const rounded = Math.round(value * 1_000_000) / 1_000_000
+  return Number.isFinite(rounded) && rounded >= 0 ? rounded : null
 }
 
 function parseCurrencyConfig(statusBody: unknown): ParsedCurrencyConfig | null {
@@ -130,17 +136,22 @@ function parseTieredExpression(rawExpr: string): {
   let dynamicMultiplier = false
 
   if (factors.length > 1) {
-    const multiplierRe = /^\(.+ \? [\d.eE+-]+ : 1\)$/s
-    const multiplierParts: string[] = []
+    // Only `(cond ? N : 1)` surcharges with N >= 1 keep the base tier a true lower bound.
+    // Any other extra factor (discounts, unknown functions) would make the "from" price wrong.
+    const multiplierRe = /^\(.+ \? ([\d.eE+-]+) : 1\)$/s
     const baseParts: string[] = []
     for (const factor of factors) {
-      if (multiplierRe.test(factor)) multiplierParts.push(factor)
-      else baseParts.push(factor)
+      const multiplier = multiplierRe.exec(factor)
+      if (!multiplier) {
+        baseParts.push(factor)
+        continue
+      }
+      const surcharge = finiteNumber(multiplier[1])
+      if (surcharge === null || surcharge < 1) return null
     }
-    if (multiplierParts.length > 0 && baseParts.length === 1) {
-      dynamicMultiplier = true
-      baseExpr = unwrapBalancedParens(baseParts[0]!)
-    }
+    if (baseParts.length !== 1) return null
+    dynamicMultiplier = true
+    baseExpr = unwrapBalancedParens(baseParts[0]!)
   }
 
   const tierPattern = /tier\("[^"]*",\s*([^)]+)\)/g
@@ -151,18 +162,18 @@ function parseTieredExpression(rawExpr: string): {
   }
   if (tierBodies.length === 0) return null
 
-  const firstTier = tierBodies[0]!
-  const inputMatch = /\bp\s*\*\s*([\d.eE+-]+)/.exec(firstTier)
-  const outputMatch = /\bc\s*\*\s*([\d.eE+-]+)/.exec(firstTier)
-  if (!inputMatch || !outputMatch) return null
-
-  const inputUsdPerMillion = finiteNumber(inputMatch[1])
-  const outputUsdPerMillion = finiteNumber(outputMatch[1])
-  if (
-    inputUsdPerMillion === null || inputUsdPerMillion < 0
-    || outputUsdPerMillion === null || outputUsdPerMillion < 0
-  ) {
-    return null
+  // The "from" price is the cheapest tier per dimension; tier order in the expression is not
+  // a price order. Every tier must parse, otherwise the minimum is not trustworthy.
+  let inputUsdPerMillion = Number.POSITIVE_INFINITY
+  let outputUsdPerMillion = Number.POSITIVE_INFINITY
+  for (const tierBody of tierBodies) {
+    const inputMatch = /\bp\s*\*\s*([\d.eE+-]+)/.exec(tierBody)
+    const outputMatch = /\bc\s*\*\s*([\d.eE+-]+)/.exec(tierBody)
+    const tierInput = inputMatch ? finiteNumber(inputMatch[1]) : null
+    const tierOutput = outputMatch ? finiteNumber(outputMatch[1]) : null
+    if (tierInput === null || tierInput < 0 || tierOutput === null || tierOutput < 0) return null
+    inputUsdPerMillion = Math.min(inputUsdPerMillion, tierInput)
+    outputUsdPerMillion = Math.min(outputUsdPerMillion, tierOutput)
   }
 
   return {
@@ -203,11 +214,14 @@ export function parseNewApiModelPricing(
       if (typeof item.billing_expr !== 'string') continue
       const parsed = parseTieredExpression(item.billing_expr)
       if (!parsed) continue
+      const inputPerMillion = normalizePoints(parsed.inputUsdPerMillion * usdToUserPoints)
+      const outputPerMillion = normalizePoints(parsed.outputUsdPerMillion * usdToUserPoints)
+      if (inputPerMillion === null || outputPerMillion === null) continue
       result[modelId] = {
         currency: 'JM_POINT',
         mode: 'per_token',
-        inputPerMillion: normalizePoints(parsed.inputUsdPerMillion * usdToUserPoints),
-        outputPerMillion: normalizePoints(parsed.outputUsdPerMillion * usdToUserPoints),
+        inputPerMillion,
+        outputPerMillion,
         ...(parsed.tiered ? { tiered: true } : {}),
         ...(parsed.dynamicMultiplier ? { dynamicMultiplier: true } : {}),
       }
@@ -217,10 +231,12 @@ export function parseNewApiModelPricing(
     if (item.quota_type === 1) {
       const modelPrice = finiteNumber(item.model_price)
       if (modelPrice === null || modelPrice < 0) continue
+      const perRequest = normalizePoints(modelPrice * usdToUserPoints)
+      if (perRequest === null) continue
       result[modelId] = {
         currency: 'JM_POINT',
         mode: 'per_request',
-        perRequest: normalizePoints(modelPrice * usdToUserPoints),
+        perRequest,
       }
       continue
     }
@@ -236,11 +252,14 @@ export function parseNewApiModelPricing(
       }
       const inputUsdPerMillion = currency.usdPerRatioUnit * modelRatio
       const outputUsdPerMillion = inputUsdPerMillion * completionRatio
+      const inputPerMillion = normalizePoints(inputUsdPerMillion * usdToUserPoints)
+      const outputPerMillion = normalizePoints(outputUsdPerMillion * usdToUserPoints)
+      if (inputPerMillion === null || outputPerMillion === null) continue
       result[modelId] = {
         currency: 'JM_POINT',
         mode: 'per_token',
-        inputPerMillion: normalizePoints(inputUsdPerMillion * usdToUserPoints),
-        outputPerMillion: normalizePoints(outputUsdPerMillion * usdToUserPoints),
+        inputPerMillion,
+        outputPerMillion,
       }
     }
   }

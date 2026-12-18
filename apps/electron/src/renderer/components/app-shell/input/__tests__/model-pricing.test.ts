@@ -96,7 +96,7 @@ describe('formatManagedModelPrice', () => {
       t: tEn,
       locale: 'en',
     })
-    expect(deepseek.badge).toBe('In 45 / Out 135+ pts/1M tokens')
+    expect(deepseek.badge).toBe('From In 45 / Out 135 pts/1M tokens')
     expect(deepseek.tooltipLines).toEqual([
       'Input 45 / Output 135 Jumeng points per 1M tokens',
       'Includes 0.5x discount; calls under 0.5 points are free, otherwise rounded up',

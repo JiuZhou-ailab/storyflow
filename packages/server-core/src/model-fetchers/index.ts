@@ -166,13 +166,14 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     }
     parsedFallbackCapabilities = { maxOutputTokens, tools, structuredOutput }
   }
+  // Pricing is display-only: an unknown mode or malformed value must not freeze or empty the
+  // catalog, so drop just this model's pricing and let the menu fall back to 0.50x.
   let parsedPricing: ModelDefinition['pricing']
   if (pricing !== undefined) {
-    const validated = parseModelPricing(pricing)
-    if (!validated) {
-      throw new Error('Managed model catalog has invalid pricing metadata')
+    parsedPricing = parseModelPricing(pricing) ?? undefined
+    if (!parsedPricing) {
+      handlerLog.warn(`Managed model catalog: ignoring invalid pricing metadata for model ${id}`)
     }
-    parsedPricing = validated
   }
   return {
     id,

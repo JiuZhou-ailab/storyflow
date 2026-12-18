@@ -1272,7 +1272,7 @@ describe('model gateway worker', () => {
       const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
         headers: { Authorization: `Bearer ${token}`, ...(version ? { 'x-storyflow-model-catalog-version': version } : {}) },
       }), makeEnv(), async (request) => {
-        upstreamSignal = request.signal
+        if (new URL(request.url).pathname === '/v1/models') upstreamSignal = request.signal
         return new Promise<Response>((_resolve, reject) => {
           request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
         })
@@ -1288,6 +1288,79 @@ describe('model gateway worker', () => {
       )
     }))
   }, 10_000)
+
+  it('does not hold the catalog for the full upstream timeout when only pricing stalls', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET)
+    const pricingSignals: AbortSignal[] = []
+    const startedAt = performance.now()
+    const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
+      headers: { Authorization: `Bearer ${token}`, 'x-storyflow-model-catalog-version': '3' },
+    }), makeEnv(), async (request) => {
+      const pathname = new URL(request.url).pathname
+      if (pathname === '/v1/models') return Response.json({ data: [{ id: 'claude-sonnet-5' }] })
+      pricingSignals.push(request.signal)
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+      })
+    })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_400)
+    expect(elapsedMs).toBeLessThan(3_000)
+    expect(pricingSignals).toHaveLength(2)
+    for (const signal of pricingSignals) expect(signal.reason?.name).toBe('TimeoutError')
+    expect(response.status).toBe(200)
+    const body = await response.json() as { data: Array<{ id: string; pricing?: unknown }> }
+    expect(body.data.map(model => model.id)).toEqual(
+      MANAGED_MODEL_CATALOG.filter(model => !model.minimumCatalogVersion || model.minimumCatalogVersion <= 3).map(model => model.id),
+    )
+    expect(body.data.every(model => model.pricing === undefined)).toBe(true)
+  }, 10_000)
+
+  it('omits pricing for a model whose upstream ratio overflows instead of serializing null', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET)
+    const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
+      headers: { Authorization: `Bearer ${token}`, 'x-storyflow-model-catalog-version': '3' },
+    }), makeEnv(), async (request) => {
+      const pathname = new URL(request.url).pathname
+      if (pathname === '/api/status') {
+        return Response.json({ data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 } })
+      }
+      if (pathname === '/api/pricing') {
+        return Response.json({
+          group_ratio: { default: 0.5 },
+          data: [
+            { model_name: 'claude-sonnet-5', quota_type: 0, model_ratio: 1.5, completion_ratio: 5, enable_groups: ['default'] },
+            { model_name: 'claude-opus-5-5', quota_type: 0, model_ratio: 1e308, completion_ratio: 5, enable_groups: ['default'] },
+            {
+              model_name: 'gpt-6.1-sol',
+              quota_type: 0,
+              model_ratio: 37.5,
+              completion_ratio: 2,
+              enable_groups: ['default'],
+              billing_mode: 'tiered_expr',
+              billing_expr: 'tier("base", p * 1e308 + c * 10)',
+            },
+          ],
+        })
+      }
+      return Response.json({ data: [{ id: 'claude-sonnet-5' }, { id: 'claude-opus-5-5' }, { id: 'gpt-6.1-sol' }] })
+    })
+
+    expect(response.status).toBe(200)
+    const body = await response.json() as { data: Array<Record<string, unknown>> }
+    for (const model of body.data) {
+      if ('pricing' in model) expect(JSON.stringify(model.pricing)).not.toContain('null')
+    }
+    const byId = new Map(body.data.map(model => [model.id, model]))
+    expect(byId.get('claude-sonnet-5')?.pricing).toEqual({
+      currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75,
+    })
+    expect(byId.has('claude-opus-5-5')).toBe(true)
+    expect(byId.has('gpt-6.1-sol')).toBe(true)
+    expect('pricing' in byId.get('claude-opus-5-5')!).toBe(false)
+    expect('pricing' in byId.get('gpt-6.1-sol')!).toBe(false)
+  })
 
   it('advertises Astra and Hydrogen in v3 and preserves the legacy and v2 catalogs', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET)

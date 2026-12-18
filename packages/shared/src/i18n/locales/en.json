@@ -207,7 +207,7 @@
   "chat.modelPicker.priceDetailPerRequest": "{{amount}} Jumeng points per call",
   "chat.modelPicker.priceDynamicNote": "Peak-hour or dynamic upstream multipliers may apply",
   "chat.modelPicker.pricePerMillionTokens": "In {{input}} / Out {{output}} pts/1M tokens",
-  "chat.modelPicker.pricePerMillionTokensFrom": "In {{input}} / Out {{output}}+ pts/1M tokens",
+  "chat.modelPicker.pricePerMillionTokensFrom": "From In {{input}} / Out {{output}} pts/1M tokens",
   "chat.modelPicker.pricePerRequest": "{{amount}} pts/call",
   "chat.modelPicker.priceSettlementNote": "Includes 0.5x discount; calls under 0.5 points are free, otherwise rounded up",
   "chat.modelPicker.priceTieredNote": "Higher tiered rates apply for long contexts",

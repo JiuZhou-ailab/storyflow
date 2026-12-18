@@ -242,6 +242,93 @@ describe('parseNewApiModelPricing', () => {
     })
   })
 
+  it('omits only the overflowing model when an extreme upstream ratio is not a finite price', () => {
+    const parsed = parseNewApiModelPricing(JZAPI_STATUS, {
+      group_ratio: { default: 0.5 },
+      data: [
+        { model_name: 'ratio-overflow', quota_type: 0, model_ratio: 1e308, completion_ratio: 5, enable_groups: ['default'] },
+        { model_name: 'completion-overflow', quota_type: 0, model_ratio: 1.5, completion_ratio: 1e308, enable_groups: ['default'] },
+        {
+          model_name: 'tier-overflow',
+          quota_type: 0,
+          model_ratio: 37.5,
+          completion_ratio: 2,
+          enable_groups: ['default'],
+          billing_mode: 'tiered_expr',
+          billing_expr: 'tier("base", p * 1e308 + c * 10)',
+        },
+        { model_name: 'request-overflow', quota_type: 1, model_price: 1e308, enable_groups: ['default'] },
+        { model_name: 'claude-sonnet-5', quota_type: 0, model_ratio: 1.5, completion_ratio: 5, enable_groups: ['default'] },
+      ],
+    })
+
+    expect(parsed).toEqual({
+      'claude-sonnet-5': {
+        currency: 'JM_POINT',
+        mode: 'per_token',
+        inputPerMillion: 93.75,
+        outputPerMillion: 468.75,
+      },
+    })
+    expect(JSON.stringify(parsed)).not.toContain('null')
+  })
+
+  it('uses the cheapest tier per dimension regardless of tier order', () => {
+    const tiered = (modelName: string, billingExpr: string) => ({
+      model_name: modelName,
+      quota_type: 0,
+      model_ratio: 37.5,
+      completion_ratio: 2,
+      enable_groups: ['default'],
+      billing_mode: 'tiered_expr',
+      billing_expr: billingExpr,
+    })
+    const parsed = parseNewApiModelPricing(JZAPI_STATUS, {
+      group_ratio: { default: 0.5 },
+      data: [
+        tiered('expensive-first', 'len >= 272000 ? tier("长上下文", p * 4 + c * 15) : tier("基础", p * 2 + c * 10)'),
+        tiered('non-dominated', 'len < 272000 ? tier("第1档", p * 2 + c * 20) : tier("第2档", p * 4 + c * 10)'),
+        tiered('unparseable-later-tier', 'len < 272000 ? tier("第1档", p * 2 + c * 10) : tier("第2档", custom(p))'),
+      ],
+    })
+
+    expect(parsed).toEqual({
+      'expensive-first': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true },
+      'non-dominated': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true },
+    })
+  })
+
+  it('accepts only surcharge multipliers of at least 1 so the base tier stays a lower bound', () => {
+    const multiplied = (modelName: string, factor: string) => ({
+      model_name: modelName,
+      quota_type: 0,
+      model_ratio: 0.96,
+      completion_ratio: 2,
+      enable_groups: ['default'],
+      billing_mode: 'tiered_expr',
+      billing_expr: `(tier("基础定价", p * 1.44 + c * 4.32)) * ${factor}`,
+    })
+    const parsed = parseNewApiModelPricing(JZAPI_STATUS, {
+      group_ratio: { default: 0.5 },
+      data: [
+        multiplied('peak-surcharge', '(hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12 ? 2 : 1)'),
+        multiplied('off-peak-discount', '(hour("Asia/Shanghai") >= 0 && hour("Asia/Shanghai") < 8 ? 0.5 : 1)'),
+        multiplied('mixed-surcharge-and-discount', '(hour("Asia/Shanghai") < 8 ? 0.5 : 1) * (hour("Asia/Shanghai") >= 9 ? 2 : 1)'),
+        multiplied('unknown-factor', '1.1'),
+      ],
+    })
+
+    expect(parsed).toEqual({
+      'peak-surcharge': {
+        currency: 'JM_POINT',
+        mode: 'per_token',
+        inputPerMillion: 45,
+        outputPerMillion: 135,
+        dynamicMultiplier: true,
+      },
+    })
+  })
+
   it('returns null when status does not use custom currency exchange rate', () => {
     expect(parseNewApiModelPricing({ data: { quota_display_type: 'USD', custom_currency_exchange_rate: 125 } }, JZAPI_PRICING)).toBeNull()
     expect(parseNewApiModelPricing({ data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 0 } }, JZAPI_PRICING)).toBeNull()
