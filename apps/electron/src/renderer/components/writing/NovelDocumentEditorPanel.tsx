@@ -54,6 +54,7 @@ export interface NovelDocumentEditorPanelProps {
   onAddSelectionToChat?: (message: string) => void
   onSendSelectionToChat?: (message: string) => Promise<void> | void
   toolbarAccessory?: React.ReactNode
+  documentStatus?: React.ReactNode
   className?: string
 }
 
@@ -72,6 +73,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   onAddSelectionToChat,
   onSendSelectionToChat,
   toolbarAccessory,
+  documentStatus,
   className,
 }, ref) {
   const { t } = useTranslation()
@@ -88,6 +90,14 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     getMarkdownSnapshot: () => editorRef.current?.getMarkdownSnapshot() ?? null,
   }), [])
   const characterCount = React.useMemo(() => countMarkdownTextCharacters(content), [content])
+  const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
+  const statusBadgeContent = documentStatus ? (
+    <>
+      {documentStatus}
+      <span aria-hidden="true" className="opacity-45">·</span>
+      <span>{totalCharactersLabel}</span>
+    </>
+  ) : totalCharactersLabel
   const handleAddSelectionToChat = React.useCallback(({ selectedText }: NovelSelectionChatRequest) => {
     if (!file || !onAddSelectionToChat) return
 
@@ -162,7 +172,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             toolbarAccessory={toolbarAccessory}
             surface="manuscript"
             showLineNumbers
-            bottomRightAccessory={t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })}
+            bottomRightAccessory={statusBadgeContent}
             onAskAiForSelection={onSendSelectionToChat || onAskAiForSelection ? handleAskAiForSelection : undefined}
             onAddSelectionToChat={onAddSelectionToChat ? handleAddSelectionToChat : undefined}
             className="min-h-0 flex-1"

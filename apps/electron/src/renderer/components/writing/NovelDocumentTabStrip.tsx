@@ -34,6 +34,7 @@ export interface NovelDocumentTabStripProps {
   onReturnToChat?: () => void
   visible?: boolean
   enableCloseShortcut?: boolean
+  embedded?: boolean
   forceOverflowMenu?: boolean
 }
 
@@ -56,6 +57,7 @@ export function NovelDocumentTabStrip({
   onReturnToChat,
   visible,
   enableCloseShortcut,
+  embedded,
   forceOverflowMenu,
 }: NovelDocumentTabStripProps) {
   const { t } = useTranslation()
@@ -102,7 +104,7 @@ export function NovelDocumentTabStrip({
       aria-label={t('writing.createFile.menu', '新建文件')}
       title={t('writing.createFile.menu', '新建文件')}
       onClick={onCreateFile}
-      className="titlebar-no-drag inline-flex h-full w-10 shrink-0 items-center justify-center text-foreground/75 transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+      className="titlebar-no-drag inline-flex h-full w-8 shrink-0 items-center justify-center text-foreground/75 transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <Plus className="h-3.5 w-3.5" strokeWidth={2} />
     </button>
@@ -114,7 +116,8 @@ export function NovelDocumentTabStrip({
       activeId={activePath}
       ariaLabel={t('writing.workspace')}
       panelRole="writing-file-tabs"
-      className="h-[42px]"
+      className={embedded ? undefined : 'h-[38px]'}
+      embedded={embedded}
       dirtyIds={resolvedDirtyPaths}
       onActivate={(item) => {
         const file = fileByPath.get(item.id)

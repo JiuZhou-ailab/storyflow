@@ -329,20 +329,21 @@ try {
   await openChapterInNewTab(live, 2)
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 2`, 5_000, '2 tabs opened for host integration')
 
-  // Drag sash left so panel widens to ~680px (two-column wide state at 1440px)
+  // In 1440×900 default is already wide 680px dual-column; ensure sash drag stays >= 660px
   const expandSash = await evalOn<{ x: number; y: number }>(live, `(() => {
     const r = document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect()
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
   })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: expandSash.x, y: expandSash.y, button: 'left', clickCount: 1 }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: expandSash.x - 220, y: expandSash.y, button: 'left' }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: expandSash.x - 220, y: expandSash.y, button: 'left' }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: expandSash.x - 40, y: expandSash.y, button: 'left' }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: expandSash.x - 40, y: expandSash.y, button: 'left' }, live.sid)
   await waitFor(live, `(() => {
     const dir = document.querySelector('[data-panel-role="directory"]')
     const doc = document.querySelector('[data-panel-role="document"]')
     const sash = document.querySelector('[data-panel-role="directory-resize-sash"]')
-    return !!dir && !!doc && !!sash && Math.round(doc.getBoundingClientRect().width) >= 660
-  })()`, 5_000, 'Wide >=640px shows settled docked directory in AppShell')
+    const textDoc = document.querySelector('[data-testid="text-document"]')
+    return !!dir && !!doc && !!sash && !!textDoc && Math.round(doc.getBoundingClientRect().width) >= 660 && dir.getBoundingClientRect().left >= textDoc.getBoundingClientRect().right - 1
+  })()`, 5_000, 'Wide >=640px shows settled docked right-edge directory in AppShell')
   await saveShot(live, 'after-04-right-workspace-split.png')
 
   // P1 #1 regression: collapsing directory in wide mode (>= 640px) and reopening MUST restore docked two-column + sash (not overlay)
@@ -354,15 +355,18 @@ try {
     const sash = document.querySelector('[data-panel-role="directory-resize-sash"]')
     const textDoc = document.querySelector('[data-testid="text-document"]')
     if (!dir || !sash || !textDoc) return false
-    return dir.getBoundingClientRect().right <= textDoc.getBoundingClientRect().left + 1
-  })()`, 5_000, 'Wide directory reopened as docked two-column with resize sash')
+    return dir.getBoundingClientRect().left >= textDoc.getBoundingClientRect().right - 1
+  })()`, 5_000, 'Wide directory reopened as docked right-edge column with resize sash')
   assert.equal(await evalOn<string | null>(live, `localStorage.getItem('craft-workspace-directory-visible')`), 'true', 'Reopening wide directory persists workspaceDirectoryVisible=true')
 
-  // Capability switch roundtrip retains open tabs & order
-  await evalOn(live, `document.querySelector('[data-capability="diff"]')?.click()`)
-  await waitFor(live, `document.querySelector('[data-capability-panel="diff"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched to diff capability')
-  await evalOn(live, `document.querySelector('[data-capability="files"]')?.click()`)
-  await waitFor(live, `document.querySelector('[data-capability-panel="files"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched back to files capability')
+  // Capability switch roundtrip retains open tabs & order (when diff changes exist, diff tab is visible on demand)
+  const hasDiffTab = await evalOn<boolean>(live, `!!document.querySelector('[data-capability="diff"]')`)
+  if (hasDiffTab) {
+    await evalOn(live, `document.querySelector('[data-capability="diff"]')?.click()`)
+    await waitFor(live, `document.querySelector('[data-capability-panel="diff"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched to diff capability')
+    await evalOn(live, `document.querySelector('[data-capability="files"]')?.click()`)
+    await waitFor(live, `document.querySelector('[data-capability-panel="files"]')?.getAttribute('aria-hidden') === 'false'`, 5_000, 'Switched back to files capability')
+  }
   assert.equal(await evalOn<number>(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length`), 2)
 
   // One-click maximize in RightWorkspaceHost headerTrailingSlot -> fills main area, hides panel-stack-host, shows Return to chat

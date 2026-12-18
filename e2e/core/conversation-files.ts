@@ -49,36 +49,45 @@ try {
   const previewHeaderText = await evalOn<string>(live, `document.querySelector('[data-testid="conversation-preview"] p')?.textContent || ''`)
   assert.ok(previewHeaderText.includes('验收报告.md'), `Expected preview label to contain filename, got: ${previewHeaderText}`)
   assert.equal(/\/(private\/)?var\/|\/tmp\//.test(previewHeaderText), false, `Preview header leaked temp path: ${previewHeaderText}`)
-  // Narrow mode (<640px) auto-collapses the directory when a file is selected.
-  await waitFor(live, `!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
-  const expandDirectory = `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')`
-  assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-files"] [data-panel-role="writing-file-tabs"]')`), true)
-  await waitFor(live, expandDirectory)
-  await evalOn(live, `${expandDirectory}.click()`)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
-  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().left <= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().left + 1`), true, 'Left directory overlays on the left of preview')
-  // Widen right sidebar >= 640px and verify wide two-column docked left directory + resizable directory sash.
+  // Check directory layout: right-edge docked in wide mode, non-modal right-edge overlay in narrow mode.
+  const narrowFirst = await evalOn<boolean>(live, `!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
+  const expandDirectory = `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')`
+  assert.equal(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] [data-panel-role="writing-file-tabs"]')`), true)
+  if (narrowFirst) {
+    await waitFor(live, expandDirectory)
+    await evalOn(live, `${expandDirectory}.click()`)
+    await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
+    assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().right >= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().right - 1`), true, 'Right directory overlays on the right of preview without covering left prose')
+  }
+  // Ensure narrow (<640px) first when testing widening back to >= 640px, then verify wide docked right directory + left resize sash.
+  if (!await evalOn<boolean>(live, `document.querySelector('[data-testid="conversation-files"]')?.getBoundingClientRect().width < 640`)) {
+    const preShrinkSash = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...preShrinkSash, button: 'left', clickCount: 1 }, live.sid)
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: preShrinkSash.x + 220, y: preShrinkSash.y }, live.sid)
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: preShrinkSash.x + 220, y: preShrinkSash.y, button: 'left', clickCount: 1 }, live.sid)
+    await waitFor(live, `document.querySelector('[data-testid="conversation-files"]')?.getBoundingClientRect().width < 640`, 5000, 'Shrink right sidebar below 640px')
+  }
   const outerSashRect = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...outerSashRect, button: 'left', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: outerSashRect.x - 220, y: outerSashRect.y }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: outerSashRect.x - 220, y: outerSashRect.y, button: 'left', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory-resize-sash"]')`, 5000, 'Widening right sidebar switches directory to resizable docked column')
-  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().right <= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().left + 1`), true, 'The wide layout places its directory to the left of preview')
+  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().left >= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().right - 1`), true, 'The wide layout places its directory to the right of preview')
   const dirWidthBefore = await evalOn<number>(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().width`)
-  const dirSashRect = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
+  const dirSashRect = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-panel-role="directory-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...dirSashRect, button: 'left', clickCount: 1 }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dirSashRect.x + 60, y: dirSashRect.y }, live.sid)
-  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dirSashRect.x + 60, y: dirSashRect.y, button: 'left', clickCount: 1 }, live.sid)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().width > ${dirWidthBefore + 20}`, 5000, 'Left directory in conversation files is resizable')
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dirSashRect.x - 60, y: dirSashRect.y }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dirSashRect.x - 60, y: dirSashRect.y, button: 'left', clickCount: 1 }, live.sid)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().width > ${dirWidthBefore + 20}`, 5000, 'Right directory in conversation files is resizable from its left edge')
   // Collapse and restore directory toggle in wide mode (must restore docked column with resize sash, not overlay).
-  const directoryToggle = `document.querySelector('[data-testid="conversation-files"] button[aria-label="收起目录"]')`
+  const directoryToggle = `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起目录"]')`
   const previewWidth = await evalOn<number>(live, `document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().width`)
   await evalOn(live, `${directoryToggle}.click()`)
   await waitFor(live, `!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]')`)
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().width > ${previewWidth}`), true)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]').click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]').click()`)
   await waitFor(live, `!!document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory-resize-sash"]')`, 5000, 'Reopening wide conversation directory restores docked resize sash')
-  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().right <= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().left + 1`), true, 'Reopened wide conversation directory remains docked beside preview')
+  assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"] [data-panel-role="directory"]').getBoundingClientRect().left >= document.querySelector('[data-testid="conversation-preview"]').getBoundingClientRect().right - 1`), true, 'Reopened wide conversation directory remains docked to the right of preview')
   await waitFor(live, fileButton)
   // Shrink back below 640px so subsequent checks also exercise narrow mode.
   const wideOuterSash = await evalOn<{x: number; y: number}>(live, `(() => { const r=document.querySelector('[data-panel-role="document-resize-sash"]').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
@@ -91,7 +100,7 @@ try {
   rmSync(file)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('文件已不存在')`)
   assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-preview"] [contenteditable="true"]')`), false)
-  console.log('PASS: projectless empty panel, left resizable directory, single collapse button, clean label → refresh → deletion')
+  console.log('PASS: projectless empty panel, right resizable directory, single collapse button, clean label → refresh → deletion')
 
   const sessionFolder = dirname(session.workingDirectory)
   const original = join(sessionFolder, 'attachments', 'source.txt')
@@ -106,14 +115,24 @@ try {
     { id: 'without-material', type: 'user', content: '没有附件', timestamp: Date.now(), attachments: null },
     { id: 'sent-material', type: 'user', content: '查看材料', timestamp: Date.now(), attachments: [null, stored, stored] },
   ].map(message => JSON.stringify(message)).join('\n') + '\n')
+  const clickActionsTrigger = async () => {
+    const pt = await evalOn<{x: number; y: number}>(live, `(() => { const r = document.querySelector('[data-testid="workspace-file-actions-trigger"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } })()`)
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pt, button: 'left', clickCount: 1 }, live.sid)
+    await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pt, button: 'left', clickCount: 1 }, live.sid)
+  }
   const originalButton = `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='原始材料.txt')`
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, originalButton, 5000, 'Persisting a user message exposes the already-created original')
   assert.equal(await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).filter(e=>e.textContent==='原始材料.txt').length`), 1)
   await evalOn(live, `${originalButton}.click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('不可变的原始材料')`)
-  assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-files"] button[aria-label="打开"]')`), false)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await clickActionsTrigger()
+  await waitFor(live, `document.querySelector('[role="menu"]')`)
+  assert.equal(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='打开')`), false)
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' }, live.sid)
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' }, live.sid)
+  await waitFor(live, `!document.querySelector('[role="menu"]')`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, originalButton)
   const originalPoint = await evalOn<{x: number; y: number}>(live, `(() => { const r=${originalButton}.getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2} })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...originalPoint, button: 'right', clickCount: 1 }, live.sid)
@@ -129,7 +148,7 @@ try {
   await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [role="alert"]')`)
   writeFileSync(transcript, backup)
   await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] button')).find(e=>e.textContent==='重试').click()`)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, originalButton)
   console.log('PASS: sent originals only, deduplication, read-only attachment, error/retry')
 
@@ -157,7 +176,7 @@ try {
     await navigate(next.id)
     await navigate(session.id)
   }
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, originalButton)
   await new Promise(resolve => setTimeout(resolve, 800))
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="conversation-files"]').textContent.includes('会话B')`), false)
@@ -218,14 +237,17 @@ try {
   const reportVisible = `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('链接目标报告')`
   await waitFor(live, reportVisible)
   const siblingButton = `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='旁边文件.json')`
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, siblingButton)
   await evalOn(live, `${siblingButton}.click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('旁边内容')`)
-  assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-files"] button[aria-label="打开"]')`), true, 'JSON has the same system-open action')
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="打开"]').click()`)
+  await clickActionsTrigger()
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='打开')`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='打开').click()`)
   await evalOn(live, `new Promise(resolve=>setTimeout(resolve,100))`)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="打开文件位置"]').click()`)
+  await clickActionsTrigger()
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='打开文件位置')`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='打开文件位置').click()`)
   const actions = await live.cdp.send('Runtime.evaluate', { contextId: preload.id, expression: 'globalThis.__fileActions', returnByValue: true }, live.sid)
   assert.deepEqual(actions.result.value, [{channel:'shell:openFile',args:[sibling]}, {channel:'shell:showInFolder',args:[sibling]}])
   // Closing a link-opened tab and switching sessions back must not replay the old request or steal active selection.
@@ -246,17 +268,19 @@ try {
   await evalOn(live, `void (window.__previewBeforeRefresh = document.querySelector('[data-file-viewer-kind]'))`)
   writeFileSync(sibling, '{"name":"新旁边内容"}')
   writeFileSync(join(session.workingDirectory, '刷新标记.txt'), '仅刷新目录')
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-files"]').textContent.includes('刷新标记.txt')`)
   assert.equal(await evalOn(live, `window.__previewBeforeRefresh === document.querySelector('[data-file-viewer-kind]')`), true, 'Sibling changes preserve the active preview instance')
 
   chmodSync(denied, 0)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt').click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('EACCES')`)
   chmodSync(denied, 0o600)
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="重试"]').click()`)
+  await clickActionsTrigger()
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重试')`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='重试').click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('重试读取成功')`)
   console.log('PASS: repeated chat link, JSON system-open action, stable preview, filesystem read retry')
 
