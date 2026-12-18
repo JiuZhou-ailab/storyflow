@@ -51,8 +51,41 @@ export interface BillingAuthority {
   ready(): Promise<boolean>
   admit(input: BillingAdmission): Promise<BillingAdmissionResult>
   recordUsage(id: string, upstreamRequestId: string | null): Promise<void>
-  recordUnchargedUsage(input: BillingAdmission, upstreamRequestId: string | null): Promise<void>
+  recordUnchargedUsage(input: BillingAdmission, upstreamRequestId: string | null, usageId?: string): Promise<void>
   pendingUsage(): Promise<PendingModelUsage[]>
   settleUsage(id: string, requestId: string, receipt: unknown): Promise<boolean>
   deferUsage(id: string): Promise<void>
+}
+
+export type UsageRecordRetryKind = 'paid' | 'uncharged'
+
+export interface UsageRecordRetryMessage {
+  version: 1
+  kind: UsageRecordRetryKind
+  usageId: string
+  subject: string
+  model: string
+  receiptId: string | null
+  billingTier: 'paid' | 'free' | 'canary'
+  modelCallId: string | null
+  logReceiptId?: string | null
+  recordedAt: number
+  enqueuedAt: number
+}
+
+export interface QueueProducerLike<T> {
+  send(body: T, options?: { delaySeconds?: number }): Promise<unknown>
+}
+
+export interface QueueMessageLike<T> {
+  readonly id: string
+  readonly attempts: number
+  readonly body: T
+  ack(): void
+  retry(options?: { delaySeconds?: number }): void
+}
+
+export interface QueueBatchLike<T> {
+  readonly queue: string
+  readonly messages: readonly QueueMessageLike<T>[]
 }

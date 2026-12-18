@@ -21,6 +21,11 @@ For `wallet_usage_record_failed`, match `receipt_id` to NewAPI's
 Missing or invalid IDs are null. Free and canary requests have no paid `usage_id`.
 `retry_exhausted` means the gateway retried the RPC and the second call failed.
 `reason` describes the final failure using fixed categories or known error names.
+When `USAGE_RECORD_RETRY_QUEUE` (`storyflow-usage-record-retry`) is bound and the failure is not a
+deterministic `sqlite_error`, the gateway enqueues a failure-only idempotent retry message (with a
+stable `retry_usage_id`) for `storyflow-auth-broker` to replay into D1 and logs `wallet_usage_record_queued`;
+if enqueue itself also fails, `wallet_usage_record_failed` retains all reconciliation fields plus
+`retry_usage_id` and `queue_error` without masking the upstream response or replaying the model request.
 For `wallet_usage_defer_failed`, the scheduled scan receives only `usage_id` and
 `receipt_id`. Use `usage_id` to look up the billing row. The request context
 (`user`, `model_call_id`, `billing_tier`) is null and the gateway does not retry deferral.

@@ -8,19 +8,29 @@ import {
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
   MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
   admitBilling,
+  isNonRetryableSqliteError,
   isRetryableD1Error,
+  isUsageRecordRetryQueue,
   resolvePaymentDispatchConcurrency,
   resolveWorkerPaymentConcurrency,
   walletRequest,
   withD1Retry,
   type PaymentDispatchMessage,
   type QueueMessageLike,
+  type UsageRecordRetryMessage,
 } from './billing'
 import {
   normalizePaymentDispatchMessage,
   paymentDispatchRetryDelaySeconds,
   runPaymentDispatchBatch,
 } from './payment-dispatch'
+import {
+  USAGE_RECORD_RETRY_DELAYS_SECONDS,
+  USAGE_RECORD_RETRY_MAX_RETRIES,
+  normalizeUsageRecordRetryMessage,
+  runUsageRecordRetryBatch,
+  usageRecordRetryDelaySeconds,
+} from './usage-record-retry'
 import { walletProvider } from './wallet-provider'
 
 test('Jumeng lookup, balance and debit each use a ten-second timeout', async () => {
@@ -487,6 +497,180 @@ describe('payment dispatch queue scheduler and config helpers', () => {
   })
 })
 
+describe('usage registration retry queue scheduling (#306)', () => {
+  type RecordedUsageMsg = QueueMessageLike<UsageRecordRetryMessage> & {
+    acked: number
+    retries: Array<number | undefined>
+  }
+
+  function makeUsageMsg(body: unknown, id: string, attempts = 1): RecordedUsageMsg {
+    const msg: RecordedUsageMsg = {
+      id,
+      attempts,
+      body: body as UsageRecordRetryMessage,
+      acked: 0,
+      retries: [],
+      ack() { msg.acked++ },
+      retry(options?: { delaySeconds?: number }) { msg.retries.push(options?.delaySeconds) },
+    }
+    return msg
+  }
+
+  const basePaidBody: UsageRecordRetryMessage = {
+    version: 1,
+    kind: 'paid',
+    usageId: 'usage-paid-1',
+    subject: 'feishu:u1',
+    model: 'gpt-5.6-sol',
+    receiptId: 'jz-receipt-1',
+    billingTier: 'paid',
+    modelCallId: '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4',
+    recordedAt: 1_700_000_000_000,
+    enqueuedAt: 1_700_000_001_000,
+  }
+
+  it('validates queue names, retry message schema, and ~3h cumulative backoff delays', () => {
+    expect(isUsageRecordRetryQueue('storyflow-usage-record-retry')).toBe(true)
+    expect(isUsageRecordRetryQueue('storyflow-usage-record-retry-staging')).toBe(true)
+    expect(isUsageRecordRetryQueue('storyflow-payment-dispatch')).toBe(false)
+    expect(isUsageRecordRetryQueue('storyflow-payment-dispatch-staging')).toBe(false)
+
+    expect(normalizeUsageRecordRetryMessage(basePaidBody)).toEqual(basePaidBody)
+    expect(normalizeUsageRecordRetryMessage({
+      ...basePaidBody,
+      kind: 'uncharged',
+      billingTier: 'free',
+      receiptId: null,
+      modelCallId: 'invalid-uuid',
+      logReceiptId: 'jz-log-only',
+    })).toEqual({
+      ...basePaidBody,
+      kind: 'uncharged',
+      billingTier: 'free',
+      receiptId: null,
+      modelCallId: null,
+      logReceiptId: 'jz-log-only',
+    })
+
+    // Reject malformed payloads, tier mismatches, invalid IDs, and control characters.
+    expect(normalizeUsageRecordRetryMessage(null)).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, version: 2 })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, kind: 'paid', billingTier: 'free' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, kind: 'uncharged', billingTier: 'paid' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, usageId: '../bad' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, receiptId: '../bad' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, receiptId: '' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, subject: 'feishu:u1\nline2' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'bad model with spaces' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, recordedAt: -1 })).toBeNull()
+
+    expect(Array.from({ length: 11 }, (_, i) => usageRecordRetryDelaySeconds(i + 1))).toEqual([
+      ...USAGE_RECORD_RETRY_DELAYS_SECONDS,
+      USAGE_RECORD_RETRY_DELAYS_SECONDS[USAGE_RECORD_RETRY_DELAYS_SECONDS.length - 1]!,
+    ])
+    const cumulativeSeconds = USAGE_RECORD_RETRY_DELAYS_SECONDS.reduce((sum, s) => sum + s, 0)
+    expect(cumulativeSeconds).toBeGreaterThanOrEqual(2.5 * 3600)
+  })
+
+  it('deduplicates identical batch messages, acks malformed/non-retryable items, and yields on D1 overload while giving final attempts a try', async () => {
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    const logSpy = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      // 1. Batch deduplication + malformed message isolation.
+      const replayed: string[] = []
+      const bad = makeUsageMsg({ version: 99 }, 'bad-1')
+      const dup1 = makeUsageMsg(basePaidBody, 'dup-1', 1)
+      const dup2 = makeUsageMsg(basePaidBody, 'dup-2', 1)
+      await runUsageRecordRetryBatch(
+        { queue: 'storyflow-usage-record-retry', messages: [bad, dup1, dup2] },
+        {
+          replay: async msg => {
+            replayed.push(msg.usageId)
+            return { outcome: 'recorded', status: 'pending' }
+          },
+          isRetryableD1Error,
+          isNonRetryableSqliteError,
+        },
+      )
+      expect(bad.acked).toBe(1)
+      expect(dup1.acked).toBe(1)
+      expect(dup2.acked).toBe(1)
+      expect(replayed).toEqual(['usage-paid-1'])
+
+      // 2. Non-retryable SQLite error acks without blocking later messages; never leaks raw SQL message.
+      errSpy.mockClear()
+      const sqliteMsg = makeUsageMsg({ ...basePaidBody, usageId: 'usage-sqlite' }, 'sql-1')
+      const okAfter = makeUsageMsg({ ...basePaidBody, usageId: 'usage-ok-after' }, 'ok-2')
+      const calledOrder: string[] = []
+      await runUsageRecordRetryBatch(
+        { queue: 'storyflow-usage-record-retry', messages: [sqliteMsg, okAfter] },
+        {
+          replay: async msg => {
+            calledOrder.push(msg.usageId)
+            if (msg.usageId === 'usage-sqlite') {
+              throw new Error('SQLITE_CONSTRAINT: secret-payload-never-log')
+            }
+            return { outcome: 'already_recorded', status: 'settled' }
+          },
+          isRetryableD1Error,
+          isNonRetryableSqliteError,
+        },
+      )
+      expect(calledOrder).toEqual(['usage-sqlite', 'usage-ok-after'])
+      expect(sqliteMsg.acked).toBe(1)
+      expect(sqliteMsg.retries).toEqual([])
+      expect(okAfter.acked).toBe(1)
+      expect(JSON.stringify(errSpy.mock.calls)).not.toContain('secret-payload-never-log')
+      expect(errSpy).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'wallet_usage_record_retry_failed',
+        usage_id: 'usage-sqlite',
+        reason: 'sqlite_error',
+      }))
+
+      // 3. Transient D1 overload retries current item, yields non-final sibling without hitting D1,
+      //    still tries a final-attempt item, and logs sanitized exhaustion on final failure.
+      errSpy.mockClear()
+      warnSpy.mockClear()
+      const m1 = makeUsageMsg({ ...basePaidBody, usageId: 'usage-ov-1' }, 'ov-1', 1)
+      const m1Dup = makeUsageMsg({ ...basePaidBody, usageId: 'usage-ov-1' }, 'ov-1-dup', 1)
+      const m2 = makeUsageMsg({ ...basePaidBody, usageId: 'usage-ov-2' }, 'ov-2', 2)
+      const mFinal = makeUsageMsg({ ...basePaidBody, usageId: 'usage-ov-final' }, 'ov-final', USAGE_RECORD_RETRY_MAX_RETRIES + 1)
+      const overloadCalls: string[] = []
+      await runUsageRecordRetryBatch(
+        { queue: 'storyflow-usage-record-retry', messages: [m1, m1Dup, m2, mFinal] },
+        {
+          replay: async msg => {
+            overloadCalls.push(msg.usageId)
+            throw new Error('D1_ERROR: D1 DB is overloaded sensitive-d1-detail')
+          },
+          isRetryableD1Error,
+          isNonRetryableSqliteError,
+        },
+      )
+      expect(overloadCalls).toEqual(['usage-ov-1', 'usage-ov-final'])
+      expect(m1.retries).toEqual([10])
+      expect(m1Dup.acked).toBe(1) // duplicate acked so retries do not amplify
+      expect(m1Dup.retries).toEqual([])
+      expect(m2.retries).toEqual([30])
+      expect(mFinal.retries).toEqual([3600])
+      expect(errSpy).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'wallet_usage_record_retry_exhausted',
+        usage_id: 'usage-ov-final',
+        receipt_id: 'jz-receipt-1',
+        user: 'feishu:u1',
+        attempts: USAGE_RECORD_RETRY_MAX_RETRIES + 1,
+        reason: 'transient_d1',
+      }))
+      expect(JSON.stringify([errSpy.mock.calls, warnSpy.mock.calls])).not.toContain('sensitive-d1-detail')
+    } finally {
+      errSpy.mockRestore()
+      warnSpy.mockRestore()
+      logSpy.mockRestore()
+    }
+  })
+})
+
 // Use Node for the Miniflare/undici transport, as in managed-access.test.ts.
 async function runMiniflareAcceptance(entryFile: string, prefix: string): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), prefix))
@@ -522,4 +706,8 @@ test('event-driven payment dispatch queue serializes per account, caps concurren
   const latencyLine = output.split('\n').find(line => line.startsWith('LOCAL_QUEUE_DISPATCH_LATENCY_MS='))
   expect(latencyLine).toBeDefined()
   console.log(latencyLine)
+}, 90_000)
+
+test('usage registration retry queue recovers paid and uncharged failures idempotently without replaying model calls or payments', async () => {
+  await runMiniflareAcceptance('./usage-record-retry.integration.ts', 'storyflow-usage-retry-')
 }, 90_000)

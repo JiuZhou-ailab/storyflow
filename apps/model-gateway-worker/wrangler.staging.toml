@@ -34,6 +34,10 @@ binding = "BILLING_AUTHORITY"
 service = "storyflow-auth-broker-staging"
 entrypoint = "BillingAuthority"
 
+[[queues.producers]]
+binding = "USAGE_RECORD_RETRY_QUEUE"
+queue = "storyflow-usage-record-retry-staging"
+
 [[analytics_engine_datasets]]
 binding = "METRICS"
 dataset = "storyflow_metrics_staging"

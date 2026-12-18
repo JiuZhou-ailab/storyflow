@@ -29,6 +29,14 @@ max_retries = 5
 max_concurrency = 8
 retry_delay = 10
 
+[[queues.consumers]]
+queue = "storyflow-usage-record-retry-staging"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 10
+max_concurrency = 4
+retry_delay = 15
+
 [triggers]
 crons = ["*/5 * * * *"]
 

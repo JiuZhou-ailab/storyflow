@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { observeModelStream } from './model-stream'
 import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
-import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
+import type { BillingAuthority, UsageRecordRetryMessage, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
 
 const CURRENT_MODEL_KEY_ID = 'model-access-2026-07'
@@ -954,6 +954,259 @@ describe('model gateway wallet', () => {
     expect(r2.status).toBe(200)
     expect(unchargedWithReceipt).toBe(2)
     expect(unchargedWithoutReceipt).toBe(1)
+  })
+
+  it('enqueues failure-only idempotent retries without replaying upstream calls or touching the happy path', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const canaryToken = await signTestJwt(CURRENT_MODEL_SECRET, {
+      sid: 'session-1',
+      scopes: ['model:chat', 'model:release-canary'],
+    })
+    const callId = '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4'
+    const enqueued: UsageRecordRetryMessage[] = []
+    const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
+
+    // Happy path: synchronous registration succeeds -> zero queue messages.
+    const happyEnv: Env = {
+      ...billingEnv(),
+      USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+    }
+    expect((await handleRequest(modelPost(token), happyEnv, async () =>
+      Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'jz-happy-1' } }))).status).toBe(200)
+    expect(enqueued).toHaveLength(0)
+
+    // Paid failure: recordUsage fails after transient retry -> enqueues paid retry message, upstream called once, response preserved.
+    let paidForwards = 0
+    let paidRecordCalls = 0
+    const paidEnv: Env = {
+      ...billingEnv({
+        async admit() { return { id: 'paid-usage-306' } },
+        async recordUsage() {
+          paidRecordCalls++
+          throw new Error('D1 DB is overloaded')
+        },
+      }),
+      METRICS: { writeDataPoint(point) { if (point) metrics.push(point) } },
+      USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+    }
+    const paidUpstream = new Response('paid-reply-body', { headers: { 'x-oneapi-request-id': 'jz-paid-306' } })
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const paidReq = new Request('https://model.storyflow.example.com/v1/responses', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'x-storyflow-model-call-id': callId },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'secret-prompt' }),
+      })
+      const paidRes = await handleRequest(paidReq, paidEnv, async () => {
+        paidForwards++
+        return paidUpstream
+      })
+      expect(paidRes).toBe(paidUpstream)
+      expect(await paidRes.text()).toBe('paid-reply-body')
+      expect(paidForwards).toBe(1)
+      expect(paidRecordCalls).toBe(2)
+      expect(enqueued).toHaveLength(1)
+      expect(enqueued[0]).toMatchObject({
+        version: 1,
+        kind: 'paid',
+        usageId: 'paid-usage-306',
+        subject: 'neon:neon_user_123',
+        model: 'gpt-5.6-sol',
+        receiptId: 'jz-paid-306',
+        billingTier: 'paid',
+        modelCallId: callId,
+      })
+      expect(errSpy).not.toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'wallet_usage_record_queued',
+        usage_id: 'paid-usage-306',
+        retry_usage_id: 'paid-usage-306',
+        receipt_id: 'jz-paid-306',
+        user: 'neon:neon_user_123',
+        model_call_id: callId,
+        model: 'gpt-5.6-sol',
+        billing_tier: 'paid',
+        reason: 'transient_rpc',
+        retry_exhausted: true,
+      }))
+      expect(metrics.some(p => p.blobs?.[0] === 'billing_usage_retry' && p.blobs?.[2] === 'retry' && p.blobs?.[9] === 'queued')).toBe(true)
+
+      // Free (with and without receipt) and Canary: sync call and queued retry share the exact same stable usageId.
+      const seenUnchargedIds: Array<{ receiptId: string | null; usageId: string | undefined }> = []
+      const unchargedEnv: Env = {
+        ...billingEnv({
+          async recordUnchargedUsage(_usage, receiptId, usageId) {
+            seenUnchargedIds.push({ receiptId, usageId })
+            throw new Error('RPC unavailable')
+          },
+        }),
+        USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+      }
+      const flashWithReceipt = await handleRequest(new Request('https://model.storyflow.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'x-storyflow-model-call-id': callId },
+        body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+      }), unchargedEnv, async () => Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'jz-free-306' } }))
+      expect(flashWithReceipt.status).toBe(200)
+
+      const flashNoReceipt = await handleRequest(new Request('https://model.storyflow.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ model: 'deepseek-v4-flash', messages: [] }),
+      }), unchargedEnv, async () => Response.json({ ok: true }))
+      expect(flashNoReceipt.status).toBe(200)
+
+      const canaryRes = await handleRequest(modelPost(canaryToken), unchargedEnv, async () =>
+        Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'jz-canary-306' } }))
+      expect(canaryRes.status).toBe(200)
+
+      expect(seenUnchargedIds).toHaveLength(3)
+      expect(enqueued).toHaveLength(4)
+      expect(seenUnchargedIds[0]!.usageId).toBeTruthy()
+      expect(enqueued[1]).toMatchObject({
+        kind: 'uncharged',
+        usageId: seenUnchargedIds[0]!.usageId,
+        subject: 'neon:neon_user_123',
+        model: 'deepseek-v4-flash',
+        receiptId: 'jz-free-306',
+        billingTier: 'free',
+        modelCallId: callId,
+      })
+      expect(enqueued[2]).toMatchObject({
+        kind: 'uncharged',
+        usageId: seenUnchargedIds[1]!.usageId,
+        subject: 'neon:neon_user_123',
+        model: 'deepseek-v4-flash',
+        receiptId: null,
+        billingTier: 'free',
+      })
+      expect(enqueued[3]).toMatchObject({
+        kind: 'uncharged',
+        usageId: seenUnchargedIds[2]!.usageId,
+        subject: 'release-canary',
+        model: 'gpt-5.6-sol',
+        receiptId: 'jz-canary-306',
+        billingTier: 'canary',
+      })
+
+      // Redirect and upstream fetch failure must enqueue receiptId=null (never settle a redirect receipt).
+      let redirectForwards = 0
+      const redirectRes = await handleRequest(modelPost(token), {
+        ...billingEnv({
+          async admit() { return { id: 'paid-redirect-306' } },
+          async recordUsage() { throw new Error('RPC unavailable') },
+        }),
+        USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+      }, async () => {
+        redirectForwards++
+        return new Response(null, { status: 302, headers: { 'x-oneapi-request-id': 'jz-redirect-log-only' } })
+      })
+      expect(redirectRes.status).toBe(502)
+      expect(redirectForwards).toBe(1)
+      expect(enqueued[4]).toMatchObject({
+        kind: 'paid',
+        usageId: 'paid-redirect-306',
+        receiptId: null,
+        logReceiptId: 'jz-redirect-log-only',
+        billingTier: 'paid',
+      })
+
+      const fetchFailRes = await handleRequest(modelPost(token), {
+        ...billingEnv({
+          async admit() { return { id: 'paid-fetch-fail-306' } },
+          async recordUsage() { throw new Error('RPC unavailable') },
+        }),
+        USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+      }, async () => { throw new Error('Network unavailable') })
+      expect(fetchFailRes.status).toBe(502)
+      expect(enqueued[5]).toMatchObject({
+        kind: 'paid',
+        usageId: 'paid-fetch-fail-306',
+        receiptId: null,
+        billingTier: 'paid',
+      })
+
+      // Deterministic sqlite_error is not enqueued and preserves wallet_usage_record_failed error logging.
+      errSpy.mockClear()
+      const sqliteEnv: Env = {
+        ...billingEnv({
+          async admit() { return { id: 'paid-sqlite-306' } },
+          async recordUsage() { throw new Error('SQLITE_CONSTRAINT: bad row') },
+        }),
+        USAGE_RECORD_RETRY_QUEUE: { async send(msg) { enqueued.push(msg) } },
+      }
+      expect((await handleRequest(modelPost(token), sqliteEnv, async () =>
+        Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'jz-sqlite-306' } }))).status).toBe(200)
+      expect(enqueued).toHaveLength(6)
+      expect(errSpy).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'wallet_usage_record_failed',
+        usage_id: 'paid-sqlite-306',
+        receipt_id: 'jz-sqlite-306',
+        reason: 'sqlite_error',
+      }))
+    } finally {
+      warnSpy.mockRestore()
+      errSpy.mockRestore()
+    }
+  })
+
+  it('retains sanitized reconciliation fields when both usage registration and durable queue enqueue fail', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const callId = '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4'
+    const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
+    let forwards = 0
+    const upstream = new Response('private-reply', { headers: { 'x-oneapi-request-id': 'jz-queue-fail-306' } })
+    const env: Env = {
+      ...billingEnv({
+        async admit() { return { id: 'paid-queue-fail-306' } },
+        async recordUsage() { throw new Error(`D1 DB is overloaded ${token}`) },
+      }),
+      METRICS: { writeDataPoint(point) { if (point) metrics.push(point) } },
+      USAGE_RECORD_RETRY_QUEUE: {
+        async send() { throw new Error(`Queue overloaded ${makeEnv().NEWAPI_API_KEY} private-prompt`) },
+      },
+    }
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/responses', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'x-storyflow-model-call-id': callId },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'private-prompt' }),
+      }), env, async () => {
+        forwards++
+        return upstream
+      })
+      expect(response).toBe(upstream)
+      expect(await response.text()).toBe('private-reply')
+      expect(forwards).toBe(1)
+      expect(errSpy.mock.calls).toEqual([[{
+        error: 'wallet_usage_record_failed',
+        usage_id: 'paid-queue-fail-306',
+        retry_usage_id: 'paid-queue-fail-306',
+        receipt_id: 'jz-queue-fail-306',
+        user: 'neon:neon_user_123',
+        model_call_id: callId,
+        model: 'gpt-5.6-sol',
+        billing_tier: 'paid',
+        reason: 'transient_rpc',
+        retry_exhausted: true,
+        queue_error: 'transient_queue',
+      }]])
+      expect(metrics.some(p =>
+        p.blobs?.[0] === 'billing_usage_retry'
+        && p.blobs?.[2] === 'error'
+        && p.blobs?.[7] === 'wallet_usage_record_queue_failed'
+        && p.blobs?.[9] === 'transient_queue')).toBe(true)
+      const output = JSON.stringify([errSpy.mock.calls, warnSpy.mock.calls])
+      for (const secret of [token, makeEnv().NEWAPI_API_KEY, 'private-prompt', 'private-reply']) {
+        expect(output).not.toContain(secret)
+      }
+    } finally {
+      errSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
   })
 
   it('collects costs and defers missing, mismatched, or failed receipts', async () => {

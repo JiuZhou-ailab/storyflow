@@ -2,7 +2,10 @@
 // output: Per-subject serialized, concurrency-bounded, retry-safe payment dispatch execution
 // pos: Queue transport & scheduling layer decoupled from D1 ledger SQL in billing.ts
 import { writeBackendMetric, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
+import type { QueueBatchLike, QueueMessageLike, QueueProducerLike } from '../../../packages/shared/src/billing'
 import { WALLET_TIMEOUT_MS } from './wallet-provider'
+
+export type { QueueBatchLike, QueueMessageLike, QueueProducerLike }
 
 export const DEFAULT_PAYMENT_DISPATCH_CONCURRENCY = 32
 // Workers allows at most 6 simultaneous outbound connections per invocation; leave headroom for D1.
@@ -16,23 +19,6 @@ export interface PaymentDispatchMessage {
   usageId: string
   subject: string
   enqueuedAt: number
-}
-
-export interface QueueProducerLike<T> {
-  send(body: T, options?: { delaySeconds?: number }): Promise<unknown>
-}
-
-export interface QueueMessageLike<T> {
-  readonly id: string
-  readonly attempts: number
-  readonly body: T
-  ack(): void
-  retry(options?: { delaySeconds?: number }): void
-}
-
-export interface QueueBatchLike<T> {
-  readonly queue: string
-  readonly messages: readonly QueueMessageLike<T>[]
 }
 
 export interface PaymentDispatchConcurrencyEnv {

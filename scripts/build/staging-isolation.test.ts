@@ -80,11 +80,13 @@ describe('staging performance environment isolation', () => {
       for (const producer of config.queues?.producers ?? []) {
         expect(producer.queue).toMatch(/-staging$/)
         expect(producer.queue).not.toBe('storyflow-payment-dispatch')
+        expect(producer.queue).not.toBe('storyflow-usage-record-retry')
       }
 
       for (const consumer of config.queues?.consumers ?? []) {
         expect(consumer.queue).toMatch(/-staging$/)
         expect(consumer.queue).not.toBe('storyflow-payment-dispatch')
+        expect(consumer.queue).not.toBe('storyflow-usage-record-retry')
       }
 
       for (const rl of config.ratelimits ?? []) {
@@ -109,7 +111,9 @@ describe('staging performance environment isolation', () => {
     expect(script).not.toContain('wrangler.toml')
     expect(script).not.toMatch(/d1\s+(?:migrations\s+apply|info|execute)\s+storyflow-access(?:\s|$)/)
     expect(script).not.toMatch(/queues\s+create\s+storyflow-payment-dispatch(?:\s|$)/)
+    expect(script).not.toMatch(/queues\s+create\s+storyflow-usage-record-retry(?:\s|$)/)
     expect(script).toContain('storyflow-payment-dispatch-staging')
+    expect(script).toContain('storyflow-usage-record-retry-staging')
     expect(script).toContain('d1 migrations apply storyflow-access-staging --remote')
     expect(script).toContain('apps/staging-mock-upstream/wrangler.staging.toml')
     expect(script).toContain('apps/auth-broker-worker/wrangler.staging.toml')

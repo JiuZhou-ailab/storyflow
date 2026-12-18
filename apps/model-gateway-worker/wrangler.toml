@@ -43,6 +43,12 @@ binding = "BILLING_AUTHORITY"
 service = "storyflow-auth-broker"
 entrypoint = "BillingAuthority"
 
+# Failure-only durable retry queue (#306): enqueued only when synchronous BILLING_AUTHORITY
+# usage registration fails, consumed idempotently by storyflow-auth-broker.
+[[queues.producers]]
+binding = "USAGE_RECORD_RETRY_QUEUE"
+queue = "storyflow-usage-record-retry"
+
 [[analytics_engine_datasets]]
 binding = "METRICS"
 dataset = "storyflow_metrics"

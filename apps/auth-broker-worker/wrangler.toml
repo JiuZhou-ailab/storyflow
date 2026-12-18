@@ -34,6 +34,16 @@ max_retries = 5
 max_concurrency = 8
 retry_delay = 10
 
+# Failure-only usage registration retry consumer (#306): idempotently replays failed
+# model-gateway usage writes into D1 without replaying upstream model calls or payments.
+[[queues.consumers]]
+queue = "storyflow-usage-record-retry"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 10
+max_concurrency = 4
+retry_delay = 15
+
 [triggers]
 # Fallback sweep: converts stale sending (>2m) claims to unknown and collects any pending
 # charges missed by queue enqueue or retry exhaustion.

@@ -47,11 +47,14 @@ printf '%s' "$STAGING_ADMIN_TOKEN" | bunx wrangler@4.123.0 secret put STAGING_AD
 printf '%s' "$MOCK_NEWAPI_API_KEY" | bunx wrangler@4.123.0 secret put MOCK_NEWAPI_API_KEY --config apps/staging-mock-upstream/wrangler.staging.toml >/dev/null
 printf '%s' "$MOCK_JUMENG_INTERNAL_KEY" | bunx wrangler@4.123.0 secret put MOCK_JUMENG_INTERNAL_KEY --config apps/staging-mock-upstream/wrangler.staging.toml >/dev/null
 
-# 2. Provision staging payment dispatch queue (idempotent), deploy isolated auth-broker-staging,
+# 2. Provision staging queues (idempotent), deploy isolated auth-broker-staging,
 #    and apply migrations ONLY to storyflow-access-staging.
-if ! bunx wrangler@4.123.0 queues list --config apps/auth-broker-worker/wrangler.staging.toml 2>/dev/null | grep -Fq "storyflow-payment-dispatch-staging"; then
-  bunx wrangler@4.123.0 queues create storyflow-payment-dispatch-staging --config apps/auth-broker-worker/wrangler.staging.toml
-fi
+STAGING_QUEUES="$(bunx wrangler@4.123.0 queues list --config apps/auth-broker-worker/wrangler.staging.toml 2>/dev/null || true)"
+for staging_queue in storyflow-payment-dispatch-staging storyflow-usage-record-retry-staging; do
+  if ! printf '%s\n' "$STAGING_QUEUES" | grep -Fq "$staging_queue"; then
+    bunx wrangler@4.123.0 queues create "$staging_queue" --config apps/auth-broker-worker/wrangler.staging.toml
+  fi
+done
 BROKER_DEPLOY_OUT="$(bunx wrangler@4.123.0 deploy \
   --config apps/auth-broker-worker/wrangler.staging.toml \
   --var "JUMENG_WALLET_BASE_URL:$MOCK_URL" \
