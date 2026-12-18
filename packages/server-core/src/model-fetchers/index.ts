@@ -14,6 +14,7 @@
  * 3. MODEL_REGISTRY — hardcoded offline seed data for user-owned providers only
  */
 
+import { parseModelPricing } from '@craft-agent/shared/billing'
 import type { ModelFetcherMap, ModelFetcherCredentials, FetchableProvider } from '@craft-agent/shared/config'
 import type {
   LlmConnection,
@@ -124,6 +125,7 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     thinking_level_map: thinkingLevelMap,
     supports_images: supportsImages,
     fallback_capabilities: fallbackCapabilities,
+    pricing,
     api,
   } = item as Record<string, unknown>
 
@@ -164,6 +166,14 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     }
     parsedFallbackCapabilities = { maxOutputTokens, tools, structuredOutput }
   }
+  let parsedPricing: ModelDefinition['pricing']
+  if (pricing !== undefined) {
+    const validated = parseModelPricing(pricing)
+    if (!validated) {
+      throw new Error('Managed model catalog has invalid pricing metadata')
+    }
+    parsedPricing = validated
+  }
   return {
     id,
     name,
@@ -175,6 +185,7 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     ...(parsedThinkingLevelMap ? { thinkingLevelMap: parsedThinkingLevelMap } : {}),
     supportsImages,
     ...(parsedFallbackCapabilities ? { fallbackCapabilities: parsedFallbackCapabilities } : {}),
+    ...(parsedPricing ? { pricing: parsedPricing } : {}),
     api: api as CustomEndpointApi,
   }
 }

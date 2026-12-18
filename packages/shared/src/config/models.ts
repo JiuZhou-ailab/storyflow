@@ -13,6 +13,8 @@
  * 2. The convenience exports (ANTHROPIC_MODELS, OPENAI_MODELS) auto-update
  * 3. Update llm-connections.ts if adding a new built-in connection
  */
+import type { ModelPricing } from '../billing.ts';
+
 // Bedrock-native → bare Anthropic ID reverse mapping.
 // Duplicated from llm-connections.ts to avoid circular imports (llm-connections imports models).
 // Must stay in sync with BEDROCK_MODEL_MAP in llm-connections.ts.
@@ -131,6 +133,8 @@ export interface ModelDefinition {
     tools: boolean;
     structuredOutput: 'prompt';
   };
+  /** Effective hosted model unit pricing in JM_POINT (populated from the managed gateway). */
+  pricing?: ModelPricing;
 }
 
 /** Connection model metadata shared by runtime creation and refresh. */

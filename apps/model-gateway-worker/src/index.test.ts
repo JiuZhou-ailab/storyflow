@@ -659,7 +659,11 @@ describe('model gateway wallet', () => {
       async admit() { calls.push('admit'); return { code: 'wallet_unavailable' } },
     })
     const upstream = async (request: Request) => {
-      calls.push(new URL(request.url).pathname)
+      const pathname = new URL(request.url).pathname
+      calls.push(pathname)
+      if (pathname === '/api/status' || pathname === '/api/pricing') {
+        return new Response('not found', { status: 404 })
+      }
       return Response.json({ data: [{ id: 'gpt-5.6-sol' }] })
     }
     expect((await handleRequest(modelPost('invalid'), env, upstream)).status).toBe(401)
@@ -671,7 +675,7 @@ describe('model gateway wallet', () => {
         headers: { authorization: `Bearer ${catalogToken}` },
       }), env, upstream)).status).toBe(200)
     }
-    expect(calls).toEqual(['/v1/models', '/v2/catalog/sources'])
+    expect(calls).toEqual(['/v1/models', '/api/status', '/api/pricing', '/v2/catalog/sources'])
   })
 
   it('degrades readiness without the usage journal, but does not fail a forwarded uncharged request', async () => {
@@ -1157,6 +1161,50 @@ describe('model gateway worker', () => {
       }),
       makeEnv(),
       async (request) => {
+        const pathname = new URL(request.url).pathname
+        if (pathname === '/api/status') {
+          expect(request.headers.get('authorization')).toBeNull()
+          return Response.json({
+            success: true,
+            data: {
+              quota_display_type: 'CUSTOM',
+              custom_currency_exchange_rate: 125,
+              quota_per_unit: 500_000,
+            },
+          })
+        }
+        if (pathname === '/api/pricing') {
+          expect(request.headers.get('authorization')).toBeNull()
+          return Response.json({
+            success: true,
+            group_ratio: { default: 0.5, genai: 0.5 },
+            data: [
+              {
+                model_name: 'gpt-5.6-sol',
+                quota_type: 0,
+                model_ratio: 37.5,
+                completion_ratio: 8,
+                enable_groups: ['default', 'genai'],
+                billing_mode: 'tiered_expr',
+                billing_expr: 'len <= 272000 ? tier("第1档", p * 4 + c * 20) : tier("第2档", p * 8 + c * 30)',
+              },
+              {
+                model_name: 'claude-sonnet-5',
+                quota_type: 0,
+                model_ratio: 1.5,
+                completion_ratio: 5,
+                enable_groups: ['default', 'genai'],
+              },
+              {
+                model_name: 'deepseek-v4-flash',
+                quota_type: 0,
+                model_ratio: 0.32,
+                completion_ratio: 2,
+                enable_groups: ['default'],
+              },
+            ],
+          })
+        }
         expect(request.url).toBe('https://jzapi.duanju.com/v1/models')
         expect(request.headers.get('authorization')).toBe('Bearer server-only-newapi-key')
         return Response.json({
@@ -1199,7 +1247,12 @@ describe('model gateway worker', () => {
     ])
     expect(catalogBody.data.find(model => model.id === 'gpt-5.6-sol')).toMatchObject({
       short_name: 'GPT', context_window: 262_144, api: 'openai-responses',
+      pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625, tiered: true },
     })
+    expect(catalogBody.data.find(model => model.id === 'claude-sonnet-5')?.pricing).toEqual({
+      currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75,
+    })
+    expect(catalogBody.data.find(model => model.id === 'deepseek-v4-flash')?.pricing).toBeUndefined()
     expect(catalogBody.data.find(model => model.id === 'deepseek-v4-flash')?.name).toBe('DeepSeek V4.1 Flash')
     expect(catalogBody.data.find(model => model.id === 'gemini-3.8-flash')).toMatchObject({
       name: 'Gemini 3.8 Flash', supports_thinking: true,
@@ -2161,8 +2214,27 @@ describe('model gateway worker', () => {
 
     const nowSpy = spyOn(Date, 'now').mockImplementation(() => nowMs)
     let upstreamCalls = 0
+    let upstreamPricingCalls = 0
     let upstreamModels = [{ id: 'gemini-3.6-pro-preview' }]
-    const fetchStub = async () => {
+    let claudeModelRatio = 1.5
+    const fetchStub = async (request: Request) => {
+      const pathname = new URL(request.url).pathname
+      if (pathname === '/api/status') {
+        return Response.json({
+          success: true,
+          data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 },
+        })
+      }
+      if (pathname === '/api/pricing') {
+        upstreamPricingCalls += 1
+        return Response.json({
+          success: true,
+          group_ratio: { default: 0.5 },
+          data: [
+            { model_name: 'claude-sonnet-5', quota_type: 0, model_ratio: claudeModelRatio, completion_ratio: 5, enable_groups: ['default'] },
+          ],
+        })
+      }
       upstreamCalls += 1
       return Response.json({ object: 'list', data: upstreamModels })
     }
@@ -2206,7 +2278,12 @@ describe('model gateway worker', () => {
       await Promise.all(pendingTasks.splice(0))
       expect(res1.status).toBe(200)
       expect(upstreamCalls).toBe(1)
-      expect(((await res1.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+      expect(upstreamPricingCalls).toBe(1)
+      const res1Data = ((await res1.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
+      expect(res1Data.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+      expect(res1Data.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
+        currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75,
+      })
       // Edge cache URL must never contain credentials.
       expect([...edgeStore.keys()].every(key => !key.includes('server-only-newapi-key'))).toBe(true)
 
@@ -2223,6 +2300,7 @@ describe('model gateway worker', () => {
       )
       expect(res2.status).toBe(200)
       expect(upstreamCalls).toBe(1)
+      expect(upstreamPricingCalls).toBe(1)
       expect(((await res2.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toEqual(['gpt-5.6-sol'])
 
       // Cold isolate (fresh fetchImpl) reads from edge cache without calling upstream.
@@ -2241,11 +2319,16 @@ describe('model gateway worker', () => {
       )
       expect(coldRes.status).toBe(200)
       expect(coldUpstreamCalls).toBe(0)
-      expect(((await coldRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+      const coldData = ((await coldRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
+      expect(coldData.map(m => m.id)).toContain('gemini-3.6-pro-preview')
+      expect(coldData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
+        currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75,
+      })
 
       // Stale-while-revalidate after 45s TTL serves cached value immediately and refreshes in background.
       nowMs += 30_000 // total age 50s > 45s TTL
       upstreamModels = [{ id: 'gemini-3.6-pro-preview' }, { id: 'gemini-3.6-ultra-preview' }]
+      claudeModelRatio = 2
       const staleRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
           headers: { Authorization: `Bearer ${token}` },
@@ -2256,11 +2339,16 @@ describe('model gateway worker', () => {
         edgeCache,
       )
       expect(staleRes.status).toBe(200)
-      expect(((await staleRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).not.toContain('gemini-3.6-ultra-preview')
+      const staleData = ((await staleRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
+      expect(staleData.map(m => m.id)).not.toContain('gemini-3.6-ultra-preview')
+      expect(staleData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
+        currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75,
+      })
       await Promise.all(pendingTasks.splice(0))
       expect(upstreamCalls).toBe(2)
+      expect(upstreamPricingCalls).toBe(2)
 
-      // Next request immediately sees the background-refreshed catalog without another upstream call.
+      // Next request immediately sees the background-refreshed catalog and pricing without another upstream call.
       const refreshedRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
           headers: { Authorization: `Bearer ${token}` },
@@ -2272,13 +2360,18 @@ describe('model gateway worker', () => {
       )
       expect(refreshedRes.status).toBe(200)
       expect(upstreamCalls).toBe(2)
-      expect(((await refreshedRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+      expect(upstreamPricingCalls).toBe(2)
+      const refreshedData = ((await refreshedRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
+      expect(refreshedData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+      expect(refreshedData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
+        currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625,
+      })
 
       // After full expiry (fresh + stale window), upstream error falls back to stale cache without poisoning TTL.
       nowMs += 200_000
-      let failedUpstreamCalls = 0
-      const failingFetch = async () => {
-        failedUpstreamCalls += 1
+      let failedUpstreamModelCalls = 0
+      const failingFetch = async (request: Request) => {
+        if (new URL(request.url).pathname === '/v1/models') failedUpstreamModelCalls += 1
         return new Response('upstream down', { status: 503 })
       }
       const fallbackRes = await handleRequest(
@@ -2291,8 +2384,12 @@ describe('model gateway worker', () => {
         edgeCache,
       )
       expect(fallbackRes.status).toBe(200)
-      expect(failedUpstreamCalls).toBe(1)
-      expect(((await fallbackRes.json()) as { data: Array<{ id: string }> }).data.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+      expect(failedUpstreamModelCalls).toBe(1)
+      const fallbackData = ((await fallbackRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
+      expect(fallbackData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
+      expect(fallbackData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
+        currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625,
+      })
     } finally {
       nowSpy.mockRestore()
     }

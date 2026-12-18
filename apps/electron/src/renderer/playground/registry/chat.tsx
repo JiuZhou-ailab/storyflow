@@ -16,6 +16,8 @@ import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import type { SessionStatus } from '@/config/session-status-config'
 import type { FileAttachment, LlmConnectionWithStatus, PermissionRequest, PermissionMode, Workspace } from '../../../shared/types'
 import type { LlmConnection } from '@config/llm-connections'
+import { cloneManagedModelCatalog } from '@config/managed-model-catalog'
+import type { ModelPricing } from '@craft-agent/shared/billing'
 import configDefaults from '../../../../resources/config-defaults.json'
 import { AppShellProvider } from '@/context/AppShellContext'
 import { ModalProvider } from '@/context/ModalContext'
@@ -114,9 +116,33 @@ const playgroundWorkspace: Workspace = {
   createdAt: 0,
 }
 
-const inputContainerModelConnection: LlmConnectionWithStatus = {
-  ...(configDefaults.builtinLlmConnections[0]!.connection as LlmConnection),
-  isAuthenticated: true,
+const SAMPLE_MANAGED_MODEL_PRICING: Record<string, ModelPricing> = {
+  'gpt-6.1-sol': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true },
+  'gpt-6.3-astra': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 250, outputPerMillion: 1250, tiered: true },
+  'gpt-5.6-sol': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625, tiered: true },
+  'claude-sonnet-5': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 93.75, outputPerMillion: 468.75 },
+  'claude-opus-5-5': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 156.25, outputPerMillion: 781.25 },
+  'gemini-3.8-flash': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 46.875, outputPerMillion: 234.375 },
+  'gemini-4-argon': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625 },
+  'gemini-4-hydrogen': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 46.875, outputPerMillion: 234.375 },
+  'deepseek-v4-pro': { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 45, outputPerMillion: 135, dynamicMultiplier: true },
+}
+
+function buildInputContainerManagedConnections(includePricing: boolean): LlmConnectionWithStatus[] {
+  return configDefaults.builtinLlmConnections.map((entry) => {
+    const connection = entry.connection as LlmConnection
+    const models = connection.customEndpoint
+      ? cloneManagedModelCatalog(connection.customEndpoint.api).map((model) => {
+          const pricing = includePricing ? SAMPLE_MANAGED_MODEL_PRICING[model.id] : undefined
+          return pricing ? { ...model, pricing } : model
+        })
+      : connection.models
+    return {
+      ...connection,
+      models,
+      isAuthenticated: true,
+    }
+  })
 }
 
 const playgroundAppShellContext = {
@@ -495,13 +521,15 @@ interface InputContainerPlaygroundProps {
   attachmentCount?: number
   showFollowUps?: boolean
   followUpCount?: number
+  isEmptySession?: boolean
+  showModelPricing?: boolean
 }
 
 function InputContainerPlayground({
   disabled = false,
   isProcessing = false,
   placeholder = 'Message Craft Agent...',
-  currentModel = 'gpt-5.6-sol',
+  currentModel = 'gpt-6.1-sol',
   permissionMode = 'ask',
   workingDirectory = '/Users/demo/projects/craft-agent',
   inputMode = 'freeform',
@@ -519,9 +547,16 @@ function InputContainerPlayground({
   attachmentCount = 2,
   showFollowUps = false,
   followUpCount = 2,
+  isEmptySession = true,
+  showModelPricing = true,
 }: InputContainerPlaygroundProps) {
   const playgroundSessionId = 'playground-session'
   const [model, setModel] = React.useState(currentModel)
+  const [connectionSlug, setConnectionSlug] = React.useState('storyflow-managed')
+  const managedConnections = React.useMemo(
+    () => buildInputContainerManagedConnections(showModelPricing),
+    [showModelPricing],
+  )
   const [thinkingLevel, setThinkingLevel] = React.useState<ThinkingLevel>('high')
   const [mode, setMode] = React.useState<PermissionMode>(permissionMode)
   const [inputValue, setInputValue] = React.useState('')
@@ -708,7 +743,10 @@ function InputContainerPlayground({
             onWorkingDirectoryChange: showWorkingDirectory ? setCwd : undefined,
             followUpItems,
             onSubmit: mockInputCallbacks.onSubmit,
-            onModelChange: setModel,
+            onModelChange: (nextModel, nextConnection) => {
+              setModel(nextModel)
+              if (nextConnection) setConnectionSlug(nextConnection)
+            },
             onInputChange: setInputValue,
             inputValue,
             onHeightChange: mockInputCallbacks.onHeightChange,
@@ -716,8 +754,10 @@ function InputContainerPlayground({
             onStop: mockInputCallbacks.onStop,
             thinkingLevel,
             onThinkingLevelChange: setThinkingLevel,
-            currentConnection: inputContainerModelConnection.slug,
-            llmConnections: [inputContainerModelConnection],
+            isEmptySession,
+            currentConnection: connectionSlug,
+            onConnectionChange: setConnectionSlug,
+            llmConnections: managedConnections,
           }}
         />
       </div>
@@ -1027,12 +1067,24 @@ export const chatComponents: ComponentEntry[] = [
         control: {
           type: 'select',
           options: [
-            { label: 'GPT-5.5', value: 'gpt-5.5' },
+            { label: 'GPT-6.1 Sol', value: 'gpt-6.1-sol' },
+            { label: 'GPT-6.3 Astra', value: 'gpt-6.3-astra' },
             { label: 'GPT-5.6 Sol', value: 'gpt-5.6-sol' },
-            { label: 'GPT-5.6 Terra', value: 'gpt-5.6-terra' },
           ],
         },
-        defaultValue: 'gpt-5.6-sol',
+        defaultValue: 'gpt-6.1-sol',
+      },
+      {
+        name: 'isEmptySession',
+        description: 'Show all managed model families (empty session) vs locked connection switcher',
+        control: { type: 'boolean' },
+        defaultValue: true,
+      },
+      {
+        name: 'showModelPricing',
+        description: 'Include gateway per-model JM_POINT pricing (off shows 0.50x fallback)',
+        control: { type: 'boolean' },
+        defaultValue: true,
       },
       {
         name: 'permissionMode',

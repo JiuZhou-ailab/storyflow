@@ -307,6 +307,7 @@ export const mockElectronAPI = {
   },
 
   // FreeFormInput required mocks
+  isChannelAvailable: () => false,
   getAutoCapitalisation: async () => false,
 
   getPendingPlanExecution: async (sessionId: string) => {

@@ -153,6 +153,24 @@ describe('ModelRefreshService credentials', () => {
     expect(connection.models.map((model: { id: string }) => model.id)).toEqual(['gpt-6.1-sol', 'gpt-5.6-sol', 'retired-model'])
     expect(connection.defaultModel).toBe('retired-model')
   })
+
+  it('retains the previous catalog on malformed pricing metadata, not as an empty success', () => {
+    const configDir = setupManagedModelRefreshConfigDir()
+    const output = runModelRefreshEval(configDir, `
+      globalThis.fetch = async () => Response.json({ data: [{
+        id: 'gpt-6.1-sol', name: 'GPT', short_name: 'GPT', description: '', provider: 'pi',
+        context_window: 262144, supports_thinking: true, supports_images: true, api: 'openai-responses',
+        pricing: { currency: 'USD', mode: 'per_token', inputPerMillion: -1, outputPerMillion: 10 }
+      }] });
+      const service = initModelRefreshService(async () => ({ apiKey: 'managed-token' }));
+      await service.refreshNow('storyflow-managed');
+      const { getLlmConnection } = await import('@craft-agent/shared/config');
+      console.log(JSON.stringify(getLlmConnection('storyflow-managed')));
+    `)
+    const connection = JSON.parse(output)
+    expect(connection.models.map((model: { id: string }) => model.id)).toEqual(['gpt-6.1-sol', 'gpt-5.6-sol', 'retired-model'])
+    expect(connection.defaultModel).toBe('retired-model')
+  })
   for (const otherFamily of [false, true]) it(`persists an authoritative empty catalog (other family: ${otherFamily}) across builtin seeding`, () => {
     const configDir = setupManagedModelRefreshConfigDir()
     const output = runModelRefreshEval(configDir, `
@@ -233,6 +251,7 @@ describe('ModelRefreshService credentials', () => {
               supports_thinking: true,
               thinking_level_map: { low: 'low', max: null },
               fallback_capabilities: { maxOutputTokens: 128000, tools: true, structuredOutput: 'prompt' },
+              pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true, extraIgnored: 'x' },
               supports_images: true,
               api: 'openai-responses',
             },
@@ -245,6 +264,7 @@ describe('ModelRefreshService credentials', () => {
               context_window: 262144,
               supports_thinking: true,
               thinking_level_map: { low: 'low', max: 'max' },
+              pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625 },
               supports_images: true,
               api: 'openai-responses',
             },
@@ -281,6 +301,7 @@ describe('ModelRefreshService credentials', () => {
         supportsThinking: true,
         thinkingLevelMap: { low: 'low', max: null },
         fallbackCapabilities: { maxOutputTokens: 128000, tools: true, structuredOutput: 'prompt' },
+        pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 62.5, outputPerMillion: 312.5, tiered: true },
         supportsImages: true,
       },
       {
@@ -292,6 +313,7 @@ describe('ModelRefreshService credentials', () => {
         contextWindow: 262_144,
         supportsThinking: true,
         thinkingLevelMap: { low: 'low', max: 'max' },
+        pricing: { currency: 'JM_POINT', mode: 'per_token', inputPerMillion: 125, outputPerMillion: 625 },
         supportsImages: true,
       },
     ])

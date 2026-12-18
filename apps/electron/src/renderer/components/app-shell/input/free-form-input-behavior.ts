@@ -3,6 +3,7 @@
 // pos: Keeps IME-sensitive chat input behavior testable without rendering the composer
 
 import type { FileAttachment } from '../../../../shared/types'
+import type { ModelPricing } from '@craft-agent/shared/billing'
 import { isSensitiveFilePath } from '@craft-agent/shared/utils/file-safety'
 
 export const MAX_DROPPED_ATTACHMENT_FILES = 100
@@ -34,6 +35,7 @@ export interface ModelMenuOption {
   series: string
   description?: string
   descriptionKey?: string
+  pricing?: ModelPricing
 }
 
 export interface ModelMenuSeries {
