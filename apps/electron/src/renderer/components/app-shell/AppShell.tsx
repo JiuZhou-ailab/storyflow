@@ -209,6 +209,7 @@ import { clearSourceIconCaches } from "@/lib/icon-cache"
 import { rendererPerf } from "@/lib/perf"
 import { dispatchFocusInputEvent } from "./input/focus-input-events"
 import { normalizeNovelFileChangePaths } from "@/lib/novel-file-changes"
+import { createNovelFileChangeRefreshTracker } from "@/lib/novel-file-change-refresh-tracker"
 import {
   detectNovelProjectFromSearchResults,
   getLatestNovelFileChangesFromMessages,
@@ -231,12 +232,9 @@ import type { FileChange } from "@craft-agent/ui"
 import { RPC_CHANNELS, type FileSearchBatchRequest, type FileSearchBatchResult } from "@craft-agent/shared/protocol"
 import { FREE_CONVERSATION_WORKSPACE_ID } from "@craft-agent/shared/protocol"
 
-// ponytail: completed root/signature keys live for the renderer lifetime and grow with unique changes;
-// replace with lifecycle-bounded replay tracking if the standard long-session heap check fails
-// due to retained keys, or a reproduced independent change reuses a key and loses its refresh.
-// Explicit file operations refresh directly; pending keys are removed when refresh settles.
-const completedNovelFileChangeRefreshKeys = new Set<string>()
-const pendingNovelFileChangeRefreshKeys = new Set<string>()
+// Explicit file operations refresh directly. Passive refreshes retain a bounded replay history
+// and share in-flight keys so repeated notifications cannot trigger duplicate work.
+const novelFileChangeRefreshTracker = createNovelFileChangeRefreshTracker()
 
 /**
  * AppShellProps - Minimal props interface for AppShell component
@@ -1796,7 +1794,7 @@ function AppShellContent({
     if (!signature) return
     const refreshKey = `${rootPath}\n${signature}`
     novelWorkspaceLastRefreshKeyRef.current = refreshKey
-    completedNovelFileChangeRefreshKeys.add(refreshKey)
+    novelFileChangeRefreshTracker.markCompleted(refreshKey)
   }, [])
 
   const invalidateNovelWorkspaceCatalogRequests = React.useCallback((rawRootPath: string, preserveSnapshot = false) => {
@@ -2134,8 +2132,8 @@ function AppShellContent({
 
     const refreshKey = `${novelWorkspaceRoot}\n${latestNovelFileChangesSignature}`
     if (novelWorkspaceLastRefreshKeyRef.current === refreshKey) return
-    if (completedNovelFileChangeRefreshKeys.has(refreshKey)) return
-    if (pendingNovelFileChangeRefreshKeys.has(refreshKey)) return
+    if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
+    if (novelFileChangeRefreshTracker.isPending(refreshKey)) return
 
     const sessionWasProcessing = effectiveSessionId
       ? novelSessionProcessingRef.current[effectiveSessionId] === true
@@ -2146,12 +2144,14 @@ function AppShellContent({
     }
 
     const timeoutId = window.setTimeout(() => {
-      if (completedNovelFileChangeRefreshKeys.has(refreshKey)) return
-      if (pendingNovelFileChangeRefreshKeys.has(refreshKey)) return
+      if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
+      if (!novelFileChangeRefreshTracker.beginPending(refreshKey)) return
       void refreshNovelWorkspaceFilesAfterMutation(novelWorkspaceRoot).then((refreshed) => {
         if (refreshed) {
           markNovelWorkspaceFileChangesCovered(novelWorkspaceRoot, latestNovelFileChangesSignature)
         }
+      }).finally(() => {
+        novelFileChangeRefreshTracker.finishPending(refreshKey)
       })
     }, 250)
 
