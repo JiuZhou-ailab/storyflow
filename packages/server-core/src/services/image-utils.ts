@@ -1,5 +1,12 @@
 import type { ImageProcessor } from '../runtime/platform'
 import { IMAGE_LIMITS } from '@craft-agent/shared/utils'
+import {
+  TOOL_IMAGE_MAX_EDGE,
+  TOOL_IMAGE_MAX_RAW_BYTES,
+  detectSupportedImageMimeFromMagic,
+  normalizeToolImageMimeType,
+} from '@craft-agent/shared/agent'
+import type { ToolImageCompressResult } from '@craft-agent/shared/agent/backend'
 
 export interface ImageResizeResult {
   /** Resized image buffer */
@@ -165,4 +172,164 @@ export async function resizeImageForAPI(
   if (output.length > maxSize) return null
 
   return { buffer: output, width: outWidth, height: outHeight, format }
+}
+
+const TOOL_IMAGE_JPEG_QUALITY_PRIMARY = 80
+const TOOL_IMAGE_JPEG_QUALITY_FALLBACK = 60
+const TOOL_IMAGE_FALLBACK_MAX_EDGE = 960
+
+/**
+ * Compress an inline tool-result image (browser screenshot or MCP image) so its
+ * long edge fits within maxEdge (default 1280px) and raw bytes fit within
+ * maxRawBytes (default 1MB) while keeping crisp quality and accurate scale metadata.
+ */
+export async function compressToolImageBuffer(
+  buffer: Buffer,
+  mimeType: string,
+  options?: {
+    maxEdge?: number
+    maxRawBytes?: number
+    processor?: ImageProcessor
+  },
+): Promise<ToolImageCompressResult> {
+  const proc = options?.processor ?? imageProcessor
+  const maxEdgeLimit = options?.maxEdge ?? TOOL_IMAGE_MAX_EDGE
+  const maxRawBytes = options?.maxRawBytes ?? TOOL_IMAGE_MAX_RAW_BYTES
+  const magicMime = detectSupportedImageMimeFromMagic(buffer)
+  const normalizedMime = normalizeToolImageMimeType(mimeType, buffer)
+
+  if (!proc) {
+    if (!normalizedMime) {
+      return { status: 'invalid', reason: 'unsupported image format' }
+    }
+    if (buffer.length > maxRawBytes) {
+      return { status: 'too_large', reason: 'image processor unavailable' }
+    }
+    return {
+      status: 'ok',
+      buffer,
+      mimeType: normalizedMime,
+      originalWidth: 0,
+      originalHeight: 0,
+      width: 0,
+      height: 0,
+      wasResized: false,
+    }
+  }
+
+  const metadata = await proc.getMetadata(buffer).catch(() => null)
+  if (!metadata || !metadata.width || !metadata.height) {
+    // Electron nativeImage does not decode animated GIF/WebP on every platform;
+    // pass small magic-verified GIF/WebP through untouched instead of dropping them.
+    if (magicMime === 'image/gif' || magicMime === 'image/webp') {
+      if (buffer.length <= maxRawBytes) {
+        return {
+          status: 'ok',
+          buffer,
+          mimeType: magicMime,
+          originalWidth: 0,
+          originalHeight: 0,
+          width: 0,
+          height: 0,
+          wasResized: false,
+        }
+      }
+      return { status: 'too_large', reason: `${magicMime} exceeds inline size limit` }
+    }
+    return { status: 'invalid', reason: 'could not decode image metadata' }
+  }
+
+  const { width, height } = metadata
+  const maxEdge = Math.max(width, height)
+
+  if (maxEdge <= maxEdgeLimit && buffer.length <= maxRawBytes && normalizedMime) {
+    return {
+      status: 'ok',
+      buffer,
+      mimeType: normalizedMime,
+      originalWidth: width,
+      originalHeight: height,
+      width,
+      height,
+      wasResized: false,
+    }
+  }
+
+  let outWidth = width
+  let outHeight = height
+  if (maxEdge > maxEdgeLimit) {
+    const scale = maxEdgeLimit / maxEdge
+    outWidth = Math.max(1, Math.round(width * scale))
+    outHeight = Math.max(1, Math.round(height * scale))
+  }
+
+  const resizeOpt = outWidth !== width || outHeight !== height
+    ? { width: outWidth, height: outHeight }
+    : undefined
+
+  try {
+    let output = await proc.process(buffer, {
+      ...(resizeOpt ? { resize: resizeOpt, fit: 'inside' } : {}),
+      format: 'jpeg',
+      quality: TOOL_IMAGE_JPEG_QUALITY_PRIMARY,
+    })
+    let outMime: 'image/jpeg' | 'image/png' = 'image/jpeg'
+
+    // For PNG sources (e.g. flat UI crops/diagrams), keep PNG if it is even smaller than JPEG.
+    if (normalizedMime === 'image/png') {
+      const pngCandidate = await proc.process(buffer, {
+        ...(resizeOpt ? { resize: resizeOpt, fit: 'inside' } : {}),
+        format: 'png',
+      }).catch(() => null)
+      if (pngCandidate && pngCandidate.length <= maxRawBytes && pngCandidate.length < output.length) {
+        output = pngCandidate
+        outMime = 'image/png'
+      }
+    }
+
+    if (output.length > maxRawBytes) {
+      output = await proc.process(buffer, {
+        ...(resizeOpt ? { resize: resizeOpt, fit: 'inside' } : {}),
+        format: 'jpeg',
+        quality: TOOL_IMAGE_JPEG_QUALITY_FALLBACK,
+      })
+      outMime = 'image/jpeg'
+    }
+
+    if (output.length > maxRawBytes) {
+      const fallbackEdge = Math.min(maxEdgeLimit, TOOL_IMAGE_FALLBACK_MAX_EDGE)
+      if (Math.max(outWidth, outHeight) > fallbackEdge) {
+        const scale = fallbackEdge / Math.max(width, height)
+        outWidth = Math.max(1, Math.round(width * scale))
+        outHeight = Math.max(1, Math.round(height * scale))
+        output = await proc.process(buffer, {
+          resize: { width: outWidth, height: outHeight },
+          fit: 'inside',
+          format: 'jpeg',
+          quality: TOOL_IMAGE_JPEG_QUALITY_FALLBACK,
+        })
+        outMime = 'image/jpeg'
+      }
+    }
+
+    if (output.length > maxRawBytes) {
+      return { status: 'too_large', reason: `${output.length} bytes after compression` }
+    }
+
+    return {
+      status: 'ok',
+      buffer: output,
+      mimeType: outMime,
+      originalWidth: width,
+      originalHeight: height,
+      width: outWidth,
+      height: outHeight,
+      wasResized: outWidth !== width || outHeight !== height,
+    }
+  } catch (error) {
+    return {
+      status: 'invalid',
+      reason: error instanceof Error ? error.message : String(error),
+    }
+  }
 }
