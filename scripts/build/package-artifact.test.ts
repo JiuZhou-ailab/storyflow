@@ -26,7 +26,10 @@ function fixture(platform: 'darwin' | 'win32' = 'darwin') {
     'resources/bin/markitdown', 'resources/bin/markitdown.cmd', 'resources/powershell-parser.ps1']) put(join(dist, path));
   for (const path of ['icon.icns', 'Assets.car', 'app/package.json', windows ? 'vendor/bun/bun.exe' : 'app/vendor/bun/bun',
     `app/node_modules/@vscode/ripgrep-binary/bin/rg${windows ? '.exe' : ''}`, 'app/node_modules/@vscode/ripgrep-binary/LICENSE', 'messaging-whatsapp-worker/worker.cjs']) put(join(resources, path));
-  for (const lang of windows ? ['en-US', 'en-GB', 'es', 'zh-CN', 'ja', 'hu', 'de', 'pl'] : ['en', 'en_GB', 'es', 'zh_CN', 'ja', 'hu', 'de', 'pl']) {
+  const languages = windows ? ['en-US', 'en-GB', 'es', 'zh-CN', 'ja', 'hu', 'de', 'pl'] : ['en', 'en_GB', 'es', 'zh_CN', 'ja', 'hu', 'de', 'pl'];
+  const macLanguages = [...languages, 'es_419'];
+  const winLanguages = [...languages, 'es-419'];
+  for (const lang of windows ? winLanguages : macLanguages.flatMap(language => [language, `${language}_FEMININE`, `${language}_MASCULINE`, `${language}_NEUTER`])) {
     put(join(app, windows ? `locales/${lang}.pak` : `Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/${lang}.lproj/locale.pak`));
   }
   return { root, app, resources, put };
@@ -48,6 +51,12 @@ test('actual package rejects missing runtime, a second Bun, source maps and wron
       rmSync(join(f.resources, path));
       expect(() => inspectPackage(f.app, 'darwin', 'arm64')).toThrow(path.replace('app/dist/', ''));
       writeFileSync(join(f.resources, path), saved);
+    }
+    for (const badLocale of ['fr', 'fr_FEMININE', 'zh_TW', 'zh_TW_FEMININE', 'es-419']) {
+      const localeDir = join(f.app, `Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/${badLocale}.lproj`);
+      f.put(join(localeDir, 'locale.pak'));
+      expect(() => inspectPackage(f.app, 'darwin', 'arm64')).toThrow(`Unexpected Electron locale: Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/${badLocale}.lproj/locale.pak`);
+      rmSync(localeDir, { recursive: true, force: true });
     }
     rmSync(join(f.resources, 'app/vendor/bun/bun'));
     expect(() => inspectPackage(f.app, 'darwin', 'arm64')).toThrow('bun');
@@ -84,6 +93,15 @@ test('Windows gate extracts the embedded 7z payload and rejects a missing worker
     execFileSync(path7za, ['a', '-t7z', archive, '.'], { cwd: f.app, stdio: 'pipe' });
     writeFileSync(archive, Buffer.concat([Buffer.from('MZ installer stub'), readFileSync(archive), Buffer.from('installer tail')]));
     expect((await verifyArchive(archive, f.app, 'win32', 'x64')).contentVerified).toBe(true);
+    for (const badLocale of ['fr', 'zh-TW', 'es_419', 'es_FEMININE']) {
+      const localeFile = join(f.app, `locales/${badLocale}.pak`);
+      f.put(localeFile);
+      expect(() => inspectPackage(f.app, 'win32', 'x64')).toThrow(`Unexpected Electron locale: locales/${badLocale}.pak`);
+      rmSync(localeFile);
+    }
+    rmSync(join(f.app, 'locales/es.pak'));
+    expect(() => inspectPackage(f.app, 'win32', 'x64')).toThrow('Missing Electron locale: es');
+    f.put(join(f.app, 'locales/es.pak'));
     rmSync(join(f.resources, 'messaging-whatsapp-worker/worker.cjs'));
     await expect(verifyArchive(archive, f.app, 'win32', 'x64')).rejects.toThrow('worker.cjs');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
