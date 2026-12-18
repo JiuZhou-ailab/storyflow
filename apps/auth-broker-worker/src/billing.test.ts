@@ -134,7 +134,7 @@ describe('wallet failure diagnostics', () => {
   })
 })
 
-describe('walletProvider deduct receipt traceId resolution', () => {
+describe('walletProvider deduct receipt is optional', () => {
   const baseEnv = {
     JUMENG_WALLET_BASE_URL: 'https://wallet.test',
     JUMENG_WALLET_INTERNAL_KEY: 'test',
@@ -148,118 +148,117 @@ describe('walletProvider deduct receipt traceId resolution', () => {
     }, async () => handler())!
   }
 
-  it('confirms debit from x-trace-id header (case-insensitive, trimmed) when body.traceId is absent or blank', async () => {
-    const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
-    const lowerHeader = createProvider(() => Response.json(
-      { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
-      { headers: { 'x-trace-id': '  hdr-trace-lower  ', 'x-jz-logid': 'jz-log-ignored' } },
-    ), metrics)
-    expect(await lowerHeader.deduct(7, 2, 'local-req-1', 'feishu:u1')).toEqual({
-      status: 'confirmed',
-      amount: 2,
-      balance: 38,
-      traceId: 'hdr-trace-lower',
-    })
-    expect(metrics.at(-1)?.blobs?.[0]).toBe('jumeng_api')
-    expect(metrics.at(-1)?.blobs?.[2]).toBe('ok')
+  it('confirms a valid debit without any receipt id and never takes the id from response headers', async () => {
+    const cases: Array<{ label: string; response: () => Response; expected: { amount: number; balance: number } }> = [
+      {
+        label: 'no body.traceId and no headers',
+        response: () => Response.json({ code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } }),
+        expected: { amount: 2, balance: 38 },
+      },
+      {
+        label: 'x-trace-id header only (may be shared across debits)',
+        response: () => Response.json(
+          { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
+          { headers: { 'X-Trace-Id': '  hdr-trace-only  ', 'x-jz-logid': 'jz-log-ignored' } },
+        ),
+        expected: { amount: 2, balance: 38 },
+      },
+      {
+        label: 'whitespace-only body.traceId',
+        response: () => Response.json(
+          { code: 0, traceId: '   ', result: { userId: 7, amount: 1, balance: 37, operation: 'deduct' } },
+          { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
+        ),
+        expected: { amount: 1, balance: 37 },
+      },
+      {
+        label: 'null body.traceId',
+        response: () => Response.json({ code: '0', traceId: null, result: { amount: 2, balance: 35, operation: 'deduct' } }),
+        expected: { amount: 2, balance: 35 },
+      },
+      {
+        label: 'non-string body.traceId',
+        response: () => Response.json(
+          { code: '0', traceId: 12345, result: { amount: 2, balance: 33, operation: 'deduct' } },
+          { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
+        ),
+        expected: { amount: 2, balance: 33 },
+      },
+    ]
 
-    const mixedCaseHeader = createProvider(() => Response.json(
-      { code: '0', msg: 'success', traceId: '   ', result: { amount: 1, balance: 37, operation: 'deduct' } },
-      { headers: { 'X-Trace-Id': '\thdr-trace-mixed\n' } },
-    ))
-    expect(await mixedCaseHeader.deduct(7, 2, 'local-req-2')).toEqual({
-      status: 'confirmed',
-      amount: 1,
-      balance: 37,
-      traceId: 'hdr-trace-mixed',
-    })
-
-    const nullBodyTrace = createProvider(() => Response.json(
-      { code: 0, traceId: null, result: { userId: 7, amount: 2, balance: 35, operation: 'deduct' } },
-      { headers: { 'X-TRACE-ID': 'hdr-trace-upper' } },
-    ))
-    expect(await nullBodyTrace.deduct(7, 2, 'local-req-3')).toEqual({
-      status: 'confirmed',
-      amount: 2,
-      balance: 35,
-      traceId: 'hdr-trace-upper',
-    })
+    for (const { label, response, expected } of cases) {
+      const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
+      const provider = createProvider(response, metrics)
+      expect(await provider.deduct(7, 2, 'local-req', 'feishu:u1'), label).toEqual({
+        status: 'confirmed',
+        ...expected,
+        traceId: null,
+      })
+      expect(metrics.at(-1)?.blobs?.[0], label).toBe('jumeng_api')
+      expect(metrics.at(-1)?.blobs?.[2], label).toBe('ok')
+    }
   })
 
-  it('prefers trimmed body.traceId when both body and x-trace-id header are present', async () => {
+  it('records the trimmed body.traceId when present, ignoring response headers', async () => {
+    const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
     const provider = createProvider(() => Response.json(
       { code: '0', msg: 'success', traceId: '  body-trace-123  ', result: { amount: 2, balance: 38, operation: 'deduct' } },
       { headers: { 'x-trace-id': 'hdr-trace-ignored' } },
-    ))
-    expect(await provider.deduct(7, 2, 'local-req-both')).toEqual({
+    ), metrics)
+    expect(await provider.deduct(7, 2, 'local-req-both', 'feishu:u1')).toEqual({
       status: 'confirmed',
       amount: 2,
       balance: 38,
       traceId: 'body-trace-123',
     })
+    expect(metrics.at(-1)?.blobs?.[0]).toBe('jumeng_api')
+    expect(metrics.at(-1)?.blobs?.[2]).toBe('ok')
   })
 
-  it('rejects as Unverified Jumeng debit when traceId is missing or whitespace-only in both body and header', async () => {
-    const cases: Array<{ label: string; response: () => Response }> = [
+  it('preserves existing insufficient balance and debit validation invariants', async () => {
+    const insuffMetrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
+    const insufficient = createProvider(() => Response.json(
+      { code: '500', msg: 'point balance is insufficient' },
+      { headers: { 'x-trace-id': 'hdr-insufficient' } },
+    ), insuffMetrics)
+    expect(await insufficient.deduct(7, 2, 'req-insuff', 'feishu:u1')).toEqual({ status: 'insufficient' })
+    expect(insuffMetrics.at(-1)?.blobs?.[0]).toBe('jumeng_api')
+    expect(insuffMetrics.at(-1)?.blobs?.[2]).toBe('insufficient')
+
+    const invalidCases: Array<{ label: string; makeResponse: () => Response }> = [
       {
-        label: 'neither body.traceId nor x-trace-id header',
-        response: () => Response.json({ code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } }),
+        label: 'non-zero code',
+        makeResponse: () => Response.json({ code: '1', traceId: 'body-1', result: { amount: 2, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-1' } }),
       },
       {
-        label: 'only x-jz-logid header without x-trace-id',
-        response: () => Response.json(
-          { code: '0', msg: 'success', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'x-jz-logid': 'jz-log-only' } },
-        ),
+        label: 'wrong operation',
+        makeResponse: () => Response.json({ code: '0', traceId: 'body-2', result: { amount: 2, balance: 38, operation: 'grant' } }, { headers: { 'x-trace-id': 'hdr-2' } }),
       },
       {
-        label: 'whitespace-only body.traceId and missing header',
-        response: () => Response.json({ code: '0', traceId: '   ', result: { amount: 2, balance: 38, operation: 'deduct' } }),
+        label: 'non-positive amount',
+        makeResponse: () => Response.json({ code: '0', result: { amount: 0, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-3' } }),
       },
       {
-        label: 'missing body.traceId and whitespace-only x-trace-id header',
-        response: () => Response.json(
-          { code: '0', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'x-trace-id': '  \t  ' } },
-        ),
+        label: 'amount exceeds requested',
+        makeResponse: () => Response.json({ code: '0', result: { amount: 3, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-4' } }),
       },
       {
-        label: 'whitespace-only in both body.traceId and x-trace-id header',
-        response: () => Response.json(
-          { code: '0', traceId: '\t ', result: { amount: 2, balance: 38, operation: 'deduct' } },
-          { headers: { 'X-Trace-Id': '   ' } },
-        ),
+        label: 'mismatched userId',
+        makeResponse: () => Response.json({ code: '0', result: { userId: 8, amount: 2, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-5' } }),
+      },
+      {
+        label: 'missing result object',
+        makeResponse: () => Response.json({ code: '0', traceId: 'body-6' }, { headers: { 'x-trace-id': 'hdr-6' } }),
       },
     ]
-
-    for (const { label, response } of cases) {
+    for (const { label, makeResponse } of invalidCases) {
       const metrics: Array<{ blobs?: unknown[]; doubles?: number[] }> = []
-      const provider = createProvider(response, metrics)
-      await expect(provider.deduct(7, 2, 'local-req-never-substitute', 'feishu:u1'), label)
+      const provider = createProvider(makeResponse, metrics)
+      await expect(provider.deduct(7, 2, 'req-invalid', 'feishu:u1'), label)
         .rejects.toMatchObject({ message: 'Unverified Jumeng debit', httpStatus: 200 })
       expect(metrics.at(-1)?.blobs?.[0], label).toBe('jumeng_api')
       expect(metrics.at(-1)?.blobs?.[2], label).toBe('unavailable')
       expect(metrics.at(-1)?.blobs?.[7], label).toBe('Unverified Jumeng debit')
-    }
-  })
-
-  it('preserves existing insufficient balance and debit validation invariants with x-trace-id header', async () => {
-    const insufficient = createProvider(() => Response.json(
-      { code: '500', msg: 'point balance is insufficient' },
-      { headers: { 'x-trace-id': 'hdr-insufficient' } },
-    ))
-    expect(await insufficient.deduct(7, 2, 'req-insuff')).toEqual({ status: 'insufficient' })
-
-    const invalidCases: Array<() => Response> = [
-      () => Response.json({ code: '1', result: { amount: 2, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-1' } }),
-      () => Response.json({ code: '0', result: { amount: 2, balance: 38, operation: 'grant' } }, { headers: { 'x-trace-id': 'hdr-2' } }),
-      () => Response.json({ code: '0', result: { amount: 0, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-3' } }),
-      () => Response.json({ code: '0', result: { amount: 3, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-4' } }),
-      () => Response.json({ code: '0', result: { userId: 8, amount: 2, balance: 38, operation: 'deduct' } }, { headers: { 'x-trace-id': 'hdr-5' } }),
-    ]
-    for (const makeResponse of invalidCases) {
-      const provider = createProvider(makeResponse)
-      await expect(provider.deduct(7, 2, 'req-invalid')).rejects.toThrow('Unverified Jumeng debit')
     }
   })
 })

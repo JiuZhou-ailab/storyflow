@@ -88,7 +88,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     })
   }
 
-  async function post(path: string, payload: Record<string, string | number>): Promise<{ body: Record<string, unknown>; status: number; headers: Headers }> {
+  async function post(path: string, payload: Record<string, string | number>): Promise<{ body: Record<string, unknown>; status: number }> {
     const response = await fetchImpl(base + path, {
       method: 'POST',
       headers: { 'x-internal-key': key!, 'content-type': 'application/json' },
@@ -102,7 +102,7 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
     }
     const body = object(await response.json())
     if (!body) throw Object.assign(new Error('Jumeng wallet unavailable'), { httpStatus: response.status })
-    return { body, status: response.status, headers: response.headers }
+    return { body, status: response.status }
   }
 
   return {
@@ -165,10 +165,11 @@ export function walletProvider(env: WalletProviderEnv, fetchImpl: FetchLike = fe
           return { status: 'insufficient' as const }
         }
         const result = object(body.result)
-        const traceId = nonEmptyString(body.traceId) ?? nonEmptyString(reply.headers.get('x-trace-id'))
+        // 剧梦 2026-12-16 起扣点成功的正文不再带 traceId，成功只按业务字段判定。正文有 traceId 才记；
+        // 响应头里的编号可能被多笔共用，不写入唯一的 trace_id 列。缺回执号时按我方 requestId 对账，绝不重放。
+        const traceId = nonEmptyString(body.traceId)
         if (!codeIs(body, 0) || !result || result.operation !== 'deduct' || !integer(result.amount)
-          || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)
-          || !traceId) {
+          || result.amount <= 0 || result.amount > amount || (result.userId !== undefined && result.userId !== userId)) {
           throw Object.assign(new Error('Unverified Jumeng debit'), { httpStatus: status })
         }
         const balance = integer(result.balance) && result.balance >= 0 ? result.balance : null
