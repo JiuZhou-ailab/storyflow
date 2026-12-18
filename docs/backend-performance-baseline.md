@@ -66,6 +66,7 @@ Staging configurations live in standalone `wrangler.staging.toml` files and `scr
 | Mock Upstream Worker | N/A (`jzapi.duanju.com` / Jumeng) | `storyflow-staging-mock-upstream` |
 | D1 Database | `storyflow-access` | `storyflow-access-staging` |
 | Payment Dispatch Queue | `storyflow-payment-dispatch` | `storyflow-payment-dispatch-staging` |
+| Usage Record Retry Queue | `storyflow-usage-record-retry` | `storyflow-usage-record-retry-staging` |
 | Analytics Engine Dataset | `storyflow_metrics` | `storyflow_metrics_staging` |
 | Custom Domains | `*.zjding.com` | None (`workers.dev` only) |
 | Secrets | Production JWT & provider secrets | Ephemeral staging-only generated secrets |

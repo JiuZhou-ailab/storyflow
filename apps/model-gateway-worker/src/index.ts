@@ -3,11 +3,20 @@
 // pos: Edge authorization boundary that keeps upstream credentials out of desktop builds
 import { accessAuthorityReady, currentAccess, accessFailure, accessRequired, tokenFailure, ManagedAccessError, type AccessBinding, type AccessEnvironment } from '../../../packages/shared/src/auth/managed-access'
 import { RELEASE_MODEL_CANARY_SCOPE, releaseModelCanaryTokenHash } from '../../../packages/shared/src/auth/release-model-canary'
-import { isFreeHostedModel, type BillingAdmission, type BillingAuthority, type PendingModelUsage, type WalletErrorCode } from '../../../packages/shared/src/billing'
+import {
+  isFreeHostedModel,
+  type BillingAdmission,
+  type BillingAuthority,
+  type PendingModelUsage,
+  type QueueProducerLike,
+  type UsageRecordRetryMessage,
+  type WalletErrorCode,
+} from '../../../packages/shared/src/billing'
 import { extractRayColo, writeBackendMetric, type BackendMetricOutcome, type BillingMetricTier, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 import { observeModelStream } from './model-stream'
 import { normalizeUpstreamError } from './upstream-error'
 import { extractRequestedModelFromStream } from './model-json-scanner'
+import { handleUsageRecordFailure, type UsageRecordFailureLogContext } from './usage-record-retry'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
   getManagedModelCatalogVersion,
@@ -30,6 +39,7 @@ export interface Env extends AccessEnvironment, MetricsEnv {
   CATALOG_ORIGIN_URL?: string
   CATALOG_ORIGIN_TOKEN?: string
   BILLING_AUTHORITY?: BillingAuthority
+  USAGE_RECORD_RETRY_QUEUE?: QueueProducerLike<UsageRecordRetryMessage>
   MODEL_RATE_LIMITER?: RateLimitBinding
 }
 
@@ -355,7 +365,7 @@ export async function handleRequest(
     (Array.isArray(access.scopes) && access.scopes.includes(RELEASE_MODEL_CANARY_SCOPE))
     || (billThisModel && await consumeReleaseGeminiCanary(request, requestUrl, token, env))
   )
-  const billingTier: BillingMetricTier = releaseCanary
+  const billingTier: 'paid' | 'free' | 'canary' = releaseCanary
     ? 'canary'
     : billThisModel
       ? 'paid'
@@ -481,7 +491,7 @@ export async function handleRequest(
     await recordModelUsage(billing, usage, paidUsageId, billingReceiptId, {
       ...usageLogContext,
       receipt_id: receiptId ?? null,
-    }, env.METRICS)
+    }, env.METRICS, env.USAGE_RECORD_RETRY_QUEUE)
     const recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     if (isRedirect) {
       void upstreamResponse.body?.cancel().catch(() => {})
@@ -556,7 +566,7 @@ export async function handleRequest(
     let recordUsageMs = 0
     if (!upstreamResponse) {
       const recordStartedAt = Date.now()
-      await recordModelUsage(billing, usage, paidUsageId, null, { ...usageLogContext, receipt_id: null }, env.METRICS)
+      await recordModelUsage(billing, usage, paidUsageId, null, { ...usageLogContext, receipt_id: null }, env.METRICS, env.USAGE_RECORD_RETRY_QUEUE)
       recordUsageMs = Math.max(0, Date.now() - recordStartedAt)
     }
     const { gatewayOverheadMs } = emitModelCallMetric({
@@ -688,9 +698,12 @@ async function recordModelUsage(
   usage: BillingAdmission,
   paidUsageId: string | undefined,
   receiptId: string | null,
-  logContext: { user: string; model_call_id: string | null; billing_tier: BillingMetricTier; receipt_id: string | null },
+  logContext: UsageRecordFailureLogContext,
   metrics?: MetricsEnv['METRICS'],
+  retryQueue?: QueueProducerLike<UsageRecordRetryMessage>,
 ): Promise<void> {
+  const stableUsageId = paidUsageId ?? crypto.randomUUID()
+  const recordedAt = Date.now()
   let attempts = 0
   try {
     if (!billing) throw new Error('Billing authority is not configured')
@@ -702,20 +715,25 @@ async function recordModelUsage(
     } else if (receiptId !== null) {
       await retryBillingRpc('record_uncharged_usage', () => {
         attempts++
-        return billing.recordUnchargedUsage(usage, receiptId)
+        return billing.recordUnchargedUsage(usage, receiptId, stableUsageId)
       }, metrics)
     } else {
-      await billing.recordUnchargedUsage(usage, null)
+      await billing.recordUnchargedUsage(usage, null, stableUsageId)
     }
   } catch (error) {
-    // Registration failure cannot undo an already-forwarded model request.
-    console.error({
-      error: 'wallet_usage_record_failed',
-      usage_id: paidUsageId ?? null,
+    await handleUsageRecordFailure({
+      queue: retryQueue,
+      metrics,
+      billingConfigured: Boolean(billing),
+      paidUsageId,
+      stableUsageId,
+      subject: usage.subject,
       model: usage.model,
-      ...logContext,
+      billingReceiptId: receiptId,
+      logContext,
       reason: billing ? billingFailureReason(error) : 'billing_not_configured',
-      retry_exhausted: attempts > 1,
+      retryExhausted: attempts > 1,
+      recordedAt,
     })
   }
 }

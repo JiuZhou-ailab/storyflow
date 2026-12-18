@@ -71,6 +71,12 @@ const mf = new Miniflare({
           maxRetries: 5,
           retryDelay: 10,
         },
+        'storyflow-usage-record-retry-staging': {
+          maxBatchSize: 10,
+          maxBatchTimeout: 5,
+          maxRetries: 10,
+          retryDelay: 15,
+        },
       },
       bindings: {
         STORYFLOW_ACCESS_ENFORCEMENT: 'required',
@@ -115,6 +121,7 @@ const mf = new Miniflare({
         ACCESS_AUTHORITY: { name: 'storyflow-auth-broker-staging', entrypoint: 'AccessAuthority' },
         BILLING_AUTHORITY: { name: 'storyflow-auth-broker-staging', entrypoint: 'BillingAuthority' },
       },
+      queueProducers: { USAGE_RECORD_RETRY_QUEUE: 'storyflow-usage-record-retry-staging' },
       outboundService: mockOutbound,
     },
     {

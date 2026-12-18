@@ -23,6 +23,7 @@ export type BackendMetricEventType =
   | 'jumeng_api'
   | 'billing_settle'
   | 'billing_payment'
+  | 'billing_usage_retry'
   | 'wallet_request'
   | 'access_read'
   | 'tool_call'

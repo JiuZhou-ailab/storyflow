@@ -1,5 +1,13 @@
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
-import type { BillingAdmission, BillingAdmissionResult, PendingModelUsage, WalletBalance, WalletEntriesPage, WalletView } from '../../../packages/shared/src/billing'
+import type {
+  BillingAdmission,
+  BillingAdmissionResult,
+  PendingModelUsage,
+  UsageRecordRetryMessage,
+  WalletBalance,
+  WalletEntriesPage,
+  WalletView,
+} from '../../../packages/shared/src/billing'
 import { writeBackendMetric, type BackendMetricOutcome } from '../../../packages/shared/src/backend-metrics'
 import {
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
@@ -14,17 +22,26 @@ import {
   type QueueMessageLike,
   type QueueProducerLike,
 } from './payment-dispatch'
+import {
+  isUsageRecordRetryQueue,
+  isValidUsageId,
+  runUsageRecordRetryBatch,
+  type UsageRecordReplayResult,
+} from './usage-record-retry'
 import { JumengBalanceError, object, WALLET_TIMEOUT_MS, walletProvider, type FetchLike, type WalletProviderEnv } from './wallet-provider'
 
 export {
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
   MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
+  isUsageRecordRetryQueue,
   resolvePaymentDispatchConcurrency,
   resolveWorkerPaymentConcurrency,
   type PaymentDispatchMessage,
   type QueueBatchLike,
   type QueueMessageLike,
   type QueueProducerLike,
+  type UsageRecordReplayResult,
+  type UsageRecordRetryMessage,
 }
 
 export interface BillingEnv extends WalletProviderEnv, PaymentDispatchConcurrencyEnv {
@@ -81,6 +98,20 @@ export const BILLING_CORE_SQL = {
   recordUsage: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
       WHERE id = ? AND status = 'started'`,
   recordUsageUnconfirmed: `UPDATE billing_usage SET status = 'unconfirmed' WHERE id = ? AND status = 'started'`,
+  ensureWalletSubject: `INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING`,
+  insertUnchargedUsage: `INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT DO NOTHING`,
+  // Recovery path (#306): also rescues rows expired to 'unconfirmed' (upstream_id IS NULL)
+  // after LATE_HEADERS (20m) ONLY when registration originally started before the 20m deadline
+  // (next_attempt_at >= recordedAt; pendingUsageExpireStarted leaves next_attempt_at intact).
+  replayPaidUsageRecord: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
+      WHERE id = ? AND subject = ? AND charge_user = 1
+        AND next_attempt_at >= ?
+        AND (status = 'started' OR (status = 'unconfirmed' AND upstream_id IS NULL))`,
+  replayPaidUsageUnconfirmed: `UPDATE billing_usage SET status = 'unconfirmed'
+      WHERE id = ? AND subject = ? AND charge_user = 1 AND status = 'started'`,
+  usageRecordInspect: `SELECT status, upstream_id, charge_user, next_attempt_at FROM billing_usage WHERE id = ? AND subject = ?`,
+  usageRecordInspectByUpstreamId: `SELECT subject, status, charge_user FROM billing_usage WHERE upstream_id = ?`,
   pendingUsageExpireStarted: `UPDATE billing_usage SET status = 'unconfirmed'
       WHERE status IN ('started', 'pending') AND status = 'started' AND next_attempt_at <= ?`,
   pendingUsageSelect: `SELECT id, upstream_id AS requestId FROM billing_usage
@@ -188,6 +219,18 @@ export const BILLING_CORE_SQL = {
   // there would also let a later claim reuse an id an operator has already inspected (INTEGER PRIMARY KEY).
   paymentReleaseUnissued: `DELETE FROM billing_payments WHERE request_id = ? AND status = 'sending' RETURNING id`,
 } as const
+
+export function isNonRetryableSqliteError(error: unknown): boolean {
+  let current: unknown = error
+  const seen = new Set<unknown>()
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current)
+    const record = current as { message?: unknown; cause?: unknown }
+    if (typeof record.message === 'string' && NON_RETRYABLE_SQLITE_RE.test(record.message)) return true
+    current = record.cause
+  }
+  return typeof error === 'string' && NON_RETRYABLE_SQLITE_RE.test(error)
+}
 
 export function isRetryableD1Error(error: unknown): boolean {
   let current: unknown = error
@@ -472,17 +515,129 @@ export async function recordUsage(env: BillingEnv, id: string, requestId: string
     db.prepare(BILLING_CORE_SQL.recordUsageUnconfirmed).bind(id).run())
 }
 
-export async function recordUnchargedUsage(env: BillingEnv, { subject, model }: BillingAdmission, requestId: string | null): Promise<void> {
+export async function recordUnchargedUsage(
+  env: BillingEnv,
+  { subject, model }: BillingAdmission,
+  requestId: string | null,
+  providedUsageId?: string,
+): Promise<void> {
   const upstreamId = validNewApiRequestId(requestId) ? requestId : null
-  const usageId = crypto.randomUUID()
+  const usageId = isValidUsageId(providedUsageId) ? providedUsageId : crypto.randomUUID()
   const now = Date.now()
   await withD1Retry(env, 'record_uncharged_usage', db => db.batch([
     // Usage needs a subject row, not a linked Jumeng account or a balance.
-    db.prepare('INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING').bind(subject),
-    db.prepare(`INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT DO NOTHING`)
+    db.prepare(BILLING_CORE_SQL.ensureWalletSubject).bind(subject),
+    db.prepare(BILLING_CORE_SQL.insertUnchargedUsage)
       .bind(usageId, subject, model, upstreamId ? 'pending' : 'unconfirmed', upstreamId, now, now),
   ]))
+}
+
+export async function replayUsageRecord(
+  env: BillingEnv,
+  message: UsageRecordRetryMessage,
+): Promise<UsageRecordReplayResult> {
+  const db = database(env)
+  const now = Date.now()
+  if (message.kind === 'paid') {
+    if (validNewApiRequestId(message.receiptId)) {
+      const updated = await db.prepare(BILLING_CORE_SQL.replayPaidUsageRecord)
+        .bind(message.receiptId, now, message.usageId, message.subject, message.recordedAt).run()
+      if (updated.meta.changes === 1) {
+        return { outcome: 'recorded', status: 'pending' }
+      }
+      const current = await db.prepare(BILLING_CORE_SQL.usageRecordInspect)
+        .bind(message.usageId, message.subject)
+        .first<{ status: string; upstream_id: string | null; charge_user: number; next_attempt_at: number }>()
+      if (!current) return { outcome: 'missing' }
+      if (current.charge_user !== 1) {
+        return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+      }
+      if (current.upstream_id === message.receiptId) {
+        return { outcome: 'already_recorded', status: current.status }
+      }
+      if (
+        (current.status === 'started' || (current.status === 'unconfirmed' && current.upstream_id === null))
+        && current.next_attempt_at < message.recordedAt
+      ) {
+        // Upstream headers arrived past the 20m LATE_HEADERS deadline; match sync recordUsage by leaving uncharged.
+        if (current.status === 'started') {
+          await db.prepare(BILLING_CORE_SQL.replayPaidUsageUnconfirmed)
+            .bind(message.usageId, message.subject).run()
+        }
+        return { outcome: 'expired', status: 'unconfirmed' }
+      }
+      if (current.status === 'started' && current.upstream_id === null) {
+        // UPDATE OR IGNORE skipped only because another row already owns this UNIQUE upstream_id.
+        await db.prepare(BILLING_CORE_SQL.replayPaidUsageUnconfirmed)
+          .bind(message.usageId, message.subject).run()
+        return { outcome: 'conflict', status: 'unconfirmed', reason: 'duplicate_receipt' }
+      }
+      if (current.status === 'unconfirmed' && current.upstream_id === null) {
+        return { outcome: 'conflict', status: 'unconfirmed', reason: 'duplicate_receipt' }
+      }
+      return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+    }
+
+    const updated = await db.prepare(BILLING_CORE_SQL.replayPaidUsageUnconfirmed)
+      .bind(message.usageId, message.subject).run()
+    if (updated.meta.changes === 1) {
+      return { outcome: 'recorded', status: 'unconfirmed' }
+    }
+    const current = await db.prepare(BILLING_CORE_SQL.usageRecordInspect)
+      .bind(message.usageId, message.subject)
+      .first<{ status: string; upstream_id: string | null; charge_user: number; next_attempt_at: number }>()
+    if (!current) return { outcome: 'missing' }
+    if (current.charge_user !== 1) {
+      return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+    }
+    if (current.status === 'unconfirmed' && current.upstream_id === null) {
+      return { outcome: 'already_recorded', status: 'unconfirmed' }
+    }
+    return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+  }
+
+  const upstreamId = validNewApiRequestId(message.receiptId) ? message.receiptId : null
+  const createdAt = Number.isFinite(message.recordedAt) && message.recordedAt > 0
+    ? Math.min(message.recordedAt, now)
+    : now
+  const targetStatus = upstreamId ? 'pending' : 'unconfirmed'
+  const results = await db.batch([
+    db.prepare(BILLING_CORE_SQL.ensureWalletSubject).bind(message.subject),
+    db.prepare(BILLING_CORE_SQL.insertUnchargedUsage)
+      .bind(message.usageId, message.subject, message.model, targetStatus, upstreamId, createdAt, now),
+  ])
+  if ((results[1]?.meta?.changes ?? 0) === 1) {
+    return { outcome: 'recorded', status: targetStatus }
+  }
+  const existing = await db.prepare(BILLING_CORE_SQL.usageRecordInspect)
+    .bind(message.usageId, message.subject)
+    .first<{ status: string; upstream_id: string | null; charge_user: number }>()
+  if (existing) {
+    return { outcome: 'already_recorded', status: existing.status }
+  }
+  if (upstreamId) {
+    const byReceipt = await db.prepare(BILLING_CORE_SQL.usageRecordInspectByUpstreamId)
+      .bind(upstreamId)
+      .first<{ subject: string; status: string; charge_user: number }>()
+    if (byReceipt?.subject === message.subject && byReceipt.charge_user === 0) {
+      return { outcome: 'already_recorded', status: byReceipt.status }
+    }
+    return { outcome: 'conflict', status: byReceipt?.status ?? 'unknown', reason: 'duplicate_receipt' }
+  }
+  return { outcome: 'conflict', status: 'unknown', reason: 'state_conflict' }
+}
+
+export async function handleUsageRecordRetryQueue(
+  batch: QueueBatchLike<UsageRecordRetryMessage>,
+  env: BillingEnv,
+): Promise<void> {
+  if (batch.messages.length === 0) return
+  await runUsageRecordRetryBatch(batch, {
+    metrics: env.METRICS,
+    replay: message => replayUsageRecord(env, message),
+    isRetryableD1Error,
+    isNonRetryableSqliteError,
+  })
 }
 
 function validNewApiRequestId(requestId: string | null): requestId is string {

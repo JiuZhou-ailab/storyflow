@@ -113,6 +113,36 @@ export function buildCoreQueryPlanChecks(sample: {
       params: [usageId],
     },
     {
+      name: 'billing.ensureWalletSubject',
+      sql: BILLING_CORE_SQL.ensureWalletSubject,
+      params: [subject],
+    },
+    {
+      name: 'billing.insertUnchargedUsage',
+      sql: BILLING_CORE_SQL.insertUnchargedUsage,
+      params: ['new-uncharged-usage-id', subject, 'deepseek-v4-flash', 'pending', 'new-uncharged-receipt', nowMs, nowMs],
+    },
+    {
+      name: 'billing.replayPaidUsageRecord',
+      sql: BILLING_CORE_SQL.replayPaidUsageRecord,
+      params: [upstreamId, nowMs, usageId, subject, nowMs],
+    },
+    {
+      name: 'billing.replayPaidUsageUnconfirmed',
+      sql: BILLING_CORE_SQL.replayPaidUsageUnconfirmed,
+      params: [usageId, subject],
+    },
+    {
+      name: 'billing.usageRecordInspect',
+      sql: BILLING_CORE_SQL.usageRecordInspect,
+      params: [usageId, subject],
+    },
+    {
+      name: 'billing.usageRecordInspectByUpstreamId',
+      sql: BILLING_CORE_SQL.usageRecordInspectByUpstreamId,
+      params: [upstreamId],
+    },
+    {
       name: 'billing.pendingUsageExpireStarted',
       sql: BILLING_CORE_SQL.pendingUsageExpireStarted,
       params: [nowMs],
