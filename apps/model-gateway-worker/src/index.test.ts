@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { observeModelStream } from './model-stream'
 import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
+import { handleUsageRecordFailure } from './usage-record-retry'
 import type { BillingAuthority, UsageRecordRetryMessage, WalletErrorCode } from '../../../packages/shared/src/billing'
 import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
 
@@ -1206,6 +1207,67 @@ describe('model gateway wallet', () => {
     } finally {
       errSpy.mockRestore()
       warnSpy.mockRestore()
+    }
+  })
+
+  it('uses the shared model-name validator across producer and consumer for colon and at-sign model names', async () => {
+    const enqueued: UsageRecordRetryMessage[] = []
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (const model of ['qwen3:32b', 'claude-3-5-sonnet@20241022']) {
+        const queued = await handleUsageRecordFailure({
+          queue: { async send(msg) { enqueued.push(msg) } },
+          metrics: undefined,
+          billingConfigured: true,
+          paidUsageId: `paid-${model.replace(/[^a-z0-9]/gi, '-')}`,
+          stableUsageId: `paid-${model.replace(/[^a-z0-9]/gi, '-')}`,
+          subject: 'neon:neon_user_123',
+          model,
+          billingReceiptId: 'jz-special-1',
+          logContext: {
+            user: 'neon:neon_user_123',
+            model_call_id: null,
+            billing_tier: 'paid',
+            receipt_id: 'jz-special-1',
+          },
+          reason: 'transient_rpc',
+          retryExhausted: true,
+          recordedAt: Date.now(),
+        })
+        expect(queued).toBe(true)
+      }
+      expect(enqueued.map(m => m.model)).toEqual(['qwen3:32b', 'claude-3-5-sonnet@20241022'])
+
+      const rejected = await handleUsageRecordFailure({
+        queue: { async send(msg) { enqueued.push(msg) } },
+        metrics: undefined,
+        billingConfigured: true,
+        paidUsageId: 'paid-bad-model',
+        stableUsageId: 'paid-bad-model',
+        subject: 'neon:neon_user_123',
+        model: 'bad\nmodel',
+        billingReceiptId: 'jz-bad-model',
+        logContext: {
+          user: 'neon:neon_user_123',
+          model_call_id: null,
+          billing_tier: 'paid',
+          receipt_id: 'jz-bad-model',
+        },
+        reason: 'transient_rpc',
+        retryExhausted: false,
+        recordedAt: Date.now(),
+      })
+      expect(rejected).toBe(false)
+      expect(enqueued).toHaveLength(2)
+      expect(errSpy).toHaveBeenCalledWith(expect.objectContaining({
+        error: 'wallet_usage_record_failed',
+        usage_id: 'paid-bad-model',
+        receipt_id: 'jz-bad-model',
+      }))
+    } finally {
+      warnSpy.mockRestore()
+      errSpy.mockRestore()
     }
   })
 

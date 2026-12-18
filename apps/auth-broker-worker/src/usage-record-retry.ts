@@ -3,10 +3,11 @@
 // pos: Queue transport & scheduling layer for failure-only usage registration recovery (#306), decoupled from SQL in billing.ts
 
 import { writeBackendMetric, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
-import type {
-  QueueBatchLike,
-  QueueMessageLike,
-  UsageRecordRetryMessage,
+import {
+  normalizeBillingModelName,
+  type QueueBatchLike,
+  type QueueMessageLike,
+  type UsageRecordRetryMessage,
 } from '../../../packages/shared/src/billing'
 
 export const USAGE_RECORD_RETRY_QUEUE_NAME = 'storyflow-usage-record-retry'
@@ -17,13 +18,13 @@ export const USAGE_RECORD_RETRY_DELAYS_SECONDS = [10, 30, 60, 120, 300, 600, 900
 
 const VALID_USAGE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const VALID_RECEIPT_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,127}$/
-const VALID_MODEL_RE = /^[A-Za-z0-9._/-]{1,128}$/
 const VALID_UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/
 
 export type UsageRecordReplayResult =
   | { outcome: 'recorded'; status: 'pending' | 'unconfirmed' }
   | { outcome: 'already_recorded'; status: string }
+  | { outcome: 'expired'; status: 'unconfirmed' }
   | { outcome: 'conflict'; status: string; reason: 'duplicate_receipt' | 'state_conflict' }
   | { outcome: 'missing' }
 
@@ -61,10 +62,10 @@ export function normalizeUsageRecordRetryMessage(raw: unknown): UsageRecordRetry
 
   const usageId = typeof record.usageId === 'string' ? record.usageId.trim() : ''
   const subject = typeof record.subject === 'string' ? record.subject.trim() : ''
-  const model = typeof record.model === 'string' ? record.model.trim() : ''
+  const model = normalizeBillingModelName(record.model)
   if (!VALID_USAGE_ID_RE.test(usageId)) return null
   if (!subject || subject.length > 256 || CONTROL_CHARS_RE.test(subject)) return null
-  if (!VALID_MODEL_RE.test(model)) return null
+  if (!model) return null
 
   let receiptId: string | null
   if (record.receiptId === null) {
@@ -123,6 +124,34 @@ function logFields(message: UsageRecordRetryMessage, attempts: number) {
   }
 }
 
+function extractSafeInvalidLogFields(raw: unknown): {
+  usage_id: string | null
+  receipt_id: string | null
+  model_call_id: string | null
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { usage_id: null, receipt_id: null, model_call_id: null }
+  }
+  const record = raw as Record<string, unknown>
+  const usageId = typeof record.usageId === 'string' && VALID_USAGE_ID_RE.test(record.usageId.trim())
+    ? record.usageId.trim()
+    : null
+  const logReceiptId = typeof record.logReceiptId === 'string' && VALID_RECEIPT_ID_RE.test(record.logReceiptId)
+    ? record.logReceiptId
+    : null
+  const receiptId = typeof record.receiptId === 'string' && VALID_RECEIPT_ID_RE.test(record.receiptId)
+    ? record.receiptId
+    : null
+  const modelCallId = typeof record.modelCallId === 'string' && VALID_UUID_V4_RE.test(record.modelCallId)
+    ? record.modelCallId
+    : null
+  return {
+    usage_id: usageId,
+    receipt_id: logReceiptId ?? receiptId,
+    model_call_id: modelCallId,
+  }
+}
+
 export async function runUsageRecordRetryBatch(
   batch: QueueBatchLike<UsageRecordRetryMessage>,
   runner: UsageRecordRetryRunner,
@@ -145,6 +174,7 @@ export async function runUsageRecordRetryBatch(
         error: 'wallet_usage_record_retry_invalid_message',
         message_id: message.id,
         attempts: message.attempts,
+        ...extractSafeInvalidLogFields(message.body),
       })
       writeBackendMetric(runner.metrics, {
         event: 'billing_usage_retry',
@@ -266,6 +296,31 @@ export async function runUsageRecordRetryBatch(
           billingTier: item.body.billingTier,
           routeOrKind: item.body.kind,
           extraTag: result.outcome,
+          totalMs: d1Ms,
+          d1Ms,
+          rowsOrAttempts: item.primary.attempts,
+          extraMs: queueDelayMs,
+        })
+        finishItem(item, 'ack')
+        continue
+      }
+
+      if (result.outcome === 'expired') {
+        console.warn({
+          event: 'wallet_usage_record_retry_expired',
+          ...logFields(item.body, item.primary.attempts),
+          status: result.status,
+          reason: 'late_headers',
+        })
+        writeBackendMetric(runner.metrics, {
+          event: 'billing_usage_retry',
+          service: 'auth-broker',
+          outcome: 'ok',
+          subject: item.body.subject,
+          modelOrOp: item.body.model,
+          billingTier: item.body.billingTier,
+          routeOrKind: item.body.kind,
+          extraTag: 'expired_late_headers',
           totalMs: d1Ms,
           d1Ms,
           rowsOrAttempts: item.primary.attempts,

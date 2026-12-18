@@ -2,6 +2,15 @@ export function isFreeHostedModel(modelId: string | undefined): boolean {
   return modelId === 'deepseek-v4-flash'
 }
 
+const BILLING_MODEL_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/
+
+export function normalizeBillingModelName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 256 || BILLING_MODEL_CONTROL_CHARS_RE.test(trimmed)) return null
+  return trimmed
+}
+
 export type WalletErrorCode = 'wallet_jumeng_unbound' | 'wallet_jumeng_insufficient_balance'
   | 'wallet_payment_due' | 'wallet_unavailable'
 

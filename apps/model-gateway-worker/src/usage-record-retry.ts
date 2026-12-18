@@ -2,10 +2,11 @@
 // output: Durable retry queue enqueue with sanitized reconciliation logs and backend metrics
 // pos: Failure-only fallback path in model-gateway-worker; never alters happy-path registration or replays upstream calls
 
-import type {
-  QueueProducerLike,
-  UsageRecordRetryKind,
-  UsageRecordRetryMessage,
+import {
+  normalizeBillingModelName,
+  type QueueProducerLike,
+  type UsageRecordRetryKind,
+  type UsageRecordRetryMessage,
 } from '../../../packages/shared/src/billing'
 import { writeBackendMetric, type MetricsEnv } from '../../../packages/shared/src/backend-metrics'
 
@@ -64,13 +65,15 @@ export async function handleUsageRecordFailure(input: HandleUsageRecordFailureIn
   } = input
   const kind: UsageRecordRetryKind = paidUsageId ? 'paid' : 'uncharged'
 
-  if (billingConfigured && queue && reason !== 'sqlite_error') {
+  const normalizedModel = normalizeBillingModelName(model)
+
+  if (billingConfigured && queue && reason !== 'sqlite_error' && normalizedModel) {
     const message: UsageRecordRetryMessage = {
       version: 1,
       kind,
       usageId: stableUsageId,
       subject,
-      model,
+      model: normalizedModel,
       receiptId: billingReceiptId,
       billingTier: logContext.billing_tier,
       modelCallId: logContext.model_call_id,

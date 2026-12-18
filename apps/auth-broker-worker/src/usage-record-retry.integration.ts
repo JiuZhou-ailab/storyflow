@@ -203,15 +203,21 @@ try {
   assert.equal(await db.prepare('SELECT status FROM billing_usage WHERE id = ?').bind(admit1.id).first('status'), 'settled')
   assert.equal(debits.length, 1)
 
-  // S2. Outage longer than LATE_HEADERS (20m): pendingUsage expires started -> unconfirmed (upstream_id IS NULL);
+  // S2. Outage longer than LATE_HEADERS (20m) when registration started BEFORE the 20m deadline:
+  //     pendingUsage expires started -> unconfirmed (upstream_id IS NULL, next_attempt_at preserved at created_at + 20m);
   //     queue replay rescues it back to pending, settles, and debits once.
   const admit2 = await admitBilling(baseEnv, { subject: 'feishu:retry-user-1', model: 'gpt-5.6-sol' }, providerFetch)
   assert('id' in admit2)
-  await db.prepare('UPDATE billing_usage SET next_attempt_at = 0 WHERE id = ?').bind(admit2.id).run()
+  const s2Now = Date.now()
+  const s2CreatedAt = s2Now - 25 * 60 * 1000
+  const s2Deadline = s2CreatedAt + 20 * 60 * 1000
+  await db.prepare('UPDATE billing_usage SET created_at = ?, next_attempt_at = ? WHERE id = ?')
+    .bind(s2CreatedAt, s2Deadline, admit2.id).run()
   await pendingUsage(baseEnv)
-  assert.deepEqual(await db.prepare('SELECT status, upstream_id FROM billing_usage WHERE id = ?').bind(admit2.id).first(), {
+  assert.deepEqual(await db.prepare('SELECT status, upstream_id, next_attempt_at FROM billing_usage WHERE id = ?').bind(admit2.id).first(), {
     status: 'unconfirmed',
     upstream_id: null,
+    next_attempt_at: s2Deadline,
   })
   const m2 = makeQueueMessage<UsageRecordRetryMessage>({
     version: 1,
@@ -222,8 +228,8 @@ try {
     receiptId: 'jz-s2-late',
     billingTier: 'paid',
     modelCallId: null,
-    recordedAt: Date.now() - 25 * 60 * 1000,
-    enqueuedAt: Date.now() - 25 * 60 * 1000,
+    recordedAt: s2CreatedAt + 5_000, // registration started 5s after admit (well before the 20m deadline)
+    enqueuedAt: s2CreatedAt + 6_000,
   }, 's2-late')
   await handleUsageRecordRetryQueue({ queue: 'storyflow-usage-record-retry', messages: [m2] }, baseEnv)
   assert.equal(m2.acked, 1)
@@ -237,6 +243,73 @@ try {
   assert.equal(pMsg2.acked, 1)
   assert.equal(debits.length, 2)
   assert.equal(balance, 97)
+
+  // S2b. Upstream headers arrived PAST the 20m LATE_HEADERS deadline (created_at = now-40m, next_attempt_at = now-20m,
+  //      recordedAt = now-5m): replay MUST match sync recordUsage and leave the row unconfirmed / uncharged (0 debits),
+  //      both when cron already swept it to unconfirmed and when it is still in started.
+  const debitsBeforeLate = debits.length
+  const balanceBeforeLate = balance
+  const lateNow = Date.now()
+  const lateCreatedAt = lateNow - 40 * 60 * 1000
+  const lateDeadline = lateCreatedAt + 20 * 60 * 1000
+  const lateRecordedAt = lateNow - 5 * 60 * 1000
+
+  const admit2LateSwept = await admitBilling(baseEnv, { subject: 'feishu:retry-user-1', model: 'gpt-5.6-sol' }, providerFetch)
+  assert('id' in admit2LateSwept)
+  await db.prepare('UPDATE billing_usage SET created_at = ?, next_attempt_at = ? WHERE id = ?')
+    .bind(lateCreatedAt, lateDeadline, admit2LateSwept.id).run()
+  await pendingUsage(baseEnv)
+  assert.equal(await db.prepare('SELECT status FROM billing_usage WHERE id = ?').bind(admit2LateSwept.id).first('status'), 'unconfirmed')
+
+  const m2LateSwept = makeQueueMessage<UsageRecordRetryMessage>({
+    version: 1,
+    kind: 'paid',
+    usageId: admit2LateSwept.id,
+    subject: 'feishu:retry-user-1',
+    model: 'gpt-5.6-sol',
+    receiptId: 'jz-s2b-late-swept',
+    billingTier: 'paid',
+    modelCallId: null,
+    recordedAt: lateRecordedAt,
+    enqueuedAt: lateRecordedAt + 1_000,
+  }, 's2b-late-swept')
+  await handleUsageRecordRetryQueue({ queue: 'storyflow-usage-record-retry', messages: [m2LateSwept] }, baseEnv)
+  assert.equal(m2LateSwept.acked, 1)
+  assert.deepEqual(await db.prepare('SELECT status, upstream_id FROM billing_usage WHERE id = ?').bind(admit2LateSwept.id).first(), {
+    status: 'unconfirmed',
+    upstream_id: null,
+  })
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_charges WHERE usage_id = ?').bind(admit2LateSwept.id).first('n'), 0)
+
+  const admit2LateStarted = await admitBilling(baseEnv, { subject: 'feishu:retry-user-1', model: 'gpt-5.6-sol' }, providerFetch)
+  assert('id' in admit2LateStarted)
+  await db.prepare('UPDATE billing_usage SET created_at = ?, next_attempt_at = ? WHERE id = ?')
+    .bind(lateCreatedAt, lateDeadline, admit2LateStarted.id).run()
+  const m2LateStarted = makeQueueMessage<UsageRecordRetryMessage>({
+    version: 1,
+    kind: 'paid',
+    usageId: admit2LateStarted.id,
+    subject: 'feishu:retry-user-1',
+    model: 'gpt-5.6-sol',
+    receiptId: 'jz-s2b-late-started',
+    billingTier: 'paid',
+    modelCallId: null,
+    recordedAt: lateRecordedAt,
+    enqueuedAt: lateRecordedAt + 1_000,
+  }, 's2b-late-started')
+  await handleUsageRecordRetryQueue({ queue: 'storyflow-usage-record-retry', messages: [m2LateStarted] }, baseEnv)
+  assert.equal(m2LateStarted.acked, 1)
+  assert.deepEqual(await db.prepare('SELECT status, upstream_id FROM billing_usage WHERE id = ?').bind(admit2LateStarted.id).first(), {
+    status: 'unconfirmed',
+    upstream_id: null,
+  })
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_charges WHERE usage_id = ?').bind(admit2LateStarted.id).first('n'), 0)
+
+  const dueAfterLate = await pendingUsage(baseEnv)
+  assert(!dueAfterLate.some(row => row.id === admit2LateSwept.id || row.id === admit2LateStarted.id))
+  assert.equal(paymentEnqueued.length, 0)
+  assert.equal(debits.length, debitsBeforeLate)
+  assert.equal(balance, balanceBeforeLate)
 
   // A row already expired after 24h WITH an upstream_id (deferUsage) must NEVER be overwritten to pending again.
   const admit2Expired = await admitBilling(baseEnv, { subject: 'feishu:retry-user-1', model: 'gpt-5.6-sol' }, providerFetch)
@@ -399,6 +472,30 @@ try {
     status: 'pending',
     charge_user: 0,
   })
+
+  // S6b. Model IDs containing ':' or '@' (e.g. qwen3:32b, claude-sonnet@20241022) survive retry replay intact.
+  for (const [idx, modelName] of ['qwen3:32b', 'claude-sonnet@20241022'].entries()) {
+    const specialId = crypto.randomUUID()
+    const specialReceipt = `jz-special-model-${idx}`
+    const msgSpecial = makeQueueMessage<UsageRecordRetryMessage>({
+      version: 1,
+      kind: 'uncharged',
+      usageId: specialId,
+      subject: 'feishu:unbound-free-user',
+      model: modelName,
+      receiptId: specialReceipt,
+      billingTier: 'free',
+      modelCallId: null,
+      recordedAt: Date.now(),
+      enqueuedAt: Date.now(),
+    }, `s6b-${idx}`)
+    await handleUsageRecordRetryQueue({ queue: 'storyflow-usage-record-retry', messages: [msgSpecial] }, baseEnv)
+    assert.equal(msgSpecial.acked, 1)
+    assert.deepEqual(
+      await db.prepare('SELECT model, status, upstream_id, charge_user FROM billing_usage WHERE id = ?').bind(specialId).first(),
+      { model: modelName, status: 'pending', upstream_id: specialReceipt, charge_user: 0 },
+    )
+  }
 
   // S7. D1 overload inside consumer retries with delay, then recovers cleanly once D1 returns.
   const admit7 = await admitBilling(baseEnv, { subject: 'feishu:retry-user-1', model: 'gpt-5.6-sol' }, providerFetch)

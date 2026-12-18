@@ -536,6 +536,14 @@ describe('usage registration retry queue scheduling (#306)', () => {
     expect(isUsageRecordRetryQueue('storyflow-payment-dispatch-staging')).toBe(false)
 
     expect(normalizeUsageRecordRetryMessage(basePaidBody)).toEqual(basePaidBody)
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'qwen3:32b' })).toEqual({
+      ...basePaidBody,
+      model: 'qwen3:32b',
+    })
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'claude-3-5-sonnet@20241022' })).toEqual({
+      ...basePaidBody,
+      model: 'claude-3-5-sonnet@20241022',
+    })
     expect(normalizeUsageRecordRetryMessage({
       ...basePaidBody,
       kind: 'uncharged',
@@ -561,7 +569,9 @@ describe('usage registration retry queue scheduling (#306)', () => {
     expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, receiptId: '../bad' })).toBeNull()
     expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, receiptId: '' })).toBeNull()
     expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, subject: 'feishu:u1\nline2' })).toBeNull()
-    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'bad model with spaces' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: '' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'bad\nmodel' })).toBeNull()
+    expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, model: 'm'.repeat(257) })).toBeNull()
     expect(normalizeUsageRecordRetryMessage({ ...basePaidBody, recordedAt: -1 })).toBeNull()
 
     expect(Array.from({ length: 11 }, (_, i) => usageRecordRetryDelaySeconds(i + 1))).toEqual([
@@ -577,9 +587,15 @@ describe('usage registration retry queue scheduling (#306)', () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
     const logSpy = spyOn(console, 'log').mockImplementation(() => {})
     try {
-      // 1. Batch deduplication + malformed message isolation.
+      // 1. Batch deduplication + malformed message isolation (preserving safe reconciliation fields only).
       const replayed: string[] = []
-      const bad = makeUsageMsg({ version: 99 }, 'bad-1')
+      const bad = makeUsageMsg({
+        version: 99,
+        usageId: 'usage-bad-1',
+        receiptId: 'jz-bad-1',
+        modelCallId: '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4',
+        model: 'secret\npayload-never-log',
+      }, 'bad-1')
       const dup1 = makeUsageMsg(basePaidBody, 'dup-1', 1)
       const dup2 = makeUsageMsg(basePaidBody, 'dup-2', 1)
       await runUsageRecordRetryBatch(
@@ -597,6 +613,35 @@ describe('usage registration retry queue scheduling (#306)', () => {
       expect(dup1.acked).toBe(1)
       expect(dup2.acked).toBe(1)
       expect(replayed).toEqual(['usage-paid-1'])
+      expect(errSpy).toHaveBeenCalledWith({
+        error: 'wallet_usage_record_retry_invalid_message',
+        message_id: 'bad-1',
+        attempts: 1,
+        usage_id: 'usage-bad-1',
+        receipt_id: 'jz-bad-1',
+        model_call_id: '4f4666b0-d5b8-4d5b-9c87-9c58f829f9d4',
+      })
+      expect(JSON.stringify(errSpy.mock.calls)).not.toContain('payload-never-log')
+
+      // 1b. Expired late-headers replay outcome acks cleanly with warning and zero retries.
+      warnSpy.mockClear()
+      const expiredMsg = makeUsageMsg({ ...basePaidBody, usageId: 'usage-late-1' }, 'late-1', 1)
+      await runUsageRecordRetryBatch(
+        { queue: 'storyflow-usage-record-retry', messages: [expiredMsg] },
+        {
+          replay: async () => ({ outcome: 'expired', status: 'unconfirmed' }),
+          isRetryableD1Error,
+          isNonRetryableSqliteError,
+        },
+      )
+      expect(expiredMsg.acked).toBe(1)
+      expect(expiredMsg.retries).toEqual([])
+      expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'wallet_usage_record_retry_expired',
+        usage_id: 'usage-late-1',
+        status: 'unconfirmed',
+        reason: 'late_headers',
+      }))
 
       // 2. Non-retryable SQLite error acks without blocking later messages; never leaks raw SQL message.
       errSpy.mockClear()

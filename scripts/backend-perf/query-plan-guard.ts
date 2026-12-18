@@ -125,7 +125,7 @@ export function buildCoreQueryPlanChecks(sample: {
     {
       name: 'billing.replayPaidUsageRecord',
       sql: BILLING_CORE_SQL.replayPaidUsageRecord,
-      params: [upstreamId, nowMs, usageId, subject],
+      params: [upstreamId, nowMs, usageId, subject, nowMs],
     },
     {
       name: 'billing.replayPaidUsageUnconfirmed',

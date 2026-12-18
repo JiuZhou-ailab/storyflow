@@ -101,14 +101,16 @@ export const BILLING_CORE_SQL = {
   ensureWalletSubject: `INSERT INTO billing_wallets(subject) VALUES (?) ON CONFLICT DO NOTHING`,
   insertUnchargedUsage: `INSERT INTO billing_usage(id, subject, model, status, upstream_id, created_at, next_attempt_at, charge_user)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT DO NOTHING`,
-  // Recovery path (#306): also rescues rows that expired to 'unconfirmed' (with upstream_id still NULL)
-  // after LATE_HEADERS (20m) while registration retries were delayed.
+  // Recovery path (#306): also rescues rows expired to 'unconfirmed' (upstream_id IS NULL)
+  // after LATE_HEADERS (20m) ONLY when registration originally started before the 20m deadline
+  // (next_attempt_at >= recordedAt; pendingUsageExpireStarted leaves next_attempt_at intact).
   replayPaidUsageRecord: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
-      WHERE id = ? AND subject = ?
+      WHERE id = ? AND subject = ? AND charge_user = 1
+        AND next_attempt_at >= ?
         AND (status = 'started' OR (status = 'unconfirmed' AND upstream_id IS NULL))`,
   replayPaidUsageUnconfirmed: `UPDATE billing_usage SET status = 'unconfirmed'
-      WHERE id = ? AND subject = ? AND status = 'started'`,
-  usageRecordInspect: `SELECT status, upstream_id, charge_user FROM billing_usage WHERE id = ? AND subject = ?`,
+      WHERE id = ? AND subject = ? AND charge_user = 1 AND status = 'started'`,
+  usageRecordInspect: `SELECT status, upstream_id, charge_user, next_attempt_at FROM billing_usage WHERE id = ? AND subject = ?`,
   usageRecordInspectByUpstreamId: `SELECT subject, status, charge_user FROM billing_usage WHERE upstream_id = ?`,
   pendingUsageExpireStarted: `UPDATE billing_usage SET status = 'unconfirmed'
       WHERE status IN ('started', 'pending') AND status = 'started' AND next_attempt_at <= ?`,
@@ -539,16 +541,30 @@ export async function replayUsageRecord(
   if (message.kind === 'paid') {
     if (validNewApiRequestId(message.receiptId)) {
       const updated = await db.prepare(BILLING_CORE_SQL.replayPaidUsageRecord)
-        .bind(message.receiptId, now, message.usageId, message.subject).run()
+        .bind(message.receiptId, now, message.usageId, message.subject, message.recordedAt).run()
       if (updated.meta.changes === 1) {
         return { outcome: 'recorded', status: 'pending' }
       }
       const current = await db.prepare(BILLING_CORE_SQL.usageRecordInspect)
         .bind(message.usageId, message.subject)
-        .first<{ status: string; upstream_id: string | null; charge_user: number }>()
+        .first<{ status: string; upstream_id: string | null; charge_user: number; next_attempt_at: number }>()
       if (!current) return { outcome: 'missing' }
+      if (current.charge_user !== 1) {
+        return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+      }
       if (current.upstream_id === message.receiptId) {
         return { outcome: 'already_recorded', status: current.status }
+      }
+      if (
+        (current.status === 'started' || (current.status === 'unconfirmed' && current.upstream_id === null))
+        && current.next_attempt_at < message.recordedAt
+      ) {
+        // Upstream headers arrived past the 20m LATE_HEADERS deadline; match sync recordUsage by leaving uncharged.
+        if (current.status === 'started') {
+          await db.prepare(BILLING_CORE_SQL.replayPaidUsageUnconfirmed)
+            .bind(message.usageId, message.subject).run()
+        }
+        return { outcome: 'expired', status: 'unconfirmed' }
       }
       if (current.status === 'started' && current.upstream_id === null) {
         // UPDATE OR IGNORE skipped only because another row already owns this UNIQUE upstream_id.
@@ -569,8 +585,11 @@ export async function replayUsageRecord(
     }
     const current = await db.prepare(BILLING_CORE_SQL.usageRecordInspect)
       .bind(message.usageId, message.subject)
-      .first<{ status: string; upstream_id: string | null; charge_user: number }>()
+      .first<{ status: string; upstream_id: string | null; charge_user: number; next_attempt_at: number }>()
     if (!current) return { outcome: 'missing' }
+    if (current.charge_user !== 1) {
+      return { outcome: 'conflict', status: current.status, reason: 'state_conflict' }
+    }
     if (current.status === 'unconfirmed' && current.upstream_id === null) {
       return { outcome: 'already_recorded', status: 'unconfirmed' }
     }
