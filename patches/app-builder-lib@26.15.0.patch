@@ -1,8 +1,6 @@
-diff --git a/out/codeSign/macCodeSign.js b/out/codeSign/macCodeSign.js
-index 17e0c1e7be271b7bce8a7671bfe9d0760a0c9f9a..ca1e00947e2770078f1dbeabf0ec263128f03f71 100644
 --- a/out/codeSign/macCodeSign.js
 +++ b/out/codeSign/macCodeSign.js
-@@ -157,16 +157,16 @@ async function createKeychain({ tmpDir, cscLink, cscKeyPassword, cscILink, cscIK
+@@ -156,16 +156,16 @@
      if (cscIKeyPassword != null) {
          cscPasswords.push(cscIKeyPassword);
      }
