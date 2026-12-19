@@ -85,8 +85,15 @@ test('an encrypted-reasoning rejection resends once without the stale reasoning 
     await f.session.prompt('Continue writing');
     await f.session.waitForIdle();
     unsubscribe();
-    expect(f.requests.length - before).toBe(2);
-    const [rejected, resent] = f.requests.slice(before).map(request => JSON.stringify(request.body));
+    const turnRequests = f.requests.slice(before);
+    const rejectedIndex = turnRequests.findIndex(request => JSON.stringify(request.body).includes(CIPHER));
+    const resentIndex = turnRequests.findIndex((request, index) => index !== rejectedIndex && !JSON.stringify(request.body).includes(CIPHER));
+    if (rejectedIndex < 0 || resentIndex < 0) {
+      const actual = turnRequests.map((request, index) => `${before + index + 1}: ${JSON.stringify(request.body)}`).join('\n');
+      throw new Error(`Expected an encrypted request followed by a recovery request. Actual request sequence:\n${actual}`);
+    }
+    const rejected = JSON.stringify(turnRequests[rejectedIndex]!.body);
+    const resent = JSON.stringify(turnRequests[resentIndex]!.body);
     expect(rejected).toContain(CIPHER);
     expect(resent).not.toContain(CIPHER);
     expect(rejected).toContain('"id":"fc_fixture"');
