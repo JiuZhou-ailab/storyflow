@@ -102,7 +102,7 @@
   },
   "peerDependencies": {
     "@modelcontextprotocol/sdk": ">=1.29.0",
-    "zod": ">=4.0.0"
+    "zod": ">=4.6.6"
   },
   "devDependencies": {
     "@types/shell-quote": "^1.7.5"
