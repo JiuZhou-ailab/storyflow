@@ -2266,6 +2266,21 @@ describe('model gateway worker', () => {
     expect(result.upstreamCalls).toBe(4)
   }, 30_000)
 
+  it('keeps fresh pricing when the cold model list fetch fails', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'pricing-cold-failure', scopes: ['catalog:read'] })
+    const env = billingEnv()
+    const fetchStub = async (request: Request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/v1/models') return new Response('models down', { status: 503 })
+      if (path === '/api/status') return Response.json({ success: true, data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 } })
+      return Response.json({ success: true, group_ratio: { default: 0.5 }, data: [{ model_name: 'claude-sonnet-5', quota_type: 0, model_ratio: 1.5, completion_ratio: 5, enable_groups: ['default'] }] })
+    }
+    const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub)
+    const model = ((await response.json()) as { data: Array<{ id: string, pricing?: { inputPerMillion?: number } }> }).data.find(item => item.id === 'claude-sonnet-5')
+    expect(response.status).toBe(200)
+    expect(model?.pricing?.inputPerMillion).toBe(93.75)
+  })
+
   it('backs off repeated pricing failures and keeps catalog requests non-blocking', async () => {
     let nowMs = Date.now()
     const nowSpy = spyOn(Date, 'now').mockImplementation(() => nowMs)
@@ -2462,6 +2477,14 @@ describe('model gateway worker', () => {
       })
       await Promise.all(pendingTasks.splice(0))
       expect(upstreamCalls).toBe(2)
+      expect(upstreamPricingCalls).toBe(2)
+
+      // The failed flight stays quiet during the bounded backoff.
+      const quietRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', { headers: { Authorization: `Bearer ${token}` } }),
+        unrestrictedEnv, fetchStub, ctx, edgeCache,
+      )
+      expect(quietRes.status).toBe(200)
       expect(upstreamPricingCalls).toBe(2)
 
       // A pricing failure keeps the old price and its old timestamp. Retry after the bounded backoff.

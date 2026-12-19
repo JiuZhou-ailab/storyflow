@@ -1042,7 +1042,7 @@ async function readEdgeCatalogCache(
   edgeCache: CacheLike | undefined,
   upstreamBaseUrl: string,
   pricingGroup?: string,
-): Promise<CachedModelCatalog | null> {
+): Promise<{ entry: CachedModelCatalog | null, pricingByModel?: Record<string, ModelPricing> }> {
   if (!edgeCache) return null
   try {
     const cached = await edgeCache.match(buildCatalogEdgeCacheRequest(upstreamBaseUrl, pricingGroup))
@@ -1209,9 +1209,9 @@ async function refreshManagedModelCatalog(
       ? fetchUpstreamModelPricing(upstreamBaseUrl, fetchImpl, AbortSignal.timeout(MODEL_PRICING_UPSTREAM_TIMEOUT_MS), pricingGroup)
       : Promise.resolve(null),
   ])
-  if (!modelIds) return null
-  const now = Date.now()
   const pricingByModel = fetchedPricing ?? cached?.pricingByModel
+  if (!modelIds) return { entry: null, pricingByModel }
+  const now = Date.now()
   const entry: CachedModelCatalog = {
     modelIds,
     ...(pricingByModel ? { pricingByModel } : {}),
@@ -1223,7 +1223,7 @@ async function refreshManagedModelCatalog(
   const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry, pricingGroup)
   if (ctx) ctx.waitUntil(edgeWrite)
   else await edgeWrite
-  return entry
+  return { entry, pricingByModel }
 }
 
 async function resolveManagedModelCatalog(
@@ -1258,9 +1258,9 @@ async function resolveManagedModelCatalog(
     return mergeManagedModelCatalog(cached.modelIds, cached.pricingByModel)
   }
   const refreshed = await refresh
-  if (refreshed) return mergeManagedModelCatalog(refreshed.modelIds, refreshed.pricingByModel)
-  if (cached) return mergeManagedModelCatalog(cached.modelIds, cached.pricingByModel)
-  return mergeManagedModelCatalog([], undefined)
+  if (refreshed.entry) return mergeManagedModelCatalog(refreshed.entry.modelIds, refreshed.entry.pricingByModel)
+  if (cached) return mergeManagedModelCatalog(cached.modelIds, refreshed.pricingByModel ?? cached.pricingByModel)
+  return mergeManagedModelCatalog([], refreshed.pricingByModel)
 }
 
 function resolveRequestApi(
