@@ -2266,6 +2266,43 @@ describe('model gateway worker', () => {
     expect(result.upstreamCalls).toBe(4)
   }, 30_000)
 
+  it('backs off repeated pricing failures and keeps catalog requests non-blocking', async () => {
+    let nowMs = Date.now()
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'pricing-backoff', scopes: ['catalog:read'] })
+    const pendingTasks: Promise<unknown>[] = []
+    const ctx: ExecutionContextLike = { waitUntil(promise) { pendingTasks.push(promise) } }
+    let modelCalls = 0
+    let pricingCalls = 0
+    let pricingDelayMs = 0
+    const fetchStub = async (request: Request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/v1/models') { modelCalls += 1; return Response.json({ data: [{ id: 'claude-sonnet-5' }] }) }
+      if (path === '/api/status') return Response.json({ success: true, data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 } })
+      pricingCalls += 1
+      if (pricingDelayMs) await new Promise(resolve => setTimeout(resolve, pricingDelayMs))
+      return new Response('pricing down', { status: 503 })
+    }
+    try {
+      const env = billingEnv()
+      await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+      await Promise.all(pendingTasks.splice(0))
+      nowMs += 45_000
+      pricingDelayMs = 250
+      const startedAt = performance.now()
+      const nonBlocking = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+      expect(nonBlocking.status).toBe(200)
+      expect(performance.now() - startedAt).toBeLessThan(100)
+      for (let i = 0; i < 5; i++) {
+        const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+        expect(response.status).toBe(200)
+      }
+      await Promise.all(pendingTasks.splice(0))
+      expect(modelCalls).toBe(2)
+      expect(pricingCalls).toBe(2)
+    } finally { nowSpy.mockRestore() }
+  })
+
   it('caches /v1/models across isolate & edge cache with stale-while-revalidate while preserving per-user filtering', async () => {
     let nowMs = Date.now()
     const token = await signTestJwt(CURRENT_MODEL_SECRET, {
@@ -2427,7 +2464,8 @@ describe('model gateway worker', () => {
       expect(upstreamCalls).toBe(2)
       expect(upstreamPricingCalls).toBe(2)
 
-      // A pricing failure keeps the old price and its old timestamp, so the next request retries pricing.
+      // A pricing failure keeps the old price and its old timestamp. Retry after the bounded backoff.
+      nowMs += 15_000
       const retryRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
           headers: { Authorization: `Bearer ${token}` },
@@ -2452,7 +2490,7 @@ describe('model gateway worker', () => {
         edgeCache,
       )
       expect(refreshedRes.status).toBe(200)
-      expect(upstreamCalls).toBe(3)
+      expect(upstreamCalls).toBe(2)
       expect(upstreamPricingCalls).toBe(3)
       const refreshedData = ((await refreshedRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
       expect(refreshedData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
