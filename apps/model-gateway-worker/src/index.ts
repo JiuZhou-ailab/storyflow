@@ -51,6 +51,7 @@ interface CachedModelCatalog {
   modelIds: string[]
   pricingByModel?: Record<string, ModelPricing>
   fetchedAt: number
+  pricingFetchedAt?: number
 }
 
 type FetchLike = (request: Request) => Promise<Response>
@@ -1061,6 +1062,10 @@ async function readEdgeCatalogCache(
       modelIds,
       ...(pricingByModel ? { pricingByModel } : {}),
       fetchedAt: (parsed as { fetchedAt: number }).fetchedAt,
+      ...((parsed as { pricingFetchedAt?: unknown }).pricingFetchedAt !== undefined
+        && typeof (parsed as { pricingFetchedAt?: unknown }).pricingFetchedAt === 'number'
+        ? { pricingFetchedAt: (parsed as { pricingFetchedAt: number }).pricingFetchedAt }
+        : {}),
     }
   } catch {
     return null
@@ -1165,10 +1170,17 @@ async function refreshManagedModelCatalog(
   ])
   const pricingByModel = fetchedPricing ?? previousPricing
   if (!modelIds) return { entry: null, pricingByModel }
+  const now = Date.now()
+  const previous = getIsolateCatalogMap(fetchImpl).get(cacheKey)
   const entry: CachedModelCatalog = {
     modelIds,
     ...(pricingByModel ? { pricingByModel } : {}),
-    fetchedAt: Date.now(),
+    fetchedAt: now,
+    ...(fetchedPricing
+      ? { pricingFetchedAt: now }
+      : previousPricing
+        ? { pricingFetchedAt: previous?.pricingFetchedAt ?? previous?.fetchedAt }
+        : {}),
   }
   setIsolateCatalogEntry(fetchImpl, cacheKey, entry)
   const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry, pricingGroup)
@@ -1195,10 +1207,12 @@ async function resolveManagedModelCatalog(
 
   if (cached) {
     const ageMs = now - cached.fetchedAt
-    if (ageMs < MODEL_CATALOG_CACHE_TTL_MS) {
+    const pricingAgeMs = now - (cached.pricingFetchedAt ?? cached.fetchedAt)
+    const needsRefresh = ageMs >= MODEL_CATALOG_CACHE_TTL_MS || pricingAgeMs >= MODEL_CATALOG_CACHE_TTL_MS
+    if (!needsRefresh) {
       return mergeManagedModelCatalog(cached.modelIds, cached.pricingByModel)
     }
-    if (ageMs < MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS && ctx) {
+    if (Math.max(ageMs, pricingAgeMs) < MODEL_CATALOG_CACHE_TTL_MS + MODEL_CATALOG_CACHE_STALE_MS && ctx) {
       ctx.waitUntil(
         refreshManagedModelCatalog(upstreamBaseUrl, newApiKey, fetchImpl, cacheKey, pricingGroup, cached.pricingByModel, ctx, edgeCache),
       )

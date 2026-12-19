@@ -2290,6 +2290,7 @@ describe('model gateway worker', () => {
     let upstreamPricingCalls = 0
     let upstreamModels = [{ id: 'gemini-3.6-pro-preview' }]
     let claudeModelRatio = 1.5
+    let pricingFailures = 0
     const fetchStub = async (request: Request) => {
       const pathname = new URL(request.url).pathname
       if (pathname === '/api/status') {
@@ -2300,6 +2301,10 @@ describe('model gateway worker', () => {
       }
       if (pathname === '/api/pricing') {
         upstreamPricingCalls += 1
+        if (pricingFailures > 0) {
+          pricingFailures -= 1
+          return new Response('pricing unavailable', { status: 503 })
+        }
         return Response.json({
           success: true,
           group_ratio: { default: 0.5 },
@@ -2400,6 +2405,7 @@ describe('model gateway worker', () => {
 
       // Stale-while-revalidate after 45s TTL serves cached value immediately and refreshes in background.
       nowMs += 30_000 // total age 50s > 45s TTL
+      pricingFailures = 1
       upstreamModels = [{ id: 'gemini-3.6-pro-preview' }, { id: 'gemini-3.6-ultra-preview' }]
       claudeModelRatio = 2
       const staleRes = await handleRequest(
@@ -2421,6 +2427,20 @@ describe('model gateway worker', () => {
       expect(upstreamCalls).toBe(2)
       expect(upstreamPricingCalls).toBe(2)
 
+      // A pricing failure keeps the old price and its old timestamp, so the next request retries pricing.
+      const retryRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      expect(retryRes.status).toBe(200)
+      await Promise.all(pendingTasks.splice(0))
+      expect(upstreamPricingCalls).toBe(3)
+
       // Next request immediately sees the background-refreshed catalog and pricing without another upstream call.
       const refreshedRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
@@ -2432,8 +2452,8 @@ describe('model gateway worker', () => {
         edgeCache,
       )
       expect(refreshedRes.status).toBe(200)
-      expect(upstreamCalls).toBe(2)
-      expect(upstreamPricingCalls).toBe(2)
+      expect(upstreamCalls).toBe(3)
+      expect(upstreamPricingCalls).toBe(3)
       const refreshedData = ((await refreshedRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
       expect(refreshedData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
       expect(refreshedData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
