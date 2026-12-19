@@ -131,8 +131,10 @@ bun run electron:start
 开发日志通常写入 Electron 日志目录：
 
 ```text
-~/Library/Logs/@craft-agent/electron/main.log
+~/Library/Logs/Storyflow/main.log
 ```
+
+设置 `CRAFT_APP_NAME` 后，日志目录名会随应用名改变。
 
 ## 写作工作区
 
