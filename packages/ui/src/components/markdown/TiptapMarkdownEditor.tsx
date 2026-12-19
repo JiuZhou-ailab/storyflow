@@ -230,67 +230,69 @@ function TiptapFixedToolbar({
 
   return (
     <div className="tiptap-toolbar" role="toolbar" aria-label="Markdown formatting toolbar">
-      <div className="tiptap-toolbar-group">
-        <ToolbarButton title="Undo" disabled={disabled} onClick={() => editor.chain().focus().undo().run()}>
-          <Undo2 className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Redo" disabled={disabled} onClick={() => editor.chain().focus().redo().run()}>
-          <Redo2 className="h-3.5 w-3.5" />
-        </ToolbarButton>
-      </div>
-      <ToolbarDivider />
-      <div className="tiptap-toolbar-group">
-        <ToolbarButton title="Paragraph" disabled={disabled} active={editor.isActive('paragraph')} onClick={() => editor.chain().focus().setParagraph().run()}>
-          <Pilcrow className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Heading 1" disabled={disabled} active={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
-          <Heading1 className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Heading 2" disabled={disabled} active={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
-          <Heading2 className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Heading 3" disabled={disabled} active={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
-          <Heading3 className="h-3.5 w-3.5" />
-        </ToolbarButton>
-      </div>
-      <ToolbarDivider />
-      <div className="tiptap-toolbar-group">
-        <ToolbarButton title="Bold" disabled={disabled} active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
-          <Bold className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Italic" disabled={disabled} active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
-          <Italic className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Strikethrough" disabled={disabled} active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
-          <Strikethrough className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Inline code" disabled={disabled} active={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
-          <Code className="h-3.5 w-3.5" />
-        </ToolbarButton>
-      </div>
-      <ToolbarDivider />
-      <div className="tiptap-toolbar-group">
-        <ToolbarButton title="Bullet list" disabled={disabled} active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
-          <List className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Numbered list" disabled={disabled} active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
-          <ListOrdered className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Task list" disabled={disabled} active={editor.isActive('taskList')} onClick={() => editor.chain().focus().toggleTaskList().run()}>
-          <ListChecks className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Quote" disabled={disabled} active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
-          <Quote className="h-3.5 w-3.5" />
-        </ToolbarButton>
-        <ToolbarButton title="Divider" disabled={disabled} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
-          <Minus className="h-3.5 w-3.5" />
-        </ToolbarButton>
+      <div className="tiptap-toolbar-scroll">
+        <div className="tiptap-toolbar-group">
+          <ToolbarButton title="Undo" disabled={disabled} onClick={() => editor.chain().focus().undo().run()}>
+            <Undo2 className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Redo" disabled={disabled} onClick={() => editor.chain().focus().redo().run()}>
+            <Redo2 className="h-3.5 w-3.5" />
+          </ToolbarButton>
+        </div>
+        <ToolbarDivider />
+        <div className="tiptap-toolbar-group">
+          <ToolbarButton title="Paragraph" disabled={disabled} active={editor.isActive('paragraph')} onClick={() => editor.chain().focus().setParagraph().run()}>
+            <Pilcrow className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Heading 1" disabled={disabled} active={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
+            <Heading1 className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Heading 2" disabled={disabled} active={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
+            <Heading2 className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Heading 3" disabled={disabled} active={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
+            <Heading3 className="h-3.5 w-3.5" />
+          </ToolbarButton>
+        </div>
+        <ToolbarDivider />
+        <div className="tiptap-toolbar-group">
+          <ToolbarButton title="Bold" disabled={disabled} active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
+            <Bold className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Italic" disabled={disabled} active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
+            <Italic className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Strikethrough" disabled={disabled} active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
+            <Strikethrough className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Inline code" disabled={disabled} active={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
+            <Code className="h-3.5 w-3.5" />
+          </ToolbarButton>
+        </div>
+        <ToolbarDivider />
+        <div className="tiptap-toolbar-group">
+          <ToolbarButton title="Bullet list" disabled={disabled} active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
+            <List className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Numbered list" disabled={disabled} active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
+            <ListOrdered className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Task list" disabled={disabled} active={editor.isActive('taskList')} onClick={() => editor.chain().focus().toggleTaskList().run()}>
+            <ListChecks className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Quote" disabled={disabled} active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
+            <Quote className="h-3.5 w-3.5" />
+          </ToolbarButton>
+          <ToolbarButton title="Divider" disabled={disabled} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
+            <Minus className="h-3.5 w-3.5" />
+          </ToolbarButton>
+        </div>
       </div>
       {accessory ? (
-        <>
+        <div className="tiptap-toolbar-group tiptap-toolbar-accessory">
           <ToolbarDivider />
-          <div className="tiptap-toolbar-group tiptap-toolbar-accessory">{accessory}</div>
-        </>
+          {accessory}
+        </div>
       ) : null}
     </div>
   )

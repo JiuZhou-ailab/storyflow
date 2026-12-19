@@ -31,7 +31,7 @@ try {
   writeFileSync(path, original)
   const clickFile = async (name: string) => {
     const button = `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent===${JSON.stringify(name)})`
-    await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="展开目录"]')?.click()`)
+    await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
     await waitFor(live, button)
     await evalOn(live, `${button}.click()`)
   }
@@ -43,9 +43,9 @@ try {
   writeFileSync(join(session.workingDirectory, 'data.json'), '{ invalid json\n')
   await clickFile('data.json')
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === '{ invalid json\\n'`)
-  assert.equal(await evalOn(live, `document.querySelectorAll('[data-testid="conversation-files"] [role="tab"]').length`), 2)
+  assert.equal(await evalOn(live, `document.querySelectorAll('[data-panel-role="right-workspace-header"] [role="tab"][data-tab-id], [data-panel-role="writing-file-tabs"] [role="tab"]').length`), 2)
   await clickFile('source.txt')
-  assert.equal(await evalOn(live, `document.querySelectorAll('[data-testid="conversation-files"] [role="tab"]').length`), 2)
+  assert.equal(await evalOn(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length`), 2)
   console.log('PASS: raw text, invalid JSON, unchanged bytes and tab identity')
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === ${JSON.stringify(original)}`)
   await evalOn(live, `(() => { const e=document.querySelector('[data-testid="text-source"]'); e.focus(); e.setSelectionRange(0,e.value.length) })()`)
@@ -107,7 +107,11 @@ try {
   }
   const releaseReply = () => transport('globalThis.__releaseReply(); globalThis.__releaseReply=null')
   await transport("globalThis.__holdChannel='file:readDocument'")
-  await evalOn(live, `document.querySelector('[data-testid="conversation-files"] button[aria-label="重试"]').click()`)
+  const menuPt = await evalOn<{x: number; y: number}>(live, `(() => { const r = document.querySelector('[data-testid="workspace-file-actions-trigger"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } })()`)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重试')`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='重试').click()`)
   await waitReply()
   await evalOn(live, `(() => {const e=document.querySelector('[data-testid="text-source"]');e.focus();e.setSelectionRange(0,e.value.length)})()`)
   await live.cdp.send('Input.insertText',{text:'保存后的新版本'},live.sid)
