@@ -19,6 +19,7 @@ import { getSessionPath } from "../../shared/src/sessions/storage.ts";
 import type {
   PiInitMessage,
   PiOutboundMessage,
+  PiToolExecuteResult,
 } from "../../shared/src/agent/backend/pi/protocol.ts";
 import type { ConversationRewindBoundary } from "../../shared/src/agent/backend/types.ts";
 import { createSearchTool } from "./tools/search/create-search-tool.ts";
@@ -58,7 +59,7 @@ interface PrimaryPiSessionContext {
   requestHostTool(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ content: string; isError: boolean }>;
+  ): Promise<PiToolExecuteResult>;
   executeSessionRewind(
     session: AgentSession,
     targetId: string,
