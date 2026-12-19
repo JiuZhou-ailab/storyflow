@@ -178,7 +178,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "xmldom": "npm:@xmldom/xmldom@0.8.15",
     "axios": "1.22.0",
-    "cross-spawn": "7.1.1",
+    "cross-spawn": "7.1.2",
     "proxy-addr": ">=2.0.8"
   },
   "optionalDependencies": {
