@@ -24,11 +24,16 @@ function countSessionFiles(files: SessionFile[]): number {
 function createHarness(sessionPath: string) {
   const handlers = new Map<string, HandlerFn>()
   const events: string[] = []
+  const eventWaiters = new Map<string, Set<() => void>>()
   const server: RpcServer = {
     handle(channel, handler) {
       handlers.set(channel, handler)
     },
-    push(channel) { events.push(channel) },
+    push(channel) {
+      events.push(channel)
+      for (const resolve of eventWaiters.get(channel) ?? []) resolve()
+      eventWaiters.delete(channel)
+    },
     async invokeClient() {
       return undefined
     },
@@ -70,7 +75,24 @@ function createHarness(sessionPath: string) {
   const getFiles = handlers.get(RPC_CHANNELS.sessions.GET_FILES)
   if (!getFiles) throw new Error('sessions get files handler not registered')
 
-  return { getFiles, handlers, events }
+  function waitForEvent(channel: string, timeoutMs = 15000): Promise<void> {
+    if (events.includes(channel)) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const waiters = eventWaiters.get(channel) ?? new Set<() => void>()
+      const timer = setTimeout(() => {
+        waiters.delete(onEvent)
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for ${channel}`))
+      }, timeoutMs)
+      const onEvent = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      waiters.add(onEvent)
+      eventWaiters.set(channel, waiters)
+    })
+  }
+
+  return { getFiles, handlers, events, waitForEvent }
 }
 
 describe('sessions file tree RPC', () => {
@@ -128,7 +150,7 @@ describe('sessions file tree RPC', () => {
 
   it('keeps independent file consumers subscribed and reports persisted attachment changes', async () => {
     tempRoot = mkdtempSync(join(tmpdir(), 'craft-conversation-watch-'))
-    const { handlers, events } = createHarness(tempRoot)
+    const { handlers, events, waitForEvent } = createHarness(tempRoot)
     const ctx = { clientId: 'client-1', workspaceId: null, webContentsId: null }
     const watch = handlers.get(RPC_CHANNELS.sessions.WATCH_FILES)!
     const unwatch = handlers.get(RPC_CHANNELS.sessions.UNWATCH_FILES)!
@@ -136,8 +158,7 @@ describe('sessions file tree RPC', () => {
     await watch(ctx, 'session-1')
     await unwatch(ctx)
     writeFileSync(join(tempRoot, 'session.jsonl'), JSON.stringify({ id: 'session-1' }) + '\n')
-    for (let attempt = 0; attempt < 20 && events.length === 0; attempt++) await Bun.sleep(50)
-    expect(events).toContain(RPC_CHANNELS.sessions.FILES_CHANGED)
+    await waitForEvent(RPC_CHANNELS.sessions.FILES_CHANGED)
     await unwatch(ctx, 'conversation-sidebar')
     events.length = 0
     writeFileSync(join(tempRoot, 'session.jsonl'), '{}\n')
