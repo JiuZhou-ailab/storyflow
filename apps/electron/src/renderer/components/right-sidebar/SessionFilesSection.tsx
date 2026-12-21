@@ -147,8 +147,9 @@ const isWebMode = window.electronAPI.getRuntimeEnvironment() === 'web'
  * The path is URI-encoded so it can be embedded safely in a URL.
  * Works cross-platform (macOS paths start with /, Windows with C:\).
  */
-function getThumbnailUrl(filePath: string): string {
-  return `thumbnail://thumb/${encodeURIComponent(filePath)}`
+function getThumbnailUrl({ path, modifiedAt }: SessionFile): string {
+  const version = modifiedAt === undefined ? '' : `?mtime=${modifiedAt}`
+  return `thumbnail://thumb/${encodeURIComponent(path)}${version}`
 }
 
 /**
@@ -186,7 +187,7 @@ const FileThumbnail = memo(function FileThumbnail({ file }: { file: SessionFile 
     return getFileIcon(file)
   }
 
-  const imgSrc = isWebMode ? dataUrl : getThumbnailUrl(file.path)
+  const imgSrc = isWebMode ? dataUrl : getThumbnailUrl(file)
 
   return (
     <>
@@ -311,7 +312,7 @@ function FileTreeItem({
         ) : (
           /* Non-directory files: show thumbnail preview for previewable types,
              with cross-fade from icon. Falls back to icon for unsupported types. */
-          <FileThumbnail file={file} />
+          <FileThumbnail key={file.modifiedAt} file={file} />
         )}
       </span>
 
