@@ -221,7 +221,7 @@ SELECT
   total_consume_num,
   update_time
 FROM dataeye_playlet_hot_list
-WHERE week = %s
+WHERE REGEXP_LIKE(week, %s)
 ORDER BY ranking, playlet_id
 """
 
@@ -234,7 +234,7 @@ SELECT
   release_day,
   update_time
 FROM dataeye_playlet_rank_list
-WHERE week = %s
+WHERE REGEXP_LIKE(week, %s)
 ORDER BY ranking, playlet_id
 """
 
@@ -268,6 +268,8 @@ FROM hongguo_video_download_record
 WHERE series_id COLLATE utf8mb4_bin = %s AND oss_url LIKE 'https://%%' AND vid_index > 0
 ORDER BY vid_index, update_time DESC, id DESC
 """
+
+MAX_VIDEO_OFFSET = 1_000_000
 
 VIDEO_ASSET_SQL: dict[str, str] = {
     "hongguo": """
@@ -349,7 +351,15 @@ SELECT
   episode.decoded_play_info AS media_variants
 FROM reelshort_app_episode_detail episode
 LEFT JOIN reelshort_app_book_detail book ON book.book_id = episode.book_id
-WHERE JSON_LENGTH(episode.decoded_play_info) > 0
+WHERE JSON_TYPE(episode.decoded_play_info) = 'ARRAY'
+  AND EXISTS (
+    SELECT 1
+    FROM JSON_TABLE(
+      episode.decoded_play_info,
+      '$[*]' COLUMNS(play_url TEXT PATH '$.PlayURL' NULL ON ERROR)
+    ) AS variant
+    WHERE REGEXP_LIKE(variant.play_url, '^[[:space:]]*https://', 'c')
+  )
 """,
     "dataeye": """
 SELECT
@@ -429,7 +439,13 @@ WHERE (%s = '' OR BINARY source_series_id = BINARY %s)
     %s = ''
     OR INSTR(LOWER(CONCAT_WS(' ', series_title, asset_title)), LOWER(%s)) > 0
   )
+  AND REGEXP_LIKE(CAST(source_series_id AS CHAR), '[^[:space:]]')
+  AND REGEXP_LIKE(CAST(source_asset_id AS CHAR), '[^[:space:]]')
+  AND REGEXP_LIKE(series_title, '[^[:space:]]')
 """
+    # App playback comes from the variant checked in its source query.
+    if source != "reelshort-app":
+        where += "  AND REGEXP_LIKE(playback_url, '^[[:space:]]*https://', 'c')\n"
     params = (source_series_id, source_series_id, search, search)
     cursor.execute(
         f"""
@@ -455,12 +471,13 @@ LIMIT %s OFFSET %s
         for row in rows
         if (asset := _video_asset_from_row(source, definition, row)) is not None
     ]
+    next_offset = offset + len(rows)
     return {
         "source": source,
         "total": total,
         "offset": offset,
         "limit": limit,
-        "nextOffset": offset + len(assets) if offset + len(assets) < total else None,
+        "nextOffset": next_offset if next_offset < total and next_offset <= MAX_VIDEO_OFFSET else None,
         "assets": assets,
     }
 
@@ -537,7 +554,7 @@ def list_rankings(
         cursor.execute(REELSHORT_RANKINGS_SQL, (snapshot["periodStart"],))
         return _reelshort_entries(cursor.fetchall())
 
-    week = f"{snapshot['periodStart']} ~ {snapshot['periodEnd']}"
+    week = f"^{snapshot['periodStart']}[[:space:]]*~[[:space:]]*{snapshot['periodEnd']}$"
     if ranking_kind == "weekly_hot":
         cursor.execute(DATAEYE_HOT_SQL, (week,))
         return _dataeye_entries(cursor.fetchall(), True)

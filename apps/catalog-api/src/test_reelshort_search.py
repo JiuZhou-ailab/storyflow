@@ -7,13 +7,15 @@ from __future__ import annotations
 import io
 import json
 import unittest
+from http.client import IncompleteRead
+from ssl import SSLError
 from typing import ClassVar
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import catalog_sources
 from catalog_api import CatalogRepository, Settings
-from reelshort_search import ReelShortSearchClient, ReelShortSearchError
+from reelshort_search import MAX_RESPONSE_BYTES, ReelShortSearchClient, ReelShortSearchError
 
 
 class ReelShortSearchTest(unittest.TestCase):
@@ -81,7 +83,36 @@ class ReelShortSearchTest(unittest.TestCase):
         with self.assertRaisesRegex(ReelShortSearchError, "invalid_response"):
             client.search("Drama", limit=20)
 
+    def test_rejects_oversized_valid_json(self) -> None:
+        body = b'{"platform":"reelshort","items":[]}'.ljust(MAX_RESPONSE_BYTES + 1)
+        client = ReelShortSearchClient(
+            "https://search.test", open_url=lambda *args, **kwargs: io.BytesIO(body)
+        )
+        with self.assertRaisesRegex(ReelShortSearchError, "response_too_large"):
+            client.search("Drama", 20)
+
+    def test_read_failures_preserve_database_assets(self) -> None:
+        for error in (IncompleteRead(b"{"), ConnectionResetError(), SSLError()):
+            with self.subTest(error=type(error).__name__):
+                class BrokenResponse(io.BytesIO):
+                    def read(self, size=-1):
+                        raise error
+
+                client = ReelShortSearchClient(
+                    "https://search.test", open_url=lambda *args, **kwargs: BrokenResponse()
+                )
+                result = self._repository_page(client)
+                self.assertEqual(result["assets"], [{"sourceAssetId": "episode-1"}])
+                self.assertEqual(result["seriesSearch"]["status"], "unavailable")
+
     def test_repository_adds_live_matches_without_changing_assets(self) -> None:
+        search_client = _SearchClient()
+        result = self._repository_page(search_client)
+        self.assertEqual(result["assets"], [{"sourceAssetId": "episode-1"}])
+        self.assertEqual(result["seriesSearch"], _SearchClient.RESULT)
+        self.assertEqual(search_client.calls, [("Drama", 20)])
+
+    def _repository_page(self, search_client):
         settings = Settings(
             db_host="unused",
             db_port=3306,
@@ -91,7 +122,6 @@ class ReelShortSearchTest(unittest.TestCase):
             origin_token="test-origin-token-that-is-at-least-32-chars",
             reelshort_search_url="http://reelshort-search.test:8001",
         )
-        search_client = _SearchClient()
         repository = CatalogRepository(settings, search_client)
 
         with patch.object(
@@ -108,11 +138,7 @@ class ReelShortSearchTest(unittest.TestCase):
                 "assets": [{"sourceAssetId": "episode-1"}],
             },
         ):
-            result = repository.video_assets("reelshort", "Drama", "", 20, 0)
-
-        self.assertEqual(result["assets"], [{"sourceAssetId": "episode-1"}])
-        self.assertEqual(result["seriesSearch"], _SearchClient.RESULT)
-        self.assertEqual(search_client.calls, [("Drama", 20)])
+            return repository.video_assets("reelshort", "Drama", "", 20, 0)
 
 
 class _SearchClient:
