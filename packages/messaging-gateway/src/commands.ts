@@ -134,6 +134,7 @@ export class Commands {
       getWorkspaceConfig: () => ({ enabled: false, platforms: {} }),
       seedOwnerOnFirstPair: async () => [],
     },
+    private readonly onUnbind?: (bindingId: string) => void,
   ) {
     this.log = logger
     this.access = access
@@ -661,7 +662,9 @@ export class Commands {
     const replyOpts = msg.threadId !== undefined ? { threadId: msg.threadId } : {}
     let removed: boolean
     try {
+      const binding = this.bindingStore.findByChannel(adapter.platform, msg.channelId, msg.threadId)
       removed = this.bindingStore.unbind(adapter.platform, msg.channelId, msg.threadId)
+      if (removed && binding) this.onUnbind?.(binding.id)
     } catch (error) {
       this.log.error('failed to disconnect chat from session', {
         event: 'chat_unbind_failed',
