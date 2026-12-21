@@ -6,6 +6,8 @@
  * signal handlers on module load).
  */
 
+import type { proto } from '@whiskeysockets/baileys'
+
 /**
  * Normalize a Baileys JID so `sock.user.id` (which may carry a device
  * suffix like `num:10@s.whatsapp.net`) compares equal to the plain
@@ -27,18 +29,26 @@ export function bareJid(jid: string | undefined | null): string | null {
  * captions on image/doc/video.
  */
 export function extractText(msg: Record<string, unknown>): string {
-  const m = msg.message as Record<string, unknown> | undefined
+  let m = msg.message as proto.IMessage | null | undefined
+  // Mirror Baileys normalizeMessageContent and its depth limit while keeping
+  // the runtime import lazy so worker.ts can report baileys_load_failed.
+  for (let depth = 0; m && depth < 5; depth++) {
+    const wrapper: proto.IMessage['ephemeralMessage'] =
+      m.ephemeralMessage ||
+      m.viewOnceMessage ||
+      m.documentWithCaptionMessage ||
+      m.viewOnceMessageV2 ||
+      m.viewOnceMessageV2Extension ||
+      m.editedMessage
+    if (!wrapper) break
+    m = wrapper.message
+  }
   if (!m) return ''
-  const conv = m.conversation as string | undefined
-  if (conv) return conv
-  const ext = m.extendedTextMessage as Record<string, unknown> | undefined
-  if (typeof ext?.text === 'string') return ext.text as string
-  const img = m.imageMessage as Record<string, unknown> | undefined
-  if (typeof img?.caption === 'string') return img.caption as string
-  const doc = m.documentMessage as Record<string, unknown> | undefined
-  if (typeof doc?.caption === 'string') return doc.caption as string
-  const vid = m.videoMessage as Record<string, unknown> | undefined
-  if (typeof vid?.caption === 'string') return vid.caption as string
+  if (m.conversation) return m.conversation
+  if (typeof m.extendedTextMessage?.text === 'string') return m.extendedTextMessage.text
+  if (typeof m.imageMessage?.caption === 'string') return m.imageMessage.caption
+  if (typeof m.documentMessage?.caption === 'string') return m.documentMessage.caption
+  if (typeof m.videoMessage?.caption === 'string') return m.videoMessage.caption
   return ''
 }
 

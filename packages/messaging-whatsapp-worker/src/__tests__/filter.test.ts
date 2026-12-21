@@ -84,6 +84,34 @@ describe('bareJid', () => {
 // ---------------------------------------------------------------------------
 
 describe('extractText', () => {
+  for (const [wrapper, message] of [
+    ['ephemeralMessage', { conversation: 'hello' }],
+    ['viewOnceMessage', { imageMessage: { caption: 'hello' } }],
+    ['viewOnceMessageV2', { videoMessage: { caption: 'hello' } }],
+    ['viewOnceMessageV2Extension', { imageMessage: { caption: 'hello' } }],
+    ['documentWithCaptionMessage', { documentMessage: { caption: 'hello' } }],
+    ['editedMessage', { extendedTextMessage: { text: 'hello' } }],
+  ] as const) {
+    test(`extracts and emits text from ${wrapper}`, () => {
+      const msg = { ...makeMsg({}), message: { [wrapper]: { message } } }
+      expect(extractText(msg)).toBe('hello')
+      expect(classifyInbound(msg, ctx({ selfChatMode: false }))).toEqual({
+        action: 'emit',
+        text: 'hello',
+      })
+    })
+  }
+
+  test('unwraps nested messages before checking the self-chat echo prefix', () => {
+    const msg = {
+      ...makeMsg({ fromMe: true, jid: SELF_BARE }),
+      message: {
+        ephemeralMessage: { message: { editedMessage: { message: { conversation: '🤖 reply' } } } },
+      },
+    }
+    expect(classifyInbound(msg, ctx())).toEqual({ action: 'skip', reason: 'own_echo_prefix' })
+  })
+
   test('reads plain conversation', () => {
     expect(extractText(makeMsg({ text: 'hello' }))).toBe('hello')
   })
