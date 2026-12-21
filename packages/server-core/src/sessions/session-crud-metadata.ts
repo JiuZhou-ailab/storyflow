@@ -40,6 +40,13 @@ export interface SessionCrudMetadataDeps {
   notifyFileChange: (workspaceRootPath: string, relativePath: string) => void
 }
 
+function hasSessionStarted(managed: ManagedSession): boolean {
+  return !!managed.connectionLocked
+    || managed.messages.length > 0
+    || (managed.messageCount ?? 0) > 0
+    || !!managed.sdkSessionId
+}
+
 export class SessionCrudMetadata {
   // Workspace -> session the user is actively viewing; gates unread marking.
   private activeViewingSession: Map<string, string> = new Map()
@@ -162,7 +169,7 @@ export class SessionCrudMetadata {
     }
 
     // Only allow changing connection before first message (session hasn't started)
-    if (managed.messages && managed.messages.length > 0) {
+    if (hasSessionStarted(managed)) {
       getSessionLog().warn(`setSessionConnection: cannot change connection after session has started (${sessionId})`)
       throw new Error('Cannot change connection after session has started')
     }
@@ -325,7 +332,7 @@ export class SessionCrudMetadata {
         return
       }
 
-      const runCwdBound = managed.messages.length > 0 || !!managed.sdkSessionId || !!managed.agent
+      const runCwdBound = hasSessionStarted(managed) || !!managed.agent
       if (runCwdBound) {
         getSessionLog().warn(`Session ${sessionId}: rejected working directory change after Pi cwd was bound`)
         this.deps.sendEvent({
@@ -401,10 +408,7 @@ export class SessionCrudMetadata {
       const currentConnection = currentContext.connection?.slug
       const targetConnection = targetContext.connection?.slug
       assertChatGptPlanDesktopAccess(targetConnection, allowChatGptPlan)
-      const connectionLocked = !!managed.connectionLocked
-        || managed.messages.length > 0
-        || (managed.messageCount ?? 0) > 0
-        || !!managed.sdkSessionId
+      const connectionLocked = hasSessionStarted(managed)
 
       if (targetConnection && !canSwitchSessionModelConnection(
         connectionLocked,
