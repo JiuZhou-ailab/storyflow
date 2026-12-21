@@ -35,7 +35,10 @@ export function registerLabelsHandlers(server: RpcServer, deps: HandlerDeps): vo
   server.handle(RPC_CHANNELS.labels.DELETE, async (_ctx, workspaceId: string, labelId: string) => {
     const result = await deps.sessionManager.withProjectLifecycle(workspaceId, async workspace => {
       const { deleteLabel } = await import('@craft-agent/shared/labels/crud')
-      return deleteLabel(workspace.rootPath, labelId)
+      return deleteLabel(workspace.rootPath, labelId, {
+        sessions: deps.sessionManager.getSessions(workspace.id),
+        setSessionLabels: (sessionId, labels) => deps.sessionManager.setSessionLabels(sessionId, labels),
+      })
     })
     pushTyped(server, RPC_CHANNELS.labels.CHANGED, { to: 'workspace', workspaceId }, workspaceId)
     return result

@@ -99,15 +99,19 @@ export function ensureLabelsExist(
  * Strips removed labels from all sessions that reference them.
  * @returns Number of sessions that had labels stripped
  */
-export function deleteLabel(
+export async function deleteLabel(
   workspaceRootPath: string,
-  labelId: string
-): { stripped: number } {
+  labelId: string,
+  managed?: {
+    sessions: ReadonlyArray<{ id: string; labels?: string[] }>;
+    setSessionLabels: (sessionId: string, labels: string[]) => Promise<void>;
+  },
+): Promise<{ stripped: number }> {
   const config = loadLabelConfig(workspaceRootPath);
 
   // Collect all IDs that will be removed (the label + all descendants)
   const descendantIds = getDescendantIds(config.labels, labelId);
-  const removedIds = [labelId, ...descendantIds];
+  const removedIds = new Set([labelId, ...descendantIds]);
 
   // Remove the node from its parent's children array (or from root)
   const removed = removeNodeFromTree(config.labels, labelId);
@@ -115,15 +119,36 @@ export function deleteLabel(
     throw new Error(`Label '${labelId}' not found`);
   }
 
+  // Read the index before starting any asynchronous session writes.
+  const { listSessions, updateSessionMetadata } = require('../sessions/storage.ts') as typeof import('../sessions/storage.ts');
+  const stored = listSessions(workspaceRootPath);
   saveLabelConfig(workspaceRootPath, config);
 
-  // Strip all removed IDs from sessions
-  let stripped = 0;
-  for (const id of removedIds) {
-    stripped += stripLabelFromSessions(workspaceRootPath, id);
+  // Use live labels even when a pending edit has not reached the JSONL header.
+  const strip = (labels: string[]) => labels.filter(entry => !removedIds.has(extractLabelId(entry)));
+  const writes: Promise<void>[] = [];
+  const managedIds = new Set<string>();
+  if (managed) {
+    for (const { id, labels } of managed.sessions) {
+      managedIds.add(id);
+      if (!labels) continue;
+      const remaining = strip(labels);
+      if (remaining.length !== labels.length) writes.push(managed.setSessionLabels(id, remaining));
+    }
   }
 
-  return { stripped };
+  // Sessions outside the registry need the storage fallback. Filter again on
+  // the latest snapshot so unrelated labels added during a write survive.
+  for (const { id, labels } of stored) {
+    if (managedIds.has(id) || !labels?.some(entry => removedIds.has(extractLabelId(entry)))) continue;
+    writes.push(updateSessionMetadata(workspaceRootPath, id, { labels: strip }));
+  }
+
+  // Keep the Project lifecycle lock until even the last write has settled.
+  const results = await Promise.allSettled(writes);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return { stripped: writes.length };
 }
 
 // ============================================================
@@ -154,31 +179,4 @@ function removeNodeFromTree(labels: LabelConfig[], targetId: string): LabelConfi
   }
 
   return null;
-}
-
-/**
- * Strip a deleted label from all sessions.
- * Removes entries matching the label ID, including valued entries (e.g., "priority::3").
- * Uses extractLabelId to match both "bug" and "priority::3" style entries.
- */
-function stripLabelFromSessions(
-  workspaceRootPath: string,
-  deletedLabelId: string
-): number {
-  // Dynamic import to avoid circular dependency with sessions module
-  const { listSessions, updateSessionMetadata } = require('../sessions/storage.ts');
-
-  const sessions = listSessions(workspaceRootPath);
-  let strippedCount = 0;
-
-  for (const session of sessions) {
-    // Check if any entry matches the deleted label ID (handles both boolean and valued entries)
-    if (session.labels && session.labels.some((entry: string) => extractLabelId(entry) === deletedLabelId)) {
-      const updatedLabels = session.labels.filter((entry: string) => extractLabelId(entry) !== deletedLabelId);
-      updateSessionMetadata(workspaceRootPath, session.id, { labels: updatedLabels });
-      strippedCount++;
-    }
-  }
-
-  return strippedCount;
 }

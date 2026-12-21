@@ -501,7 +501,9 @@ export class SessionPersistence {
     let committed = false
     try {
       sessionPersistenceQueue.enqueue(snapshot)
-      await this.flushSession(managed.id)
+      // Later snapshots await settled.promise before projecting this transition.
+      // Publish its own commit before a draining flush can wait for those snapshots.
+      await sessionPersistenceQueue.flushCurrent(managed.id)
       publish()
       committed = true
     } finally {
