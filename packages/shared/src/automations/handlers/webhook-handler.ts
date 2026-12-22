@@ -244,8 +244,8 @@ export class WebhookHandler implements AutomationHandler {
       // Pre-expand the action so retries don't need the original event env.
       if (isTransientFailure(result)) {
         if (result.attempts && result.attempts > 1) {
-          const expandedAction = expandWebhookAction(task.action, env);
           try {
+            const expandedAction = expandWebhookAction(task.action, env);
             await this.retryScheduler.enqueue(task.matcherId, expandedAction, result.url, result.error);
           } catch (e) {
             log.debug(`[WebhookHandler] Failed to enqueue for deferred retry: ${e}`);

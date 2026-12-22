@@ -2,7 +2,7 @@
  * Tests for webhook utility functions (expandWebhookAction, etc.)
  */
 
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, spyOn } from 'bun:test';
 import { executeWebhookRequest, expandWebhookAction } from './webhook-utils.ts';
 import type { WebhookAction } from './types.ts';
 
@@ -113,4 +113,24 @@ describe('executeWebhookRequest', () => {
       server.stop(true);
     }
   });
+});
+
+it('preserves JSON values in immediate requests and deferred retries', async () => {
+  const label = 'a"b\\c\nd';
+  const action: WebhookAction = {
+    type: 'webhook',
+    url: 'https://example.com',
+    body: { '$KEY': ['${LABEL}', { name: 'label=$LABEL' }, false, 2, null] },
+  };
+  const variables = { KEY: 'data', LABEL: label };
+  const expected = { data: [label, { name: `label=${label}` }, false, 2, null] };
+  const request = spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+  try {
+    await executeWebhookRequest(action, { env: variables });
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual(expected);
+    expect(expandWebhookAction(action, variables).body).toEqual(expected);
+    expect(action.body).toHaveProperty('$KEY');
+  } finally {
+    request.mockRestore();
+  }
 });
