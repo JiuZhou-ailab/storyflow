@@ -1,9 +1,9 @@
 // input: Workspace resources, global Skill root, or untrusted portable ResourceBundle JSON
-// output: Sanitized exports, validated imports, and atomic resource writes
+// output: Sanitized exports, validated imports, and staged resource writes
 // pos: Supply-chain trust boundary shared by local exchange and global Skills Market installs
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'fs'
-import { join, basename, resolve } from 'path'
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
+import { join, basename, dirname, resolve } from 'path'
 import { createHash, randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -659,8 +659,7 @@ function validateFileEntries(files: BundleFile[], prefix: string, errors: string
 /**
  * Import a ResourceBundle into a target workspace.
  *
- * Uses staging + atomic rename per resource to minimize watcher churn
- * and ensure true replacement on overwrite.
+ * Stages each resource and keeps the previous directories until promotion succeeds.
  *
  * @param workspaceRootPath - Absolute path to target workspace
  * @param bundle - The validated ResourceBundle to import
@@ -784,6 +783,41 @@ function emptyBucketResult(): ImportBucketResult {
   return { imported: [], skipped: [], failed: [], warnings: [] }
 }
 
+// Keep backups beside the originals so each rename stays on the same filesystem.
+function installStagedDirectory(
+  tmpDir: string,
+  targetDir: string,
+  existingDirs: string[],
+  warnings: string[],
+): void {
+  const backups: { original: string, backup: string }[] = []
+  try {
+    for (const original of existingDirs) {
+      const backup = join(dirname(original), `.backup-${basename(original)}-${randomUUID()}`)
+      fs.renameSync(original, backup)
+      backups.push({ original, backup })
+    }
+    fs.renameSync(tmpDir, targetDir)
+  } catch (error) {
+    for (const { original, backup } of backups.reverse()) {
+      try {
+        fs.renameSync(backup, original)
+      } catch (restoreError) {
+        warnings.push(`Failed to restore ${original} from ${backup}: ${restoreError}`)
+      }
+    }
+    throw error
+  }
+
+  for (const { backup } of backups) {
+    try {
+      rmSync(backup, { recursive: true, force: true })
+    } catch (error) {
+      warnings.push(`Failed to remove backup ${backup}: ${error}`)
+    }
+  }
+}
+
 // ============================================================
 // Import: Sources
 // ============================================================
@@ -837,7 +871,11 @@ async function importSources(
           continue
         }
 
-        // On overwrite: clear credentials + remove old dir
+        const existingDirs: string[] = []
+        if (targetExists) existingDirs.push(resolveProjectOwnedPath(workspaceRootPath, targetDir))
+        if (legacyTargetExists) existingDirs.push(resolveProjectOwnedPath(workspaceRootPath, legacyTargetDir))
+        installStagedDirectory(tmpDir, targetDir, existingDirs, result.warnings)
+
         if (exists) {
           // Clear all credential types for this slug
           try {
@@ -845,12 +883,7 @@ async function importSources(
           } catch (err) {
             result.warnings.push(`Source '${entry.slug}': failed to clear credentials: ${err}`)
           }
-          if (targetExists) rmSync(resolveProjectOwnedPath(workspaceRootPath, targetDir), { recursive: true, force: true })
-          if (legacyTargetExists) rmSync(resolveProjectOwnedPath(workspaceRootPath, legacyTargetDir), { recursive: true, force: true })
         }
-
-        // Atomic replace: rename temp → target
-        renameSync(tmpDir, targetDir)
         result.imported.push(entry.slug)
       } catch (err) {
         // Clean up temp dir on failure
@@ -923,16 +956,10 @@ function importSkills(
           )
         }
 
-        // On overwrite: remove old dir
-        if (exists) {
-          rmSync(
-            projectRootPath ? resolveProjectOwnedPath(projectRootPath, targetDir) : targetDir,
-            { recursive: true, force: true },
-          )
-        }
-
-        // Atomic replace: rename temp → target
-        renameSync(tmpDir, targetDir)
+        const existingDirs = exists
+          ? [projectRootPath ? resolveProjectOwnedPath(projectRootPath, targetDir) : targetDir]
+          : []
+        installStagedDirectory(tmpDir, targetDir, existingDirs, result.warnings)
         result.imported.push(entry.slug)
       } catch (err) {
         // Clean up temp dir on failure
@@ -1163,7 +1190,7 @@ function importAutomationsUnlocked(
     }
     const tmpPath = configPath + `.tmp-${randomUUID().slice(0, 8)}`
     writeFileSync(tmpPath, JSON.stringify(configObj, null, 2) + '\n', 'utf-8')
-    renameSync(tmpPath, configPath)
+    fs.renameSync(tmpPath, configPath)
   } catch (err) {
     let restoreError = ''
     if (overwrittenIds.size > 0) {

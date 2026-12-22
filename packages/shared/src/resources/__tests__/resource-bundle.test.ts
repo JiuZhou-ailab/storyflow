@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
-import { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, symlinkSync } from 'fs'
-import { join } from 'path'
+import { describe, it, expect, spyOn, beforeEach, afterEach } from 'bun:test'
+import fs, { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, symlinkSync } from 'fs'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { exportResources, importResources, validateResourceBundle } from '../resource-bundle'
 import type { ResourceBundle, AutomationBundleEntry } from '../types'
@@ -884,6 +884,40 @@ describe('resource-bundle', () => {
       expect(readFileSync(join(sourcePath(wsDir, 'existing'), 'guide.md'), 'utf-8')).toContain('Usage guide')
     })
 
+    it('restores both source locations and the skill without clearing credentials when promotion fails', async () => {
+      const wsDir = createTestWorkspace(tmpDir)
+      createTestSource(wsDir, 'target')
+      createTestSkill(wsDir, 'example')
+      const { bundle } = exportResources(wsDir, { sources: 'all', skills: 'all' })
+      const legacy = join(wsDir, 'sources', 'target')
+      mkdirSync(legacy, { recursive: true })
+      const dirs = [sourcePath(wsDir, 'target'), legacy, skillPath(wsDir, 'example')]
+      for (const dir of dirs) writeFileSync(join(dir, 'original.txt'), dir)
+
+      const cleared: string[] = []
+      const rename = fs.renameSync
+      const spy = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (basename(String(from)).startsWith('.tmp-') && dirs.includes(String(to))) {
+          throw new Error('EPERM: promotion blocked')
+        }
+        rename(from, to)
+      })
+      try {
+        const result = await importResources(wsDir, bundle, 'overwrite', {
+          clearSourceCredentials: async (_, slug) => { cleared.push(slug) },
+        })
+        expect(result.sources.failed).toEqual([{ id: 'target', error: 'EPERM: promotion blocked' }])
+        expect(result.skills.failed).toEqual([{ id: 'example', error: 'EPERM: promotion blocked' }])
+        expect(cleared).toEqual([])
+        for (const dir of dirs) expect(readFileSync(join(dir, 'original.txt'), 'utf8')).toBe(dir)
+        expect(readdirSync(sourceRoot(wsDir))).toEqual(['target'])
+        expect(readdirSync(join(wsDir, 'sources'))).toEqual(['target'])
+        expect(readdirSync(skillRoot(wsDir))).toEqual(['example'])
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
     it('replaces existing resources in overwrite mode', async () => {
       const wsDir = createTestWorkspace(tmpDir)
       createTestSource(wsDir, 'target')
@@ -922,14 +956,17 @@ describe('resource-bundle', () => {
       expect(existsSync(join(sourcePath(wsDir, 'target'), 'old-file.txt'))).toBe(false)
     })
 
-    it('calls clearSourceCredentials on source overwrite', async () => {
+    it('clears credentials after installing the new source and retiring both old directories', async () => {
       const wsDir = createTestWorkspace(tmpDir)
       createTestSource(wsDir, 'creds-test')
 
+      const legacy = join(wsDir, 'sources', 'creds-test')
+      mkdirSync(legacy, { recursive: true })
       const cleared: string[] = []
       const deps = {
         clearSourceCredentials: async (_wsId: string, slug: string) => {
-          cleared.push(slug)
+          const config = JSON.parse(readFileSync(join(sourcePath(wsDir, slug), 'config.json'), 'utf8'))
+          cleared.push(config.id)
         },
       }
 
@@ -955,8 +992,11 @@ describe('resource-bundle', () => {
         },
       }
 
-      await importResources(wsDir, bundle, 'overwrite', deps)
-      expect(cleared).toEqual(['creds-test'])
+      const result = await importResources(wsDir, bundle, 'overwrite', deps)
+      expect(result.sources.warnings).toEqual([])
+      expect(cleared).toEqual(['creds-test_x'])
+      expect(readdirSync(sourceRoot(wsDir))).toEqual(['creds-test'])
+      expect(readdirSync(join(wsDir, 'sources'))).toEqual([])
     })
 
     it('imports automations into workspace with no existing file', async () => {
