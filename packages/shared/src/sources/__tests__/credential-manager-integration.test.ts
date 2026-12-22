@@ -1,6 +1,6 @@
 /**
  * input: LoadedSource fixtures and mocked stored API credentials
- * output: Multi-header and basic-auth credential parsing regression coverage
+ * output: Multi-header, Slack OAuth refresh, and basic-auth credential parsing regression coverage
  * pos: SourceCredentialManager credential-shape integration test
  *
  * Tests the credential parsing flow:
@@ -283,3 +283,34 @@ describe('Source credential identity migration', () => {
     }
   })
 })
+
+describe('Slack OAuth refresh', () => {
+  for (const rotated of ['refresh-2', undefined]) {
+    test(rotated ? 'uses the rotated refresh token on the next request' : 'reuses the previous refresh token when Slack omits it', async () => {
+      const source = createMockSource({
+        provider: 'slack',
+        api: { baseUrl: 'https://slack.com/api/', authType: 'bearer' },
+      });
+      const manager = new SourceCredentialManager();
+      let stored: credentialsModule.StoredCredential = { value: 'access-1', refreshToken: 'refresh-1' };
+      spyOn(manager, 'load').mockImplementation(async () => stored);
+      spyOn(manager, 'save').mockImplementation(async (_, credential) => {
+        stored = credential;
+      });
+
+      const fetchSpy = spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ ok: true, access_token: 'access-2', refresh_token: rotated }))
+        .mockResolvedValueOnce(Response.json({ ok: true, access_token: 'access-3' }));
+      try {
+        expect(await manager.refresh(source)).toBe('access-2');
+        expect(await manager.refresh(source)).toBe('access-3');
+        const tokens = fetchSpy.mock.calls.map(([, init]) =>
+          new URLSearchParams(String(init?.body)).get('refresh_token')
+        );
+        expect(tokens).toEqual(['refresh-1', rotated ?? 'refresh-1']);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  }
+});
