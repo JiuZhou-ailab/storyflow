@@ -24,7 +24,7 @@ import {
   ensureProjectOwnedDirectory,
   resolveProjectOwnedPath,
 } from '../workspaces/paths.ts'
-import { assertSafeSourceSlug, loadSourceConfig, getSourcePath } from '../sources/storage.ts'
+import { assertSafeSourceSlug, loadSource, loadSourceConfig, getSourcePath } from '../sources/storage.ts'
 import { validateSourceConfig } from '../config/validators.ts'
 import { AUTOMATIONS_CONFIG_FILE, AUTOMATIONS_HISTORY_FILE, AUTOMATIONS_RETRY_QUEUE_FILE } from '../automations/constants.ts'
 import { validateAutomationsConfig } from '../automations/validation.ts'
@@ -686,11 +686,9 @@ export async function importResources(
     return failedImportResult(install.error)
   }
 
-  const workspaceId = basename(workspaceRootPath)
-
   // Import each resource type
   const sourcesResult = bundle.resources.sources
-    ? await importSources(workspaceRootPath, workspaceId, bundle.resources.sources, mode, deps)
+    ? await importSources(workspaceRootPath, bundle.resources.sources, mode, deps)
     : emptyBucketResult()
 
   const skillsResult = bundle.resources.skills
@@ -824,7 +822,6 @@ function installStagedDirectory(
 
 async function importSources(
   workspaceRootPath: string,
-  workspaceId: string,
   entries: SourceBundleEntry[],
   mode: ResourceImportMode,
   deps: ResourceImportDeps,
@@ -874,12 +871,12 @@ async function importSources(
         const existingDirs: string[] = []
         if (targetExists) existingDirs.push(resolveProjectOwnedPath(workspaceRootPath, targetDir))
         if (legacyTargetExists) existingDirs.push(resolveProjectOwnedPath(workspaceRootPath, legacyTargetDir))
+        const previous = exists ? loadSource(workspaceRootPath, entry.slug, deps.workspaceId) : null
         installStagedDirectory(tmpDir, targetDir, existingDirs, result.warnings)
 
-        if (exists) {
-          // Clear all credential types for this slug
+        if (previous?.origin === 'workspace') {
           try {
-            await deps.clearSourceCredentials(workspaceId, entry.slug)
+            await deps.clearSourceCredentials(previous)
           } catch (err) {
             result.warnings.push(`Source '${entry.slug}': failed to clear credentials: ${err}`)
           }

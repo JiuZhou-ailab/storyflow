@@ -4,7 +4,8 @@ import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { exportResources, importResources, validateResourceBundle } from '../resource-bundle'
 import type { ResourceBundle, AutomationBundleEntry } from '../types'
-import type { FolderSourceConfig } from '../../sources/types'
+import { loadSource } from '../../sources/storage'
+import type { FolderSourceConfig, LoadedSource } from '../../sources/types'
 import type { AutomationMatcher } from '../../automations/types'
 
 // ============================================================
@@ -904,7 +905,7 @@ describe('resource-bundle', () => {
       })
       try {
         const result = await importResources(wsDir, bundle, 'overwrite', {
-          clearSourceCredentials: async (_, slug) => { cleared.push(slug) },
+          clearSourceCredentials: async source => { cleared.push(source.config.slug) },
         })
         expect(result.sources.failed).toEqual([{ id: 'target', error: 'EPERM: promotion blocked' }])
         expect(result.skills.failed).toEqual([{ id: 'example', error: 'EPERM: promotion blocked' }])
@@ -956,17 +957,20 @@ describe('resource-bundle', () => {
       expect(existsSync(join(sourcePath(wsDir, 'target'), 'old-file.txt'))).toBe(false)
     })
 
-    it('clears credentials after installing the new source and retiring both old directories', async () => {
+    it('clears the previous definition only after installing the new source', async () => {
       const wsDir = createTestWorkspace(tmpDir)
       createTestSource(wsDir, 'creds-test')
 
       const legacy = join(wsDir, 'sources', 'creds-test')
       mkdirSync(legacy, { recursive: true })
-      const cleared: string[] = []
+      const workspaceId = 'project-482'
+      const previous = loadSource(wsDir, 'creds-test', workspaceId)!
+      const cleared: LoadedSource[] = []
       const deps = {
-        clearSourceCredentials: async (_wsId: string, slug: string) => {
-          const config = JSON.parse(readFileSync(join(sourcePath(wsDir, slug), 'config.json'), 'utf8'))
-          cleared.push(config.id)
+        workspaceId,
+        clearSourceCredentials: async (source: LoadedSource) => {
+          expect(loadSource(wsDir, 'creds-test', workspaceId)?.config.id).toBe('creds-test_x')
+          cleared.push(source)
         },
       }
 
@@ -994,7 +998,10 @@ describe('resource-bundle', () => {
 
       const result = await importResources(wsDir, bundle, 'overwrite', deps)
       expect(result.sources.warnings).toEqual([])
-      expect(cleared).toEqual(['creds-test_x'])
+      expect(cleared).toHaveLength(1)
+      expect(cleared[0]?.workspaceId).toBe(workspaceId)
+      expect(cleared[0]?.config.id).toBe('creds-test_abc123')
+      expect(cleared[0]?.definitionIdentity).toBe(previous.definitionIdentity)
       expect(readdirSync(sourceRoot(wsDir))).toEqual(['creds-test'])
       expect(readdirSync(join(wsDir, 'sources'))).toEqual([])
     })
