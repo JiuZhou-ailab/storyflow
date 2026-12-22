@@ -90,10 +90,29 @@ interface ScriptBlockAst extends ASTNode {
   EndBlock?: NamedBlockAst;
 }
 
-interface NamedBlockAst extends ASTNode {
-  Type: 'NamedBlockAst';
+interface StatementBlockAst extends ASTNode {
+  Type: 'NamedBlockAst' | 'StatementBlockAst';
   Statements: ASTNode[];
+}
+
+interface NamedBlockAst extends StatementBlockAst {
+  Type: 'NamedBlockAst';
   Unnamed: boolean;
+}
+
+interface ConditionalBlock {
+  Condition: ASTNode;
+  Body: StatementBlockAst;
+}
+
+interface IfStatementAst extends ASTNode {
+  Type: 'IfStatementAst';
+  Clauses: ConditionalBlock[];
+  ElseClause?: StatementBlockAst;
+}
+
+interface LoopStatementAst extends ASTNode, ConditionalBlock {
+  Type: 'ForEachStatementAst' | 'WhileStatementAst';
 }
 
 interface PipelineAst extends ASTNode {
@@ -112,6 +131,28 @@ interface CommandAst extends ASTNode {
 interface CommandExpressionAst extends ASTNode {
   Type: 'CommandExpressionAst';
   Expression: ASTNode;
+  Redirections: ASTNode[];
+}
+
+interface ParenExpressionAst extends ASTNode {
+  Type: 'ParenExpressionAst';
+  Pipeline: ASTNode;
+}
+
+interface BinaryExpressionAst extends ASTNode {
+  Type: 'BinaryExpressionAst';
+  Left: ASTNode;
+  Right: ASTNode;
+}
+
+interface ArrayExpressionAst extends ASTNode {
+  Type: 'ArrayExpressionAst';
+  SubExpression: StatementBlockAst;
+}
+
+interface ArrayLiteralAst extends ASTNode {
+  Type: 'ArrayLiteralAst';
+  Elements: ASTNode[];
 }
 
 interface StringConstantExpressionAst extends ASTNode {
@@ -148,12 +189,10 @@ interface CommandParameterAst extends ASTNode {
   Argument?: ASTNode;
 }
 
-interface InvokeMemberExpressionAst extends ASTNode {
-  Type: 'InvokeMemberExpressionAst';
+interface MemberExpressionAst extends ASTNode {
+  Type: 'MemberExpressionAst';
   Expression: ASTNode;
   Member: ASTNode;
-  Arguments: ASTNode[];
-  Static: boolean;
 }
 
 interface ParseResult {
@@ -423,7 +462,7 @@ function validateNode(
   results: SubcommandResult[]
 ): PowerShellValidationResult {
   if (!node) {
-    return { allowed: true };
+    return { allowed: false, reason: { type: 'parse_error', error: 'Incomplete PowerShell AST' } };
   }
 
   switch (node.Type) {
@@ -431,16 +470,70 @@ function validateNode(
       return validateScriptBlock(node as ScriptBlockAst, patterns, results);
 
     case 'NamedBlockAst':
-      return validateNamedBlock(node as NamedBlockAst, patterns, results);
+    case 'StatementBlockAst':
+      return validateNodes((node as StatementBlockAst).Statements, patterns, results);
+
+    case 'IfStatementAst': {
+      const statement = node as IfStatementAst;
+      for (const { Condition, Body } of statement.Clauses) {
+        const result = validateNodes([Condition, Body], patterns, results);
+        if (!result.allowed) return result;
+      }
+      return statement.ElseClause
+        ? validateNode(statement.ElseClause, patterns, results)
+        : { allowed: true };
+    }
+
+    case 'ForEachStatementAst':
+    case 'WhileStatementAst': {
+      const loop = node as LoopStatementAst;
+      return validateNodes([loop.Condition, loop.Body], patterns, results);
+    }
 
     case 'PipelineAst':
       return validatePipeline(node as PipelineAst, patterns, results);
 
     case 'CommandAst':
-      return validateCommand(node as CommandAst, patterns, results);
-
     case 'CommandExpressionAst':
-      return validateCommandExpression(node as CommandExpressionAst, patterns, results);
+      return validateCommand(node as CommandAst | CommandExpressionAst, patterns, results);
+
+    case 'ParenExpressionAst':
+      return validateNode((node as ParenExpressionAst).Pipeline, patterns, results);
+
+    case 'BinaryExpressionAst': {
+      const expression = node as BinaryExpressionAst;
+      return validateNodes([expression.Left, expression.Right], patterns, results);
+    }
+
+    case 'ArrayExpressionAst':
+      return validateNode((node as ArrayExpressionAst).SubExpression, patterns, results);
+
+    case 'ArrayLiteralAst':
+      return validateNodes((node as ArrayLiteralAst).Elements, patterns, results);
+
+    case 'CommandParameterAst': {
+      const { Argument } = node as CommandParameterAst;
+      return Argument ? validateNode(Argument, patterns, results) : { allowed: true };
+    }
+
+    case 'MemberExpressionAst': {
+      const member = node as MemberExpressionAst;
+      return validateNodes([member.Expression, member.Member], patterns, results);
+    }
+
+    case 'InvokeMemberExpressionAst':
+      return {
+        allowed: false,
+        reason: { type: 'invoke_expression', explanation: 'Method calls can modify state' },
+      };
+
+    case 'VariableExpressionAst':
+    case 'ConstantExpressionAst':
+    case 'StringConstantExpressionAst':
+      return { allowed: true };
+
+    case 'ExpandableStringExpressionAst':
+      return validateNodes((node as ExpandableStringExpressionAst).NestedExpressions, patterns, results);
 
     case 'AssignmentStatementAst':
       return {
@@ -470,8 +563,12 @@ function validateNode(
       };
 
     default:
-      // Check for dangerous patterns in any node
-      return validateGenericNode(node, patterns, results);
+      // The parser only supplies Type and Text for unsupported statements.
+      // Without their children we cannot establish that they are read-only.
+      return {
+        allowed: false,
+        reason: { type: 'parse_error', error: `Unsupported PowerShell syntax: ${node.Type}` },
+      };
   }
 }
 
@@ -496,15 +593,15 @@ function validateScriptBlock(
 }
 
 /**
- * Validate a NamedBlockAst.
+ * Stop at the first child that cannot be classified as read-only.
  */
-function validateNamedBlock(
-  node: NamedBlockAst,
+function validateNodes(
+  nodes: ASTNode[],
   patterns: CompiledBashPattern[],
   results: SubcommandResult[]
 ): PowerShellValidationResult {
-  for (const stmt of node.Statements || []) {
-    const result = validateNode(stmt, patterns, results);
+  for (const node of nodes) {
+    const result = validateNode(node, patterns, results);
     if (!result.allowed) {
       return result;
     }
@@ -531,25 +628,37 @@ function validatePipeline(
     };
   }
 
-  // Validate each pipeline element
-  for (const element of node.PipelineElements || []) {
-    const result = validateNode(element, patterns, results);
-    if (!result.allowed) {
-      return result;
-    }
-  }
-
-  return { allowed: true };
+  return validateNodes(node.PipelineElements, patterns, results);
 }
 
 /**
- * Validate a CommandAst.
+ * Check output redirections before validating a cmdlet or expression.
  */
 function validateCommand(
-  node: CommandAst,
+  node: CommandAst | CommandExpressionAst,
   patterns: CompiledBashPattern[],
   results: SubcommandResult[]
 ): PowerShellValidationResult {
+  for (const redirect of node.Redirections) {
+    if (redirect.Type === 'FileRedirectionAst') {
+      const target = (redirect as FileRedirectionAst).Location?.Text || 'unknown';
+      if (target.toLowerCase() === '$null') continue;
+
+      return {
+        allowed: false,
+        reason: {
+          type: 'redirect',
+          target,
+          explanation: `File redirection to "${target}" writes to filesystem`,
+        },
+      };
+    }
+  }
+
+  if (node.Type === 'CommandExpressionAst') {
+    return validateNode(node.Expression, patterns, results);
+  }
+
   // Check invocation operator
   if (node.InvocationOperator === 'Dot') {
     return {
@@ -571,37 +680,13 @@ function validateCommand(
     };
   }
 
-  // Check for file redirections
-  for (const redirect of node.Redirections || []) {
-    if (redirect.Type === 'FileRedirectionAst') {
-      const fileRedirect = redirect as FileRedirectionAst;
-      const target = fileRedirect.Location?.Text || 'unknown';
-
-      // Allow redirection to $null (PowerShell's /dev/null)
-      if (target.toLowerCase() === '$null') {
-        continue;
-      }
-
-      return {
-        allowed: false,
-        reason: {
-          type: 'redirect',
-          target,
-          explanation: `File redirection to "${target}" writes to filesystem`,
-        },
-      };
-    }
-  }
-
   // Build command string for pattern matching
   const commandParts: string[] = [];
 
-  for (const element of node.CommandElements || []) {
-    // Check each element for dangerous constructs
-    const dangerCheck = checkForDangerousConstructs(element);
-    if (dangerCheck) {
-      return { allowed: false, reason: dangerCheck };
-    }
+  for (const element of node.CommandElements) {
+    // Arguments can contain pipelines of their own, even on an allowlisted cmdlet.
+    const result = validateNode(element, patterns, results);
+    if (!result.allowed) return result;
 
     // Extract text for pattern matching
     const text = getElementText(element);
@@ -671,88 +756,6 @@ function validateCommand(
   }
 
   return { allowed: true };
-}
-
-/**
- * Validate a CommandExpressionAst.
- */
-function validateCommandExpression(
-  node: CommandExpressionAst,
-  patterns: CompiledBashPattern[],
-  results: SubcommandResult[]
-): PowerShellValidationResult {
-  return validateNode(node.Expression, patterns, results);
-}
-
-/**
- * Validate any node for dangerous patterns.
- */
-function validateGenericNode(
-  node: ASTNode,
-  _patterns: CompiledBashPattern[],
-  _results: SubcommandResult[]
-): PowerShellValidationResult {
-  const dangerCheck = checkForDangerousConstructs(node);
-  if (dangerCheck) {
-    return { allowed: false, reason: dangerCheck };
-  }
-
-  return { allowed: true };
-}
-
-/**
- * Check an AST node for dangerous constructs.
- */
-function checkForDangerousConstructs(node: ASTNode): PowerShellValidationReason | null {
-  if (!node) {
-    return null;
-  }
-
-  switch (node.Type) {
-    case 'SubExpressionAst':
-      return {
-        type: 'subexpression',
-        explanation: `$(...) subexpression executes embedded commands (found: ${node.Text})`,
-      };
-
-    case 'ScriptBlockExpressionAst':
-      return {
-        type: 'script_block',
-        explanation: `Script block { } can execute arbitrary code (found: ${node.Text})`,
-      };
-
-    case 'ExpandableStringExpressionAst': {
-      const expandable = node as ExpandableStringExpressionAst;
-      // Check for subexpressions in the string
-      for (const nested of expandable.NestedExpressions || []) {
-        if (nested.Type === 'SubExpressionAst') {
-          return {
-            type: 'subexpression',
-            explanation: `String contains $(...) subexpression (found: ${node.Text})`,
-          };
-        }
-      }
-      break;
-    }
-
-    case 'InvokeMemberExpressionAst': {
-      // Method invocation could be dangerous
-      const invoke = node as InvokeMemberExpressionAst;
-      const memberText = invoke.Member?.Text?.toLowerCase() || '';
-
-      // Block potentially dangerous method calls
-      const dangerousMethods = ['invoke', 'invokescript', 'create', 'start'];
-      if (dangerousMethods.some(m => memberText.includes(m))) {
-        return {
-          type: 'invoke_expression',
-          explanation: `Method invocation could execute code (found: ${node.Text})`,
-        };
-      }
-      break;
-    }
-  }
-
-  return null;
 }
 
 /**

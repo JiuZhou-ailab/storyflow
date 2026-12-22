@@ -33,8 +33,11 @@ try {
 function ConvertTo-SerializableAst {
     param($Node, [int]$Depth = 0)
 
-    # Prevent infinite recursion
-    if ($Depth -gt 20 -or $null -eq $Node) {
+    # Never return a partial tree that could hide a nested command.
+    if ($Depth -gt 20) {
+        throw 'PowerShell AST exceeds the validation depth limit'
+    }
+    if ($null -eq $Node) {
         return $null
     }
 
@@ -43,6 +46,13 @@ function ConvertTo-SerializableAst {
     $result = @{
         Type = $typeName
         Text = $Node.Extent.Text
+    }
+
+    # Both cmdlets and expressions can redirect output to a file.
+    if ($Node -is [System.Management.Automation.Language.CommandBaseAst]) {
+        $result.Redirections = @($Node.Redirections | ForEach-Object {
+            ConvertTo-SerializableAst $_ ($Depth + 1)
+        })
     }
 
     switch -Wildcard ($typeName) {
@@ -61,11 +71,19 @@ function ConvertTo-SerializableAst {
             }
         }
 
-        'NamedBlockAst' {
-            $result.Statements = @($Node.Statements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-            $result.Unnamed = $Node.Unnamed
+        { $_ -in 'NamedBlockAst', 'StatementBlockAst' } {
+            $result.Statements = @(
+                foreach ($statement in $Node.Statements) {
+                    ConvertTo-SerializableAst $statement ($Depth + 1)
+                }
+                # PowerShell stores trap handlers separately from other statements.
+                foreach ($trap in $Node.Traps) {
+                    ConvertTo-SerializableAst $trap ($Depth + 1)
+                }
+            )
+            if ($typeName -eq 'NamedBlockAst') {
+                $result.Unnamed = $Node.Unnamed
+            }
         }
 
         'PipelineAst' {
@@ -77,9 +95,6 @@ function ConvertTo-SerializableAst {
 
         'CommandAst' {
             $result.CommandElements = @($Node.CommandElements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-            $result.Redirections = @($Node.Redirections | ForEach-Object {
                 ConvertTo-SerializableAst $_ ($Depth + 1)
             })
             $result.InvocationOperator = $Node.InvocationOperator.ToString()
@@ -203,12 +218,6 @@ function ConvertTo-SerializableAst {
             $result.Body = ConvertTo-SerializableAst $Node.Body ($Depth + 1)
         }
 
-        'StatementBlockAst' {
-            $result.Statements = @($Node.Statements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-        }
-
         'ConstantExpressionAst' {
             $result.Value = $Node.Value
         }
@@ -226,8 +235,7 @@ function ConvertTo-SerializableAst {
         }
 
         default {
-            # For any other node type, just capture the text
-            # This ensures we don't miss anything
+            # The validator rejects unsupported statements with only Type and Text.
         }
     }
 
