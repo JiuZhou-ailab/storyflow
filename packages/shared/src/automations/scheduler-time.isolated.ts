@@ -1,7 +1,8 @@
 import { expect, setSystemTime, test } from 'bun:test';
 import { buildEnvFromPayload, buildWebhookEnv } from './utils.ts';
 
-test('prompt and webhook share the local calendar date at the year boundary', () => {
+test('SchedulerTick uses the local date and time for prompt and webhook after midnight in UTC+8', () => {
+  process.env.TZ = 'Asia/Shanghai';
   setSystemTime(new Date('2026-01-01T01:05:00+08:00'));
   const payload = { workspaceId: 'test', timestamp: Date.now() };
 
