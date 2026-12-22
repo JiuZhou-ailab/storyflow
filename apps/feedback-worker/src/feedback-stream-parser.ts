@@ -94,9 +94,13 @@ interface AttachmentDraft {
   bytes?: Uint8Array
 }
 
+export function collapseRepeatedDots(value: string): string {
+  return value.replace(/\.{2,}/g, '.')
+}
+
 export function sanitizeFileName(value: string): string {
   const sanitized = value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
-  return sanitized || 'screenshot.png'
+  return collapseRepeatedDots(sanitized) || 'screenshot.png'
 }
 
 export function sniffImageMimeType(bytes: Uint8Array): string | undefined {
