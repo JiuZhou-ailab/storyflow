@@ -29,6 +29,9 @@ try {
     exit 1
 }
 
+# Track native nodes by identity so a skipped child cannot silently disappear.
+$serializedNodes = [System.Collections.Generic.HashSet[System.Management.Automation.Language.Ast]]::new()
+
 # Convert AST to serializable structure (avoiding circular Parent references)
 function ConvertTo-SerializableAst {
     param($Node, [int]$Depth = 0)
@@ -41,6 +44,7 @@ function ConvertTo-SerializableAst {
         return $null
     }
 
+    [void]$serializedNodes.Add($Node)
     $typeName = $Node.GetType().Name
 
     $result = @{
@@ -57,6 +61,8 @@ function ConvertTo-SerializableAst {
 
     switch -Wildcard ($typeName) {
         'ScriptBlockAst' {
+            # Only these blocks are validated. Other children (including clean,
+            # dynamicparam, param and using) must fail the completeness check.
             if ($Node.BeginBlock) {
                 $result.BeginBlock = ConvertTo-SerializableAst $Node.BeginBlock ($Depth + 1)
             }
@@ -65,9 +71,6 @@ function ConvertTo-SerializableAst {
             }
             if ($Node.EndBlock) {
                 $result.EndBlock = ConvertTo-SerializableAst $Node.EndBlock ($Depth + 1)
-            }
-            if ($Node.ParamBlock) {
-                $result.ParamBlock = ConvertTo-SerializableAst $Node.ParamBlock ($Depth + 1)
             }
         }
 
@@ -242,10 +245,15 @@ function ConvertTo-SerializableAst {
     return $result
 }
 
-# Build the output
+$serializedAst = ConvertTo-SerializableAst $ast 0
+# Use PowerShell's own traversal, including nested scripts, independently of
+# the fields handled by ConvertTo-SerializableAst.
+$missingNode = $ast.Find({ param($child) -not $serializedNodes.Contains($child) }, $true)
+
 $output = @{
     success = $true
-    ast = ConvertTo-SerializableAst $ast 0
+    ast = $serializedAst
+    complete = $null -eq $missingNode
     parseErrors = @($errors | ForEach-Object {
         @{
             Message = $_.Message

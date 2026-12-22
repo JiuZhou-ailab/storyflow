@@ -197,6 +197,7 @@ interface MemberExpressionAst extends ASTNode {
 
 interface ParseResult {
   success: boolean;
+  complete?: boolean;
   ast?: ScriptBlockAst;
   parseErrors?: Array<{ Message: string; Text: string; ErrorId: string }>;
   error?: string;
@@ -226,6 +227,11 @@ const DANGEROUS_CMDLETS = new Set([
   'iex',
   'invoke-command',
   'icm',
+  // A positional member or -MemberName can invoke a method. The AST cannot
+  // distinguish a property read from a call on the runtime pipeline object.
+  'foreach-object',
+  'foreach',
+  '%',
   'start-process',
   'start',
   'saps',
@@ -446,6 +452,11 @@ export function validatePowerShellCommand(
   // Validate the AST
   const subcommandResults: SubcommandResult[] = [];
   const result = validateNode(parseResult.ast, patterns, subcommandResults);
+
+  // Preserve specific rejections, but never grant access from a partial tree.
+  if (result.allowed && parseResult.complete !== true) {
+    return { allowed: false, reason: { type: 'parse_error', error: 'Incomplete PowerShell AST' } };
+  }
 
   return {
     ...result,
