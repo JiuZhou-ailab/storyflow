@@ -566,9 +566,9 @@ export function Markdown({
     [mode, onUrlClick, onFileClick, collapsible, collapsibleContext, hideFirstMermaidExpand, allowImages]
   )
 
-  // Preprocess to convert raw URLs and file paths to markdown links
+  // Lone surrogates can crash parse5 during KaTeX rendering. Unicode mode preserves valid pairs.
   const processedContent = React.useMemo(
-    () => preprocessLinks(children),
+    () => preprocessLinks(children.replace(/[\uD800-\uDFFF]/gu, '')),
     [children]
   )
 
