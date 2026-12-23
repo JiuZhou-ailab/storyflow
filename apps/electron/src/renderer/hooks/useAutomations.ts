@@ -70,6 +70,8 @@ export function loadAutomationsForWorkspace(
 export interface UseAutomationsResult extends UseAutomationActionsResult {
   automations: AutomationListItem[]
   automationWorkspace: Workspace | null
+  loadState: 'loading' | 'ready' | 'error'
+  retryLoad: () => void
 }
 
 export interface UseAutomationActionsResult {
@@ -83,7 +85,7 @@ export interface UseAutomationActionsResult {
   handleDeleteAutomation: (automationId: string) => void
   confirmDeleteAutomation: () => void
   getAutomationHistory: (automationId: string) => Promise<ExecutionEntry[]>
-  handleReplayAutomation: (automationId: string, event: string) => void
+  handleReplayAutomation: (automationId: string, event: string) => Promise<void>
 }
 
 export function useAutomationActions(
@@ -177,7 +179,9 @@ export function useAutomationActions(
     setAutomationPendingDelete(null)
   }, [pendingDeleteAutomation, activeWorkspaceId, setAutomationPendingDelete])
 
-  // Fetch execution history for a specific automation
+  // Both history views refetch when this callback changes. Replays write history
+  // without necessarily triggering an automations.json change event.
+  const [historyRevision, setHistoryRevision] = useState(0)
   const getAutomationHistory = useCallback(async (automationId: string): Promise<ExecutionEntry[]> => {
     if (!activeWorkspaceId) return []
     try {
@@ -208,19 +212,28 @@ export function useAutomationActions(
     } catch {
       return []
     }
-  }, [activeWorkspaceId, findAutomation])
+  }, [activeWorkspaceId, findAutomation, historyRevision])
 
   // Replay failed webhook actions for a specific automation
-  const handleReplayAutomation = useCallback((automationId: string, event: string) => {
+  const handleReplayAutomation = useCallback(async (automationId: string, event: string) => {
     if (!activeWorkspaceId) return
-    window.electronAPI.replayAutomation(activeWorkspaceId, automationId, event)
-      .then(() => {
+    try {
+      const { results } = await window.electronAPI.replayAutomation(activeWorkspaceId, automationId, event)
+      const failures = results.filter(result => !result.success)
+      if (failures.length) {
+        const reasons = failures.map(result => result.error || (result.statusCode ? `HTTP ${result.statusCode}` : t('automations.noResponse')))
+        toast.error(t('toast.webhookReplayFailed', { failed: failures.length, total: results.length }), {
+          description: [...new Set(reasons)].join(' · '),
+        })
+      } else {
         toast.success(t('toast.webhookReplayCompleted'))
-      })
-      .catch((err: Error) => {
-        toast.error(t("toast.replayFailed", { error: err.message }))
-      })
-  }, [activeWorkspaceId])
+      }
+    } catch (err) {
+      toast.error(t('toast.replayFailed', { error: err instanceof Error ? err.message : String(err) }))
+    } finally {
+      setHistoryRevision(value => value + 1)
+    }
+  }, [activeWorkspaceId, t])
 
   return {
     automationTestResults,
@@ -243,6 +256,12 @@ export function useAutomations(
   activeWorkspaceId: string | null | undefined,
 ): UseAutomationsResult {
   const [loaded, setLoaded] = useState<{ workspace: Workspace; automations: AutomationListItem[] } | null>(null)
+  const [failedWorkspace, setFailedWorkspace] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
+  const retryLoad = () => {
+    setFailedWorkspace(null)
+    setRetry(value => value + 1)
+  }
   const current = loaded?.workspace.id === activeWorkspaceId ? loaded : null
   const automations = current?.automations ?? EMPTY_AUTOMATIONS
   const automationWorkspace = current?.workspace ?? null
@@ -258,17 +277,23 @@ export function useAutomations(
           loadAutomationsForWorkspace(activeWorkspaceId),
         ])
         if (!cancelled && request === revision) {
-          setLoaded(workspace ? { workspace, automations: items } : null)
+          if (!workspace) {
+            setFailedWorkspace(activeWorkspaceId)
+            return
+          }
+          setLoaded({ workspace, automations: items })
+          setFailedWorkspace(null)
         }
       } catch {
-        if (!cancelled && request === revision) setLoaded(null)
+        if (!cancelled && request === revision) setFailedWorkspace(activeWorkspaceId)
       }
     }
     void load()
     const unsubscribe = window.electronAPI.onAutomationsChanged(() => { void load() })
     return () => { cancelled = true; unsubscribe() }
-  }, [activeWorkspaceId])
+  }, [activeWorkspaceId, retry])
 
   const actions = useAutomationActions(activeWorkspaceId, automations)
-  return { automations, automationWorkspace, ...actions }
+  const loadState = activeWorkspaceId && failedWorkspace === activeWorkspaceId ? 'error' : current ? 'ready' : 'loading'
+  return { automations, automationWorkspace, loadState, retryLoad, ...actions }
 }

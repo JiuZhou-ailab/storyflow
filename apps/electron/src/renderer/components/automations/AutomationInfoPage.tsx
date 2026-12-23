@@ -65,7 +65,7 @@ export function AutomationInfoPage({
 }: AutomationInfoPageProps) {
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage || i18n.language || 'en'
-  const nextRuns = automation.cron ? computeNextRuns(automation.cron, 3, automation.timezone) : []
+  const nextRuns = automation.enabled && automation.cron ? computeNextRuns(automation.cron, 3, automation.timezone) : []
 
   // Lightweight per-mount fetch — mirrors the pattern used in MessagingSettingsPage.
   // Only fired when the matcher actually declares a topic to avoid unnecessary IPC.
