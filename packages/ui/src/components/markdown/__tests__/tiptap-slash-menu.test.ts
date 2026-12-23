@@ -106,6 +106,11 @@ describe('tiptap slash menu', () => {
       expect(active('进度1/2')).toBe(false)
       expect(active('/2')).toBe(true)
       expect(active('正文 /2')).toBe(true)
+      expect(active('\u3000/2')).toBe(true)
+      expect(active('\u3000\u3000/标题')).toBe(true)
+      expect(active('正文\u3000/2')).toBe(true)
+      expect(active('正文\u00a0/2')).toBe(true)
+      expect(active('正文\u00a0/标题')).toBe(true)
 
       const formatted = state.tr.insertText('进度1/2').addMark(1, 4, editor.schema.marks.bold.create())
       expect(SlashCommandPluginKey.getState(state.apply(formatted)).active).toBe(false)

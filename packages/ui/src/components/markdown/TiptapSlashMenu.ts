@@ -522,7 +522,7 @@ export const TiptapSlashMenu = Extension.create({
 
           // A mark change can start a new text node in the middle of a line.
           const before = state.doc.resolve(range.from).nodeBefore
-          return !before || before.type.name === 'hardBreak' || before.text?.endsWith(' ') === true
+          return !before || before.type.name === 'hardBreak' || /\s$/.test(before.text ?? '')
         },
         command: ({ editor, range, props }) => {
           editor.chain().focus().deleteRange(range).setTextSelection(range.from).run()
