@@ -557,6 +557,7 @@
   "dialog.pairingCode.instructions.lark": "Send this code to your Lark / Feishu bot to connect this session.",
   "dialog.pairingCode.instructions.telegram": "Send this code to your Telegram bot to connect this session.",
   "dialog.pairingCode.instructions.whatsapp": "Share this code with whoever should connect — they send it to your WhatsApp from their own account.",
+  "dialog.pairingCode.regenerate": "Generate new code",
   "dialog.pairingCode.sendCommand.lark": "Open the bot in Lark / Feishu (DM or @mention in a group) and send the command above.",
   "dialog.pairingCode.sendCommand.telegram": "Open your bot and send the command above.",
   "dialog.pairingCode.sendCommand.whatsapp": "The sender must be a different WhatsApp account. Messages from your own account are ignored, so you can't pair yourself.",

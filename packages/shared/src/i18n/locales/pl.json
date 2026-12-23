@@ -557,6 +557,7 @@
   "dialog.pairingCode.instructions.lark": "Wyślij ten kod do swojego bota Lark / Feishu, aby połączyć tę sesję.",
   "dialog.pairingCode.instructions.telegram": "Wyślij ten kod do swojego bota Telegram, aby połączyć tę sesję.",
   "dialog.pairingCode.instructions.whatsapp": "Podziel się tym kodem z osobą, która ma się połączyć — wyśle go ze swojego konta na Twój WhatsApp.",
+  "dialog.pairingCode.regenerate": "Wygeneruj nowy kod",
   "dialog.pairingCode.sendCommand.lark": "Otwórz bota w Larku / Feishu (w prywatnej wiadomości lub przez @-wzmiankę w grupie) i wyślij powyższe polecenie.",
   "dialog.pairingCode.sendCommand.telegram": "Otwórz bota i wyślij powyższe polecenie.",
   "dialog.pairingCode.sendCommand.whatsapp": "Nadawcą musi być inne konto WhatsApp. Wiadomości z Twojego własnego konta są ignorowane, więc nie możesz sparować się sam.",

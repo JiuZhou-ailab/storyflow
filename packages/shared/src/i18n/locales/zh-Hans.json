@@ -557,6 +557,7 @@
   "dialog.pairingCode.instructions.lark": "将此代码发送给您的 Lark / 飞书机器人以连接此会话。",
   "dialog.pairingCode.instructions.telegram": "将此代码发送给您的 Telegram 机器人以连接此会话。",
   "dialog.pairingCode.instructions.whatsapp": "将此代码分享给需要连接的人 — 他们从自己的 WhatsApp 账户发送到您的 WhatsApp。",
+  "dialog.pairingCode.regenerate": "重新生成配对码",
   "dialog.pairingCode.sendCommand.lark": "在 Lark / 飞书 中打开机器人（私信或在群组中 @提及），并发送上述命令。",
   "dialog.pairingCode.sendCommand.telegram": "打开您的机器人并发送上述命令。",
   "dialog.pairingCode.sendCommand.whatsapp": "发送者必须使用其他 WhatsApp 账户。来自您自己账户的消息会被忽略，因此您无法与自己配对。",

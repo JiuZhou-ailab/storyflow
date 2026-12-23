@@ -557,6 +557,7 @@
   "dialog.pairingCode.instructions.lark": "このコードを Lark / Feishu のボットに送信してセッションを接続してください。",
   "dialog.pairingCode.instructions.telegram": "このコードをTelegramボットに送信してセッションを接続してください。",
   "dialog.pairingCode.instructions.whatsapp": "接続する相手にこのコードを共有してください。相手は自分のWhatsAppアカウントからあなたのWhatsAppに送信します。",
+  "dialog.pairingCode.regenerate": "コードを再生成",
   "dialog.pairingCode.sendCommand.lark": "Lark / Feishu でボットを開き（DM またはグループでの @ メンション）、上記のコマンドを送信してください。",
   "dialog.pairingCode.sendCommand.telegram": "ボットを開いて、上記のコマンドを送信してください。",
   "dialog.pairingCode.sendCommand.whatsapp": "送信者は別のWhatsAppアカウントである必要があります。自分のアカウントからのメッセージは無視されるため、自分自身とはペアリングできません。",
