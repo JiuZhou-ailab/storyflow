@@ -470,7 +470,7 @@ class SlashMenuView {
 
     if (props.event.key === 'Enter') {
       const item = this.surface.getSelectedItem()
-      if (!item) return true
+      if (!item) return false
       this.props.command(item)
       return true
     }
@@ -511,7 +511,7 @@ export const TiptapSlashMenu = Extension.create({
           const items = createSlashCommandItems(editor)
           return filterSlashCommandItems(items, query)
         },
-        allow: ({ editor, state }) => {
+        allow: ({ editor, state, range }) => {
           const { selection } = state
 
           if (!editor.isEditable) return false
@@ -520,7 +520,9 @@ export const TiptapSlashMenu = Extension.create({
           if (editor.isActive('codeBlock')) return false
           if (editor.isActive('code')) return false
 
-          return true
+          // A mark change can start a new text node in the middle of a line.
+          const before = state.doc.resolve(range.from).nodeBefore
+          return !before || before.type.name === 'hardBreak' || before.text?.endsWith(' ') === true
         },
         command: ({ editor, range, props }) => {
           editor.chain().focus().deleteRange(range).setTextSelection(range.from).run()
