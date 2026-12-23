@@ -8,6 +8,7 @@ import { type Env } from './index'
 import {
   admitBilling,
   handlePaymentDispatchQueue,
+  maintainDebts,
   maintainPayments,
   settleUsage,
   type PaymentDispatchMessage,
@@ -561,7 +562,7 @@ try {
 
   //    5e) Queue saturates the default 32-debit global cap FIRST -> synchronous admitBilling debt collection
   //        on a 33rd account MUST NOT exceed 32 concurrent Jumeng debits; it leaves the debt intact and returns
-  //        wallet_payment_due, then collects & admits cleanly once a slot opens (persisting sending before deduct).
+  //        wallet_payment_collecting, then collects & admits cleanly once a slot opens (persisting sending before deduct).
   enqueued.length = 0
   for (let i = 1; i <= 40; i++) balances.set(100 + i, 100)
   const qFirstSettled = await Promise.all(
@@ -590,11 +591,12 @@ try {
     assert.equal(maxActiveTotal, 32)
     const debitsAtCap32 = debits.length
     await maintainPayments(baseEnv, providerFetch)
+    await maintainDebts(baseEnv, 0, providerFetch)
     assert.equal(maxActiveTotal, 32)
     assert.equal(debits.length, debitsAtCap32)
 
     const blockedDebtAdmit = await admitBilling(baseEnv, { subject: 'feishu:user-33', model: 'gpt-5.6-sol' }, providerFetch)
-    assert.deepEqual(blockedDebtAdmit, { code: 'wallet_payment_due' })
+    assert.deepEqual(blockedDebtAdmit, { code: 'wallet_payment_collecting' })
     assert.equal(maxActiveTotal, 32)
     assert.equal(debits.length, debitsAtCap32)
     assert.equal(await db.prepare('SELECT status FROM billing_charges WHERE usage_id = ?').bind(user33Debt.usageId).first('status'), 'debt')
@@ -682,7 +684,7 @@ try {
     const debitsAtDebtFirstFull = debits.length
     // Another account's synchronous debt collection AND fallback Cron MUST NOT exceed 32 while 1 debt + 31 queue are in flight.
     const blockedUser34Admit = await admitBilling(baseEnv, { subject: 'feishu:user-34', model: 'gpt-5.6-sol' }, providerFetch)
-    assert.deepEqual(blockedUser34Admit, { code: 'wallet_payment_due' })
+    assert.deepEqual(blockedUser34Admit, { code: 'wallet_payment_collecting' })
     await maintainPayments(baseEnv, providerFetch)
     assert.equal(maxActiveTotal, 32)
     assert.equal(debits.length, debitsAtDebtFirstFull)
@@ -744,7 +746,7 @@ try {
     assert.equal(lowPending37Msg.acked, 0)
     assert.deepEqual(lowPending37Msg.retries, [5])
     const blockedLow38 = await admitBilling(lowCapEnv, { subject: 'feishu:user-38', model: 'gpt-5.6-sol' }, providerFetch)
-    assert.deepEqual(blockedLow38, { code: 'wallet_payment_due' })
+    assert.deepEqual(blockedLow38, { code: 'wallet_payment_collecting' })
     await maintainPayments(lowCapEnv, providerFetch)
     assert.equal(maxActiveTotal, 2)
     assert.equal(debits.length, debitsAtLowCap)
@@ -964,7 +966,7 @@ try {
     }
     assert.deepEqual(
       await admitBilling(stall110Env, { subject: 'feishu:user-36', model: 'gpt-5.6-sol' }, providerFetch),
-      { code: 'wallet_payment_due' },
+      { code: 'wallet_payment_collecting' },
     )
     assert.equal(debits.length, debitsBeforeWindowGuard)
     assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM billing_payments WHERE usage_id = ?').bind(partialDebt.usageId).first<number>('n'), 0)
@@ -1138,7 +1140,7 @@ try {
     }
     assert.deepEqual(
       await admitBilling(stall112Env, { subject: 'feishu:user-40', model: 'gpt-5.6-sol' }, providerFetch),
-      { code: 'wallet_payment_due' },
+      { code: 'wallet_payment_collecting' },
     )
     assert(releasedAttempt)
     assert.equal(debits.length, debitsBeforeReuse)
@@ -1210,7 +1212,7 @@ try {
         fakeNow += debitStartMs.length === 1 ? firstMs : secondMs
       }
       try {
-        assert.deepEqual(await admitBilling(baseEnv, { subject, model: 'gpt-5.6-sol' }, providerFetch), { code: 'wallet_payment_due' })
+        assert.deepEqual(await admitBilling(baseEnv, { subject, model: 'gpt-5.6-sol' }, providerFetch), { code: 'wallet_payment_collecting' })
       } finally {
         onDeduct = undefined
       }
@@ -1225,6 +1227,75 @@ try {
         { status: 'debt', paid_points: 0, payment: null, confirmed_points: null, started_at: null, finished_at: null },
       ])
     }
+
+    // #539: two crossing-cutoff accounts recover without another admission. The unknown
+    // debt for user 39 is still isolated, even though that account is fully funded.
+    const beforeRecovery = debits.length
+    await maintainDebts(baseEnv, 0, providerFetch)
+    assert.deepEqual(debits.slice(beforeRecovery).map(row => row.userId).sort(), [141, 142])
+
+    const subject = 'feishu:backlog'
+    const input = { subject, model: 'gpt-5.6-sol' }
+    await seedUser(subject, 143, 'Backlog')
+    for (let i = 0; i < 23; i++) await seedDebt(subject, i < 7 ? 2 : 1)
+    const debitCount = () => debits.filter(d => d.userId === 143).length
+    balances.set(143, 29)
+    await maintainDebts(baseEnv, 0, providerFetch)
+    assert.equal(debitCount(), 0, 'cannot cover all 30 points')
+    assert.deepEqual(await admitBilling(baseEnv, input, providerFetch), { code: 'wallet_payment_due' })
+
+    balances.set(143, 15_000)
+    const slowDebtRead = wrapD1(db, async (sql, _kind, proceed) => {
+      if (sql.includes('AS remainder')) fakeNow += 14_001
+      return proceed()
+    })
+    await maintainDebts({ ...baseEnv, ACCESS_DB: slowDebtRead }, 0, providerFetch)
+    assert.equal(debitCount(), 0, 'reserve a full wallet timeout before a background claim')
+    onDeduct = () => { fakeNow += 1_000 }
+    try {
+      assert.deepEqual(await admitBilling(baseEnv, input, providerFetch), { code: 'wallet_payment_collecting' })
+      assert.equal(debitCount(), 8)
+    } finally { onDeduct = undefined }
+
+    // Hold a background claim across a duplicate tick and a manual retry.
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    onDeduct = () => { entered.resolve(); return release.promise }
+    const recovery = maintainDebts(baseEnv, 0, providerFetch)
+    try {
+      await Promise.race([entered.promise, recovery.then(() => { throw new Error('No debt claimed') })])
+      await maintainDebts(baseEnv, 0, providerFetch)
+      assert.deepEqual(await admitBilling(baseEnv, input, providerFetch), { code: 'wallet_payment_collecting' })
+      assert.equal(debitCount(), 9)
+    } finally {
+      onDeduct = undefined
+      release.resolve()
+      await recovery
+    }
+    assert.equal(debitCount(), 16)
+    await maintainDebts(baseEnv, 300_000, providerFetch)
+    assert.equal(debitCount(), 23)
+    assert.equal(balances.get(143), 14_970)
+    assert.equal(await db.prepare(`SELECT COUNT(DISTINCT usage_id) AS n FROM billing_payments
+      WHERE user_id = 143 AND kind = 'debt_collection' AND status = 'confirmed'`).first<number>('n'), 23)
+    assert('id' in await admitBilling(baseEnv, input, providerFetch))
+    assert.equal(debitCount(), 23)
+
+    // Rotation reaches a newly funded account behind four indefinitely empty wallets.
+    for (let i = 0; i < 5; i++) {
+      const debtor = `feishu:batch-${i}`
+      await seedUser(debtor, 150 + i, 'Batch')
+      await seedDebt(debtor, 5, 2)
+    }
+    balances.set(154, 10)
+    await maintainDebts(baseEnv, 0, providerFetch)
+    assert.equal(balances.get(154), 10)
+    loseNextDeductResponse = true
+    await maintainDebts(baseEnv, 300_000, providerFetch)
+    assert.equal(balances.get(154), 7)
+    await maintainDebts(baseEnv, 900_000, providerFetch)
+    assert.equal(balances.get(154), 7)
+    assert.equal(await db.prepare('SELECT status FROM billing_payments WHERE user_id = 154').first('status'), 'unknown')
   } finally {
     Date.now = realDateNow
     console.warn = realConsoleWarn

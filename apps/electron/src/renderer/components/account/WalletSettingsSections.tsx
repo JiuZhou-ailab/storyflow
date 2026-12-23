@@ -8,7 +8,7 @@ import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { SettingsCard, SettingsCardContent, SettingsSection } from '@/components/settings'
-import { formatWalletPoints, getJumengBindingMessage, requestWallet } from './wallet'
+import { formatWalletPoints, getJumengBindingMessage, getWalletPaymentMessage, requestWallet } from './wallet'
 
 type WalletLoad = { status: 'loading' | 'unavailable' } | { status: 'ready'; view: WalletView; revision: number }
 
@@ -75,14 +75,9 @@ export function WalletSettingsSections({ accountKey, authorizationVersion, feish
             {(load.status === 'loading' || (load.status === 'ready' && binding)) && (
               <div className="border-t border-border/60 pt-3">
                 {load.status === 'ready' && binding
-                  ? <JumengBalance key={binding.userId} accountKey={accountKey} revision={load.revision} />
+                  ? <JumengBalance key={binding.userId} accountKey={accountKey} revision={load.revision} paymentStatus={load.view.paymentStatus} />
                   : <WalletBalanceSkeleton />}
               </div>
-            )}
-            {wallet && wallet.paymentStatus !== 'ready' && (
-              <p role="status" className={wallet.paymentStatus === 'payment_due' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
-                {t(wallet.paymentStatus === 'payment_due' ? 'settings.wallet.paymentDue' : 'settings.wallet.paymentUnconfirmed')}
-              </p>
             )}
           </SettingsCardContent>
         </SettingsCard>
@@ -92,9 +87,14 @@ export function WalletSettingsSections({ accountKey, authorizationVersion, feish
   )
 }
 
-function JumengBalance({ accountKey, revision }: { accountKey: string; revision: number }) {
+function JumengBalance({ accountKey, revision, paymentStatus }: {
+  accountKey: string
+  revision: number
+  paymentStatus: WalletView['paymentStatus']
+}) {
   const { t, i18n } = useTranslation()
   const [balance, setBalance] = useState<WalletBalance | null>()
+  const paymentMessage = getWalletPaymentMessage(paymentStatus, balance)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -115,6 +115,11 @@ function JumengBalance({ accountKey, revision }: { accountKey: string; revision:
           {(!balance || balance.stale) && (
             <p className="mt-1 text-xs text-muted-foreground" title={balance ? new Date(balance.asOf).toLocaleString(i18n.language) : undefined}>
               {t('settings.wallet.jumengUnavailable')}
+            </p>
+          )}
+          {paymentMessage && (
+            <p className={`mt-3 text-sm ${paymentMessage === 'settings.wallet.paymentDue' ? 'text-destructive' : 'text-muted-foreground'}`}>
+              {t(paymentMessage)}
             </p>
           )}
         </>

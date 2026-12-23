@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { WalletView } from '@craft-agent/shared/billing'
-import { formatWalletPoints, getWalletPreflightMessage } from '../wallet'
+import { formatWalletPoints, getWalletPaymentMessage, getWalletPreflightMessage } from '../wallet'
 
 const wallet: WalletView = {
   currency: 'JM_POINT', paymentStatus: 'ready',
@@ -21,6 +21,17 @@ describe('wallet presentation', () => {
       .toBe('settings.wallet.bindingLookupFailed')
     expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_due' }))).toBeUndefined()
     expect(await getWalletPreflightMessage(model, async () => ({ ...wallet, paymentStatus: 'payment_unconfirmed' }))).toBeUndefined()
+  })
+
+  test('only a live shortfall prompts for points, even if the earlier summary showed debt', () => {
+    const live = { balance: '15000', asOf: 123, stale: false }
+    expect(getWalletPaymentMessage('payment_due', { ...live, debtStatus: 'collecting' })).toBe('settings.wallet.paymentCollecting')
+    expect(getWalletPaymentMessage('payment_due', { ...live, debtStatus: 'clear' })).toBeUndefined()
+    expect(getWalletPaymentMessage('payment_due', { ...live, debtStatus: 'insufficient' })).toBe('settings.wallet.paymentDue')
+    expect(getWalletPaymentMessage('payment_due', { ...live, stale: true, debtStatus: 'insufficient' })).toBe('settings.wallet.paymentPending')
+    expect(getWalletPaymentMessage('payment_due', live)).toBe('settings.wallet.paymentPending')
+    expect(getWalletPaymentMessage('payment_due', null)).toBe('settings.wallet.paymentPending')
+    expect(getWalletPaymentMessage('payment_unconfirmed', live)).toBe('settings.wallet.paymentUnconfirmed')
   })
 
   test('displays two rounded fractional digits without converting balances to floating point', () => {

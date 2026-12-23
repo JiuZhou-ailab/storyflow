@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { D1Database, D1DatabaseSession } from '@cloudflare/workers-types'
 import {
+  DEBT_CRON,
   DEFAULT_PAYMENT_DISPATCH_CONCURRENCY,
   MAX_WORKER_PAYMENT_DISPATCH_CONCURRENCY,
   admitBilling,
@@ -22,6 +23,11 @@ import {
   runPaymentDispatchBatch,
 } from './payment-dispatch'
 import { walletProvider } from './wallet-provider'
+
+test.each(['wrangler.toml', 'wrangler.staging.toml'])('%s routes the separate debt sweep', async file => {
+  const config = Bun.TOML.parse(await Bun.file(join(import.meta.dir, '..', file)).text())
+  expect(config).toMatchObject({ triggers: { crons: ['*/5 * * * *', DEBT_CRON] } })
+})
 
 test('Jumeng lookup, balance and debit each use a ten-second timeout', async () => {
   const timeout = spyOn(AbortSignal, 'timeout')

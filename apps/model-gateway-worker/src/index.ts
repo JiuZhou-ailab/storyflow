@@ -431,7 +431,7 @@ export async function handleRequest(
         ? 'unavailable'
         : code === 'wallet_jumeng_unbound'
           ? 'unbound'
-          : code === 'wallet_payment_due'
+          : code === 'wallet_payment_due' || code === 'wallet_payment_collecting'
             ? 'payment_due'
             : 'insufficient'
       const status = WALLET_FAILURES[code].status
@@ -781,6 +781,7 @@ async function billingAuthorityReady(env: Env): Promise<boolean> {
 const WALLET_FAILURES: Record<WalletErrorCode, { status: number; message: string }> = {
   wallet_jumeng_unbound: { status: 402, message: 'No Jumeng account is linked' },
   wallet_jumeng_insufficient_balance: { status: 402, message: 'Insufficient Jumeng balance' },
+  wallet_payment_collecting: { status: 402, message: 'Previous Jumeng charges are being collected. Try again shortly.' },
   wallet_payment_due: { status: 402, message: 'A previous Jumeng payment is still due' },
   wallet_unavailable: { status: 503, message: 'Wallet is unavailable' },
 }

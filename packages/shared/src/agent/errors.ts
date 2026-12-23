@@ -400,6 +400,7 @@ export function parseError(
     lowerMessage.includes('payment required') ||
     lowerMessage.includes('wallet_jumeng_unbound') ||
     lowerMessage.includes('wallet_jumeng_insufficient_balance') ||
+    lowerMessage.includes('wallet_payment_collecting') ||
     lowerMessage.includes('wallet_payment_due')
   ) {
     code = 'billing_error';

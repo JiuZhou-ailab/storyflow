@@ -215,10 +215,13 @@ function readWalletReply(kind: WalletRequest['kind'], body: Record<string, unkno
       } }
     }
     case 'jumeng': {
-      const { balance, asOf, stale } = body
+      const { balance, asOf, stale, debtStatus } = body
       if (!isWalletDecimal(balance) || typeof asOf !== 'number' || !Number.isFinite(asOf)
         || typeof stale !== 'boolean') return unavailable
-      return { ok: true, data: { balance, asOf, stale } }
+      return { ok: true, data: {
+        balance, asOf, stale,
+        ...(!stale && (debtStatus === 'clear' || debtStatus === 'insufficient' || debtStatus === 'collecting') && { debtStatus }),
+      } }
     }
     case 'entries': {
       const { nextCursor } = body
