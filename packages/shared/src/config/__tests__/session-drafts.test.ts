@@ -57,6 +57,41 @@ describe('session draft storage', () => {
     })
   })
 
+  it('keeps UNC and extended paths when saving another session', () => {
+    const configDir = makeConfigDir()
+    const draft = {
+      text: 'caption',
+      attachments: [
+        { path: String.raw`\\server\share\a.png`, name: 'a.png' },
+        { path: String.raw`\\?\C:\docs\b.pdf`, name: 'b.pdf' },
+        { path: String.raw`\\?\UNC\server\share\c.txt`, name: 'c.txt' },
+      ],
+    }
+    runEval(configDir, `setSessionDraft('s1', ${JSON.stringify(draft)})`)
+    runEval(configDir, "setSessionDraft('s2', { text: 'other' })")
+    const output = runEval(configDir, "console.log(JSON.stringify(getSessionDraft('s1')))")
+    expect(JSON.parse(output)).toEqual(draft)
+  })
+
+  it('drops only invalid attachments when rewriting stored drafts', () => {
+    const configDir = makeConfigDir()
+    const file = { path: '/tmp/a.png', name: 'a.png' }
+    const paste = { path: 'b.txt', name: 'b.txt', content: { type: 'text', mimeType: 'text/plain', size: 2, text: 'hi' } }
+    const draftsPath = join(configDir, 'drafts.json')
+    writeFileSync(draftsPath, JSON.stringify({
+      drafts: {
+        s1: { text: 'keep', attachments: [file, null, { path: 'bad', name: 'bad' }, paste] },
+        s2: { text: 'also keep', attachments: 'invalid' },
+      },
+    }))
+    runEval(configDir, "setSessionDraft('s3', { text: 'other' })")
+    expect(JSON.parse(readFileSync(draftsPath, 'utf-8')).drafts).toEqual({
+      s1: { text: 'keep', attachments: [file, paste] },
+      s2: { text: 'also keep' },
+      s3: { text: 'other' },
+    })
+  })
+
   it('round-trips an attachments-only draft (empty text)', () => {
     const configDir = makeConfigDir()
     runEval(configDir, "setSessionDraft('s1', { text: '', attachments: [{ path: '/tmp/a.png', name: 'a.png' }] })")
@@ -135,7 +170,7 @@ describe('session draft storage', () => {
     expect(JSON.parse(output)).toEqual({})
   })
 
-  it('rejects on load: 0.8.11-shape ref (synthetic filename path, no content)', () => {
+  it('keeps text when dropping a 0.8.11 synthetic filename without content', () => {
     const configDir = makeConfigDir()
     const draftsPath = join(configDir, 'drafts.json')
     writeFileSync(draftsPath, JSON.stringify({
@@ -148,8 +183,7 @@ describe('session draft storage', () => {
       updatedAt: 0,
     }), 'utf-8')
     const output = runEval(configDir, "console.log(JSON.stringify(getAllSessionDrafts()))")
-    // Entire draft is dropped (attachment validator fails → ref fails → draft fails)
-    expect(JSON.parse(output)).toEqual({})
+    expect(JSON.parse(output)).toEqual({ s1: { text: 'note' } })
   })
 
   it('discards legacy string-shaped drafts on load', () => {
