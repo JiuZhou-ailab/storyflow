@@ -79,7 +79,21 @@ export function getMarketSkillVisual(skill: MarketSkillSummary) {
   return resolveSkillVisual([skill.slug, skill.displayName, ...skill.tags, ...skill.roots])
 }
 
-export default function SkillsHubPage() {
+interface InstalledListPosition {
+  query: string
+  scrollTop: number
+}
+
+// Keep the return position scoped to this panel while the detail route replaces the list.
+export default function SkillsHubPage({ detail }: { detail?: React.ReactNode }) {
+  const [position, setPosition] = React.useState<InstalledListPosition>()
+  return detail ?? <SkillsList position={position} onOpenInstalled={setPosition} />
+}
+
+function SkillsList({ position, onOpenInstalled }: {
+  position?: InstalledListPosition
+  onOpenInstalled: (position: InstalledListPosition) => void
+}) {
   const { t, i18n } = useTranslation()
   const skills = useAtomValue(skillsAtom)
   const sources = useAtomValue(sourcesAtom)
@@ -92,8 +106,12 @@ export default function SkillsHubPage() {
   const [catalog, setCatalog] = React.useState(initialCatalog)
   const { skills: marketSkills, updatedAt: catalogUpdatedAt, error: catalogError, loading: catalogLoading } = catalog
   const catalogRequest = React.useRef<ReturnType<typeof window.electronAPI.listSkillsFromMarket> | null>(null)
-  const [activeTab, setActiveTab] = React.useState<SkillsTab>('discover')
-  const [query, setQuery] = React.useState('')
+  const [activeTab, setActiveTab] = React.useState<SkillsTab>(position ? 'installed' : 'discover')
+  const [query, setQuery] = React.useState(position?.query ?? '')
+  const listRef = React.useRef<HTMLElement>(null)
+  React.useLayoutEffect(() => {
+    if (position && listRef.current) listRef.current.scrollTop = position.scrollTop
+  }, [position])
   const [catalogView, setCatalogView] = React.useState<CatalogView>('all')
   const [installingSlug, setInstallingSlug] = React.useState<string | null>(null)
   const [upgradingSlug, setUpgradingSlug] = React.useState<string | null>(null)
@@ -199,8 +217,9 @@ export default function SkillsHubPage() {
   )
 
   const openSkill = React.useCallback((skill: LoadedSkill) => {
+    onOpenInstalled({ query, scrollTop: listRef.current?.scrollTop ?? 0 })
     navigate(routes.view.skills(skill.slug))
-  }, [])
+  }, [onOpenInstalled, query])
 
   const openMarketSkill = React.useCallback(async (skill: MarketSkillSummary) => {
     const requestId = ++detailRequestId.current
@@ -312,7 +331,7 @@ export default function SkillsHubPage() {
   }, [t, upgradingSlug, workspaceId])
 
   return (
-    <main className="relative h-full min-h-0 overflow-y-auto bg-background text-foreground">
+    <main ref={listRef} className="relative h-full min-h-0 overflow-y-auto bg-background text-foreground">
       <div aria-hidden="true" className="titlebar-drag-region absolute inset-x-0 top-0 h-8 sm:h-10" />
       <div className="mx-auto w-full max-w-5xl px-6 py-8 sm:px-8 sm:py-10">
         <header className="titlebar-drag-region flex flex-wrap items-start justify-between gap-4">
