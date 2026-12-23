@@ -9,6 +9,17 @@ import { isSensitiveFilePath } from '@craft-agent/shared/utils/file-safety'
 export const MAX_DROPPED_ATTACHMENT_FILES = 100
 export const MAX_DROPPED_ATTACHMENT_BYTES = 200 * 1024 * 1024
 
+// The shared reader imports Node fs. The boundary test checks parity with MAX_ATTACHMENT_BYTES.
+export const MAX_ATTACHMENT_MIB = 20
+export const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MIB * 1024 * 1024
+
+export function oversizedAttachmentNames(
+  files: readonly Pick<File, 'name' | 'size'>[],
+  names?: readonly string[],
+): string[] {
+  return files.flatMap((file, index) => file.size > MAX_ATTACHMENT_BYTES ? [names?.[index] ?? file.name] : [])
+}
+
 export type AttachmentBatchLimitError = 'too_many_files' | 'total_size_exceeded'
 
 export interface InputCompositionMeta {
@@ -51,6 +62,9 @@ export interface DroppedFile {
 export interface DroppedFileCollection {
   files: DroppedFile[]
   skippedSensitiveFiles: number
+  skippedPaths: string[]
+  failedPaths: string[]
+  emptyDirectories: string[]
 }
 
 interface DroppedDataTransferItem {
@@ -101,12 +115,10 @@ export async function readAttachmentBatch<TFile>(
   return attachments.filter((attachment): attachment is FileAttachment => attachment !== null)
 }
 
-function readDroppedFile(entry: FileSystemFileEntry): Promise<File | null> {
-  return new Promise(resolve => entry.file(resolve, () => resolve(null)))
-}
-
-function readDirectoryBatch(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
-  return new Promise(resolve => reader.readEntries(resolve, () => resolve([])))
+function addDroppedFile(result: DroppedFileCollection, file: File, relativePath: string) {
+  const limitError = getAttachmentBatchLimitError([...result.files.map(item => item.file), file])
+  if (limitError) throw new Error(limitError)
+  result.files.push({ file, relativePath })
 }
 
 async function collectDroppedEntry(
@@ -119,26 +131,37 @@ async function collectDroppedEntry(
   if (entry.isFile) {
     if (parentPath && isSensitiveFilePath(relativePath)) {
       result.skippedSensitiveFiles++
+      result.skippedPaths.push(relativePath)
       return
     }
-    const file = await readDroppedFile(entry as FileSystemFileEntry)
-    if (file) {
-      const limitError = getAttachmentBatchLimitError([
-        ...result.files.map(({ file: collectedFile }) => collectedFile),
-        file,
-      ])
-      if (limitError) throw new Error(limitError)
-      result.files.push({ file, relativePath })
-    }
+    const file = await new Promise<File>((resolve, reject) =>
+      (entry as FileSystemFileEntry).file(resolve, reject),
+    ).catch(() => null)
+    if (file) addDroppedFile(result, file, relativePath)
+    else result.failedPaths.push(relativePath)
     return
   }
 
-  if (!entry.isDirectory) return
+  if (!entry.isDirectory) {
+    result.skippedPaths.push(relativePath)
+    return
+  }
 
-  const reader = (entry as FileSystemDirectoryEntry).createReader()
+  let reader: FileSystemDirectoryReader | undefined
   while (true) {
-    const children = await readDirectoryBatch(reader)
-    if (children.length === 0) return
+    const firstBatch = !reader
+    let children: FileSystemEntry[]
+    try {
+      reader ??= (entry as FileSystemDirectoryEntry).createReader()
+      children = await new Promise<FileSystemEntry[]>(reader.readEntries.bind(reader))
+    } catch {
+      result.failedPaths.push(relativePath)
+      return
+    }
+    if (children.length === 0) {
+      if (firstBatch) result.emptyDirectories.push(relativePath)
+      return
+    }
     for (const child of children) {
       await collectDroppedEntry(child, relativePath, result)
     }
@@ -146,35 +169,19 @@ async function collectDroppedEntry(
 }
 
 export async function collectDroppedFiles(dataTransfer: DroppedDataTransfer): Promise<DroppedFileCollection> {
-  const items = Array.from(dataTransfer.items)
-  if (items.length === 0) {
-    return {
-      files: Array.from(dataTransfer.files, file => ({ file, relativePath: file.name })),
-      skippedSensitiveFiles: 0,
-    }
+  const result: DroppedFileCollection = {
+    files: [], skippedSensitiveFiles: 0, skippedPaths: [], failedPaths: [], emptyDirectories: [],
   }
+  // The drag data store becomes protected as soon as the drop handler yields.
+  const items = Array.from(dataTransfer.items).filter(item => item.kind === 'file')
+  const captured = items.map(item => item.webkitGetAsEntry?.() ?? item.getAsFile?.())
+  if (items.length === 0) captured.push(...Array.from(dataTransfer.files))
 
-  const result: DroppedFileCollection = { files: [], skippedSensitiveFiles: 0 }
-  for (const item of items) {
-    if (item.kind !== 'file') continue
-
-    const entry = item.webkitGetAsEntry?.()
-    if (entry) {
-      await collectDroppedEntry(entry, '', result)
-      continue
-    }
-
-    const file = item.getAsFile?.()
-    if (file) {
-      const limitError = getAttachmentBatchLimitError([
-        ...result.files.map(({ file: collectedFile }) => collectedFile),
-        file,
-      ])
-      if (limitError) throw new Error(limitError)
-      result.files.push({ file, relativePath: file.name })
-    }
+  for (const item of captured) {
+    if (!item) continue
+    if ('isDirectory' in item) await collectDroppedEntry(item, '', result)
+    else addDroppedFile(result, item, item.name)
   }
-
   return result
 }
 
