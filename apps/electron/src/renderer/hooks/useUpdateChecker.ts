@@ -101,13 +101,19 @@ function useUpdateCheckerController(): UseUpdateCheckerResult {
       // Dismiss the update toast first
       toast.dismiss(UPDATE_TOAST_ID)
       toast.info(t('toast.installingUpdate'), {
+        id: 'update-install',
         description: t('toast.appWillRestart'),
         duration: 5000,
       })
       await window.electronAPI.installUpdate()
     } catch (error) {
+      if (String(error).endsWith('Update cancelled: unsaved document')) {
+        toast.dismiss('update-install')
+        return
+      }
       console.error('[useUpdateChecker] Install failed:', error)
       toast.error(t('toast.failedToInstallUpdate'), {
+        id: 'update-install',
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
