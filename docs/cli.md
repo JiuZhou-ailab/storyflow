@@ -167,31 +167,19 @@ craft-cli --validate-server
 
 When no `--url` is provided, `--validate-server` automatically spawns a local headless server (same as the `run` command), runs the validation, and shuts it down.
 
-Runs a 21-step integration test covering the full server lifecycle including source and skill creation:
+By default, each run creates a new workspace, even when the server already has projects. The CLI removes its local temporary directory after validation. With `--url`, it creates a unique `.craft-validate-*` directory under the server user's home. The server has no workspace removal RPC, so registrations and remote directories can remain after a run.
 
-1. Connect + handshake
-2. `credentials:healthCheck`
-3. `system:versions`
-4. `system:homeDir`
-5. `workspaces:get`
-6. `sessions:get`
-7. `LLM_Connection:list`
-8. `sources:get`
-9. `sessions:create` (temporary `__cli-validate-*` session)
-10. `sessions:getMessages`
-11. Send message + stream (text response)
-12. Send message + tool use (Bash tool)
-13. `sources:create` (temporary Cat Facts API source)
-14. Send + source mention (uses the created source)
-15. Send + skill create (writes SKILL.md via Bash)
-16. `skills:get` (verify skill appears)
-17. Send + skill mention (invokes the created skill)
-18. `skills:delete` (cleanup)
-19. `sources:delete` (cleanup)
-20. `sessions:delete` (cleanup)
-21. Disconnect
+To use a specific workspace, pass `--workspace-dir <path>`. For a remote server, use an absolute path on that server.
 
-**Note:** This test mutates workspace state — it creates and deletes a temporary session, source, and skill. All resources are cleaned up on completion. Continues on failure and reports a summary. Use `--json` for machine-readable output.
+```bash
+craft-cli --validate-server --workspace-dir .github/agents
+```
+
+Validation exercises the handshake, credentials, sessions, streaming, tools, branching, sources, skills, automations and webhooks. It creates and deletes test resources. Use a disposable workspace and avoid concurrent edits during validation.
+
+Before installing the test template, the CLI reads `automations.json` and `automations-history.jsonl` through the same server connection. Only a file-not-found response counts as absence. Other read errors stop validation before installation. On completion, failure, SIGINT or SIGTERM, the CLI restores the original text and deletes files that were originally absent before disconnecting. Allow cleanup to finish. A forced kill or loss of server connectivity can prevent recovery.
+
+Use `--json` for a machine-readable summary.
 
 ## Scripting Patterns
 

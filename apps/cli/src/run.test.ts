@@ -12,6 +12,7 @@ import type { SpawnedServer } from './server-spawner.ts'
 interface MockServerOptions {
   /** What LLM_Connection:list returns */
   connections?: unknown[]
+  fileRpc?: (channel: string, args: unknown[]) => unknown
 }
 
 interface MockServer {
@@ -79,6 +80,22 @@ function createMockServer(opts?: MockServerOptions): MockServer {
 
           let result: unknown
           switch (ch) {
+            case 'system:homeDir':
+              result = '/server/home'
+              break
+            case 'file:read':
+            case 'file:write':
+            case 'file:delete':
+              try {
+                result = opts?.fileRpc?.(ch, envelope.args ?? [])
+              } catch (error) {
+                ws.send(serializeEnvelope({
+                  id: envelope.id, type: 'response', channel: ch,
+                  error: { code: 'HANDLER_ERROR', message: (error as Error).message },
+                }))
+                return
+              }
+              break
             case 'workspaces:get':
               result = [{ id: 'ws-1', name: 'Test Workspace' }]
               break
@@ -425,4 +442,62 @@ describe('run command', () => {
 
     client.destroy()
   })
+})
+
+describe('--validate-server automation recovery', () => {
+  const scenarios = process.platform === 'win32'
+    ? ['read error', 'write error']
+    : ['read error', 'write error', 'SIGINT', 'SIGTERM']
+
+  for (const scenario of scenarios) {
+    it(`protects the server files on ${scenario}`, async () => {
+      const config = '/server/project/automations.json'
+      const history = '/server/project/automations-history.jsonl'
+      const original = { [config]: '{ "version": 2 }\r\n', [history]: 'previous\n' }
+      const files: Record<string, string> = { ...original }
+      let installed = false
+      const server = createMockServer({
+        fileRpc(channel, [path, content]) {
+          const key = String(path)
+          if (channel === 'file:read') {
+            if (scenario === 'read error') throw new Error('EACCES: permission denied')
+            return files[key]
+          }
+          if (channel === 'file:delete') {
+            delete files[key]
+            return
+          }
+          files[key] = String(content)
+          if (!installed && key === config) {
+            installed = true
+            files[history] = 'changed'
+            if (scenario === 'write error') throw new Error('lost acknowledgement')
+            proc.kill(scenario as 'SIGINT' | 'SIGTERM')
+          }
+        },
+      })
+      const proc = Bun.spawn([process.execPath, 'apps/cli/src/index.ts', '--validate-server',
+        '--url', server.url, '--workspace-dir', '/server/project', '--no-spinner'], {
+        cwd: import.meta.dir + '/../../..',
+        stdout: 'ignore', stderr: 'pipe',
+      })
+      try {
+        const stderr = await new Response(proc.stderr).text()
+        expect(await proc.exited).toBe(scenario === 'SIGINT' ? 130 : scenario === 'SIGTERM' ? 143 : 1)
+        if (scenario === 'read error') {
+          expect(stderr).toContain('Cannot read ' + config)
+          expect(stderr).toContain('EACCES')
+          expect(server.invokedChannels).not.toContain('file:write')
+          expect(server.invokedChannels).not.toContain('file:delete')
+        } else {
+          expect(installed).toBe(true)
+          expect(server.invokeArgs['file:write']?.[0]?.[1]).toContain('CLI Validate Condition Pass')
+        }
+        expect(files).toEqual(original)
+      } finally {
+        if (proc.exitCode === null) proc.kill()
+        server.close()
+      }
+    }, 10000)
+  }
 })
