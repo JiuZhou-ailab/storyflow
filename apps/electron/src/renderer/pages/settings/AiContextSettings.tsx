@@ -124,6 +124,7 @@ function ContextEditor({ field, placeholder, maxLength }: {
           value={value}
           onChange={field.change}
           placeholder={placeholder}
+          className={field === profile ? '[&_textarea]:max-h-72' : undefined}
           maxLength={maxLength}
           rows={field === profile ? 5 : 6}
         />

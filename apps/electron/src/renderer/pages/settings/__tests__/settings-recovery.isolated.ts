@@ -17,7 +17,7 @@ const entry = `
   import { ShortcutsSettingsContent } from './ShortcutsPage'
   import { ClientSignInForm } from '@/components/auth/ClientSignInForm'
   import { UpdateCheckerProvider, useUpdateChecker } from '@/hooks/useUpdateChecker'
-  import { toast } from 'sonner'
+  import { Toaster } from 'sonner'
   import { isMac } from '@/lib/platform'
 
   const root = createRoot(document.getElementById('root'))
@@ -143,18 +143,20 @@ const entry = `
       await until(() => text().includes(i18n.t('settings.invalidLogin')), 'closed registration')
     }
     if (scenario === 'install') {
-      root.render(<UpdateCheckerProvider><Install /></UpdateCheckerProvider>)
+      root.render(<UpdateCheckerProvider><Install /><Toaster /></UpdateCheckerProvider>)
       await until(() => button('Install')?.disabled === false, 'ready')
-      const notices = new Map()
-      toast.info = toast.error = (title, options) => notices.set(options.id, title)
-      toast.dismiss = id => notices.delete(id)
+      const installing = i18n.t('toast.installingUpdate')
+      const failed = i18n.t('toast.failedToInstallUpdate')
+      api.installUpdate = () => new Promise((_, reject) => { release = reject })
       button('Install').click()
-      await wait(50)
-      check(!notices.size && !button('Install').disabled, 'cancel installation')
+      await until(() => text().includes(installing), 'installation notice')
+      release(Error('Update cancelled: unsaved document'))
+      await until(() => !text().includes(installing), 'cancel installation')
+      check(!text().includes(failed) && !button('Install').disabled, 'ready after cancel')
       api.installUpdate = async () => { throw Error('disk') }
       button('Install').click()
-      await wait(50)
-      check(notices.size === 1 && [...notices.values()][0] === i18n.t('toast.failedToInstallUpdate'), 'replace installing notice')
+      await until(() => text().includes(failed), 'install failure')
+      check(!text().includes(installing), 'replace installing notice')
     }
   }
 `
