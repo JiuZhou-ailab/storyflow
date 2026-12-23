@@ -39,3 +39,21 @@ describe('MCP market client', () => {
     })).rejects.toThrow('invalid catalog')
   })
 })
+
+test('passes opaque cursors alongside search and rejects invalid IPC values before fetching', async () => {
+  const cursor = 'a+/=&search=other'
+  const requests: URL[] = []
+  const fetchImpl = async (input: string | URL | Request) => {
+    requests.push(new URL(input.toString()))
+    return Response.json({ servers: [], metadata: { count: 0, nextCursor: cursor } })
+  }
+  const first = await listMcpServersFromMarket('weather', { fetchImpl })
+  await listMcpServersFromMarket('weather', { fetchImpl, cursor: first.metadata.nextCursor })
+  expect(requests[0]?.searchParams.has('cursor')).toBe(false)
+  expect(requests[1]?.searchParams.get('cursor')).toBe(cursor)
+  expect(requests[1]?.searchParams.getAll('search')).toEqual(['weather'])
+  for (const invalid of [42, '', 'x'.repeat(4097)]) {
+    await expect(listMcpServersFromMarket('', { fetchImpl, cursor: invalid as string })).rejects.toThrow('cursor')
+  }
+  expect(requests).toHaveLength(2)
+})

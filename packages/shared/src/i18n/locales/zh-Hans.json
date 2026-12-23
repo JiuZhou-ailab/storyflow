@@ -749,6 +749,7 @@
   "mcpHub.discoverAction": "发现 MCP 服务",
   "mcpHub.endpoint": "连接地址",
   "mcpHub.loadFailed": "MCP 目录加载失败",
+  "mcpHub.loadMore": "加载更多",
   "mcpHub.loading": "正在加载 MCP 目录",
   "mcpHub.manualOnly": "此服务需要手动配置。",
   "mcpHub.manualReason.credentials": "此服务需要请求头、变量或 URL 凭据，请检查后手动配置。",

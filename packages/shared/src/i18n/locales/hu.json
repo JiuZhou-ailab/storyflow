@@ -749,6 +749,7 @@
   "mcpHub.discoverAction": "Discover MCP servers",
   "mcpHub.endpoint": "Endpoint",
   "mcpHub.loadFailed": "MCP catalog failed to load",
+  "mcpHub.loadMore": "Továbbiak betöltése",
   "mcpHub.loading": "Loading MCP catalog",
   "mcpHub.manualOnly": "This server requires manual configuration.",
   "mcpHub.manualReason.credentials": "This server requires headers, variables, or URL credentials. Review and configure it manually.",

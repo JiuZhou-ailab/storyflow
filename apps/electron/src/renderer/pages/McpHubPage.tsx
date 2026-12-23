@@ -33,7 +33,8 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
   const { t } = useTranslation()
   const sources = useAtomValue(sourcesAtom)
   const [query, setQuery] = React.useState('')
-  const deferredQuery = React.useDeferredValue(query)
+  const [cursor, setCursor] = React.useState<string>()
+  const [nextCursor, setNextCursor] = React.useState<string>()
   const [servers, setServers] = React.useState<McpRegistryServerResponse[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -45,13 +46,14 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
 
   React.useEffect(() => {
     let active = true
+    setLoading(true)
+    setError(null)
     const timeout = window.setTimeout(() => {
-      setLoading(true)
-      setError(null)
-      void window.electronAPI.listMcpServersFromMarket(deferredQuery)
+      void window.electronAPI.listMcpServersFromMarket(query, cursor)
         .then(response => {
           if (!active) return
-          setServers(response.servers)
+          setServers(previous => cursor ? [...previous, ...response.servers] : response.servers)
+          setNextCursor(response.metadata.nextCursor)
           setLoading(false)
         })
         .catch(cause => {
@@ -59,12 +61,12 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
           setError(cause instanceof Error ? cause.message : String(cause))
           setLoading(false)
         })
-    }, 200)
+    }, cursor ? 0 : 200)
     return () => {
       active = false
       window.clearTimeout(timeout)
     }
-  }, [deferredQuery, reloadToken])
+  }, [query, cursor, reloadToken])
 
   const addServer = React.useCallback(async (server: McpRegistryServerResponse) => {
     if (!workspaceId || adding) return
@@ -111,14 +113,19 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
             id="mcp-hub-search"
             type="search"
             value={query}
-            onChange={event => setQuery(event.target.value)}
+            onChange={event => {
+              setQuery(event.target.value)
+              setCursor(undefined)
+              setNextCursor(undefined)
+              setLoading(true)
+            }}
             placeholder={t('mcpHub.searchPlaceholder')}
             className="pl-9"
           />
         </div>
 
         <div className="mt-5" aria-live="polite">
-          {loading ? (
+          {loading && !cursor ? (
             <div role="status" className="grid grid-cols-1 gap-x-8 lg:grid-cols-2">
               <span className="sr-only">{t('mcpHub.loading')}</span>
               {Array.from({ length: 6 }, (_, index) => (
@@ -128,7 +135,7 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
                 </div>
               ))}
             </div>
-          ) : error ? (
+          ) : error && !cursor ? (
             <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/[0.04] px-4 py-4">
               <p className="text-sm font-medium">{t('mcpHub.loadFailed')}</p>
               <p className="mt-1 text-xs text-muted-foreground">{error}</p>
@@ -173,6 +180,23 @@ export default function McpHubPage({ workspaceId }: McpHubPageProps) {
                   </article>
                 )
               })}
+            </div>
+          )}
+          {nextCursor && (
+            <div className="mt-4 text-center">
+              {error && <p role="alert" className="mb-2 text-sm text-destructive">{error}</p>}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loading}
+                onClick={() => {
+                  if (error) setReloadToken(value => value + 1)
+                  else setCursor(nextCursor)
+                }}
+              >
+                {loading ? t('mcpHub.loading') : error ? t('common.retry') : t('mcpHub.loadMore')}
+              </Button>
             </div>
           )}
         </div>
