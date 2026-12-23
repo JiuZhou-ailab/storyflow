@@ -3,7 +3,7 @@
 // pos: Isolated settings handler contract test
 
 import { beforeEach, describe, expect, it, mock } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RPC_CHANNELS } from '../../../shared/types'
@@ -118,29 +118,28 @@ describe('settings default thinking RPC handlers', () => {
     expect(setDefaultThinkingLevelMock).not.toHaveBeenCalled()
   })
 
-  it('returns an empty user profile instead of throwing when the profile path is unreadable', async () => {
-    userProfilePath = mkdtempSync(join(tmpdir(), 'craft-user-profile-dir-'))
+  for (const field of ['userProfile', 'systemInstructions'] as const) {
+    it(`distinguishes a missing ${field} file from an unreadable path`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'storyflow-context-'))
+      try {
+        const read = handlers.get(RPC_CHANNELS[field].READ)!
+        const missing = join(directory, 'missing.md')
+        if (field === 'userProfile') userProfilePath = missing
+        else systemInstructionsPath = missing
+        await expect(read({ clientId: 'client-1' })).resolves.toEqual({
+          content: '',
+          exists: false,
+          path: missing,
+        })
 
-    const readHandler = handlers.get(RPC_CHANNELS.userProfile.READ)
-    expect(readHandler).toBeTruthy()
-
-    await expect(readHandler!({ clientId: 'client-1' })).resolves.toEqual({
-      content: '',
-      exists: false,
-      path: userProfilePath,
+        if (field === 'userProfile') userProfilePath = directory
+        else systemInstructionsPath = directory
+        await expect(read({ clientId: 'client-1' })).rejects.toMatchObject({ code: 'EISDIR' })
+      } finally {
+        rmdirSync(directory)
+      }
     })
-  })
-
-  it('returns an empty system instruction document when AGENTS.md does not exist', async () => {
-    systemInstructionsPath = join(tmpdir(), `missing-storyflow-agents-${Date.now()}.md`)
-    const readHandler = handlers.get(RPC_CHANNELS.systemInstructions.READ)
-
-    await expect(readHandler!({ clientId: 'client-1' })).resolves.toEqual({
-      content: '',
-      exists: false,
-      path: systemInstructionsPath,
-    })
-  })
+  }
 
   it('persists system instructions through the dedicated config boundary', async () => {
     const writeHandler = handlers.get(RPC_CHANNELS.systemInstructions.WRITE)
