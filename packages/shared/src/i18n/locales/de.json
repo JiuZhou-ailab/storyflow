@@ -1025,6 +1025,7 @@
   "sessions.create.storageBusy": "Die Dateien werden vorübergehend verwendet. Bitte versuche es gleich noch einmal.",
   "sessions.delete.failed": "Die Unterhaltung konnte nicht gelöscht werden. Bitte erneut versuchen.",
   "sessions.load.failed": "Unterhaltungen konnten nicht geladen werden.",
+  "sessions.pinnedCount": "Angeheftet: {{count}}",
   "settings.about.checkForUpdates": "Nach Updates suchen",
   "settings.about.checkNow": "Jetzt prüfen",
   "settings.about.downloading": "v{{version}} wird heruntergeladen ({{percent}}%)",

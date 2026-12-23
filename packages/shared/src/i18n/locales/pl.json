@@ -1027,6 +1027,7 @@
   "sessions.create.storageBusy": "Pliki są tymczasowo zajęte. Spróbuj ponownie za chwilę.",
   "sessions.delete.failed": "Nie udało się usunąć rozmowy. Spróbuj ponownie.",
   "sessions.load.failed": "Nie udało się wczytać rozmów.",
+  "sessions.pinnedCount": "Przypięte: {{count}}",
   "settings.about.checkForUpdates": "Sprawdź aktualizacje",
   "settings.about.checkNow": "Sprawdź teraz",
   "settings.about.downloading": "Pobieranie v{{version}} ({{percent}}%)",

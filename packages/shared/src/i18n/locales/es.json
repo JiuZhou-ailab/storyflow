@@ -1025,6 +1025,7 @@
   "sessions.create.storageBusy": "Los archivos están ocupados temporalmente. Vuelve a intentarlo en un momento.",
   "sessions.delete.failed": "No se pudo eliminar la conversación. Inténtalo de nuevo.",
   "sessions.load.failed": "No se pudieron cargar las conversaciones.",
+  "sessions.pinnedCount": "Fijadas: {{count}}",
   "settings.about.checkForUpdates": "Buscar actualizaciones",
   "settings.about.checkNow": "Buscar ahora",
   "settings.about.downloading": "Descargando v{{version}} ({{percent}}%)",
