@@ -84,3 +84,55 @@ it('preserves legacy reads and draft writes on remote hosts and remote workspace
     expect(result).toEqual({ host: 'legacy', remote: 'legacy', refs: 1 })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+it('filters manuscript selections and reads complete authorized text with strict decoding and a 20 MiB limit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'manuscript-'))
+  try {
+    const result = runIsolatedJson<any>(dir, 'IMPORT', `
+      import { writeFileSync, readFileSync, truncateSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { registerFilesHandlers } from ${JSON.stringify(join(import.meta.dir, 'files.ts'))};
+      import { initializeUserAttachmentAuthorization, registerTrustedUserAttachment } from ${JSON.stringify(join(import.meta.dir, 'user-attachment-access.ts'))};
+      import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
+      initializeUserAttachmentAuthorization();
+      const handlers = new Map(), filters = [];
+      registerFilesHandlers({
+        handle: (key, fn) => handlers.set(key, fn),
+        invokeClient: (_, channel, spec) => { filters.push(spec.filters.map(f => f.extensions)); return { canceled: true }; }
+      }, { platform: { logger: { info(){}, warn(){}, error(){}, debug(){} } } });
+      const dialog = handlers.get(RPC_CHANNELS.file.OPEN_DIALOG);
+      await dialog({}); await dialog({}, 'manuscript');
+      const path = join(process.env.CRAFT_CONFIG_DIR, 'draft.TXT');
+      const read = (file = path) => handlers.get(RPC_CHANNELS.file.READ_USER_ATTACHMENT)({}, file, 'manuscript');
+      const long = '章'.repeat(300000) + '末尾';
+      writeFileSync(path, '\\uFEFF' + long);
+      const denied = await read();
+      registerTrustedUserAttachment(path);
+      const complete = (await read())?.manuscriptText === long;
+      const gb = Buffer.from('b5dad2bbd5c2202f20cbd5b0d790308130', 'hex');
+      writeFileSync(path, gb);
+      const legacy = (await read())?.manuscriptText;
+      const unchanged = readFileSync(path).equals(gb);
+      writeFileSync(path, Buffer.from([0x81]));
+      const invalid = await read();
+      truncateSync(path, 20 * 1024 * 1024 + 1);
+      const large = await read();
+      truncateSync(path, 51 * 1024 * 1024);
+      const huge = await read();
+      const word = path + '.docx';
+      writeFileSync(word, 'word'); registerTrustedUserAttachment(word);
+      const unsupported = await read(word);
+      console.log('IMPORT=' + JSON.stringify({ filters, denied, complete, legacy, unchanged, invalid, large, huge, unsupported }));
+    `)
+    expect(result.filters[0][0]).toEqual(['*'])
+    expect(result.filters[1]).toEqual([['md', 'txt']])
+    expect(result.denied).toEqual({ error: 'read' })
+    expect(result.complete).toBe(true)
+    expect(result.legacy).toBe('第一章 / 苏白𐀀')
+    expect(result.unchanged).toBe(true)
+    expect(result.invalid).toEqual({ error: 'encoding' })
+    expect(result.large).toEqual({ error: 'tooLarge' })
+    expect(result.huge).toEqual({ error: 'tooLarge' })
+    expect(result.unsupported).toEqual({ error: 'unsupported' })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
