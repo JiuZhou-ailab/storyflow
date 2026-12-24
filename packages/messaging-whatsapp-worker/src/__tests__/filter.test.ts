@@ -1,3 +1,4 @@
+import { generateWAMessageContent, proto } from '@whiskeysockets/baileys'
 import { describe, test, expect } from 'bun:test'
 import {
   bareJid,
@@ -82,6 +83,45 @@ describe('bareJid', () => {
 // ---------------------------------------------------------------------------
 // extractText
 // ---------------------------------------------------------------------------
+
+describe('messages.upsert edits', () => {
+  async function editMessage(text: string, { wrapped = false, fromMe = false } = {}) {
+    const remoteJid = fromMe ? SELF_BARE : OTHER
+    const message = await generateWAMessageContent(
+      { text, edit: { id: 'original', remoteJid, fromMe } },
+      { upload: async () => { throw new Error('Unexpected media upload') } },
+    )
+    const content = wrapped ? { editedMessage: { message } } : message
+    return {
+      key: { id: 'edit', remoteJid, fromMe },
+      message: proto.Message.decode(proto.Message.encode(content).finish()),
+    }
+  }
+
+  for (const wrapped of [false, true]) {
+    test(`emits a ${wrapped ? 'phone-wrapped' : 'direct'} protocol edit`, async () => {
+      const msg = await editMessage('updated', { wrapped })
+      expect(classifyInbound(msg, ctx({ selfChatMode: false }))).toEqual({
+        action: 'emit',
+        text: 'updated',
+      })
+      expect(extractText(msg)).toBe('updated')
+    })
+  }
+
+  test('filters a self-chat edit by response prefix', async () => {
+    const msg = await editMessage('🤖 updated', { wrapped: true, fromMe: true })
+    expect(classifyInbound(msg, ctx())).toEqual({ action: 'skip', reason: 'own_echo_prefix' })
+  })
+
+  test('filters a self-chat edit by sent ID without a prefix', async () => {
+    const msg = await editMessage('updated', { fromMe: true })
+    expect(classifyInbound(msg, ctx({ sentIds: new Set(['edit']) }))).toEqual({
+      action: 'skip',
+      reason: 'own_echo_id',
+    })
+  })
+})
 
 describe('extractText', () => {
   for (const [wrapper, message] of [

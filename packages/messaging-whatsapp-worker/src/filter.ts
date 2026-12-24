@@ -40,8 +40,11 @@ export function extractText(msg: Record<string, unknown>): string {
       m.viewOnceMessageV2 ||
       m.viewOnceMessageV2Extension ||
       m.editedMessage
-    if (!wrapper) break
-    m = wrapper.message
+    // In messages.upsert an edit carries its content directly in the protocol
+    // message, sometimes inside an outer editedMessage wrapper.
+    if (wrapper) m = wrapper.message
+    else if (m.protocolMessage?.editedMessage) m = m.protocolMessage.editedMessage
+    else break
   }
   if (!m) return ''
   if (m.conversation) return m.conversation
