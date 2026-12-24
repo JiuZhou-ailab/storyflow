@@ -545,6 +545,39 @@ describe('model gateway wallet', () => {
     expect(await response.text()).toBe('data: done\n\n')
   })
 
+  it('records and settles the single upstream receipt on a pre-stream 524', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const calls: string[] = []
+    const pending: { id: string, requestId: string }[] = []
+    const env = billingEnv({
+      async recordUsage(id, requestId) {
+        calls.push(`record:${id}:${requestId}`)
+        if (requestId) pending.push({ id, requestId })
+      },
+      async pendingUsage() { return pending.splice(0) },
+      async settleUsage(id, requestId) {
+        calls.push(`settle:${id}:${requestId}`)
+        return true
+      },
+    })
+    const response = await handleRequest(modelPost(token), env, async () => {
+      calls.push('forward')
+      return new Response('private diagnostic', {
+        status: 524,
+        headers: { 'x-oneapi-request-id': 'timeout-1', 'x-should-retry': 'true', 'retry-after': '1' },
+      })
+    })
+    expect(response.status).toBe(504)
+    expect(response.headers.get('x-should-retry')).toBe('false')
+    expect(response.headers.has('retry-after')).toBe(false)
+    const metadata = { code: 'upstream_response_timeout', retryable: false, upstream_status: 524 }
+    const body = await response.json()
+    expect(body).toMatchObject({ ...metadata, error: metadata })
+    expect(JSON.stringify(body)).not.toContain('private diagnostic')
+    await handleScheduled(env, async () => Response.json({ request_id: 'timeout-1', formatted_cost: '0.003271' }))
+    expect(calls).toEqual(['forward', 'record:billing-1:timeout-1', 'settle:billing-1:timeout-1'])
+  })
+
   it.each(['Bun/1.4.5', 'Storyflow/0.26.8', null])('bills a hosted request regardless of User-Agent (%s)', async (userAgent) => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     const calls: string[] = []
