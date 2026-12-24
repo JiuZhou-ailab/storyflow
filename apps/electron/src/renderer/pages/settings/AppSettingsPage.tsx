@@ -91,6 +91,35 @@ function validateProxyUrl(url: string): string | undefined {
 // Main Component
 // ============================================
 
+function useSettingRead<T>(read: () => Promise<T>, apply: (value: T) => void) {
+  const { t } = useTranslation()
+  const [source] = useState(() => ({ read, apply }))
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  useEffect(() => {
+    if (status !== 'loading') return
+    let active = true
+    void source.read().then(value => {
+      if (!active) return
+      source.apply(value)
+      setStatus('ready')
+    }).catch(() => {
+      if (active) setStatus('failed')
+    })
+    return () => { active = false }
+  }, [status, source])
+
+  return (label: string, control: React.ReactNode) => status === 'ready' ? control : (
+    <SettingsRow label={label}>
+      {status === 'loading' ? <Spinner /> : (
+        <span role="alert" className="text-sm text-destructive">
+          {t('settings.readFailed')}
+          <button type="button" className="ms-2 underline" onClick={() => setStatus('loading')}>{t('common.retry')}</button>
+        </span>
+      )}
+    </SettingsRow>
+  )
+}
+
 export default function AppSettingsPage() {
   const { t } = useTranslation()
 
@@ -123,30 +152,14 @@ export default function AppSettingsPage() {
     }
   }, [updateChecker])
 
-  // Load settings on mount
-  const loadSettings = useCallback(async () => {
-    if (!window.electronAPI) return
-    try {
-      const [notificationsOn, keepAwakeOn, browserToolOn, proxySettings] = await Promise.all([
-        window.electronAPI.getNotificationsEnabled(),
-        window.electronAPI.getKeepAwakeWhileRunning(),
-        window.electronAPI.getBrowserToolEnabled(),
-        window.electronAPI.getNetworkProxySettings(),
-      ])
-      setNotificationsEnabled(notificationsOn)
-      setKeepAwakeEnabled(keepAwakeOn)
-      setBrowserToolEnabled(browserToolOn)
-      const form = toProxyFormState(proxySettings)
-      setProxyForm(form)
-      setSavedProxyForm(form)
-    } catch (error) {
-      console.error('Failed to load settings:', error)
-    }
-  }, [])
-
-  useEffect(() => {
-    loadSettings()
-  }, [])
+  const notifications = useSettingRead(() => window.electronAPI.getNotificationsEnabled(), setNotificationsEnabled)
+  const power = useSettingRead(() => window.electronAPI.getKeepAwakeWhileRunning(), setKeepAwakeEnabled)
+  const browser = useSettingRead(() => window.electronAPI.getBrowserToolEnabled(), setBrowserToolEnabled)
+  const proxy = useSettingRead(() => window.electronAPI.getNetworkProxySettings(), settings => {
+    const form = toProxyFormState(settings)
+    setProxyForm(form)
+    setSavedProxyForm(form)
+  })
 
   const handleNotificationsEnabledChange = useCallback(async (enabled: boolean) => {
     setNotificationsEnabled(enabled)
@@ -169,12 +182,12 @@ export default function AppSettingsPage() {
   }, [proxyForm, savedProxyForm])
 
   const handleSaveProxy = useCallback(async () => {
-    // Validate URLs
-    const httpErr = validateProxyUrl(proxyForm.httpProxy)
-    const httpsErr = validateProxyUrl(proxyForm.httpsProxy)
-    if (httpErr || httpsErr) {
-      setProxyError(httpErr || httpsErr)
-      return
+    if (proxyForm.enabled) {
+      const error = validateProxyUrl(proxyForm.httpProxy) || validateProxyUrl(proxyForm.httpsProxy)
+      if (error) {
+        setProxyError(error)
+        return
+      }
     }
     setProxyError(undefined)
     setIsSavingProxy(true)
@@ -184,7 +197,7 @@ export default function AppSettingsPage() {
       // Re-read persisted state to confirm
       const persisted = await window.electronAPI.getNetworkProxySettings()
       const form = toProxyFormState(persisted)
-      setProxyForm(form)
+      setProxyForm(current => current === proxyForm ? form : current)
       setSavedProxyForm(form)
     } catch (error) {
       setProxyError(error instanceof Error ? error.message : 'Failed to save')
@@ -208,24 +221,30 @@ export default function AppSettingsPage() {
               {/* Everyday app behavior */}
               <SettingsSection title={t("settings.app.general")}>
                 <SettingsCard>
-                  <SettingsToggle
-                    label={t("settings.notifications.desktopNotifications")}
-                    description={t("settings.notifications.desktopNotificationsDesc")}
-                    checked={notificationsEnabled}
-                    onCheckedChange={handleNotificationsEnabledChange}
-                  />
-                  <SettingsToggle
-                    label={t("settings.power.keepScreenAwake")}
-                    description={t("settings.power.keepScreenAwakeDesc")}
-                    checked={keepAwakeEnabled}
-                    onCheckedChange={handleKeepAwakeEnabledChange}
-                  />
-                  <SettingsToggle
-                    label={t("settings.tools.builtInBrowser")}
-                    description={t("settings.tools.builtInBrowserDesc")}
-                    checked={browserToolEnabled}
-                    onCheckedChange={handleBrowserToolEnabledChange}
-                  />
+                  {notifications(t("settings.notifications.desktopNotifications"),
+                    <SettingsToggle
+                      label={t("settings.notifications.desktopNotifications")}
+                      description={t("settings.notifications.desktopNotificationsDesc")}
+                      checked={notificationsEnabled}
+                      onCheckedChange={handleNotificationsEnabledChange}
+                    />
+                  )}
+                  {power(t("settings.power.keepScreenAwake"),
+                    <SettingsToggle
+                      label={t("settings.power.keepScreenAwake")}
+                      description={t("settings.power.keepScreenAwakeDesc")}
+                      checked={keepAwakeEnabled}
+                      onCheckedChange={handleKeepAwakeEnabledChange}
+                    />
+                  )}
+                  {browser(t("settings.tools.builtInBrowser"),
+                    <SettingsToggle
+                      label={t("settings.tools.builtInBrowser")}
+                      description={t("settings.tools.builtInBrowserDesc")}
+                      checked={browserToolEnabled}
+                      onCheckedChange={handleBrowserToolEnabledChange}
+                    />
+                  )}
                 </SettingsCard>
               </SettingsSection>
 
@@ -234,12 +253,14 @@ export default function AppSettingsPage() {
               {/* Network */}
               <SettingsSection title={t("settings.network.title")}>
                 <SettingsCard>
-                  <SettingsToggle
-                    label={t("settings.network.httpProxy")}
-                    description={t("settings.network.httpProxyDesc")}
-                    checked={proxyForm.enabled}
-                    onCheckedChange={(enabled) => setProxyForm(prev => ({ ...prev, enabled }))}
-                  />
+                  {proxy(t("settings.network.httpProxy"),
+                    <SettingsToggle
+                      label={t("settings.network.httpProxy")}
+                      description={t("settings.network.httpProxyDesc")}
+                      checked={proxyForm.enabled}
+                      onCheckedChange={(enabled) => { setProxyError(undefined); setProxyForm(prev => ({ ...prev, enabled })) }}
+                    />
+                  )}
                   {proxyForm.enabled && (
                     <>
                       <SettingsInput

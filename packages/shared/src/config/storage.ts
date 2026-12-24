@@ -3,7 +3,7 @@
 // pos: Shared configuration persistence layer used by Electron, server, and tests
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, readdirSync, renameSync } from 'fs';
 import { randomUUID } from 'crypto';
-import { join, dirname, basename } from 'path';
+import { join, dirname, basename, win32 } from 'path';
 import { isDeepStrictEqual } from 'node:util';
 import { credentialIdToAccount, getCredentialManager } from '../credentials/index.ts';
 import {
@@ -1137,13 +1137,6 @@ interface DraftsData {
 
 const ATTACHMENT_CONTENT_TYPES = new Set(['image', 'pdf', 'text', 'office', 'unknown']);
 
-function isAbsoluteDraftPath(p: string): boolean {
-  if (!p) return false;
-  if (p.startsWith('/')) return true;
-  if (/^[A-Za-z]:[\\/]/.test(p)) return true;
-  return false;
-}
-
 function isDraftAttachmentContent(value: unknown): value is DraftAttachmentContent {
   if (!value || typeof value !== 'object') return false;
   const c = value as DraftAttachmentContent;
@@ -1161,26 +1154,21 @@ function isDraftAttachmentRef(value: unknown): value is DraftAttachmentRef {
   const ref = value as DraftAttachmentRef;
   if (typeof ref.path !== 'string' || typeof ref.name !== 'string') return false;
   if (ref.content !== undefined && !isDraftAttachmentContent(ref.content)) return false;
-  // Post-migration guard: refs without content MUST have an absolute path. This rejects
-  // the broken 0.8.11 shape (synthetic path === filename, no content) on first load —
-  // user sees empty drafts once instead of attachments silently disappearing forever.
-  if (ref.content === undefined && !isAbsoluteDraftPath(ref.path)) return false;
-  return true;
+  // win32 also accepts POSIX absolute paths, even when reading Windows drafts on another OS.
+  return ref.content !== undefined || win32.isAbsolute(ref.path);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isSessionDraft(value: unknown): value is SessionDraft {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as SessionDraft;
-  if (typeof candidate.text !== 'string') return false;
-  if (candidate.attachments !== undefined) {
-    if (!Array.isArray(candidate.attachments)) return false;
-    if (!candidate.attachments.every(isDraftAttachmentRef)) return false;
-  }
-  return true;
+function parseSessionDraft(value: unknown): SessionDraft | null {
+  if (!isPlainObject(value) || typeof value.text !== 'string') return null;
+  const attachments = Array.isArray(value.attachments)
+    ? value.attachments.filter(isDraftAttachmentRef)
+    : [];
+  const draft = attachments.length ? { text: value.text, attachments } : { text: value.text };
+  return isEmptyDraft(draft) ? null : draft;
 }
 
 function isEmptyDraft(draft: SessionDraft): boolean {
@@ -1230,9 +1218,8 @@ function loadDraftsData(): DraftsData {
   }
   const drafts: Record<string, SessionDraft> = {};
   for (const [sessionId, value] of Object.entries(raw.drafts ?? {})) {
-    if (isSessionDraft(value)) {
-      drafts[sessionId] = value;
-    }
+    const draft = parseSessionDraft(value);
+    if (draft) drafts[sessionId] = draft;
   }
   return { drafts, updatedAt: raw.updatedAt ?? 0 };
 }

@@ -3,7 +3,16 @@
 // pos: Stable process boundary between Storyflow orchestration and the Pi execution runtime
 
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
+import type { ImageContent as PiImageContent } from '@earendil-works/pi-ai';
 import type { ModelDefinition, CustomEndpointModelConfig } from '../../../config/models.ts';
+
+export type { PiImageContent };
+
+export interface PiToolExecuteResult {
+  content: string;
+  isError: boolean;
+  images?: PiImageContent[];
+}
 import type { LLMQueryRequest, LLMQueryResult } from '../../llm-tool.ts';
 import type {
   ConversationRewindRequest,
@@ -111,7 +120,7 @@ export type PiInboundMessage =
       turnPolicy?: string;
       /** Applied through Pi's context hook as transient data, never appended to session messages. */
       turnContext?: string;
-      images?: Array<{ type: 'image'; data: string; mimeType: string }>;
+      images?: PiImageContent[];
       rewindBoundary?: {
         visibleUserMessageId?: string;
         retainThroughMessageId: string | null;
@@ -122,7 +131,7 @@ export type PiInboundMessage =
   | {
       type: 'tool_execute_response';
       requestId: string;
-      result: { content: string; isError: boolean };
+      result: PiToolExecuteResult;
     }
   | {
       type: 'pre_tool_use_response';

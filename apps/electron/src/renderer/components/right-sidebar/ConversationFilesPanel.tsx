@@ -5,6 +5,7 @@ import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
 // pos: Conversation-owned files capability adapter rendered inside RightWorkspaceHost (and compact drawer)
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useAtom } from 'jotai'
 import { FolderTree } from 'lucide-react'
@@ -18,6 +19,7 @@ import { WorkspaceFileHeaderActions } from '../workspace/WorkspaceFileHeaderActi
 import { NovelDocumentTabStrip } from '../writing/NovelDocumentTabStrip'
 import { Button } from '../ui/button'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
+import { RightWorkspaceHeaderSlotContext } from './RightWorkspaceHost'
 import {
   closeAllScopedTabs,
   closeOtherScopedTabs,
@@ -110,6 +112,7 @@ function ConversationFilesContent({
   visible = true,
 }: ConversationFilesPanelProps) {
   const { t } = useTranslation()
+  const headerSlotEl = React.useContext(RightWorkspaceHeaderSlotContext)
   const [tabsByScope, setTabsByScope] = useAtom(rightWorkspaceTabsByScopeAtom)
   const scopeKey = sessionId ? getSessionScopeKey(sessionId) : null
   const sessionTabs = scopeKey
@@ -289,6 +292,7 @@ function ConversationFilesContent({
   )
 
   const directoryLabel = t(directoryVisible ? 'writing.directory.collapse' : 'writing.directory.expand')
+  const useHostHeaderSlot = !compact && Boolean(headerSlotEl)
   const header = (
     <NovelDocumentTabStrip
       files={paths.map(path => ({
@@ -318,29 +322,33 @@ function ConversationFilesContent({
       }}
       onRevealInFinder={reveal}
       visible={visible}
-      leadingActions={(
-        <HeaderIconButton
-          icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
-          tooltip={directoryLabel}
-          aria-label={directoryLabel}
-          aria-expanded={directoryVisible}
-          data-state={directoryVisible ? 'open' : 'closed'}
-          onClick={handleToggleDirectory}
-          className="h-[26px] w-[26px] rounded-lg"
-        />
+      embedded={useHostHeaderSlot}
+      trailingActions={(
+        <>
+          {selected && !selected.unavailable ? (
+            <WorkspaceFileHeaderActions
+              compactMenu={useHostHeaderSlot}
+              path={selected.path}
+              readOnly={selected.readOnly}
+              beforeOpen={requestDocumentLeave}
+              onRefresh={() => {
+                void requestDocumentLeave().then(ok => {
+                  if (ok) setRevision(value => value + 1)
+                })
+              }}
+            />
+          ) : null}
+          <HeaderIconButton
+            icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
+            tooltip={directoryLabel}
+            aria-label={directoryLabel}
+            aria-expanded={directoryVisible}
+            data-state={directoryVisible ? 'open' : 'closed'}
+            onClick={handleToggleDirectory}
+            className="h-[26px] w-[26px] rounded-lg"
+          />
+        </>
       )}
-      trailingActions={selected && !selected.unavailable ? (
-        <WorkspaceFileHeaderActions
-          path={selected.path}
-          readOnly={selected.readOnly}
-          beforeOpen={requestDocumentLeave}
-          onRefresh={() => {
-            void requestDocumentLeave().then(ok => {
-              if (ok) setRevision(value => value + 1)
-            })
-          }}
-        />
-      ) : null}
     />
   )
 
@@ -351,8 +359,9 @@ function ConversationFilesContent({
       aria-label={t('conversationFiles.title')}
       className="flex h-full min-h-0 flex-1 flex-col bg-background"
     >
+      {useHostHeaderSlot && visible && headerSlotEl ? createPortal(header, headerSlotEl) : null}
       <WorkspaceDockLayout
-        header={header}
+        header={useHostHeaderSlot ? undefined : header}
         directory={directoryVisible && !loading && !error ? directory : undefined}
         directoryMode={directoryMode}
         directoryWidth={directoryWidth}

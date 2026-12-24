@@ -128,6 +128,8 @@ function getTurnKey(turn: Turn): string {
 
 interface ChatDisplayProps {
   session: Session | null
+  /** Includes list metadata while the transcript is loading. */
+  conversationStarted?: boolean
   onSendMessage: (
     message: string,
     attachments?: FileAttachment[],
@@ -729,6 +731,7 @@ function ChatOpeningEmptyState({
  */
 export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>(function ChatDisplay({
   session,
+  conversationStarted,
   onSendMessage,
   onOpenFile,
   onOpenUrl,
@@ -2500,7 +2503,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               onWorkingDirectoryChange,
               disableSend: disableSend || connectionUnavailable,
               connectionUnavailable,
-              isEmptySession: session.messages.length === 0,
+              isEmptySession: !conversationStarted && session.messages.length === 0 && !session.messageCount,
               currentConnection: session.llmConnection,
               onConnectionChange,
               sessionStatuses,

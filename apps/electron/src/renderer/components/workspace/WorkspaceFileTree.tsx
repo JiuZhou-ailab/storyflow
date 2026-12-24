@@ -19,6 +19,7 @@ import {
   buildWorkspaceFileTree,
   collectWorkspaceTreeDirectoryIds,
   getWorkspaceTreeExpansionDelta,
+  resolveWorkspaceRename,
   type WorkspaceFileTreeNode,
 } from './workspace-file-tree-model'
 import {
@@ -117,6 +118,14 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
     const { t } = useTranslation()
     const [search, setSearch] = React.useState('')
     const treeRef = React.useRef<TreeApi<WorkspaceFileTreeNode> | null>(null)
+    const term = (filter ?? search).trim()
+    const [filteredRows, setFilteredRows] = React.useState(0)
+    // Arborist exposes its current visible nodes after each update, including filtered toggles.
+    const bindTree = React.useCallback((tree: TreeApi<WorkspaceFileTreeNode> | null | undefined) => {
+      treeRef.current = tree ?? null
+      if (tree?.isFiltered) setFilteredRows(tree.visibleNodes.length)
+    }, [])
+    const noMatches = filter === undefined && !!term && filteredRows === 0
     const syncingExpandedStateRef = React.useRef(false)
     const appliedExpandedIdsRef = React.useRef<Set<string>>(new Set())
     const measuredHeight = useElementHeight(containerRef)
@@ -143,7 +152,7 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
     )
     const truncationNoticeHeight = truncated ? 32 : 0
     const treeHeight = fitContent
-      ? Math.max(ROW_HEIGHT, visibleRowCount * ROW_HEIGHT)
+      ? Math.max(ROW_HEIGHT, (term ? filteredRows : visibleRowCount) * ROW_HEIGHT)
       : Math.max(1, measuredHeight - truncationNoticeHeight)
     const selectionId = selectedPath ? `writing:file:${selectedPath}` : undefined
     const initialOpenState = React.useMemo(() => {
@@ -163,7 +172,8 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
       }
     }, [onError, onMoveEntry])
 
-    const handleRename = React.useCallback<RenameHandler<WorkspaceFileTreeNode>>(async ({ node, name }) => {
+    const handleRename = React.useCallback<RenameHandler<WorkspaceFileTreeNode>>(async ({ node, name: input }) => {
+      const name = resolveWorkspaceRename(node.data, input)
       if (name === node.data.name) return
       try {
         await onRenameEntry?.(node.data, name)
@@ -300,11 +310,19 @@ export const WorkspaceFileTree = React.forwardRef<WorkspaceFileTreeHandle, Works
           {filter === undefined && <input aria-label={t('fileViewer.filterFiles')} placeholder={t('fileViewer.filterFiles')}
             value={search} onChange={event => setSearch(event.target.value)}
             className="m-2 w-[calc(100%-1rem)] rounded border border-border/40 bg-transparent px-2 py-1 text-xs" />}
+          {noMatches && (
+            <div className="flex h-[30px] items-center justify-between gap-1 px-2 text-xs">
+              <span role="status" className="text-muted-foreground">{t('fileViewer.noMatchingFiles')}</span>
+              <button type="button" className="shrink-0 underline" onClick={() => setSearch('')}>
+                {t('fileViewer.clearFilter')}
+              </button>
+            </div>
+          )}
           <Tree<WorkspaceFileTreeNode>
-            searchTerm={filter ?? search}
+            searchTerm={term}
             searchMatch={(node, term) => node.data.name.toLocaleLowerCase().includes(term.toLocaleLowerCase())}
             key={workspaceId}
-            ref={treeRef}
+            ref={bindTree}
             data={data}
             idAccessor="id"
             childrenAccessor="children"

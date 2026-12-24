@@ -14,6 +14,8 @@ import {
   reduceWorkspaceStateAfterDeletion,
   resolveWorkspaceCreateRelativePath,
   resolveWorkspaceImportRelativePath,
+  resolveWorkspaceRename,
+  workspaceRenameStem,
 } from '../workspace-file-tree-model'
 
 describe('workspace file tree model', () => {
@@ -151,4 +153,37 @@ describe('workspace file tree model', () => {
     expect(getWorkspaceFileOpenTarget('/project/图片/角色.png')).toBe('file-handler')
     expect(getWorkspaceFileOpenTarget('/project/视频/全集.mp4')).toBe('file-handler')
   })
+})
+
+it('keeps dots in titles and rejects known non-writing formats', () => {
+  for (const title of ['第1.5章', '第1章.初遇', '大纲v1.2']) {
+    expect(resolveWorkspaceCreateRelativePath('', title, 'file')).toBe(title + '.md')
+  }
+  expect(resolveWorkspaceCreateRelativePath('', '第1.5章.md', 'file')).toBe('第1.5章.md')
+  expect(resolveWorkspaceCreateRelativePath('', '封面.PNG', 'file')).toBeNull()
+  expect(resolveWorkspaceCreateRelativePath('', '.md', 'file')).toBeNull()
+})
+
+it('orders Chinese chapter numbers alongside Arabic numerals without changing names', () => {
+  const chapters = ['一', '二', '3', '九', '十', '十一', '二十', '一百零二', '两百', '一千零一']
+    .map(n => `第${n}章.md`)
+  const root = buildWorkspaceFileTree({
+    workspaceId: 'id', workspaceName: '书', rootPath: '/book',
+    directories: ['第十卷', '第二卷'],
+    files: [...chapters].reverse().map(relativePath => ({ path: '/book/' + relativePath, relativePath })),
+  })
+  expect(root.children?.map(node => node.name)).toEqual(['第二卷', '第十卷', ...chapters])
+})
+
+it('preserves the original suffix for dotted titles and leaves folders alone', () => {
+  const file = {
+    name: '第1.5章.TXT', type: 'file', id: 'id', path: '/book/第1.5章.TXT', relativePath: '第1.5章.TXT', fileCount: 0,
+  } as const
+  expect(workspaceRenameStem(file)).toBe('第1.5章')
+  expect(resolveWorkspaceRename(file, '大纲v1.2')).toBe('大纲v1.2.TXT')
+  expect(resolveWorkspaceRename(file, '第二章.md')).toBe('第二章.md')
+  expect(resolveWorkspaceRename(file, '')).toBe('')
+  const directory = { ...file, type: 'directory' } as const
+  expect(workspaceRenameStem(directory)).toBe(file.name)
+  expect(resolveWorkspaceRename(directory, '新卷')).toBe('新卷')
 })

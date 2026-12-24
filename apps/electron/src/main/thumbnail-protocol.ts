@@ -217,6 +217,13 @@ function parseByteRange(value: string | null, size: number): { start: number; en
   return { start, end: Math.min(end, size - 1) }
 }
 
+// Always let the handler validate the file mtime before reusing a thumbnail.
+function thumbnailResponse(data: Buffer): Response {
+  return new Response(new Uint8Array(data), {
+    headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' },
+  })
+}
+
 /**
  * Register the thumbnail:// protocol handler.
  * Must be called after app.whenReady() — the handler processes
@@ -260,12 +267,7 @@ export function registerThumbnailHandler(): void {
       // Check cache — hit if path matches AND mtime hasn't changed
       const cached = cache.get(filePath)
       if (cached && cached.mtime === mtime) {
-        return new Response(new Uint8Array(cached.data), {
-          headers: {
-            'Content-Type': 'image/png',
-            'Cache-Control': 'max-age=3600',
-          },
-        })
+        return thumbnailResponse(cached.data)
       }
 
       // Cache miss — generate thumbnail
@@ -279,12 +281,7 @@ export function registerThumbnailHandler(): void {
       cache.set(filePath, { mtime, data })
       evictIfNeeded()
 
-      return new Response(new Uint8Array(data), {
-        headers: {
-          'Content-Type': 'image/png',
-          'Cache-Control': 'max-age=3600',
-        },
-      })
+      return thumbnailResponse(data)
     } catch (error) {
       mainLog.error('Thumbnail protocol error:', error)
       return new Response(null, { status: 500 })

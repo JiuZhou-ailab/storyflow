@@ -423,7 +423,7 @@ client.onConnectionStateChanged((state) => {
 ;(api as ElectronAPI).getSkillDetailFromMarket = (skillSlug) => ipcRenderer.invoke(SKILLS_MARKET_IPC_CHANNELS.DETAIL, skillSlug)
 ;(api as ElectronAPI).downloadSkillFromMarket = (input) => ipcRenderer.invoke(SKILLS_MARKET_IPC_CHANNELS.DOWNLOAD, input)
 ;(api as ElectronAPI).publishSkillToMarket = (input) => ipcRenderer.invoke(SKILLS_MARKET_IPC_CHANNELS.PUBLISH, input)
-;(api as ElectronAPI).listMcpServersFromMarket = (search = '') => ipcRenderer.invoke(MCP_MARKET_IPC_CHANNELS.LIST, search)
+;(api as ElectronAPI).listMcpServersFromMarket = (search = '', cursor) => ipcRenderer.invoke(MCP_MARKET_IPC_CHANNELS.LIST, search, cursor)
 ;(api as ElectronAPI).cancelFeishuSignInClient = async () => {
   await ipcRenderer.invoke(CLIENT_AUTH_IPC_CHANNELS.CANCEL_FEISHU_SIGN_IN)
 }

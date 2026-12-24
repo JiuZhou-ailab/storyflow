@@ -91,11 +91,22 @@ export interface ProxyToolDef {
 }
 
 /**
+ * Inline image block returned by an MCP tool, matching Pi's ImageContent shape.
+ */
+export interface McpImageContent {
+  type: 'image';
+  data: string;
+  mimeType: string;
+}
+
+/**
  * Result of an MCP tool call, matching the subprocess protocol format.
  */
 export interface McpToolResult {
   content: string;
   isError: boolean;
+  /** Inline image blocks returned by the tool (forwarded only for vision-capable models). */
+  images?: McpImageContent[];
   /** Source slug for error attribution (set on failure) */
   sourceSlug?: string;
 }

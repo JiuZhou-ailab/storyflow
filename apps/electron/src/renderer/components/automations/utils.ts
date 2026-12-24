@@ -33,17 +33,21 @@ export function describeCron(cron: string): string {
 
   const [minute, hour, dom, month, dow] = parts
 
-  if (cron.trim() === '* * * * *') return 'Every minute'
-  if (minute.startsWith('*/')) return `Every ${minute.slice(2)} minutes`
-  if (hour === '*' && minute !== '*') return `Every hour at :${minute.padStart(2, '0')}`
+  if (hour === '*' && dom === '*' && month === '*' && dow === '*') {
+    if (minute === '*') return 'Every minute'
+    const step = /^\*\/(\d+)$/.exec(minute)
+    if (step && 60 % Number(step[1]) === 0) return `Every ${step[1]} minutes`
+    if (/^\d+$/.test(minute)) return `Every hour at :${minute.padStart(2, '0')}`
+  }
+  if (!/^\d+$/.test(hour) || !/^\d+$/.test(minute)) return cron
   if (dom === '*' && month === '*') {
     const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
     if (dow === '*') return `Daily at ${time}`
     if (dow === '1-5') return `Weekdays at ${time}`
     if (dow === '0,6') return `Weekends at ${time}`
-    return `At ${time} (weekday: ${dow})`
+    return cron
   }
-  if (month === '*' && dow === '*') {
+  if (/^\d+$/.test(dom) && month === '*' && dow === '*') {
     const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
     return `Monthly on day ${dom} at ${time}`
   }

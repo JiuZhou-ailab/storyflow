@@ -1,0 +1,94 @@
+import { expect, it, mock } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { ExecutionEntry } from '../types'
+import { describeCron } from '../utils'
+
+const errors: string[] = []
+const successes: string[] = []
+mock.module('sonner', () => ({ toast: { error: (s: string, options?: { description: string }) => errors.push(s + options?.description), success: (s: string) => successes.push(s) } }))
+mock.module('react-i18next', () => ({
+  useTranslation: () => ({ i18n: {}, t: (key: string, values: unknown) => key + (JSON.stringify(values) ?? '') }),
+}))
+mock.module('@/contexts/NavigationContext', () => ({ useNavigationActions: () => ({}) }))
+mock.module('@/components/ui/EditPopover', () => ({ EditPopover: () => null, EditButton: () => null, getEditConfig: () => ({}) }))
+mock.module('../AutomationAvatar', () => ({ AutomationAvatar: () => null }))
+mock.module('../AutomationMenu', () => ({ AutomationMenu: () => null }))
+mock.module('../AutomationActionRow', () => ({ AutomationActionRow: () => null }))
+mock.module('../AutomationTestPanel', () => ({ AutomationTestPanel: () => null }))
+mock.module('../PhaseBadge', () => ({ PhaseBadge: () => null }))
+mock.module('@/components/info', () => ({
+  Info_Page: Object.assign(({ children }: any) => children, { Content: 'div' }),
+  Info_Table: Object.assign(({ children }: any) => children, { Row: ({ label }: any) => label }),
+  Info_Section: ({ children }: any) => children,
+  Info_Alert: Object.assign(() => null, { Title: 'div', Description: 'div' }), Info_Badge: () => null, Info_Markdown: () => null,
+}))
+
+const { ScheduledTasksOverview } = await import('../ScheduledTasksOverview')
+const { AutomationEventTimeline } = await import('../AutomationEventTimeline')
+const { AutomationInfoPage } = await import('../AutomationInfoPage')
+const { useAutomationActions } = await import('../../../hooks/useAutomations')
+
+it('112 reserves the first-task message for a successful empty read', () => {
+  const render = (loadState: 'loading' | 'error' | 'ready') => renderToStaticMarkup(createElement(ScheduledTasksOverview, {
+    automations: [], workspace: null, loadState, onRetry() {}, onSelectAutomation() {},
+  }))
+  expect(render('loading')).not.toContain('scheduledEmptyTitle')
+  expect(render('error')).not.toContain('common.loading')
+  expect(render('error')).toContain('automations.retry')
+  expect(render('ready')).toContain('scheduledEmptyTitle')
+})
+
+it('113 preserves constraints outside simple cron schedules', () => {
+  for (const cron of ['*/15 9 * * 1-5', '0 * * * 1', '0 9,10 * * *', '*/7 * * * *']) {
+    expect(describeCron(cron)).toBe(cron)
+  }
+  expect(describeCron('*/15 * * * *')).toBe('Every 15 minutes')
+})
+
+const entry: ExecutionEntry = {
+  id: 'one', automationId: 'id', event: 'SchedulerTick', timestamp: Date.now(), duration: 0,
+  status: 'error', actionSummary: 'original', error: 'failure',
+}
+
+it('114 exposes the prompt failure on a collapsed disclosure', () => {
+  const html = renderToStaticMarkup(createElement(AutomationEventTimeline, { entries: [entry] }))
+  expect(html).toContain('failure')
+  expect(html).toContain('aria-expanded="false"')
+})
+
+it('144 reports partial and total failures after replay', async () => {
+  let actions!: ReturnType<typeof useAutomationActions>
+  function Probe() {
+    actions = useAutomationActions('workspace', [])
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  for (const count of [1, 2, 0]) {
+    const results = [0, 1].map(i => ({ success: i >= count, error: i < count ? 'HTTP 500' : undefined }))
+    Object.assign(globalThis, { window: { electronAPI: { replayAutomation: async () => ({ results }) } } })
+    await actions.handleReplayAutomation('id', 'SchedulerTick')
+    expect(successes.length).toBe(count ? 0 : 1)
+    if (count) {
+      expect(errors.at(-1)).toContain('HTTP 500')
+      expect(errors.at(-1)).toContain('"failed":' + count)
+    }
+  }
+})
+
+it('167 hides future runs when paused', () => {
+  const render = (enabled: boolean) => renderToStaticMarkup(createElement(AutomationInfoPage, {
+    automation: {
+      id: 'id', matcherIndex: 0, summary: '', name: 'test', enabled,
+      cron: '0 9 * * *', event: 'SchedulerTick', actions: [],
+    },
+  }))
+  expect(render(false)).not.toContain('automations.labelNextRuns')
+  expect(render(true)).toContain('automations.labelNextRuns')
+})
+
+it('180 keeps retry outside the keyboard disclosure control', () => {
+  const webhook = { ...entry, webhookDetails: { method: 'GET', url: '/', statusCode: 500, durationMs: 1 } }
+  const html = renderToStaticMarkup(createElement(AutomationEventTimeline, { entries: [webhook], onReplay() {} }))
+  expect(html).toMatch(/<button[^>]+aria-expanded="false".*?<\/button>.*?<button[^>]*>automations.retry<\/button>/)
+})

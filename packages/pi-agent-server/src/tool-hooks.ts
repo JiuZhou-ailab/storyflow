@@ -3,6 +3,8 @@
 // pos: Lifecycle adapter between Pi tool execution and Storyflow governance
 
 import type {
+  ContextEvent,
+  ExtensionContext,
   InlineExtension,
   ToolCallEvent,
   ToolResultEvent,
@@ -17,6 +19,9 @@ export function createToolHooks(options: {
     details?: unknown;
     isError?: boolean;
   } | void>;
+  onContext?(event: ContextEvent, ctx: ExtensionContext): {
+    messages: ContextEvent['messages'];
+  } | void;
 }): InlineExtension {
   return {
     name: 'storyflow-tool-hooks',
@@ -29,6 +34,7 @@ export function createToolHooks(options: {
         Object.assign(input, nextInput);
       });
       pi.on('tool_result', options.afterToolCall);
+      if (options.onContext) pi.on('context', options.onContext);
     },
   };
 }

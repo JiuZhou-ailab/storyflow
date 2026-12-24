@@ -22,6 +22,7 @@ import {
 import { useEventProcessor } from './event-processor'
 import type { AgentEvent, Effect } from './event-processor'
 import { AccountSettingsProvider, type AppShellContextType } from '@/context/AppShellContext'
+import { getRailDeleteLabel } from '@/components/app-shell/ActivityRail'
 import { ActivityRailFrame } from '@/components/app-shell/ActivityRailFrame'
 import { getWalletPreflightMessage, requestWallet } from '@/components/account/wallet'
 import { walletAccountKey } from '../shared/wallet'
@@ -1434,7 +1435,10 @@ function AppContent() {
       const isEmpty = !!meta && (!meta.lastFinalMessageId && !meta.name)
 
       if (!isEmpty) {
-        const confirmed = await window.electronAPI.showDeleteSessionConfirmation(meta?.name || 'Untitled')
+        const label = workspaceId && workspaceId !== store.get(windowWorkspaceIdAtom)
+          ? getRailDeleteLabel(store, workspaceId, sessionId)
+          : meta?.name || 'Untitled'
+        const confirmed = await window.electronAPI.showDeleteSessionConfirmation(label)
         if (!confirmed) return false
       }
     }

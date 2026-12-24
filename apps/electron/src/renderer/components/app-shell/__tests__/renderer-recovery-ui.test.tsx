@@ -4,10 +4,10 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { Provider, createStore } from 'jotai'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
-import { workspaceSessionLoadErrorsAtom } from '@/atoms/sessions'
+import { windowWorkspacesAtom, workspaceSessionLoadErrorsAtom } from '@/atoms/sessions'
 import { FocusProvider } from '@/context/FocusContext'
-import { ActivityRail } from '../ActivityRail'
-import { ProjectFolderRow } from '../ActivityRailRows'
+import { ActivityRail, activityProjectSessionMetasAtom, getRailDeleteLabel } from '../ActivityRail'
+import { ProjectFolderRow, RecentConversationRow } from '../ActivityRailRows'
 
 function renderWithI18n(node: React.ReactNode) {
   const i18n = createInstance()
@@ -51,4 +51,36 @@ it('renders a retryable alert instead of empty text when free conversation loadi
   expect(html).toContain('sessions.load.failed')
   expect(html).toContain('common.retry')
   expect(html).not.toContain('暂无自由对话')
+})
+
+const project = { id: 'b', slug: 'b', name: '乙', rootPath: '/tmp/b', createdAt: 0 }
+const pinned = { id: 'same', workspaceId: 'b', name: '另一项目书稿', isPinned: true }
+
+it('identifies the pinned project and offers a jump only when all conversations are pinned', () => {
+  const props = {
+    workspace: project, active: false, hasUnread: false, disabled: false,
+    expandable: true, expanded: true, onShowPinned() {},
+  }
+  const html = renderWithI18n(<ProjectFolderRow {...props} sessions={[pinned]} />)
+  expect(html).toContain('sessions.pinnedCount')
+  expect(html).not.toContain('暂无对话')
+  expect(html).not.toContain(pinned.name)
+  const mixed = renderWithI18n(<ProjectFolderRow {...props} sessions={[pinned, { ...pinned, id: 'other', isPinned: false, name: '普通' }]} />)
+  expect(mixed).toContain('普通')
+  expect(mixed).not.toContain(pinned.name)
+  expect(mixed).not.toContain('sessions.pinnedCount')
+  expect(renderWithI18n(<ProjectFolderRow {...props} sessions={[]} />)).toContain('暂无对话')
+  const row = renderWithI18n(<RecentConversationRow meta={pinned} workspaceName={project.name}
+    active={false} disabled={false} onSelect={() => {}} onRename={() => {}} />)
+  expect(row).toContain('另一项目书稿 · 乙')
+})
+
+it('matches both workspace and conversation before displaying a cross-project deletion label', () => {
+  const store = createStore()
+  store.set(windowWorkspacesAtom, [project])
+  store.set(activityProjectSessionMetasAtom, {
+    b: [{ ...pinned, workspaceId: 'a', name: '错项目' }, { ...pinned, id: 'other', name: '错会话' }, pinned],
+  })
+  expect(getRailDeleteLabel(store, project.id, pinned.id)).toBe('另一项目书稿 · 乙')
+  expect(getRailDeleteLabel(store, project.id, 'missing')).toBe('Untitled · 乙')
 })

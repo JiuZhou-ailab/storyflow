@@ -273,7 +273,10 @@ function buildBaseEventEnv(event: AutomationEvent, payload: BaseEventPayload): R
   if (event === 'SchedulerTick') {
     const now = new Date();
     env.CRAFT_LOCAL_TIME = now.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
-    env.CRAFT_LOCAL_DATE = now.toISOString().split('T')[0]!;
+    const year = String(now.getFullYear()).padStart(4, '0');
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    env.CRAFT_LOCAL_DATE = `${year}-${month}-${day}`;
   }
 
   // Payload fields as CRAFT_ vars (raw — callers apply sanitization if needed)

@@ -58,6 +58,7 @@ import type {
   PiInboundMessage,
   PiOutboundMessage,
   PiProxyToolDefinition,
+  PiToolExecuteResult,
 } from '../../shared/src/agent/backend/pi/protocol.ts';
 import {
   createSkillCatalogResourceLoader,
@@ -106,7 +107,7 @@ let pendingProductRewindBoundary: Extract<PiInboundMessage, { type: 'prompt' }>[
 
 // Pending promises for async handshakes
 const pendingPreToolUse = new Map<string, { resolve: (response: { action: string; input?: Record<string, unknown>; reason?: string }) => void }>();
-const pendingToolExecutions = new Map<string, { resolve: (result: { content: string; isError: boolean }) => void }>();
+const pendingToolExecutions = new Map<string, { resolve: (result: PiToolExecuteResult) => void }>();
 const pendingConversationRewinds = new Map<string, {
   resolve: (result: ConversationRewindResult) => void;
   reject: (error: Error) => void;

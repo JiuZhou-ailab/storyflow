@@ -31,22 +31,32 @@ export function useDocumentAutosave(state: DocumentState | null, save: () => Pro
 
 const barButton = 'inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
 
-/** One bar per document: every view of the file shares its status and conflict choice. */
-export function TextDocumentBar({ model, state, save, leading, trailing }: {
-  model: DocumentModel; state: DocumentState; save: () => Promise<boolean>; leading?: ReactNode; trailing?: ReactNode
+export type TextDocumentStatusKey = 'saving' | 'readOnly' | 'unsaved' | 'saved'
+
+export function getTextDocumentStatus(model: DocumentModel, state: DocumentState): {
+  status: TextDocumentStatusKey
+  dirty: boolean
+  errorKey: string | null
+} {
+  const documentError = state.error ?? state.saveFailure?.message
+  const errorKey = state.snapshotError ?? documentError ?? null
+  const dirty = !!state.snapshotError || dirtyDocument(model)
+  const status: TextDocumentStatusKey = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
+  return { status, dirty, errorKey }
+}
+
+/** Conditional alert strip shown only on conflict, missing file, read-only, or save failure. */
+export function TextDocumentAlertBanner({ model, state, save }: {
+  model: DocumentModel; state: DocumentState; save: () => Promise<boolean>
 }) {
   const { t } = useTranslation()
-  const documentError = state.error ?? state.saveFailure?.message
-  const error = state.snapshotError ?? (documentError === 'conflict' || documentError === 'missing' || documentError === 'readOnly' ? t(`textDocument.${documentError}`) : documentError)
-  const dirty = !!state.snapshotError || dirtyDocument(model)
-  const status = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
-  return <>
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 text-xs">
-      {leading}
-      <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
-      {trailing}
-    </div>
-    {error && <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
+  const { dirty, errorKey } = getTextDocumentStatus(model, state)
+  if (!errorKey) return null
+  const error = errorKey === 'conflict' || errorKey === 'missing' || errorKey === 'readOnly'
+    ? t(`textDocument.${errorKey}`)
+    : errorKey
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
       <span role="alert" className="mr-auto">{error}</span>
       {state.conflict && <>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
@@ -59,7 +69,23 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
       {!state.conflict && state.saveFailure && dirty && !state.readOnly && (
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void save() }}>{t('common.retry')}</button>
       )}
-    </div>}
+    </div>
+  )
+}
+
+/** One bar per document: every view of the file shares its status and conflict choice. */
+export function TextDocumentBar({ model, state, save, leading, trailing }: {
+  model: DocumentModel; state: DocumentState; save: () => Promise<boolean>; leading?: ReactNode; trailing?: ReactNode
+}) {
+  const { t } = useTranslation()
+  const { status, dirty } = getTextDocumentStatus(model, state)
+  return <>
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 text-xs">
+      {leading}
+      <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
+      {trailing}
+    </div>
+    <TextDocumentAlertBanner model={model} state={state} save={save} />
   </>
 }
 

@@ -109,26 +109,12 @@ export function AutomationEventTimeline({ entries, workspaceId, className, onRep
         const isWebhook = !!entry.webhookDetails
         const isExpanded = expandedId === entry.id
 
-        const handleToggle = isWebhook ? () => setExpandedId(isExpanded ? null : entry.id) : undefined
-        const handleKeyDown = isWebhook ? (e: React.KeyboardEvent) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setExpandedId(isExpanded ? null : entry.id)
-          }
-        } : undefined
+        const promptFailed = !isWebhook && entry.status === 'error' && !!entry.error
+        const summary = promptFailed ? entry.error : entry.actionSummary || entry.error || '—'
 
         return (
           <div key={entry.id}>
-            <div
-              className={cn(
-                'flex items-center gap-3 px-4 py-2.5 text-sm',
-                isWebhook && 'cursor-pointer hover:bg-foreground/[0.03] transition-colors',
-              )}
-              onClick={handleToggle}
-              onKeyDown={handleKeyDown}
-              role={isWebhook ? 'button' : undefined}
-              tabIndex={isWebhook ? 0 : undefined}
-            >
+            <div className="flex items-center gap-3 px-4 py-2.5 text-sm">
               {/* Status icon */}
               <StatusIcon className={cn('h-3.5 w-3.5 shrink-0', config.classes)} />
 
@@ -137,10 +123,24 @@ export function AutomationEventTimeline({ entries, workspaceId, className, onRep
                 {formatShortRelativeTime(entry.timestamp)}
               </span>
 
-              {/* Action summary — truncated prompt text */}
-              <span className="flex-1 min-w-0 truncate text-xs text-foreground/70">
-                {entry.actionSummary || entry.error || '—'}
-              </span>
+              {isWebhook || promptFailed ? (
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left text-xs text-foreground/70 hover:text-foreground"
+                  onClick={() => setExpandedId(isExpanded ? null : entry.id)}
+                >
+                  <span className={cn('min-w-0 flex-1', promptFailed && isExpanded ? 'whitespace-pre-wrap break-words text-destructive' : 'truncate')}>
+                    {summary}
+                  </span>
+                  <ChevronDown className={cn(
+                    'h-3 w-3 shrink-0 text-foreground/40 transition-transform duration-150',
+                    isExpanded && 'rotate-180',
+                  )} />
+                </button>
+              ) : (
+                <span className="flex-1 min-w-0 truncate text-xs text-foreground/70">{summary}</span>
+              )}
 
               {/* Session deep link */}
               {entry.sessionId && (
@@ -163,15 +163,11 @@ export function AutomationEventTimeline({ entries, workspaceId, className, onRep
                   {t('automations.retry')}
                 </button>
               )}
-
-              {/* Expand chevron for webhook entries */}
-              {isWebhook && (
-                <ChevronDown className={cn(
-                  'h-3 w-3 shrink-0 text-foreground/40 transition-transform duration-150',
-                  isExpanded && 'rotate-180',
-                )} />
-              )}
             </div>
+
+            {isExpanded && promptFailed && entry.actionSummary && (
+              <p className="mx-4 mb-3 whitespace-pre-wrap break-words text-xs">{entry.actionSummary}</p>
+            )}
 
             {/* Expanded webhook details */}
             {isExpanded && entry.webhookDetails && (

@@ -49,9 +49,10 @@ export function registerMarketIpc(deps: MarketIpcDeps): void {
     catalog.invalidate()
     return result
   })
-  ipcMain.handle(MCP_MARKET_IPC_CHANNELS.LIST, async (_event, search: string) => {
+  ipcMain.handle(MCP_MARKET_IPC_CHANNELS.LIST, async (_event, search: string, cursor?: string) => {
     return listMcpServersFromMarket(typeof search === 'string' ? search : '', {
       fetchImpl,
+      cursor,
     })
   })
 }

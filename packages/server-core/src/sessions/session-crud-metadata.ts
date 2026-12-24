@@ -11,7 +11,7 @@ import {
 } from '@craft-agent/shared/agent'
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { updateSessionMetadata, type SessionStatus } from '@craft-agent/shared/sessions'
+import type { SessionStatus } from '@craft-agent/shared/sessions'
 import {
   grantWorkspaceWorkingDirectory,
   isFreeConversationWorkspaceId,
@@ -38,6 +38,13 @@ export interface SessionCrudMetadataDeps {
   setMetadataWriteGuard: (managed: ManagedSession) => void
   /** Bun Linux recursive-watch workaround: nudge the workspace watcher directly. */
   notifyFileChange: (workspaceRootPath: string, relativePath: string) => void
+}
+
+function hasSessionStarted(managed: ManagedSession): boolean {
+  return !!managed.connectionLocked
+    || managed.messages.length > 0
+    || (managed.messageCount ?? 0) > 0
+    || !!managed.sdkSessionId
 }
 
 export class SessionCrudMetadata {
@@ -162,7 +169,7 @@ export class SessionCrudMetadata {
     }
 
     // Only allow changing connection before first message (session hasn't started)
-    if (managed.messages && managed.messages.length > 0) {
+    if (hasSessionStarted(managed)) {
       getSessionLog().warn(`setSessionConnection: cannot change connection after session has started (${sessionId})`)
       throw new Error('Cannot change connection after session has started')
     }
@@ -325,7 +332,7 @@ export class SessionCrudMetadata {
         return
       }
 
-      const runCwdBound = managed.messages.length > 0 || !!managed.sdkSessionId || !!managed.agent
+      const runCwdBound = hasSessionStarted(managed) || !!managed.agent
       if (runCwdBound) {
         getSessionLog().warn(`Session ${sessionId}: rejected working directory change after Pi cwd was bound`)
         this.deps.sendEvent({
@@ -401,10 +408,7 @@ export class SessionCrudMetadata {
       const currentConnection = currentContext.connection?.slug
       const targetConnection = targetContext.connection?.slug
       assertChatGptPlanDesktopAccess(targetConnection, allowChatGptPlan)
-      const connectionLocked = !!managed.connectionLocked
-        || managed.messages.length > 0
-        || (managed.messageCount ?? 0) > 0
-        || !!managed.sdkSessionId
+      const connectionLocked = hasSessionStarted(managed)
 
       if (targetConnection && !canSwitchSessionModelConnection(
         connectionLocked,
@@ -425,11 +429,8 @@ export class SessionCrudMetadata {
       if (shouldUpdateConnection) {
         managed.llmConnection = targetConnection
       }
-      const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
-      if (shouldUpdateConnection) {
-        updates.llmConnection = targetConnection
-      }
-      await updateSessionMetadata(managed.workspace.rootPath, sessionId, updates)
+      this.deps.persistSession(managed)
+      await this.deps.flushSession(managed.id)
       // A connection change is refreshed by getOrCreateAgent after auth is
       // reinitialized. Do not transiently apply the new model to the old runtime.
       if (managed.agent && !connectionChanged) {

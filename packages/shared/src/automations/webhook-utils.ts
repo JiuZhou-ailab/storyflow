@@ -191,7 +191,7 @@ export async function executeWebhookRequest(
       if (action.auth.type === 'basic') {
         const user = env ? expandEnvVars(action.auth.username, env) : action.auth.username;
         const pass = env ? expandEnvVars(action.auth.password, env) : action.auth.password;
-        headers['Authorization'] = `Basic ${btoa(`${user}:${pass}`)}`;
+        headers['Authorization'] = `Basic ${Buffer.from(`${user}:${pass}`, 'utf8').toString('base64')}`;
       } else if (action.auth.type === 'bearer') {
         const token = env ? expandEnvVars(action.auth.token, env) : action.auth.token;
         headers['Authorization'] = `Bearer ${token}`;

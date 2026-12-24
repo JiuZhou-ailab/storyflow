@@ -48,6 +48,8 @@ export interface WorkspaceTabStripProps {
   onReturnToChat?: () => void
   visible?: boolean
   enableCloseShortcut?: boolean
+  /** Render flush inside RightWorkspaceHost's shared single top bar (no duplicate height/bottom border). */
+  embedded?: boolean
   forceOverflowMenu?: boolean
   className?: string
 }
@@ -85,6 +87,7 @@ export function WorkspaceTabStrip({
   onReturnToChat,
   visible = true,
   enableCloseShortcut = true,
+  embedded = false,
   forceOverflowMenu,
   className,
 }: WorkspaceTabStripProps) {
@@ -282,7 +285,10 @@ export function WorkspaceTabStrip({
       ref={stripRef}
       data-panel-role={panelRole}
       className={cn(
-        'titlebar-drag-region relative z-panel flex h-[42px] shrink-0 items-stretch border-b border-foreground/[0.10] bg-background',
+        'relative flex min-w-0 flex-1 items-stretch',
+        embedded
+          ? 'h-full bg-transparent'
+          : 'titlebar-drag-region z-panel h-[38px] shrink-0 border-b border-foreground/[0.10] bg-background',
         className,
       )}
     >
@@ -304,13 +310,14 @@ export function WorkspaceTabStrip({
         </div>
       ) : null}
 
-      <div
-        ref={tablistRef}
-        role="tablist"
-        aria-label={ariaLabel}
-        onWheel={handleWheel}
-        className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
+      <div className="flex min-w-0 flex-1 items-stretch">
+        <div
+          ref={tablistRef}
+          role="tablist"
+          aria-label={ariaLabel}
+          onWheel={handleWheel}
+          className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
         {orderedItems.map((item) => {
           const active = item.id === activeId
           const isDirty = Boolean(item.dirty || dirtyIds?.has(item.id))
@@ -380,9 +387,10 @@ export function WorkspaceTabStrip({
                     setDropTarget(null)
                   }}
                   className={cn(
-                    'titlebar-no-drag group relative flex min-w-[112px] max-w-[200px] shrink-0 items-center border-r border-foreground/[0.10] bg-background text-xs transition-opacity',
+                    'titlebar-no-drag group relative flex min-w-[88px] max-w-[180px] shrink-0 items-center border-r border-foreground/[0.08] bg-background text-xs transition-opacity',
+                    embedded && 'first:border-l first:border-l-foreground/[0.08]',
                     active
-                      ? 'sticky left-0 right-0 z-10 -ml-px border-l border-foreground/[0.10] first:ml-0 first:border-l-0 font-medium text-foreground'
+                      ? 'sticky left-0 right-0 z-10 -ml-px border-l border-foreground/[0.08] first:ml-0 font-medium text-foreground'
                       : 'text-foreground/80 hover:text-foreground',
                     isDragging && 'opacity-50',
                   )}
@@ -460,24 +468,28 @@ export function WorkspaceTabStrip({
             </ContextMenu>
           )
         })}
+        </div>
+
+        {isOverflowing ? (
+          <div ref={overflowSlotRef} className="titlebar-no-drag flex shrink-0 items-stretch">
+            <TabOverflowSearchPopover
+              items={orderedItems}
+              activeId={activeId}
+              dirtyIds={dirtyIds}
+              onActivate={onActivate}
+              onClose={onClose}
+            />
+          </div>
+        ) : null}
+
+        {createAction}
       </div>
 
-      {isOverflowing ? (
-        <div ref={overflowSlotRef} className="titlebar-no-drag flex shrink-0 items-stretch">
-          <TabOverflowSearchPopover
-            items={orderedItems}
-            activeId={activeId}
-            dirtyIds={dirtyIds}
-            onActivate={onActivate}
-            onClose={onClose}
-          />
-        </div>
-      ) : null}
-
-      {createAction}
-
       {(trailingActions || onToggleMaximize) ? (
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-1 px-2 [&_.header-icon-btn]:text-foreground/75 [&_.header-icon-btn:hover]:text-foreground [&_.header-icon-btn[data-state=open]]:text-foreground [&_.header-icon-btn[data-state=open]]:bg-foreground/[0.08] [&_.header-icon-btn_svg]:stroke-2">
+        <div className={cn(
+          'titlebar-no-drag flex shrink-0 items-center gap-0.5 [&_.header-icon-btn]:text-foreground/75 [&_.header-icon-btn:hover]:text-foreground [&_.header-icon-btn[data-state=open]]:text-foreground [&_.header-icon-btn[data-state=open]]:bg-foreground/[0.08] [&_.header-icon-btn_svg]:stroke-2',
+          embedded ? 'pl-1' : 'px-1.5',
+        )}>
           {trailingActions}
           {onToggleMaximize ? (
             <HeaderIconButton
