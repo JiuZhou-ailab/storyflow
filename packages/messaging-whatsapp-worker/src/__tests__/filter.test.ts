@@ -1,3 +1,4 @@
+import { generateWAMessageContent, proto } from '@whiskeysockets/baileys'
 import { describe, test, expect } from 'bun:test'
 import {
   bareJid,
@@ -83,7 +84,74 @@ describe('bareJid', () => {
 // extractText
 // ---------------------------------------------------------------------------
 
+describe('messages.upsert edits', () => {
+  async function editMessage(text: string, { wrapped = false, fromMe = false } = {}) {
+    const remoteJid = fromMe ? SELF_BARE : OTHER
+    const message = await generateWAMessageContent(
+      { text, edit: { id: 'original', remoteJid, fromMe } },
+      { upload: async () => { throw new Error('Unexpected media upload') } },
+    )
+    const content = wrapped ? { editedMessage: { message } } : message
+    return {
+      key: { id: 'edit', remoteJid, fromMe },
+      message: proto.Message.decode(proto.Message.encode(content).finish()),
+    }
+  }
+
+  for (const wrapped of [false, true]) {
+    test(`emits a ${wrapped ? 'phone-wrapped' : 'direct'} protocol edit`, async () => {
+      const msg = await editMessage('updated', { wrapped })
+      expect(classifyInbound(msg, ctx({ selfChatMode: false }))).toEqual({
+        action: 'emit',
+        text: 'updated',
+      })
+      expect(extractText(msg)).toBe('updated')
+    })
+  }
+
+  test('filters a self-chat edit by response prefix', async () => {
+    const msg = await editMessage('🤖 updated', { wrapped: true, fromMe: true })
+    expect(classifyInbound(msg, ctx())).toEqual({ action: 'skip', reason: 'own_echo_prefix' })
+  })
+
+  test('filters a self-chat edit by sent ID without a prefix', async () => {
+    const msg = await editMessage('updated', { fromMe: true })
+    expect(classifyInbound(msg, ctx({ sentIds: new Set(['edit']) }))).toEqual({
+      action: 'skip',
+      reason: 'own_echo_id',
+    })
+  })
+})
+
 describe('extractText', () => {
+  for (const [wrapper, message] of [
+    ['ephemeralMessage', { conversation: 'hello' }],
+    ['viewOnceMessage', { imageMessage: { caption: 'hello' } }],
+    ['viewOnceMessageV2', { videoMessage: { caption: 'hello' } }],
+    ['viewOnceMessageV2Extension', { imageMessage: { caption: 'hello' } }],
+    ['documentWithCaptionMessage', { documentMessage: { caption: 'hello' } }],
+    ['editedMessage', { extendedTextMessage: { text: 'hello' } }],
+  ] as const) {
+    test(`extracts and emits text from ${wrapper}`, () => {
+      const msg = { ...makeMsg({}), message: { [wrapper]: { message } } }
+      expect(extractText(msg)).toBe('hello')
+      expect(classifyInbound(msg, ctx({ selfChatMode: false }))).toEqual({
+        action: 'emit',
+        text: 'hello',
+      })
+    })
+  }
+
+  test('unwraps nested messages before checking the self-chat echo prefix', () => {
+    const msg = {
+      ...makeMsg({ fromMe: true, jid: SELF_BARE }),
+      message: {
+        ephemeralMessage: { message: { editedMessage: { message: { conversation: '🤖 reply' } } } },
+      },
+    }
+    expect(classifyInbound(msg, ctx())).toEqual({ action: 'skip', reason: 'own_echo_prefix' })
+  })
+
   test('reads plain conversation', () => {
     expect(extractText(makeMsg({ text: 'hello' }))).toBe('hello')
   })
