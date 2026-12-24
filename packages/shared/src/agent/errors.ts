@@ -356,8 +356,13 @@ export function parseError(
   // Detect error type from message/status
   let code: ErrorCode = 'unknown_error';
 
+  // Only the gateway code confirms that automatic retries stopped. Older
+  // gateways can still return retryable 524 or 504 errors without this code.
+  const responseTimeout = /\\?"code\\?"\s*:\s*\\?"upstream_response_timeout\\?"/.test(fullErrorText);
+  if (responseTimeout) {
+    code = 'service_error';
   // Pi already attempted its one encrypted-reasoning recovery; resending this history cannot succeed.
-  if (lowerMessage.includes('invalid_encrypted_content')) {
+  } else if (lowerMessage.includes('invalid_encrypted_content')) {
     code = 'invalid_request';
   // Check for OpenRouter data policy errors first (these contain "no endpoints" which could confuse other checks)
   } else if (lowerMessage.includes('data policy') || lowerMessage.includes('privacy')) {
@@ -460,6 +465,19 @@ export function parseError(
         providerContext.piAuthProvider,
       ) ?? undefined
     : undefined;
+
+  if (responseTimeout) {
+    const i18n = setupI18n();
+    return {
+      code,
+      title: i18n.t('errors.modelResponseTimeoutTitle'),
+      message: i18n.t('errors.modelResponseTimeout'),
+      actions: [{ key: 'r', label: i18n.t('common.retry'), action: 'retry' }],
+      canRetry: false,
+      originalError: errorMessage,
+      providerInfo,
+    };
+  }
 
   // For proxy_error, prefer safe user-facing text over raw HTML payloads.
   if (code === 'proxy_error') {

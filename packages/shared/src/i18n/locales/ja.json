@@ -677,6 +677,8 @@
   "errors.managedAccessSignInTitle": "再度ログインしてください",
   "errors.managedAccessUnavailable": "アクセスサービスが利用できないか接続できないため、Storyflow は管理対象モデルへのアクセスを確認できませんでした。ログイン状態は保持されています。接続を確認するか数分待ってから、メッセージをもう一度送信してください。",
   "errors.managedAccessUnavailableTitle": "アクセスサービスが一時的に利用できません",
+  "errors.modelResponseTimeout": "手動で再試行するか、モデルを切り替えるか、AI に文章を分けて書くよう依頼してください。",
+  "errors.modelResponseTimeoutTitle": "モデルの応答待ちがタイムアウトしたため、自動再試行を停止しました",
   "errors.piSubprocessWindowsHint": "スマート アプリ コントロールやウイルス対策ソフトがこのプログラムをブロックしていないか確認してください。",
   "errors.pleaseReload": "ページを再読み込みしてください。エラーは報告されました。",
   "errors.restartAppReported": "アプリを再起動してください。エラーは報告されました。",

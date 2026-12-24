@@ -57,11 +57,15 @@ are terminal (`retryable: false`); upstream access denial is separate from a
 Storyflow identity failure and must not renew/replay a user turn. Explicit
 transient throttling and service/transport failures use Pi's native retry budget;
 only eligible failures may feed the existing compatible-model selection policy.
+An upstream HTTP 524 before streaming becomes HTTP 504 with
+`code: upstream_response_timeout`, `upstream_status: 524` and `retryable: false`
+at both JSON levels plus `x-should-retry: false`, regardless of the body format.
+This leaves retry up to the user and does not count toward model cooldown.
 Plain-text/empty Cloudflare 520/525 responses become HTTP 502 with
 `code: upstream_origin_error`, a safe message and the real `upstream_status`
-in both the top-level and nested error metadata. Structured upstream JSON errors
+in both the top-level and nested error metadata. Other structured upstream JSON errors
 retain their codes and retry classification. Logs record status/code, never the
-origin body. HTML errors retain their published `upstream_html_response` code.
+origin body. Other HTML errors retain their published `upstream_html_response` code.
 
 Execution is pinned with `[placement] region` rather than Smart Placement, which
 re-picks the location on every deploy and has landed on a colo whose path to the

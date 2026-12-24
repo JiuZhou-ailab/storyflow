@@ -3,6 +3,7 @@
 // pos: Protects actionable UI error semantics from raw provider status codes
 
 import { describe, expect, it } from 'bun:test'
+import { setupI18n } from '../../i18n/index.ts'
 import { parseError } from '../errors.ts'
 
 describe('parseError', () => {
@@ -37,6 +38,29 @@ describe('parseError', () => {
     const parsed = parseError(new Error('525 error code: 525'))
     expect(parsed.code).toBe('service_error')
     expect(parsed.message).not.toContain('error code:')
+  })
+
+  it('offers manual retry in the current language only for the explicit model timeout code', async () => {
+    const i18n = setupI18n()
+    const previous = i18n.language
+    await i18n.changeLanguage('zh-Hans')
+    try {
+      const raw = '504 {"error":{"code":"upstream_response_timeout","upstream_status":524,"retryable":false}}'
+      for (const text of [raw, JSON.stringify({ message: raw })]) {
+        expect(parseError(new Error(text))).toMatchObject({
+          code: 'service_error',
+          title: '等待模型响应超时，已停止自动重试',
+          message: '你可以手动重试、切换模型，或让 AI 分段写。',
+          actions: [{ key: 'r', label: '重试', action: 'retry' }],
+          canRetry: false,
+        })
+      }
+      for (const legacy of ['524 error code: 524', '504 {"error":{"code":"upstream_html_response","upstream_status":524}}']) {
+        expect(parseError(new Error(legacy))).toMatchObject({ code: 'service_error', canRetry: true })
+      }
+    } finally {
+      await i18n.changeLanguage(previous)
+    }
   })
 
   it('does not remap regular 401 auth errors as proxy_error', () => {
