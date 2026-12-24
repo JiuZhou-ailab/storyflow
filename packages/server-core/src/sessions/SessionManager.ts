@@ -2773,6 +2773,8 @@ export class SessionManager implements ISessionManager {
   ): Promise<void> {
     await this.withSessionOperation(sessionId, undefined, async managed => {
       await this.ensureMessagesLoaded(managed)
+      let publication: Promise<void> | undefined
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
       const previous = managed.pendingPlanExecution
       update(managed)
       const next = managed.pendingPlanExecution
@@ -2799,8 +2801,14 @@ export class SessionManager implements ISessionManager {
     await this.updatePendingPlan(sessionId, markPendingPlanExecutionDispatched)
   }
 
-  async clearPendingPlanExecution(sessionId: string): Promise<void> {
-    await this.updatePendingPlan(sessionId, clearPendingPlanExecution)
+  async clearPendingPlanExecution(sessionId: string, expectedWaitingPath?: string): Promise<void> {
+    const expected = this.getMutableSession(sessionId)?.pendingPlanExecution
+    await this.updatePendingPlan(sessionId, managed => {
+      // A rejected gateway command must not erase a replacement or a ready plan.
+      if (expectedWaitingPath !== undefined && (managed.pendingPlanExecution !== expected
+        || !expected?.awaitingCompaction || expected.planPath !== expectedWaitingPath)) return
+      clearPendingPlanExecution(managed)
+    })
   }
 
   /** Read pending plan execution state for a session. */
@@ -2816,21 +2824,36 @@ export class SessionManager implements ISessionManager {
    * prompts, then sends the approval message through the normal sendMessage
    * path.
    */
-  async acceptPlan(sessionId: string, _planPath?: string): Promise<void> {
+  async acceptPlan(sessionId: string, planPath?: string): Promise<void> {
     const managed = this.getMutableSession(sessionId)
     if (!managed) {
       getSessionLog().warn(`acceptPlan: session ${sessionId} not found`)
       return
     }
-    if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
-      throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
-    }
+    const claim = managed.pendingPlanExecution
+    let accepted = false
+    try {
+      if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+        throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
+      }
 
-    if (managed.permissionMode === 'safe') {
-      await this.setSessionPermissionMode(sessionId, 'allow-all', false)
-    }
+      if (managed.permissionMode === 'safe') {
+        await this.setSessionPermissionMode(sessionId, 'allow-all', false)
+      }
 
-    await this.sendMessage(sessionId, PLAN_APPROVAL_MESSAGE)
+      await this.sendMessage(sessionId, PLAN_APPROVAL_MESSAGE, undefined, undefined, undefined, undefined, () => {
+        accepted = true
+      })
+    } catch (error) {
+      if (!accepted && claim?.executionDispatched && claim.planPath === planPath) {
+        await this.updatePendingPlan(sessionId, current => {
+          if (current.pendingPlanExecution === claim) {
+            current.pendingPlanExecution = { ...claim, executionDispatched: false }
+          }
+        })
+      }
+      throw error
+    }
   }
 
   // ============================================
@@ -3350,15 +3373,6 @@ export class SessionManager implements ISessionManager {
       existingMessage: existingMessageId !== undefined,
     })
     let acceptSpanEnded = false
-    const ackAccepted = (messageId: string, status: 'accepted' | 'queued' | 'hidden'): void => {
-      acceptSpan.setMetadata('status', status)
-      acceptSpan.setMetadata('messageCount', managed.messages.length)
-      acceptSpan.mark('ack')
-      acceptSpan.end()
-      acceptSpanEnded = true
-      onAck?.(messageId)
-    }
-
     const releaseSessionOperation = this.beginSessionOperationLease(managed)
     let releaseAdmission: (() => void) | undefined
     let resolveQueuedPublication: (() => void) | undefined
@@ -3398,13 +3412,20 @@ export class SessionManager implements ISessionManager {
     const compactPlan = message.trim() === '/compact' && managed.pendingPlanExecution?.awaitingCompaction
       ? managed.pendingPlanExecution
       : undefined
-    if (!compactPlan) {
-      clearPendingPlanExecution(managed)
-      acceptSpan.mark('pendingPlan.cleared')
-    }
-
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
+    // Replays were accepted earlier, possibly before this plan even existed.
+    const cancelPlan = !compactPlan && !isQueuedReplay ? managed.pendingPlanExecution : undefined
+
+    const ackAccepted = (messageId: string, status: 'accepted' | 'queued' | 'hidden'): void => {
+      if (existingMessageId === undefined && !compactPlan) acceptSpan.mark('pendingPlan.cleared')
+      acceptSpan.setMetadata('status', status)
+      acceptSpan.setMetadata('messageCount', managed.messages.length)
+      acceptSpan.mark('ack')
+      acceptSpan.end()
+      acceptSpanEnded = true
+      onAck?.(messageId)
+    }
 
     // If currently processing, an ordinary send is only queued. The active
     // turn continues to natural completion; explicit interruption is reserved
@@ -3438,7 +3459,7 @@ export class SessionManager implements ISessionManager {
         await this.persistence.commitQueuedSend(managed, {
           message, attachments, storedAttachments, options,
           messageId: userMessage?.id, optimisticMessageId: options?.optimisticMessageId,
-        }, userMessage)
+        }, userMessage, cancelPlan)
       } catch (error) {
         this.unsavedSessionSnapshots.add(managed)
         throw error
@@ -3504,6 +3525,7 @@ export class SessionManager implements ISessionManager {
         attachments: storedAttachments, // Include for persistence (has thumbnailBase64)
         badges: options?.badges,  // Include content badges (sources, skills with embedded icons)
       }
+      const previousRole = managed.lastMessageRole
       managed.messages.push(userMessage)
 
       // Update lastMessageRole for badge display
@@ -3534,8 +3556,18 @@ export class SessionManager implements ISessionManager {
       // Persist + flush before announcing — the user message must be
       // genuinely on disk before we tell the renderer "accepted", and
       // `persistSession` is debounced (500ms). #616.
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      if (cancelPlan) clearPendingPlanExecution(managed)
+      try {
+        this.persistSession(managed)
+        await this.flushSession(managed.id)
+      } catch (error) {
+        // A rejected approval must not leak into a later claim rollback snapshot.
+        managed.messages = managed.messages.filter(m => m !== userMessage)
+        if (managed.lastMessageRole === 'user') managed.lastMessageRole = previousRole
+        if (initialTitle !== undefined && managed.name === initialTitle) managed.name = undefined
+        if (cancelPlan && !managed.pendingPlanExecution) managed.pendingPlanExecution = cancelPlan
+        throw error
+      }
       acceptSpan.mark('session.flushed')
       ackAccepted(userMessage.id, 'accepted')
 
@@ -3559,6 +3591,9 @@ export class SessionManager implements ISessionManager {
 
       }
     } else {
+      if (cancelPlan) await this.updatePendingPlan(sessionId, current => {
+        if (current.pendingPlanExecution === cancelPlan) clearPendingPlanExecution(current)
+      })
       ackAccepted(generateMessageId(), 'hidden')
     }
 
@@ -4114,8 +4149,10 @@ export class SessionManager implements ISessionManager {
       content: 'Response interrupted',
       timestamp: this.monotonic(),
     }
+    const cancelCompaction = !silent && managed.pendingPlanExecution?.awaitingCompaction
+    if (cancelCompaction) clearPendingPlanExecution(managed)
     const retrying = this.failedQueueStops.has(managed)
-    if (queue.length > 0 || retrying) {
+    if (queue.length > 0 || retrying || cancelCompaction) {
       try {
         await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
         this.unsavedSessionSnapshots.delete(managed)

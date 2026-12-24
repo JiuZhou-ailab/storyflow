@@ -75,7 +75,7 @@ export class SessionPersistence {
   private readonly queueStopSnapshots = new WeakMap<ManagedSession, (messages: StoredSession['messages']) => void>()
   private queuedMessageWrites = new WeakMap<ManagedSession, {
     committed: Promise<boolean>
-    project: (messages: StoredSession['messages']) => void
+    project: (snapshot: StoredSession) => void
   }>()
   // Coordinates startup initialization waiters from IPC handlers.
   private initGate = new InitGate()
@@ -399,7 +399,7 @@ export class SessionPersistence {
     sessionPersistenceQueue.enqueue(staged ? {
       id: managed.id,
       snapshot: async () => {
-        if (await staged.committed) staged.project(snapshot.messages)
+        if (await staged.committed) staged.project(snapshot)
         return snapshot
       },
     } : snapshot)
@@ -410,6 +410,7 @@ export class SessionPersistence {
     managed: ManagedSession,
     entry: ManagedSession['messageQueue'][number],
     userMessage: Message | undefined,
+    cancelPlan: ManagedSession['pendingPlanExecution'],
   ): Promise<void> {
     const storedMessage = userMessage && messageToStored(userMessage)
     await this.commitQueuedMessageWrite(managed, messages => {
@@ -417,7 +418,8 @@ export class SessionPersistence {
     }, () => {
       if (userMessage) managed.messages.push(userMessage)
       managed.messageQueue.push(entry)
-    })
+      if (managed.pendingPlanExecution === cancelPlan) managed.pendingPlanExecution = undefined
+    }, { cancelPlan })
   }
 
   /** Commit the replay transition before taking the head out of the live queue. */
@@ -490,15 +492,23 @@ export class SessionPersistence {
     managed: ManagedSession,
     project: (messages: StoredSession['messages']) => void,
     publish: () => void,
-    { allowInvalidating = false } = {},
+    { allowInvalidating = false, cancelPlan }: {
+      allowInvalidating?: boolean
+      cancelPlan?: ManagedSession['pendingPlanExecution']
+    } = {},
   ): Promise<void> {
     if (managed.runtimeState && !(allowInvalidating && managed.runtimeState === 'invalidating')) {
       throw new Error(`Session ${managed.id} is closing`)
     }
     const snapshot = this.snapshot(managed, managed.messages)
-    project(snapshot.messages)
+    // Concurrent snapshots must cancel the same plan only if admission succeeds.
+    const projectSnapshot = (target: StoredSession) => {
+      project(target.messages)
+      if (cancelPlan && target.pendingPlanExecution === cancelPlan) delete target.pendingPlanExecution
+    }
+    projectSnapshot(snapshot)
     const settled = Promise.withResolvers<boolean>()
-    this.queuedMessageWrites.set(managed, { committed: settled.promise, project })
+    this.queuedMessageWrites.set(managed, { committed: settled.promise, project: projectSnapshot })
     let committed = false
     try {
       sessionPersistenceQueue.enqueue(snapshot)

@@ -216,6 +216,102 @@ describe('sendMessage durability', () => {
       expect(sm.getPendingPlanExecution(id)).toEqual(ready)
     })
 
+    it('replays an older queued message before compacting a newly submitted plan', async () => {
+      const managed = (sm as any).sessions.get(id)
+      const path = join(getSessionPlansPath(tmpRoot, id), 'plan.md')
+      mkdirSync(getSessionPlansPath(tmpRoot, id), { recursive: true })
+      writeFileSync(path, 'the plan')
+      managed.isProcessing = true
+      managed.agent = { getCurrentTurnUsage() {}, interruptForHandoff() {}, dispose() {} }
+      await sm.sendMessage(id, 'additional context')
+      expect(sm.getPendingPlanExecution(id)).toBeNull()
+      await (sm as any).handlePlanSubmitted(managed, path)
+      expect(managed.messages.at(-1).role).toBe('plan')
+      expect(managed.messageQueue).toHaveLength(1)
+      managed.agent = undefined
+      const chats = installAgent()
+      await sm.setPendingPlanExecution(id, path, note)
+      const finished = Promise.withResolvers<void>()
+      sm.setEventSink((_channel, _target, event) => {
+        if (event?.type === 'complete' && chats.includes(command)) finished.resolve()
+      })
+      await sm.sendMessage(id, command)
+      await finished.promise
+      expect(sm.getPendingPlanExecution(id)).toEqual({ ...ready, planPath: path })
+      await sm.markPendingPlanExecutionDispatched(id)
+      await sm.acceptPlan(id, path)
+      expect(chats.slice(0, 2)).toEqual(['additional context', command])
+      expect(chats).toHaveLength(3)
+      expect(sm.getPendingPlanExecution(id)).toBeNull()
+    })
+
+    it('preserves the plan when a queued message fails to commit', async () => {
+      installAgent(async () => {
+        const writer = injectDiskFull(() => true)
+        try {
+          await expect(sm.sendMessage(id, 'rejected')).rejects.toThrow('ENOSPC')
+        } finally {
+          writer.mockRestore()
+        }
+      })
+      await sm.sendMessage(id, command)
+      await sm.flushSession(id)
+      expect(sm.getPendingPlanExecution(id)).toEqual(ready)
+      expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution).toEqual(ready)
+    })
+
+    it('releases a rejected approval without persisting its message', async () => {
+      await sm.markCompactionComplete(id)
+      await sm.markPendingPlanExecutionDispatched(id)
+      let writes = 0
+      const writer = injectDiskFull(() => ++writes === 1)
+      try {
+        await expect(sm.acceptPlan(id, ready.planPath)).rejects.toThrow('ENOSPC')
+      } finally {
+        writer.mockRestore()
+      }
+      expect(sm.getPendingPlanExecution(id)).toEqual(ready)
+      const stored = loadStoredSession(tmpRoot, id)
+      expect(stored?.pendingPlanExecution).toEqual(ready)
+      expect(stored?.messages).toHaveLength(0)
+      await sm.markPendingPlanExecutionDispatched(id)
+    })
+
+    it('keeps the claim when an approval fails after acknowledgement', async () => {
+      await sm.markCompactionComplete(id)
+      await sm.markPendingPlanExecutionDispatched(id)
+      spyOn(sm, 'sendMessage').mockImplementation(async (...args) => {
+        args[6]?.('accepted-id')
+        throw new Error('lost response')
+      })
+      await expect(sm.acceptPlan(id, ready.planPath)).rejects.toThrow('lost response')
+      expect(sm.getPendingPlanExecution(id)?.executionDispatched).toBe(true)
+      expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution?.executionDispatched).toBe(true)
+    })
+
+    it('only cleans up the waiting plan whose compact command failed to start', async () => {
+      await sm.setPendingPlanExecution(id, 'replacement.md')
+      await sm.clearPendingPlanExecution(id, ready.planPath)
+      expect(sm.getPendingPlanExecution(id)?.planPath).toBe('replacement.md')
+      await sm.clearPendingPlanExecution(id, 'replacement.md')
+      expect(sm.getPendingPlanExecution(id)).toBeNull()
+      expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution).toBeUndefined()
+    })
+
+    it('cancels on explicit stop even if the model later reports completion', async () => {
+      let first = true
+      installAgent(async () => {
+        if (first) await sm.cancelProcessing(id)
+        first = false
+      })
+      await sm.sendMessage(id, command)
+      await sm.flushSession(id)
+      expect(sm.getPendingPlanExecution(id)).toBeNull()
+      expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution).toBeUndefined()
+      await sm.sendMessage(id, command)
+      expect(sm.getPendingPlanExecution(id)).toBeNull()
+    })
+
     it('cancels the plan when another message queues during compaction', async () => {
       // Inspect the durable queue before replay can clear the plan itself.
       spyOn(sm as any, 'processNextQueuedMessage').mockImplementation(() => {})
