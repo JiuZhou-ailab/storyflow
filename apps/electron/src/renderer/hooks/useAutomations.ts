@@ -200,6 +200,9 @@ export function useAutomationActions(
     try {
       const entries = await window.electronAPI.getAutomationHistory(activeWorkspaceId, automationId, 20)
       const automation = findAutomation(automationId)
+      // Legacy history IDs are event/index fallbacks. Hide them when no persisted ID exists
+      // so a later deletion cannot display the record under another task.
+      if (!automation?.target?.id) return []
       return entries.map((e, index) => ({
         id: `${e.id}-${e.ts}-${index}`,
         target: automation?.target,

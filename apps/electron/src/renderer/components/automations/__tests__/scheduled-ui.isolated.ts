@@ -173,3 +173,11 @@ it('reports the committed batch count and duplicate ID guidance on the first rej
   expect(errors.at(-1)).toContain('automations.batchDeleted{"count":1}')
   expect(errors.at(-1)).toContain('automations.duplicateId')
 })
+
+it('does not show legacy history without a persisted task ID', async () => {
+  let actions!: ReturnType<typeof useAutomationActions>
+  function Probe() { actions = useAutomationActions('workspace', parseAutomationsConfig({ automations: { SchedulerTick: [{ actions: [{ type: 'prompt', prompt: 'legacy' }] }] } })); return null }
+  renderToStaticMarkup(createElement(Probe))
+  Object.assign(globalThis, { window: { electronAPI: { getAutomationHistory: async () => [{ id: 'SchedulerTick-0', ts: 1, ok: true }] } } })
+  expect(await actions.getAutomationHistory('SchedulerTick-0')).toEqual([])
+})

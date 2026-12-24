@@ -87,6 +87,15 @@ it('removes the event after deleting its last matcher', async () => {
   expect(read()).toBeUndefined()
 })
 
+it('reports identical ID-less matches with a dedicated error code', async () => {
+  const remove = handlers.get(channels.DELETE)!
+  const duplicate = { actions }
+  save([duplicate, JSON.parse(JSON.stringify(duplicate))])
+  await expect(remove(null, 'ws', { event: 'Manual', snapshot: JSON.stringify(duplicate) }))
+    .rejects.toThrow('AUTOMATION_IDLESS_DUPLICATE')
+  expect(read()).toHaveLength(2)
+})
+
 it('matches ID-less batch targets by event and complete snapshot, never by position', async () => {
   const remove = handlers.get(channels.DELETE)!
   const [a, b, c] = ['A', 'B', 'C'].map(name => ({ name, actions }))
@@ -108,4 +117,14 @@ it('reports duplicate IDs even across events and does not mutate either task', a
   writeFileSync(path, original)
   await expect(handlers.get(channels.DELETE)!(null, 'ws', target(0))).rejects.toThrow('AUTOMATION_DUPLICATE_ID')
   expect(readFileSync(path, 'utf8')).toBe(original)
+})
+
+it('reports an unmatched recorded address when the current action uses a variable URL', async () => {
+  const replay = handlers.get(channels.REPLAY)!
+  const matcher = { id: 'B', actions: [{ type: 'webhook', url: 'https://example.org/$TOKEN' }] }
+  save([matcher])
+  writeFileSync(join(rootPath, 'automations-history.jsonl'), JSON.stringify({ id: 'B', ts: 42, ok: false, webhook: { method: 'POST', url: 'https://example.org/value' } }) + '\n')
+  await expect(replay(null, 'ws', { event: 'Manual', id: 'B', snapshot: JSON.stringify(matcher) }, { ts: 42, method: 'POST', url: 'https://example.org/value' }))
+    .rejects.toThrow('AUTOMATION_WEBHOOK_ADDRESS_UNMATCHED')
+  expect(requests).toEqual([])
 })

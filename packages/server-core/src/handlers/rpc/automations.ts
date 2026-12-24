@@ -45,6 +45,7 @@ function targetIndex(config: AutomationsConfigJson, target: AutomationTarget): n
   }
   const matches = matchers.filter(m => (target.id ? m.id === target.id : !m.id)
     && JSON.stringify(m) === target.snapshot)
+  if (matches.length > 1) throw new Error(target.id ? 'AUTOMATION_DUPLICATE_ID' : 'AUTOMATION_IDLESS_DUPLICATE')
   if (matches.length !== 1) throw new Error('AUTOMATION_TARGET_CHANGED')
   return matchers.indexOf(matches[0]!)
 }
@@ -333,7 +334,10 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
       const action = candidates[0]
       if (candidates.length > 1) throw new Error('AUTOMATION_WEBHOOK_AMBIGUOUS')
       if (matches.length !== 1 || matches[0]!.ok !== false) throw new Error('Failed webhook record unavailable')
-      if (action?.type !== 'webhook') throw new Error('AUTOMATION_TARGET_CHANGED')
+      if (action?.type !== 'webhook') {
+        const hasVariableAddress = actions.some(a => a.type === 'webhook' && /\$\{?[A-Z_][A-Z0-9_]*\}?/.test(a.url))
+        throw new Error(hasVariableAddress ? 'AUTOMATION_WEBHOOK_ADDRESS_UNMATCHED' : 'AUTOMATION_TARGET_CHANGED')
+      }
 
       const result = await executeWebhookRequest(action)
       const entry = createWebhookHistoryEntry({

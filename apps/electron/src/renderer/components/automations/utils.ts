@@ -10,7 +10,9 @@ import { Cron } from 'croner'
 // Electron can wrap RPC errors and drop custom Error properties.
 export function automationTargetErrorKey(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('AUTOMATION_IDLESS_DUPLICATE')) return 'automations.idlessDuplicate'
   if (message.includes('AUTOMATION_DUPLICATE_ID')) return 'automations.duplicateId'
+  if (message.includes('AUTOMATION_WEBHOOK_ADDRESS_UNMATCHED')) return 'automations.webhookAddressUnmatched'
   if (message.includes('AUTOMATION_WEBHOOK_AMBIGUOUS')) return 'automations.webhookAmbiguous'
   if (message.includes('AUTOMATION_TARGET_CHANGED')) return 'automations.targetChanged'
   return undefined
