@@ -55,37 +55,32 @@ if (-not $version) {
 
 Write-Info "Latest version: $version"
 
-# Parse YAML to extract sha512, url (filename), and size for our architecture
-# YAML format:
-#   files:
-#     - url: Storyflow-x64.exe
-#       sha512: <base64>
-#       size: 123456789
-#       arch: x64
+# electron-builder omits arch on Windows. Use the release filename only
+# when the file has no explicit architecture.
 function Get-YamlEntryForArch {
     param([string]$yaml, [string]$targetArch)
-    $lines = $yaml -split "`n"
-    $currentUrl = $null
-    $currentSha512 = $null
-    $currentSize = $null
+    $entry = $null
 
-    foreach ($line in $lines) {
-        if ($line -match '^\s*-\s*url:\s*(.+)') {
-            $currentUrl = $Matches[1].Trim()
-            $currentSha512 = $null
-            $currentSize = $null
-        }
-        if ($line -match '^\s*sha512:\s*(.+)') {
-            $currentSha512 = $Matches[1].Trim()
-        }
-        if ($line -match '^\s*size:\s*(\d+)') {
-            $currentSize = [long]$Matches[1]
-        }
-        if ($line -match '^\s*arch:\s*(.+)') {
-            $entryArch = $Matches[1].Trim()
-            if ($entryArch -eq $targetArch -and $currentSha512 -and $currentUrl) {
-                return @{ url = $currentUrl; sha512 = $currentSha512; size = $currentSize }
+    # Finish each file before reading the next file or top-level metadata.
+    foreach ($line in (($yaml -split "`n") + 'end:')) {
+        if ($line -match '^\s*-' -or $line -match '^\S') {
+            if ($entry -and $entry.sha512 -and $entry.arch -eq $targetArch) {
+                return $entry
             }
+            $entry = $null
+            if ($line -match '^\s*-\s*url:\s*(.+)') {
+                $url = $Matches[1].Trim()
+                $entry = @{ url = $url; arch = $null; sha512 = $null; size = $null }
+                if ($url -eq "Storyflow-$targetArch.exe") {
+                    $entry.arch = $targetArch
+                }
+            }
+        } elseif ($entry -and $line -match '^\s+sha512:\s*(.+)') {
+            $entry.sha512 = $Matches[1].Trim()
+        } elseif ($entry -and $line -match '^\s+size:\s*(\d+)') {
+            $entry.size = [long]$Matches[1]
+        } elseif ($entry -and $line -match '^\s+arch:\s*(.+)') {
+            $entry.arch = $Matches[1].Trim()
         }
     }
     return $null
