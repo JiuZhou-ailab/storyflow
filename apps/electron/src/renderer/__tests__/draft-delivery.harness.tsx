@@ -9,6 +9,7 @@ import { initReactI18next } from 'react-i18next'
 import { setupI18n } from '@craft-agent/shared/i18n'
 import type { SessionRewindResult } from '@craft-agent/shared/protocol'
 import App from '@/App'
+import { buildEditPrompt, getEditConfig } from '@/components/ui/EditPopover'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeProvider } from '@/context/ThemeContext'
 import { UpdateCheckerProvider } from '@/hooks/useUpdateChecker'
@@ -19,7 +20,7 @@ import { initialSession, workspace } from '../../../../webui/src/demo/fixture'
 
 // --- Host ---------------------------------------------------------------------
 
-interface SentMessage { sessionId: string; text: string; files: string[]; id: string }
+interface SentMessage { sessionId: string; text: string; files: string[]; id: string; badges?: Message['badges'] }
 
 const session = (id: string, messages: Message[] = []): Session => ({
   ...initialSession, id, name: id, messages: [
@@ -95,7 +96,7 @@ const overrides: Partial<ElectronAPI> = {
   },
   readFileBinary: async path => new TextEncoder().encode(path.split('/').at(-1)),
   sendMessage: async (sessionId, text, attachments, _stored, options) => {
-    const message = { sessionId, text, files: (attachments ?? []).map(item => item.name), id: options!.optimisticMessageId! }
+    const message = { sessionId, text, badges: options?.badges, files: (attachments ?? []).map(item => item.name), id: options!.optimisticMessageId! }
     sent.push(message)
     const result = await host.send(message)
     if (result && !result.accepted && options?.reportRejection) return result
@@ -276,6 +277,47 @@ async function failedExecution(rejected: boolean) {
   return { failed, attempts: sent.filter(item => item.text.includes('shorter please')).length, text: composer().text }
 }
 
+async function retryFirstMessage(fromPopover = false) {
+  const edit = fromPopover
+    ? buildEditPrompt(getEditConfig('add-source', workspace.rootPath).context, 'hello', 'New source')
+    : undefined
+  // A refused first send must be retryable even if a Host lookup cannot finish.
+  const lookup = deferred()
+  host.lookup = () => lookup.promise
+  host.send = async () => ({ accepted: false, error: 'disk full' })
+  navigate(routes.action.newSession({
+    input: edit?.prompt ?? 'hello', send: true, badges: JSON.stringify(edit?.badges),
+  }), {
+    attachments: [{ name: 'mine.txt', path: 'mine.txt', type: 'text', mimeType: 'text/plain', size: 4, text: 'mine' }],
+  })
+  const { sessionId } = await until('first send', () => sent[0])
+  const hasError = () => document.body.innerText.includes('disk full')
+  await until('refusal and restored composer', () => hasError() && textboxes().length === 1
+    && composer().text && composer().files.length)
+  lookup.resolve()
+  const failed = composer()
+  const reason = hasError()
+  const savedMessage = await until('saved first draft', () => saved.get(sessionId))
+  const draft = { text: savedMessage.text, files: savedMessage.attachments?.map(item => item.name) }
+  host.send = async () => {}
+  pressEnter()
+  await until('retry accepted', () => sent.length >= 2 && !composer().text && !composer().files.length)
+  const result = {
+    cleanup: cleanupRequests.includes(sessionId), reason, failed, draft,
+    attempts: sent.map(({ text, files }) => ({ text, files })), after: composer(),
+  }
+  if (!edit) return result
+  await until('retry bubble', () => document.body.innerText.includes('hello'))
+  return {
+    ...result,
+    attempts: sent.map(({ text, files, badges }) => ({
+      samePrompt: text === edit.prompt, files, sameBadges: JSON.stringify(badges) === JSON.stringify(edit.badges),
+    })),
+    leaked: document.body.innerText.includes('<edit_request>'),
+    badge: document.body.innerText.includes('New source'),
+  }
+}
+
 const scenarios: Record<string, () => Promise<unknown>> = {
   async 'draft: switch project and back'() {
     await type('hello')
@@ -391,24 +433,16 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     return { composer: composer(), saved: await savedDraft('chat') }
   },
 
-  async 'new session: refused first message'() {
-    host.send = async () => ({ accepted: false, error: 'disk full' })
-    navigate(routes.action.newSession({ input: 'hello', send: true }), {
-      attachments: [{ name: 'mine.txt', path: 'mine.txt', type: 'text', mimeType: 'text/plain', size: 4, text: 'mine' }],
-    })
-    await until('first send', () => sent.length)
-    const { sessionId } = sent[0]!
-    await settle()
-    const failed = composer()
-    const reason = document.body.innerText.includes('disk full')
-    const draft = await savedDraft(sessionId)
-    host.send = async () => {}
-    pressEnter()
-    await settle()
-    return {
-      cleanup: cleanupRequests.includes(sessionId), reason, failed, draft,
-      attempts: sent.map(({ text, files }) => ({ text, files })), after: composer(),
-    }
+  'new session: refused first message': () => retryFirstMessage(),
+  'new session: refused popover': () => retryFirstMessage(true),
+
+  async 'new session: whitespace'() {
+    const id = `created-${sessions.size}`
+    navigate(routes.action.newSession({ input: '  \n ' }))
+    await until('whitespace draft', () => saved.get(id)?.text)
+    await open('chat')
+    await until('empty session cleanup', () => cleanupRequests.includes(id))
+    return saved.get(id)?.text
   },
 
   async 'send: rejected before it leaves'() {

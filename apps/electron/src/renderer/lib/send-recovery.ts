@@ -36,7 +36,7 @@ export async function recoverFailedSend({
   updateSession: (update: (session: Session) => Partial<Session>) => void
   /** Called after every change to the session; returns the unsubscribe function. */
   subscribe: (listener: () => void) => () => void
-  /** Omitted when the send failed before its preview was shown. */
+  /** Omitted before preview or when a first send was explicitly refused. */
   loadHost?: () => Promise<Session | null>
   optimisticMessageId: string | undefined
   wasProcessing: boolean
@@ -68,7 +68,7 @@ export async function recoverFailedSend({
   const stored = Boolean(optimisticMessageId && host?.messages.some(message =>
     message.id === optimisticMessageId && message.role === 'user' && message.isPending === false))
   updateSession(session => {
-    const recovery = loadHost
+    const recovery = optimisticMessageId || loadHost
       ? reconcileFailedSend(session, host, optimisticMessageId, wasProcessing)
       : session
     return {

@@ -1480,7 +1480,7 @@ function AppContent() {
   // Auto-delete handler for empty sessions (fire-and-forget, no confirmation)
   const handleAutoDeleteEmptySession = useCallback(async (sessionId: string, focusReplacement = false) => {
     // The host cannot see a rejected first message or its still-debounced draft.
-    if (sessionDrafts.getText(sessionId) || sessionDrafts.getAttachmentRefs(sessionId).length) return
+    if (sessionDrafts.getText(sessionId).trim() || sessionDrafts.getAttachmentRefs(sessionId).length) return
     const deletedMeta = store.get(sessionMetaMapAtom).get(sessionId)
     try {
       const result = await window.electronAPI.sessionCommand(sessionId, { type: 'deleteIfEmpty' })
@@ -1620,6 +1620,11 @@ function AppContent() {
 
   const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean; restoreDraftOnRejection?: boolean }) => {
     const receipt: SendReceipt = { draft: sendOptions?.draft, onAccepted: sendOptions?.onAccepted }
+    const context = receipt.draft?.editContext
+    if (context) {
+      message = context.rawText + message
+      externalBadges = [context, ...(externalBadges ?? [])]
+    }
     let optimisticMessageId: string | undefined
     let wasProcessing = false
     let previewStarted = false
@@ -1832,7 +1837,8 @@ function AppContent() {
         getSession: () => store.get(sessionAtom),
         updateSession: update => updateSessionById(sessionId, update),
         subscribe: listener => store.sub(sessionAtom, listener),
-        loadHost: previewStarted
+        // An explicit first-send refusal has no earlier run to reconcile. Restore immediately.
+        loadHost: previewStarted && !(rejected && sendOptions?.restoreDraftOnRejection && !wasProcessing)
           ? () => withTimeout(window.electronAPI.getSessionMessages(sessionId), SESSION_RPC_TIMEOUT_MS, 'getSessionMessages')
           : undefined,
         optimisticMessageId,
@@ -1849,11 +1855,13 @@ function AppContent() {
         if (optimisticMessageId) sessionDrafts.reject(optimisticMessageId)
         if (sendOptions?.restoreDraftOnRejection) {
           // A create-and-send action bypassed the composer. Preserve any edits made while waiting.
+          const prefix = externalBadges?.find(badge => badge.type === 'context' && badge.start === 0
+            && badge.rawText === message.slice(0, badge.end))
           const current = sessionDrafts.snapshot(sessionId)
           sessionDrafts.replace(sessionId, {
-            text: [message, current.text].filter(Boolean).join('\n\n'),
+            text: [message.slice(prefix?.end), current.text].filter(Boolean).join('\n\n'),
             attachments: [...(attachments ?? []), ...current.attachments],
-          })
+          }, prefix)
         }
         return 'rejected' as const
       }

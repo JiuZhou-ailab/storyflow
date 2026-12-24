@@ -130,3 +130,19 @@ test('saves are debounced, and deleting the conversation drops its pending work'
   await Bun.sleep(550)
   expect(saved).toEqual([['s1', { text: 'hello' }]])
 })
+
+test('popover context follows edits and retries, but never a later message or plan', () => {
+  const context = { type: 'context', rawText: 'prefix', label: 'source', start: 0, end: 6 } as const
+  drafts.replace('s1', { text: 'hello', attachments: [] }, context)
+  const refused = drafts.claim('s1', 'composer')
+  expect(refused.editContext).toEqual(context)
+  drafts.release(refused)
+  drafts.setText('s1', 'updated')
+  expect(drafts.claim('s1', 'text').editContext).toBeUndefined()
+  const retry = drafts.claim('s1', 'composer')
+  expect(retry.editContext).toEqual(context)
+  drafts.setText('s1', 'next')
+  drafts.accept({ draft: retry })
+  expect(content().text).toBe('next')
+  expect(drafts.claim('s1', 'composer').editContext).toBeUndefined()
+})

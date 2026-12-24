@@ -229,3 +229,16 @@ test('a refused first message keeps the session, error and draft for retry', () 
     cleanup: false, reason: true, failed: draft, draft, attempts: [draft, draft], after: empty,
   })
 })
+
+test('a refused popover restores only user input and retries with its hidden context', () => {
+  const draft = { text: 'hello', files: ['mine.txt'] }
+  const attempt = { samePrompt: true, sameBadges: true, files: draft.files }
+  expect(results['new session: refused popover']).toEqual({
+    cleanup: false, reason: true, failed: draft, draft, attempts: [attempt, attempt], after: empty,
+    leaked: false, badge: true,
+  })
+})
+
+test('leaving an empty session with only whitespace requests cleanup', () => {
+  expect(results['new session: whitespace']).toBe('  \n ')
+})

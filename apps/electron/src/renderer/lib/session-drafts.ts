@@ -3,7 +3,7 @@
 // pos: App-level draft owner; panels and composers come and go while a send or rewind is pending
 
 import type { DraftAttachmentRef, SessionDraft } from '@craft-agent/shared/config'
-import type { FileAttachment, Message } from '../../shared/types'
+import type { ContentBadge, FileAttachment, Message } from '../../shared/types'
 import { seedDraftFiles, toDraftRef, type ComposerSnapshot, type DraftFile } from './drafts'
 import { coerceInputText } from './input-text'
 
@@ -21,6 +21,7 @@ export interface DraftClaim {
   /** `composer` sends text and attachments; `text` is the note that travels with a plan approval. */
   readonly scope: 'composer' | 'text'
   readonly revision: DraftRevision
+  readonly editContext?: ContentBadge
 }
 
 /** What to settle once the Host has the message. Sends that omit `draft` never touch one. */
@@ -45,6 +46,8 @@ export interface PendingRewind {
 
 export class SessionDrafts {
   private drafts = new Map<string, SessionDraft>()
+  // A refused EditPopover prefix belongs to the next composer send, never to the saved user text.
+  private editContexts = new Map<string, ContentBadge>()
   private revisions = new Map<string, DraftRevision>()
   private saves = new Map<string, ReturnType<typeof setTimeout>>()
   private views = new Map<string, Set<DraftView>>()
@@ -60,6 +63,7 @@ export class SessionDrafts {
   }) {}
 
   load(drafts: Record<string, SessionDraft>) {
+    this.editContexts.clear()
     this.drafts = new Map(Object.entries(drafts))
   }
 
@@ -114,6 +118,7 @@ export class SessionDrafts {
   forget(sessionId: string) {
     for (const [id, entry] of this.unconfirmed) if (entry.sessionId === sessionId) this.unconfirmed.delete(id)
     for (const claim of this.claims) if (claim.sessionId === sessionId) this.claims.delete(claim)
+    this.editContexts.delete(sessionId)
     this.compacting.delete(sessionId)
     this.rewinds.delete(sessionId)
   }
@@ -141,9 +146,11 @@ export class SessionDrafts {
   }
 
   /** Returns the revision the replacement created. */
-  replace(sessionId: string, { text, attachments }: ComposerSnapshot): DraftRevision {
+  replace(sessionId: string, { text, attachments }: ComposerSnapshot, context?: ContentBadge): DraftRevision {
+    this.editContexts.delete(sessionId)
     this.setText(sessionId, text)
     this.setAttachments(sessionId, attachments)
+    if (context) this.editContexts.set(sessionId, context)
     this.show(sessionId, { text, attachments })
     return this.revision(sessionId)
   }
@@ -153,7 +160,10 @@ export class SessionDrafts {
   /** Hand the current draft to a send. Pair with `release` once the send has an outcome. */
   claim(sessionId: string, scope: DraftClaim['scope']): DraftClaim {
     this.io.flush(sessionId)
-    const claim: DraftClaim = { sessionId, scope, revision: this.revision(sessionId) }
+    const claim: DraftClaim = {
+      sessionId, scope, revision: this.revision(sessionId),
+      editContext: scope === 'composer' ? this.editContexts.get(sessionId) : undefined,
+    }
     this.claims.add(claim)
     return claim
   }
@@ -212,6 +222,9 @@ export class SessionDrafts {
   }
 
   accept({ draft, onAccepted }: SendReceipt) {
+    if (draft?.editContext && this.editContexts.get(draft.sessionId) === draft.editContext) {
+      this.editContexts.delete(draft.sessionId)
+    }
     if (draft) this.clearIfUnedited(draft)
     onAccepted?.()
   }
@@ -269,6 +282,7 @@ export class SessionDrafts {
     if (text || attachments.length > 0) {
       this.drafts.set(sessionId, attachments.length > 0 ? { text, attachments } : { text })
     } else {
+      this.editContexts.delete(sessionId)
       this.drafts.delete(sessionId)
     }
     const revision = { ...this.revision(sessionId) }
