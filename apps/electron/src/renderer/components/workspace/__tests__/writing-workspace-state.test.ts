@@ -3,6 +3,7 @@
 // pos: Tests useWritingWorkspaceState without loading desktop providers or a Chromium process
 import { expect, it, mock } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
 import ts from 'typescript'
 import * as model from '../workspace-file-tree-model'
 import * as tabs from '@/lib/writing-workspace'
@@ -37,12 +38,12 @@ function harness() {
       return 'created'
     }),
     openFileDialog: mock(async () => ['/import/b.md']),
-    readUserAttachment: mock(async () => ({ text: 'imported' })),
+    readUserAttachment: mock(async (): Promise<{ manuscriptText: string } | { error: string }> => ({ manuscriptText: 'imported' })),
     moveWorkspaceEntry: mock(async () => ({ sourcePath: '/root/a.md', destinationPath: '/root/b.md' })),
     deleteWorkspaceEntry: mock(async () => {}),
   }
   const context: Record<string, any> = {
-    ...model, ...tabs, React: { useCallback: (fn: unknown) => fn },
+    ...model, ...tabs, React: { createElement, useCallback: (fn: unknown) => fn },
     activeWorkspaceId: 'project', novelWorkspaceRoot: '/root', novelWorkspaceFiles: state.files,
     novelWorkspaceDirectories: state.directories, expandedFolders: state.expanded, selectedNovelFilePath: '/root/a.md',
     setNovelWorkspaceFiles: set('files'), setNovelWorkspaceDirectories: set('directories'), setExpandedFolders: set('expanded'), setNovelDocumentTabs: set('tabs'),
@@ -107,7 +108,8 @@ it('shows a duplicate-name error and keeps the create dialog open when the Host 
 })
 it('imports text through the authorized attachment API then selects the last file', async () => {
   const h = harness(); await h.actions.handleImportNovelFiles('folder')
-  expect(h.api.readUserAttachment).toHaveBeenCalledTimes(1)
+  expect(h.api.openFileDialog).toHaveBeenCalledWith('manuscript')
+  expect(h.api.readUserAttachment).toHaveBeenCalledWith('/import/b.md', 'manuscript')
   expect(h.api.createFile.mock.calls).toEqual([['/root/folder/b.md', 'imported']])
   expect(h.state.tabs.activePath).toBe('/root/folder/b.md')
 })
@@ -116,7 +118,7 @@ it('reports an on-disk import collision and continues importing the other files'
   h.api.openFileDialog.mockResolvedValueOnce(['/import/b.md', '/import/c.md'])
   h.api.createFile.mockResolvedValueOnce('exists')
   await h.actions.handleImportNovelFiles('folder')
-  expect(h.error.mock.calls).toEqual([['writing.createFile.exists']])
+  expect(h.error.mock.calls[0]?.[0].props.children).toContain('b.md — writing.createFile.exists')
   expect(h.success.mock.calls).toEqual([['writing.importFile.success']])
   expect(h.api.createFile.mock.calls).toEqual([
     ['/root/folder/b.md', 'imported'],
@@ -158,4 +160,37 @@ it('expansion updates are idempotent and new dialogs clear prior drafts', () => 
   h.state.value = 'old'; h.actions.openWorkspaceCreateEntryDialog({ kind: 'file', parentRelativePath: '' })
   expect(h.state.value).toBe('')
   expect(h.state.target.kind).toBe('file')
+})
+it('names every rejected import without writing any failed file', async () => {
+  const h = harness()
+  h.api.openFileDialog.mockResolvedValueOnce(['C:\\in\\word.docx', '/in/a.md', '/in/old.txt', '/in/big.md', '/in/gone.txt'])
+  h.api.readUserAttachment.mockResolvedValueOnce({ error: 'encoding' })
+    .mockResolvedValueOnce({ error: 'tooLarge' }).mockRejectedValueOnce(new Error('IO'))
+  await h.actions.handleImportNovelFiles('')
+  expect(h.api.createFile).not.toHaveBeenCalled()
+  expect(h.success).not.toHaveBeenCalled()
+  expect(h.error.mock.calls[0]?.[0].props.children).toBe([
+    'word.docx — writing.importFile.unsupported',
+    'a.md — writing.createFile.exists',
+    'old.txt — writing.importFile.encoding',
+    'big.md — writing.importFile.tooLarge',
+    'gone.txt — writing.importFile.failed',
+  ].join('\n'))
+})
+
+it('does not write a chat preview returned by an older host', async () => {
+  const h = harness()
+  h.context.window.electronAPI.readUserAttachment = async () => ({ text: 'preview' })
+  await h.actions.handleImportNovelFiles('')
+  expect(h.api.createFile).not.toHaveBeenCalled()
+  expect(h.error.mock.calls[0]?.[0].props.children).toBe('b.md — writing.importFile.failed')
+})
+
+it('does nothing when the import picker is cancelled', async () => {
+  const h = harness()
+  h.api.openFileDialog.mockResolvedValueOnce([])
+  await h.actions.handleImportNovelFiles('')
+  expect(h.api.readUserAttachment).not.toHaveBeenCalled()
+  expect(h.error).not.toHaveBeenCalled()
+  expect(h.success).not.toHaveBeenCalled()
 })

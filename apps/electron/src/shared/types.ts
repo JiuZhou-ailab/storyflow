@@ -277,6 +277,7 @@ import type {
   UnreadSummary,
   CreateSessionOptions,
   FileAttachment,
+  ManuscriptReadResult,
   StoreAttachmentResult,
   SendMessageOptions,
   NovelSelectionRewriteRequest,
@@ -461,8 +462,9 @@ export interface ElectronAPI {
   readFileDataUrl(path: string): Promise<string>
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>
-  openFileDialog(): Promise<string[]>
+  openFileDialog(mode?: 'manuscript'): Promise<string[]>
   readFileAttachment(path: string): Promise<FileAttachment | null>
+  readUserAttachment(path: string, mode: 'manuscript'): Promise<ManuscriptReadResult>
   /** Re-read a user-attached file by absolute path (bypasses workspace-dir validation).
    *  Used only by draft hydration for paths the user explicitly picked via OS dialog / drag. */
   readUserAttachment(path: string): Promise<FileAttachment | null>

@@ -4,6 +4,7 @@
 
 import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
+import { TextDecoder } from 'node:util'
 import { homedir } from 'os'
 import { validatePathFormat } from '../../utils/path-validation'
 import { randomUUID } from 'crypto'
@@ -11,6 +12,7 @@ import {
   RPC_CHANNELS,
   type DirectoryListingResult,
   type FileAttachment,
+  type ManuscriptReadResult,
   type FileSearchBatchRequest,
   type FileSearchBatchResult,
   type FileSearchOptions,
@@ -483,6 +485,26 @@ async function collectFileSearchSnapshot(
   return entries
 }
 
+const MANUSCRIPT_MAX_BYTES = 20 * 1024 * 1024
+
+async function readManuscript(path: string): Promise<ManuscriptReadResult> {
+  if (!/\.(md|txt)$/i.test(path)) return { error: 'unsupported' }
+  const info = await stat(path)
+  if (!info.isFile()) return { error: 'read' }
+  if (info.size > MANUSCRIPT_MAX_BYTES) return { error: 'tooLarge' }
+
+  const bytes = await readFile(path)
+  if (bytes.length > MANUSCRIPT_MAX_BYTES) return { error: 'tooLarge' }
+  for (const encoding of ['utf-8', 'gb18030'] as const) {
+    try {
+      return { manuscriptText: new TextDecoder(encoding, { fatal: true }).decode(bytes) }
+    } catch {
+      // Try the next encoding without inserting replacement characters.
+    }
+  }
+  return { error: 'encoding' }
+}
+
 export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): void {
   registerTextDocumentHandlers(server, deps)
   // Read a file (with path validation to prevent traversal attacks)
@@ -666,10 +688,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   })
 
   // Open native file dialog for selecting files to attach (routed to client)
-  server.handle(RPC_CHANNELS.file.OPEN_DIALOG, async (ctx) => {
+  server.handle(RPC_CHANNELS.file.OPEN_DIALOG, async (ctx, mode?: 'manuscript') => {
     const result = await requestClientOpenFileDialog(server, ctx.clientId, {
       properties: ['openFile', 'multiSelections'],
-      filters: [
+      filters: mode === 'manuscript' ? [{ name: 'Markdown / TXT', extensions: ['md', 'txt'] }] : [
         // Allow all files by default - the agent can figure out how to handle them
         { name: 'All Files', extensions: ['*'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'] },
@@ -711,15 +733,16 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
   // Local desktop reads require a startup-migrated or native file grant.
   const USER_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
-  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (ctx, path: string) => {
+  server.handle(RPC_CHANNELS.file.READ_USER_ATTACHMENT, async (ctx, path: string, mode?: 'manuscript') => {
     try {
       const safePath = requiresUserAttachmentAuthorization(ctx, deps)
         ? resolveAuthorizedUserAttachment(path)
         : typeof path === 'string' && isAbsolute(path) ? path : null
       if (!safePath) {
         deps.platform.logger.warn('[readUserAttachment] rejected untrusted path')
-        return null
+        return mode === 'manuscript' ? { error: 'read' } : null
       }
+      if (mode === 'manuscript') return await readManuscript(safePath)
       const info = await stat(safePath).catch(() => null)
       if (!info || !info.isFile()) return null
       if (info.size > USER_ATTACHMENT_MAX_BYTES) {
@@ -740,7 +763,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       return attachment
     } catch (error) {
       deps.platform.logger.error('readUserAttachment error:', error instanceof Error ? error.message : error)
-      return null
+      return mode === 'manuscript' ? { error: 'read' } : null
     }
   })
 

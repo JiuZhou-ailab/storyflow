@@ -199,13 +199,19 @@ export function useWritingWorkspaceState({
   const handleImportNovelFiles = React.useCallback(async (parentRelativePath: string) => {
     if (!novelWorkspaceRoot) return
 
-    const sourcePaths = await window.electronAPI.openFileDialog()
+    const sourcePaths = await window.electronAPI.openFileDialog('manuscript')
     if (sourcePaths.length === 0) return
     if (!await ensureNovelDocumentSavedRef.current()) return
 
     let importedCount = 0
-    let skippedCount = 0
-    let hasConflict = false
+    const failures: string[] = []
+    const reasons = {
+      unsupported: t('writing.importFile.unsupported', '仅支持 .md 和 .txt 文件'),
+      tooLarge: t('writing.importFile.tooLarge', '文件超过 20 MiB'),
+      encoding: t('writing.importFile.encoding', '无法识别编码，请使用 UTF-8 或 GB18030'),
+      read: t('writing.importFile.failed', '读取或写入失败'),
+      exists: t('writing.createFile.exists', '文件已存在'),
+    }
     let lastImportedPath: string | null = null
     const reservedRelativePathKeys = new Set([
       ...novelWorkspaceFiles.map(file => getWorkspaceRelativePathKey(file.relativePath)),
@@ -213,27 +219,33 @@ export function useWritingWorkspaceState({
     ])
 
     for (const sourcePath of sourcePaths) {
+      const name = sourcePath.split(/[\\/]/).pop()
       const relativePath = resolveWorkspaceImportRelativePath(parentRelativePath, sourcePath)
       const relativePathKey = relativePath ? getWorkspaceRelativePathKey(relativePath) : null
       if (!relativePath || !relativePathKey) {
-        skippedCount += 1
+        failures.push(`${name} — ${reasons.unsupported}`)
         continue
       }
       if (reservedRelativePathKeys.has(relativePathKey)) {
-        hasConflict = true
+        failures.push(`${name} — ${reasons.exists}`)
         continue
       }
 
       try {
-        const attachment = await window.electronAPI.readUserAttachment(sourcePath)
-        if (!attachment || attachment.text === undefined) {
-          skippedCount += 1
+        const attachment = await window.electronAPI.readUserAttachment(sourcePath, 'manuscript')
+        if (attachment && 'error' in attachment) {
+          failures.push(`${name} — ${reasons[attachment.error]}`)
           continue
         }
 
+        // Older hosts may return a truncated chat attachment instead.
+        if (typeof attachment?.manuscriptText !== 'string') {
+          failures.push(`${name} — ${reasons.read}`)
+          continue
+        }
         const targetPath = joinWorkspacePath(novelWorkspaceRoot, relativePath)
-        if (await window.electronAPI.createFile(targetPath, attachment.text) === 'exists') {
-          hasConflict = true
+        if (await window.electronAPI.createFile(targetPath, attachment.manuscriptText) === 'exists') {
+          failures.push(`${name} — ${reasons.exists}`)
           continue
         }
         importedCount += 1
@@ -241,7 +253,7 @@ export function useWritingWorkspaceState({
         lastImportedPath = targetPath
       } catch (error) {
         console.error('[AppShell] Failed to import writing file:', error)
-        skippedCount += 1
+        failures.push(`${name} — ${reasons.read}`)
       }
     }
 
@@ -254,11 +266,11 @@ export function useWritingWorkspaceState({
       }
       toast.success(t('writing.importFile.success', '已导入文件'))
     }
-    if (skippedCount > 0) {
-      toast.error(t('writing.importFile.skipped', '部分文件未导入，仅支持不重名的 md/txt 文件'))
-    }
-    if (hasConflict) {
-      toast.error(t('writing.createFile.exists', '文件已存在'))
+    if (failures.length > 0) {
+      // Sonner titles are single-line in the app. Keep the file list independently scrollable.
+      toast.error(React.createElement('div', {
+        style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '40vh', overflowY: 'auto' },
+      }, failures.join('\n')), { duration: 10000 })
     }
   }, [
     expandWorkspaceTreeDirectory,

@@ -403,6 +403,10 @@ export interface DirectoryListingResult {
 // File types
 // ---------------------------------------------------------------------------
 
+export type ManuscriptReadResult =
+  | { manuscriptText: string }
+  | { error: 'unsupported' | 'tooLarge' | 'encoding' | 'read' }
+
 export interface FileAttachment {
   type: 'image' | 'text' | 'pdf' | 'office' | 'unknown'
   path: string
