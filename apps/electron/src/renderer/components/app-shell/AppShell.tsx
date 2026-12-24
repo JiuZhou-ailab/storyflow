@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { documentErrorKey, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -1761,9 +1761,9 @@ function AppShellContent({
   const [novelWorkspaceRoot, setNovelWorkspaceRoot] = React.useState<string | null>(null)
   const [novelWorkspaceFiles, setNovelWorkspaceFiles] = React.useState<NovelWorkspaceFile[]>([])
   const [novelWorkspaceDirectories, setNovelWorkspaceDirectories] = React.useState<string[]>([])
-  const [novelWorkspaceTruncated, setNovelWorkspaceTruncated] = React.useState(false)
-  const setNovelWorkspaceCatalogIfChanged = React.useCallback((catalog: NativeWorkspaceCatalog) => {
-    setNovelWorkspaceTruncated(catalog.truncated === true)
+  const [catalogStatus, setCatalogStatus] = React.useState<'pending' | 'truncated' | 'complete'>('pending')
+  const setNovelWorkspaceCatalogIfChanged = React.useCallback((catalog: NativeWorkspaceCatalog & { probe?: boolean }) => {
+    setCatalogStatus(catalog.probe ? 'pending' : catalog.truncated ? 'truncated' : 'complete')
     setNovelWorkspaceFiles((previous) => areNovelWorkspaceFilesEqual(previous, catalog.files) ? previous : catalog.files)
     setNovelWorkspaceDirectories((previous) => (
       previous.length === catalog.directories.length
@@ -2021,7 +2021,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
       return
     }
 
@@ -2034,7 +2034,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
     }
 
     if (!rightWorkspaceVisible) {
@@ -2078,7 +2078,7 @@ function AppShellContent({
               : (probeFiles) => {
                   if (cancelled) return
                   setNovelWorkspaceRoot(rootPath)
-                  setNovelWorkspaceCatalogIfChanged({ files: probeFiles, directories: [] })
+                  setNovelWorkspaceCatalogIfChanged({ files: probeFiles, directories: [], probe: true })
                   setNovelWorkspaceDetectionSettledKey(novelWorkspaceCandidateKey)
                   setNovelWorkspaceDetecting(false)
                 },
@@ -2114,7 +2114,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
       setNovelWorkspaceDetectionSettledKey(novelWorkspaceCandidateKey)
       setNovelWorkspaceDetecting(false)
     }
@@ -2279,10 +2279,17 @@ function AppShellContent({
       return
     }
     const path = storage.get<string | null>(storage.KEYS.lastProjectDocument, null, projectScopeKey)
-    if (!path || !novelWorkspaceFileByPath.has(path) || !isTextDocumentPath(path)) return
+    if (!path || !isTextDocumentPath(path)) return
+    if (!novelWorkspaceFileByPath.has(path)) {
+      // The initial search probe and truncated catalogs cannot establish absence.
+      if (catalogStatus === 'complete') {
+        storage.remove(storage.KEYS.lastProjectDocument, projectScopeKey)
+      }
+      return
+    }
     setRightWorkspaceTabsByScope(current => current[projectScopeKey] ? current : openScopedTab(current, projectScopeKey, novelWorkspaceRoot, path))
   }, [projectScopeKey, novelWorkspaceRoot, showNovelWorkspaceSidebar, rightWorkspaceTabsByScope,
-    selectedNovelFilePath, novelWorkspaceFileByPath, setRightWorkspaceTabsByScope])
+    selectedNovelFilePath, novelWorkspaceFileByPath, catalogStatus, setRightWorkspaceTabsByScope])
 
   React.useEffect(() => {
     setNarrowProjectDirectoryOverride(null)
@@ -2436,7 +2443,7 @@ function AppShellContent({
       const state = selectedNovelDocumentModel?.state
       const error = state?.error ?? state?.saveFailure?.message
       toast.error(sending ? t('textDocument.notSent') : t('writing.autoSaveFailed', 'Failed to save document'), {
-        description: state?.snapshotError ?? (error ? t(`textDocument.${documentErrorKey(error, true)}`) : undefined),
+        description: state?.snapshotError ?? (error ? documentErrorMessage(t, error, true) : undefined),
       })
       return false
     }
@@ -3501,7 +3508,7 @@ function AppShellContent({
           rootPath: novelWorkspaceRoot,
           files: novelWorkspaceFiles,
           directories: novelWorkspaceDirectories,
-          truncated: novelWorkspaceTruncated,
+          truncated: catalogStatus === 'truncated',
           selectedPath: selectedNovelFile?.path,
           expandedIds: expandedFolders,
           labels: workspaceFileTreeLabels,

@@ -56,3 +56,14 @@ it('offers retry with the permission fix after a rejected save', () => {
   expect(html).toContain(i18n.t('common.retry'))
   expect(html).not.toContain('EACCES')
 })
+
+it('identifies the control character to delete before saving', () => {
+  const message = 'Error: Remove the unsupported control character U+000C before saving.'
+  const html = bar({ readOnly: false, content: 'a\f', saveFailure: { content: 'a\f', message } })
+  expect(html).toContain('请删除控制字符 U+000C 后再保存')
+  expect(html).not.toContain('权限')
+})
+
+it('keeps the original reason for unrecognized failures', () => {
+  expect(bar({ error: 'Error: Invalid Unicode' })).toContain('Error: Invalid Unicode')
+})

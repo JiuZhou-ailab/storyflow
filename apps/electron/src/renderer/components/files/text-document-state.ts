@@ -139,7 +139,7 @@ export async function saveDocument(model: DocumentModel, { keepConflictDraft = f
     if (keepConflictDraft) {
       try {
         const current: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
-        if (current.readOnly) { updateDocument(model, { error: current.reason ?? 'readOnly' }); return false }
+        if (current.readOnly) { updateDocument(model, { error: current.page ? 'limit' : current.reason ?? 'readOnly' }); return false }
         version = current.version
         format = current.format
       } catch (error) {

@@ -4,7 +4,7 @@
 
 import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { documentErrorKey, TextDocument } from './TextDocument'
+import { documentErrorMessage, TextDocument } from './TextDocument'
 import { TextSource } from './TextSource'
 import { ExternalLink, FileText, FileVideo } from 'lucide-react'
 import { Spinner, type DocumentSearchTarget } from '@craft-agent/ui'
@@ -181,7 +181,7 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, displayPath,
       ) : error ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-destructive">
           <p className="text-sm font-medium">{t("fileViewer.errorLoading")}</p>
-          <p className="text-xs">{t(`textDocument.${documentErrorKey(error)}`)}</p>
+          <p className="text-xs">{documentErrorMessage(t, error)}</p>
         </div>
       ) : previewKind === 'image' ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-foreground/[0.02] p-6">

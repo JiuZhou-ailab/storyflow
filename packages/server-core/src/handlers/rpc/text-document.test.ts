@@ -48,17 +48,23 @@ test('editing rejects unsupported characters and reopens saved UTF-8 with BOM an
 
     const large = 'a'.repeat(65535) + '春风' + 'b'.repeat(65530) + '\r\n' + '章'.repeat(1750000)
     await writeFile(path, large)
+    let lastPage = 0
     let preview = ''
     for (let page = 0; ; page++) {
       const result = await read(ctx, { path, page })
       expect(result.readOnly).toBe(true)
       expect(result.page.index).toBe(page)
       expect(result.content.length).toBeLessThan(65540)
+      lastPage = page
       preview += result.content
       if (page + 1 === result.page.count) break
     }
     expect(preview === large.replace('\r\n', '\n')).toBe(true)
     await expect(save(ctx, { path, version: '', content: 'replacement' })).rejects.toThrow('5 MB')
+    await writeFile(path, 'a'.repeat(5 * 1024 * 1024) + '尾页')
+    expect(await read(ctx, { path, page: lastPage })).toMatchObject({
+      readOnly: true, page: { index: 80, count: 81 }, content: '尾页',
+    })
     await expect(read(ctx, { path, page: -1 })).rejects.toThrow()
   } finally { await rm(root, { recursive: true, force: true }) }
 })

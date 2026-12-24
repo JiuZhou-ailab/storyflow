@@ -44,7 +44,9 @@ const PAGE_BYTES = 64 * 1024
 // Both neighbours choose the same boundary, just before a split UTF-8 character or CRLF.
 async function previewPage(path: string, size: number, index: number) {
   const count = Math.ceil(size / PAGE_BYTES)
-  if (!Number.isSafeInteger(index) || index < 0 || index >= count) throw new Error('Invalid preview page')
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid preview page')
+  // A refresh may request a page that disappeared after an external edit.
+  index = Math.min(index, count - 1)
   const start = index * PAGE_BYTES
   const offset = Math.max(0, start - 3)
   const buffer = Buffer.alloc(Math.min(size, start + PAGE_BYTES + 1) - offset)
