@@ -386,7 +386,12 @@ export const ManuscriptBlockMath = BlockMath.extend({
   markdownTokenizer: {
     name: 'blockMath',
     level: 'block',
-    start: source => source.search(/\$\$[^$\n]*\n[^$]*\$\$/),
+    // Only interrupt a paragraph at a new line. A closing inline $$ must
+    // never start a block that runs up to the next formula or code fence.
+    start(source) {
+      const index = source.search(/\n\$\$[^$\n]*\n[^$]*\$\$/)
+      return index < 0 ? -1 : index + 1
+    },
     tokenize(source) {
       const match = source.match(/^\$\$([^$\n]*\n[^$]*)\$\$/)
       if (match) return { type: 'blockMath', raw: match[0], latex: match[1]!.trim() }

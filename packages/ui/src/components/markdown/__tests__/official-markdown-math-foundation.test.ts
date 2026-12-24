@@ -58,6 +58,24 @@ describe('official markdown + mathematics foundation', () => {
   })
 
   it.each([
+    ['式 $$a$$ 后\n\n中间正文。\n\n再 $$b$$ 尾', '式 $a$ 后\n\n中间正文。\n\n再 $b$ 尾'],
+    ['$$x$$\n\n$$y$$', '$x$\n\n$y$'],
+    ['式 $$a$$ 后\n\n```\n$$\n```\n\n再写一段', '式 $a$ 后\n\n```\n$$\n```\n\n再写一段'],
+    ['式 $$a$$ 后\n$$\ny\n$$', '式 $a$ 后\n\n$$\ny\n$$'],
+    ['[甲](https://a.cn/$$a$$)\n\n正文\n\n[乙](https://b.cn/$$b$$)', '[甲](https://a.cn/$$a$$)\n\n正文\n\n[乙](https://b.cn/$$b$$)'],
+  ])('keeps text between double dollars intact when editing below %j', (source, expected) => {
+    const editor = new Editor({
+      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
+      content: source + '\n\n末段',
+      contentType: 'markdown',
+    })
+    editor.view.dispatch(editor.state.tr.insertText('Q', editor.state.doc.content.size - 1))
+    const saved = editor.getMarkdown()
+    editor.destroy()
+    expect(saved).toBe(expected + '\n\n末段Q')
+  })
+
+  it.each([
     '``$$2+3$$``',
     '    $$2$$',
     '-   item\n    ```txt\n    $$2$$\n    ```',

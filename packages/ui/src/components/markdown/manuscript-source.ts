@@ -10,17 +10,16 @@ const YAML_KEY = /^[^\s:#-][^:]*:(?:\s|$)/
 const YAML_CONTINUATION = /^(?:[ \t]|-\s|[#\]}]|\{\{.*\}\}[ \t]*$|$)/
 
 function looksLikeHeader(source: string): boolean {
-  if (!source.trim()) return true
+  if (!source) return true
   const lines = source.replace(/\r?\n$/, '').split(/\r?\n/)
+  if (!lines[0]?.trim() && !lines.at(-1)?.trim()) return false
   if (!lines.every(line => YAML_KEY.test(line) || YAML_CONTINUATION.test(line))) return false
-  // A single scene cue between dividers is ambiguous. Keep spaced Chinese cues
-  // and cues separated by blank lines visible, but accept "date created: ...".
+  // Accept "date created: ..." but keep a single spaced Chinese cue visible.
   const keys = lines.filter(line => YAML_KEY.test(line))
   if (keys.length !== 1) return keys.length > 0
   const key = keys[0]!.split(':')[0]!.trim()
   if (/^[\x21-\x7e][\x20-\x7e]*$/.test(key)) return true
-  const surroundedByBlanks = !lines[0]?.trim() && !lines.at(-1)?.trim()
-  return !/\s/.test(key) && !surroundedByBlanks
+  return !/\s/.test(key)
 }
 
 /** The header keeps its fences and the blank lines below them, so joining restores the file. */
