@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { describe, expect, it } from 'bun:test'
-import { getIncomingContentSyncAction } from '../TiptapMarkdownEditor'
+import { getIncomingContentSyncAction, parseManuscript } from '../TiptapMarkdownEditor'
 import { splitFrontmatter } from '../manuscript-source'
 
 describe('getIncomingContentSyncAction', () => {
@@ -84,7 +84,7 @@ describe('document synchronization acknowledgement', () => {
     const events: unknown[] = []
     let prose = options.same ? '# New' : '# Old'
     const env = {
-      editor: options.absent ? null : { commands: {
+      editor: options.absent ? null : { markdown: { parse: (text: string) => text }, commands: {
         setContent: (text: string) => { if (options.fail) throw new Error('parse failed'); prose = text; events.push('setContent') },
       }, state: { doc: { resolve: () => ({}) } }, view: { updateState: () => events.push('resetHistory') } },
       EditorState: { create: () => ({}) }, caretNear: () => ({}),
@@ -93,7 +93,7 @@ describe('document synchronization acknowledgement', () => {
       prevContentRef: { current: options.opening ? '' : options.same ? '# New' : '# Old' },
       lastEmittedMarkdownRef: { current: null }, isApplyingExternalContentRef: { current: false }, hasLocalEditsRef: { current: false },
       setSyncedContent: (value: unknown) => { events.push({ acknowledgement: value, prose }) },
-      getIncomingContentSyncAction, getOfficialMarkdown: () => prose,
+      getIncomingContentSyncAction, parseManuscript, getOfficialMarkdown: () => prose,
       queueMicrotask: () => {},
     }
     const run = new Function(...Object.keys(env), `${js}; return effect`)(...Object.values(env))

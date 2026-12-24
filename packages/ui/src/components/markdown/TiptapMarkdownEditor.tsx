@@ -10,12 +10,12 @@ import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from './extensions/AnimatedTaskItem'
-import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
+import { Mathematics } from '@tiptap/extension-mathematics'
 import Image from '@tiptap/extension-image'
 import FileHandler from '@tiptap/extension-file-handler'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { Markdown as OfficialMarkdown } from '@tiptap/markdown'
-import { Extension, type MarkdownToken } from '@tiptap/core'
+import { type MarkdownToken } from '@tiptap/core'
 import { Lexer } from 'marked'
 import Paragraph from '@tiptap/extension-paragraph'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
@@ -357,58 +357,40 @@ function scheduleShikiRefresh(editor: any) {
   setTimeout(run, 220)
 }
 
-// Dollars in prose are money unless they clearly delimit a formula: `$5，剩下$三块`
-// and `$三块，花了$5` stay text, `$2x$` is math. A formula that starts with a digit
-// holds no spaces and no prose outside its braces. Marked skips code and link targets.
-function isLiteralDollar(source: string): boolean {
-  if (!/^\$[^$]/.test(source)) return false
-  const latex = source.match(/^\$([^$]+)\$(?![$\d])/)?.[1]
-  return latex === undefined || (/^\d/.test(latex) && /[^!-~]/.test(latex.replace(/\{[^{}]*\}/g, '')))
-}
+const INLINE_DOUBLE_DOLLAR_REGEX = /\$\$([^\n]+?)\$\$/g
+const CURRENCY_RANGE_REGEX = /\$(\d[\dA-Za-z.,]*\s*[–-]\s*)\$(\d[\dA-Za-z.,]*)/g
+const CURRENCY_AMOUNT_REGEX = /\$(\d[\dA-Za-z.,]*)/g
 
-export const Currency = Extension.create({
-  name: 'currency',
-  markdownTokenizer: {
-    name: 'currency',
-    level: 'inline',
-    start: source => source.indexOf('$'),
-    tokenize(source) {
-      const formula = source.match(/^\$\$([^$`\n]+)\$\$/)
-      if (formula) return { type: 'inlineMath', raw: formula[0], latex: formula[1]!.trim() }
-      if (source.startsWith('$$')) return { type: 'text', raw: '$$', text: '$$' }
-      return isLiteralDollar(source) ? { type: 'text', raw: '$', text: '$' } : undefined
-    },
-  },
-})
-
-// Pair delimiters left to right within one paragraph. A code span or fence
-// cannot supply a closing delimiter. Leave same-line pairs to Currency.
-function firstBlockFormula(source: string, clipped: boolean) {
-  const end = source.search(/\n[ \t]*(?:\n|`{3}|~{3})/)
-  const paragraph = end < 0 ? source : source.slice(0, end)
-  const pairs = /(`+)[\s\S]*?\1|\\\$|\$\$([^$`]+)\$\$/g
-  // Marked passes start() the paragraph minus its first character. Skip
-  // the remainder of a leading $$x$$ so its closer cannot open a block.
-  if (clipped) pairs.lastIndex = paragraph.match(/^\$[^$`\n]+\$\$/)?.[0].length ?? 0
-  for (const pair of paragraph.matchAll(pairs)) {
-    if (pair[2]?.includes('\n')) return pair
+// Restore every string in the parsed tree, including mark and node attributes
+// (URLs, image titles, LaTeX, etc.), before ProseMirror sees the document.
+function restoreDollars(value: object, marker: string) {
+  for (const [key, child] of Object.entries(value)) {
+    if (typeof child === 'string') Reflect.set(value, key, child.replaceAll(marker, '$'))
+    else if (child && typeof child === 'object') restoreDollars(child, marker)
   }
 }
 
-export const ManuscriptBlockMath = BlockMath.extend({
-  markdownTokenizer: {
-    name: 'blockMath',
-    level: 'block',
-    start(source) {
-      return firstBlockFormula(source, true)?.index ?? -1
-    },
-    tokenize(source) {
-      if (!source.startsWith('$$')) return
-      const match = firstBlockFormula(source, false)
-      if (match?.index === 0) return { type: 'blockMath', raw: match[0], latex: match[2]!.trim() }
-    },
-  },
-})
+export function parseManuscript(editor: Editor, markdown: string) {
+  const parser = editor.markdown!
+  if (!markdown.includes('$')) return parser.parse(markdown)
+
+  // Keep main's order: protect same-line formulas, mask amounts, then let
+  // Mathematics parse the normalized Markdown. Never reserve a user's ¤.
+  let code = 0xe000
+  while (code < 0xf8ff && markdown.includes(String.fromCharCode(code))) code++
+  let marker = String.fromCharCode(code)
+  while (markdown.includes(marker)) marker += '\uf8ff'
+
+  const normalized = markdown.split(INLINE_DOUBLE_DOLLAR_REGEX).map((part, index) => {
+    if (index % 2) return '$' + part + '$'
+    return part
+      .replace(CURRENCY_RANGE_REGEX, (_, left, right) => marker + left + marker + right)
+      .replace(CURRENCY_AMOUNT_REGEX, (_, amount) => marker + amount)
+  }).join('')
+  const parsed = parser.parse(normalized)
+  restoreDollars(parsed, marker)
+  return parsed
+}
 
 // ProseMirror cannot mix block and inline children. Keep standalone and pasted
 // images as blocks, but parse images inside text as inline atoms.
@@ -516,7 +498,7 @@ function caretNear(position: ResolvedPos): Selection {
 
 export function applyMarkdownReload(editor: Editor, markdown: string) {
   const { state, schema } = editor
-  const parsed = editor.markdown!.parse(markdown)
+  const parsed = parseManuscript(editor, markdown)
   let next = parsed.content?.length ? schema.nodeFromJSON(parsed) : schema.topNodeType.createAndFill()!
   // The editor keeps an empty paragraph after a final table or list. Expect it here
   // too, otherwise every such reload would look like a changed block count.
@@ -765,21 +747,21 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
 
     return [
       ...base,
-      ManuscriptBlockMath.configure({ katexOptions: { throwOnError: false, strict: false } }),
-      InlineMath.configure({
-        onClick: (_node, pos) => {
-          const e = editorRef.current
-          if (!e) return
-          e.chain().focus().setNodeSelection(pos).run()
-          // Emit after selection so BubbleMenu mounts, then the event activates the input
-          queueMicrotask(() => (e as any).emit(INLINE_MATH_EDIT_EVENT))
+      Mathematics.configure({
+        inlineOptions: {
+          onClick: (_node, pos) => {
+            const e = editorRef.current
+            if (!e) return
+            e.chain().focus().setNodeSelection(pos).run()
+            // Emit after selection so BubbleMenu mounts, then the event activates the input
+            queueMicrotask(() => (e as any).emit(INLINE_MATH_EDIT_EVENT))
+          },
         },
         katexOptions: {
           throwOnError: false,
           strict: false,
         },
       }),
-      Currency,
       OfficialMarkdown.configure({
         markedOptions: {
           gfm: true,
@@ -794,9 +776,12 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
 
   const editor = useEditor({
     extensions,
-    content: initial.body,
     immediatelyRender: false,
-    contentType: 'markdown',
+    onBeforeCreate({ editor }) {
+      const parsed = parseManuscript(editor, initial.body)
+      // Let TipTap create its default paragraph for an empty document.
+      if (parsed.content?.length) editor.options.content = parsed
+    },
     editable,
     editorProps: {
       attributes: {
@@ -909,7 +894,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         hasLocalEditsRef.current = false
         const { header, body } = splitFrontmatter(content)
         if (opening) {
-          editor.commands.setContent(body, { contentType: 'markdown', emitUpdate: false })
+          editor.commands.setContent(parseManuscript(editor, body), { emitUpdate: false })
           // Rebuild plugin state even for identical bodies to discard undo AND redo.
           const { doc, plugins } = editor.state
           editor.view.updateState(EditorState.create({ doc, plugins, selection: caretNear(doc.resolve(0)) }))
@@ -944,7 +929,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       return
     }
     const location = locateDocumentSearch(source, searchTarget, editor.state.doc, value =>
-      editor.schema.nodeFromJSON(editor.markdown!.parse(splitFrontmatter(value).body)))
+      editor.schema.nodeFromJSON(parseManuscript(editor, splitFrontmatter(value).body)))
     if (location.from !== undefined && location.to !== undefined) {
       const { from, to } = location
       editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run()

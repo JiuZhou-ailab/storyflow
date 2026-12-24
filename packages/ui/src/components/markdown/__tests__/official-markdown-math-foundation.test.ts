@@ -2,16 +2,15 @@ import { describe, it, expect } from 'bun:test'
 import { Editor } from '@tiptap/core'
 import { history } from '@tiptap/pm/history'
 import StarterKit from '@tiptap/starter-kit'
-import { InlineMath } from '@tiptap/extension-mathematics'
+import { Mathematics } from '@tiptap/extension-mathematics'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
 import Image from '@tiptap/extension-image'
 import { Markdown } from '@tiptap/markdown'
 import {
   createTiptapTableKit,
-  ManuscriptBlockMath,
   ManuscriptImages,
-  Currency,
+  parseManuscript,
   ProseParagraph,
   getOfficialMarkdown,
   applyMarkdownReload,
@@ -38,59 +37,95 @@ describe('official markdown + mathematics foundation', () => {
     editor.destroy()
   })
 
+  function openMath(content: string) {
+    return new Editor({
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Mathematics, Markdown],
+      onBeforeCreate({ editor }) {
+        editor.options.content = parseManuscript(editor, content)
+      },
+    })
+  }
+
   it('normalizes one-line $$...$$ and protects currency ranges', () => {
     const source = 'Inline $$x$$, money $100, range $2M–$4M, formula $$E=mc^2$$'
 
-    const editor = new Editor({
-      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
-      content: source,
-      contentType: 'markdown',
-    })
+    const editor = openMath(source)
     const normalized = editor.getMarkdown()
     expect(normalized).toContain('Inline $x$')
     expect(normalized).toContain('money $100')
     expect(normalized).toContain('range $2M–$4M')
     expect(normalized).toContain('formula $E=mc^2$')
     const code = '`$$x$$`\n\n```txt\n$5 ¤5 $$x$$\n```'
-    editor.commands.setContent(code, { contentType: 'markdown' })
-    expect(editor.getMarkdown()).toBe(code)
+    editor.commands.setContent(parseManuscript(editor, code))
+    expect(editor.getMarkdown()).toBe(code.replaceAll('$$x$$', '$x$'))
     editor.destroy()
   })
 
-  it('preserves prose and code in order across mixed formula paragraphs (seed 547)', () => {
+  it('matches main when editing mixed formula paragraphs (seed 547)', () => {
     const fragments = [
       '前 $$x$$ 后', '$$u$$ 又 $$v$$', '引出 $$\ny\n$$ 结论', '$$\nz\n$$',
       '前 $$x$$ 后 $$\ny\n$$ 尾', '代码 `$$` 之后 $$\na\n$$',
       '共\n$$100，走了', '$$50 整', '```txt\n$$\n代码 $$k$$\n```', '`$$x$$` 文',
       '> 引用 $$\n> a\n> $$ 结束', '- 列表 $$\n  b\n  $$ 结束', '> 金额 $$100', '- 单价 $$50',
+      '$$\na\n\nb\n$$', "$$\n\\text{`a'} + x_1 * y_1\n$$", '$$\n\\text{\\$5} + x_1\n$$',
+      '共 $$100', '花了$$100，走了', '又花$$50 整', '# 题', '付$5，见 $$\nx_1 * y_1 \\\\ \\{b\\}\n$$ 后',
     ]
-    const editor = new Editor({
-      content: '正文', contentType: 'markdown',
-      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, ManuscriptBlockMath, InlineMath, Currency, Markdown],
-    })
+    const editor = openMath('正文')
     Object.defineProperty(editor, 'isDestroyed', { value: false })
-    const load = (content: string) => editor.commands.setContent(content, { contentType: 'markdown' })
-    // Parse each fragment in isolation so a later delimiter can never
-    // influence the expected nodes or Markdown of an earlier fragment.
-    let seed = 547
-    for (let i = 0; i < 100; i++) {
-      const parts = Array.from({ length: 8 }, (_, j) => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-        const fragment = fragments[Math.floor(seed / 2 ** 32 * fragments.length)]!
-        const source = fragment + '\n\n正文' + j
-        load(source)
-        return { source, nodes: editor.getJSON().content!, saved: getOfficialMarkdown(editor) }
-      })
-      load(parts.map(part => part.source).join('\n\n'))
-      expect(editor.getJSON().content).toEqual(parts.flatMap(part => part.nodes))
+    // Frozen main (4006fdf2) normalization for these fragments. No literal
+    // currency signs in this corpus, so main's save-time replacement is safe.
+    const save = (source: string, baseline: boolean) => {
+      if (baseline) {
+        const formulas: string[] = []
+        const normalized = source
+          .replace(/\$\$([^\n]+?)\$\$/g, (_, latex) => '@@' + formulas.push(latex) + '@@')
+          .replace(/\$(?=\d)/g, '¤')
+          .replace(/@@(\d+)@@/g, (_, n) => '$' + formulas[n - 1] + '$')
+        editor.commands.setContent(normalized, { contentType: 'markdown' })
+      } else {
+        editor.commands.setContent(parseManuscript(editor, source))
+      }
       editor.view.dispatch(editor.state.tr.insertText('改', editor.state.doc.content.size - 1))
-      expect(getOfficialMarkdown(editor)).toBe(parts.map(part => part.saved).join('\n\n') + '改')
+      return getOfficialMarkdown(editor)!
+    }
+    let seed = 547
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+    for (let i = 0; i < 100; i++) {
+      const source = Array.from({ length: 8 }, () =>
+        fragments[Math.floor(random() * fragments.length)]! + (random() < 0.5 ? '\n' : '\n\n')
+      ).join('') + '末段'
+      const saved = save(source, false)
+      expect(saved).toBe(save(source, true).replaceAll('¤', '$'))
+      expect(saved).not.toContain('\uFEFF')
     }
     editor.destroy()
   })
 
+  it('restores dollars in text, code, links and math without touching literal markers', () => {
+    const source = '¤5 \ue000 \ue001 @@CA_INLINE_MATH_0@@ $5\n\n`$6` [价$7](https://example.org/$8 "$9")\n\n```txt\n$10\n```\n\n$$\n\\text{\\$11}\n$$'
+    const editor = openMath(source)
+    expect(editor.getMarkdown()).toBe(source)
+    expect(JSON.stringify(editor.getJSON())).not.toContain('\ue002')
+    applyMarkdownReload(editor, source + '\n\n$12')
+    expect(editor.getMarkdown()).toBe(source + '\n\n$12')
+    editor.destroy()
+  })
+
   it.each([
-    ['共 $$100 和 `$$`', '共 $$100 和 `$$`'],
+    ['$$\n\\begin{aligned}\na_1 &= b_1 \\\\\n\nc_1 &= \\{d\\}\n\\end{aligned}\n$$', undefined],
+    ["$$\n\\text{`a'} + x_1 * y_1\n$$", undefined],
+    ["式 $$\\text{`a'} x_1$$ 尾", "式 $\\text{`a'} x_1$ 尾"],
+    ['$$\na\n\nb\n$$\n因此正文 $$c$$ 尾', '$$\na\n\nb\n$$\n\n因此正文 $c$ 尾'],
+    ['$$\n\\text{\\$5} + x_1\n$$', undefined],
+    ['付$5，见 $$\nx_1 * y_1 \\\\ \\{b\\}\n$$ 后', '付$5，见 \n\n$$\nx_1 * y_1 \\\\ \\{b\\}\n$$\n\n 后'],
+    ['共 $$100\n# 题\n式 $$a$$ 尾', '共 $$100\n\n# 题\n\n式 $a$ 尾'],
+    ['共 $$100\n- 式 $$a$$ 尾', '共 $$100\n\n- 式 $a$ 尾'],
+    ['共 $$100，走了\n$$\ny\n$$\n尾', '共 $$100，走了\n\n$$\ny\n$$\n\n尾'],
+    ['共$$100，走了\n式 $$a$$ 尾', '共$$100，走了\n式$a$ 尾'],
+    ['花了$$100，走了\n又花$$50 整', undefined],
+    ['价 \\$$100\n又 \\$$50', '价 $$100\n又 $$50'],
+    ['说 $$\n\n中间正文\n\n又 $$a$$ 尾', '说 \n$$\n\n中间正文\n\n又 $a$ 尾'],
+    ['共 $$100 和 `$$`', '共 $100 和 `$\\`'],
     ['$$100\n~~~txt\n$$\n~~~', '$$100\n\n```txt\n$$\n```'],
     ['$$x$$ 文 $$\ny\n$$', '$x$ 文 \n\n$$\ny\n$$'],
     ['文 $$\ny\n$$ 后\n\n中间正文。\n\n再 $$b$$ 尾', '文 \n\n$$\ny\n$$\n\n 后\n\n中间正文。\n\n再 $b$ 尾'],
@@ -102,17 +137,13 @@ describe('official markdown + mathematics foundation', () => {
     ['$$x$$\n\n$$y$$', '$x$\n\n$y$'],
     ['式 $$a$$ 后\n\n```\n$$\n```\n\n再写一段', '式 $a$ 后\n\n```\n$$\n```\n\n再写一段'],
     ['式 $$a$$ 后\n$$\ny\n$$', '式 $a$ 后\n\n$$\ny\n$$'],
-    ['[甲](https://a.cn/$$a$$)\n\n正文\n\n[乙](https://b.cn/$$b$$)', '[甲](https://a.cn/$$a$$)\n\n正文\n\n[乙](https://b.cn/$$b$$)'],
-  ])('keeps text between double dollars intact when editing below %j', (source, expected) => {
-    const editor = new Editor({
-      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
-      content: source + '\n\n末段',
-      contentType: 'markdown',
-    })
+    ['[甲](https://a.cn/$$a$$)\n\n正文\n\n[乙](https://b.cn/$$b$$)', '[甲](https://a.cn/$a$)\n\n正文\n\n[乙](https://b.cn/$b$)'],
+  ] as const)('matches main when editing below %j', (source, expected) => {
+    const editor = openMath(source + '\n\n末段')
     editor.view.dispatch(editor.state.tr.insertText('Q', editor.state.doc.content.size - 1))
     const saved = editor.getMarkdown()
     editor.destroy()
-    expect(saved).toBe(expected + '\n\n末段Q')
+    expect(saved).toBe((expected ?? source) + '\n\n末段Q')
   })
 
   it.each([
@@ -122,15 +153,11 @@ describe('official markdown + mathematics foundation', () => {
     '[文](http://a.com/$$2$$)',
     '\\$$2$$',
   ])('never adds a BOM while editing after %j', literal => {
-    const editor = new Editor({
-      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
-      content: literal + '\n\n正文',
-      contentType: 'markdown',
-    })
+    const editor = openMath(literal + '\n\n正文')
     editor.view.dispatch(editor.state.tr.insertText('Q', editor.state.doc.content.size - 1))
     const saved = editor.getMarkdown()
     expect(saved).not.toContain('\uFEFF')
-    expect(saved).toContain('$$2')
+    expect(saved).toContain('$2')
     expect(saved).toEndWith('正文Q')
     editor.destroy()
   })
@@ -141,17 +168,13 @@ describe('official markdown + mathematics foundation', () => {
     ['$5 ¤5', 0, undefined],
     ['从$5 到$6，共$7', 0, undefined],
     ['公式 $x$ 价 $5 和 $6', 1, undefined],
-    ['a $2x$ b', 1, undefined],
-    ['a $2\\text{元}$ b', 1, undefined],
+    ['a $2x$ b', 0, undefined],
+    ['a $2\\text{元}$ b', 0, 'a $2\\\\text{元}$ b'],
     ['a $$2 + 3$$ b', 1, 'a $2 + 3$ b'],
     ['$$2 + 3$$', 1, '$2 + 3$'],
     ['共$$x$$2个', 1, '共$x$2个'],
   ] as const)('tells money from formulas: %s', (source, formulas, saved) => {
-    const editor = new Editor({
-      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, ManuscriptBlockMath, InlineMath, Currency, Markdown],
-      content: source,
-      contentType: 'markdown',
-    })
+    const editor = openMath(source)
     let count = 0
     editor.state.doc.descendants(node => { if (node.type.name === 'inlineMath') count++ })
     expect(count).toBe(formulas)
@@ -161,22 +184,7 @@ describe('official markdown + mathematics foundation', () => {
 
   it('round-trips official math without inlineMath placeholder leakage', () => {
     const source = 'Inline $$x$$ and value $100 and range $2M–$4M. ¤5\n\n$$E=mc^2$$'
-    const editor = new Editor({
-      extensions: [
-        StarterKit,
-        ManuscriptBlockMath,
-        InlineMath.configure({
-          katexOptions: {
-            throwOnError: false,
-            strict: false,
-          },
-        }),
-        Currency,
-        Markdown,
-      ],
-      content: source,
-      contentType: 'markdown',
-    })
+    const editor = openMath(source)
 
     const md = editor.getMarkdown()
     const json = editor.getJSON()

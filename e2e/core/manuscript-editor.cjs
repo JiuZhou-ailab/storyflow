@@ -44,6 +44,12 @@ async function run() {
   await evaluate(outputFiles[0].text)
   const open = (...args) => evaluate(`openFile(...${JSON.stringify(args)})`)
 
+  const money = '¤5 $5 `$6` [价格](https://example.org/$7)'
+  await open('money', money)
+  assert.equal(await evaluate('snapshot()'), money)
+  assert.equal(await evaluate("document.querySelector('.ProseMirror').textContent"), '¤5 $5 $6 价格')
+  assert.equal(await evaluate("document.querySelector('.ProseMirror a').getAttribute('href')"), 'https://example.org/$7')
+
   for (const tag of ['<a name="x"></a>', '<span id="x"></span>', '<b></b>']) {
     const source = tag + '\n\n正文'
     await open(tag, source)
@@ -75,6 +81,7 @@ async function run() {
   assert.deepEqual(await evaluate('[snapshot(), changes]'), ['乙', 0])
 
   for (const [path, source, query, expected] of [
+    ['amount', '¤5 花了$5，剩下$三块', '$5', 'located'],
     ['comment', '正文 <!-- note -->', '正文', 'located'],
     ['footnote', '正文[^1]\n\n[^1]: note', '正文', 'located'],
     ['hidden', '正文 <!-- note -->', 'note', 'not-visible'],
