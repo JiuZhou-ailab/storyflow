@@ -1391,11 +1391,11 @@ export function FreeFormInput({
   }, []) // No deps needed - uses ref
 
   const handleDrop = async (e: React.DragEvent) => {
-    if (!e.currentTarget.contains(e.target as Node)) return
     e.preventDefault()
     // Let drop reach React DnD on window so it can unregister the native file source.
     dragCounterRef.current = 0
     setIsDraggingOver(false)
+    if (!e.currentTarget.contains(e.target as Node)) return
     if (disabled) return
 
     const draftVersion = attachmentDraftVersion.current
