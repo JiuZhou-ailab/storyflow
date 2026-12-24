@@ -16,7 +16,12 @@ export const WRITING_ASSISTANT_MIN_WIDTH = 400
 
 /** Unified right workspace shell sizing contract (shared by projects and conversations). */
 export const RIGHT_WORKSPACE_MIN_WIDTH = 320
-export const RIGHT_WORKSPACE_DEFAULT_WIDTH = 460
+/**
+ * Default outer width gives 1440×900 project writing a docked document + right directory
+ * pair (460 + 220 = 680) while keeping chat at 520px (>500px). At 1280×800 the outer-total
+ * yield policy automatically folds the directory into a right-edge drawer (460px doc, 580px chat).
+ */
+export const RIGHT_WORKSPACE_DEFAULT_WIDTH = 680
 export const RIGHT_WORKSPACE_TWO_COLUMN_MIN_WIDTH = 640
 
 /** The workspace directory stays narrower than the document surface. */

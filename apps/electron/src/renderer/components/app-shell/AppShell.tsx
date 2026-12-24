@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { TextDocumentBar, TextDocumentSource } from "@/components/files/TextDocument"
+import { TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -1602,8 +1602,8 @@ function AppShellContent({
     const updateWidth = (clientX: number) => {
       hasMoved = true
       if (mode === 'directory-dock') {
-        // The left directory owns the right-edge sash and widens when dragged right.
-        const delta = clientX - resizeStartXRef.current
+        // The right-edge directory owns the left sash and widens when dragged left.
+        const delta = resizeStartXRef.current - clientX
         const raw = resizeStartWidthRef.current + delta
         const nextWidth = clampDirectoryWidth(raw, latestEffectiveRightWorkspaceWidthRef.current)
         latestWorkspaceDirectoryWidthRef.current = nextWidth
@@ -2955,11 +2955,21 @@ function AppShellContent({
         : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
 
   const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
+  const fallbackReviewableChanges = React.useMemo(
+    () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
+    [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
+  )
+  const activeSessionDiffReview = effectiveSessionId ? diffReviewBySession[effectiveSessionId] : undefined
+  const diffChanges = activeSessionDiffReview?.changes ?? fallbackReviewableChanges
+  const hasDiffChanges = diffChanges.length > 0
   const scopedCapability = activeRightWorkspaceScopeKey
     ? (rightWorkspaceCapabilityByScope[activeRightWorkspaceScopeKey] ?? 'files')
     : 'files'
 
-  const activeRightCapability = scopedCapability === 'browser' && !browserAvailable ? 'files' : scopedCapability
+  const activeRightCapability = (scopedCapability === 'browser' && !browserAvailable)
+    || (scopedCapability === 'diff' && !hasDiffChanges)
+    ? 'files'
+    : scopedCapability
 
   const handleSelectRightCapability = React.useCallback((nextCapability: RightWorkspaceCapabilityId) => {
     if (activeRightCapability === 'files' && nextCapability !== 'files') {
@@ -3489,6 +3499,41 @@ function AppShellContent({
   // The document and the conversation list are distinct roles and therefore own
   // distinct columns. Sharing one slot is what let a route change (opening a new
   // conversation) silently replace the manuscript.
+  const selectedNovelDocumentStatus = selectedNovelDocumentModel && selectedNovelDocumentState
+    ? getTextDocumentStatus(selectedNovelDocumentModel, selectedNovelDocumentState)
+    : null
+  const writingDocumentStatusNode = selectedNovelDocumentStatus ? (
+    <span
+      role="status"
+      className={cn(
+        'shrink-0',
+        selectedNovelDocumentStatus.dirty ? 'font-medium text-foreground/85' : 'text-muted-foreground',
+      )}
+    >
+      {t(`textDocument.${selectedNovelDocumentStatus.status}`)}
+    </span>
+  ) : null
+  const writingDocumentViewToggle = selectedNovelFile && canWriteInRichText(selectedNovelFile.path) ? (
+    <SettingsSegmentedControl<WritingDocumentView>
+      size="sm"
+      value={selectedNovelDocumentView}
+      onValueChange={(view) => {
+        if (!flushSelectedNovelDocument()) return
+        const path = selectedNovelFile.path
+        setNovelSourceViewPaths(current => {
+          const next = new Set(current)
+          if (view === 'source') next.add(path)
+          else next.delete(path)
+          return next
+        })
+      }}
+      options={[
+        { value: 'writing', label: t('textDocument.viewWriting') },
+        { value: 'source', label: t('textDocument.viewSource') },
+      ]}
+    />
+  ) : undefined
+
   const writingDocumentSurface = showNovelDocumentNavigator && novelWorkspaceRoot ? (
               selectedNovelFile ? selectedNovelDocumentModel && selectedNovelDocumentState ? (
                 <div
@@ -3502,36 +3547,10 @@ function AppShellContent({
                     }
                   }}
                 >
-                  <TextDocumentBar
+                  <TextDocumentAlertBanner
                     model={selectedNovelDocumentModel}
                     state={selectedNovelDocumentState}
                     save={saveSelectedNovelDocument}
-                    leading={(
-                      <p className="min-w-0 truncate font-mono text-muted-foreground" title={selectedNovelFile.path}>
-                        {selectedNovelFile.relativePath}
-                      </p>
-                    )}
-                    trailing={canWriteInRichText(selectedNovelFile.path) ? (
-                      <SettingsSegmentedControl<WritingDocumentView>
-                        size="sm"
-                        className="ml-1"
-                        value={selectedNovelDocumentView}
-                        onValueChange={(view) => {
-                          if (!flushSelectedNovelDocument()) return
-                          const path = selectedNovelFile.path
-                          setNovelSourceViewPaths(current => {
-                            const next = new Set(current)
-                            if (view === 'source') next.add(path)
-                            else next.delete(path)
-                            return next
-                          })
-                        }}
-                        options={[
-                          { value: 'writing', label: t('textDocument.viewWriting') },
-                          { value: 'source', label: t('textDocument.viewSource') },
-                        ]}
-                      />
-                    ) : undefined}
                   />
                   {selectedNovelDocumentView === 'writing' ? (
                     <NovelDocumentEditorPanel
@@ -3543,17 +3562,34 @@ function AppShellContent({
                       loading={selectedNovelDocumentState.loading}
                       editable={!selectedNovelDocumentState.readOnly}
                       saving={selectedNovelDocumentState.saving}
+                      toolbarAccessory={writingDocumentViewToggle}
+                      documentStatus={writingDocumentStatusNode}
                       onDocumentChanged={handleNovelDocumentChanged}
                       onAskAiForSelection={handleAskAiForNovelSelection}
                       onAddSelectionToChat={handleAddNovelSelectionToChat}
                       onSendSelectionToChat={handleSendNovelSelectionToChat}
                     />
                   ) : (
-                    <TextDocumentSource
-                      model={selectedNovelDocumentModel}
-                      state={selectedNovelDocumentState}
-                      searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
-                    />
+                    <>
+                      {writingDocumentViewToggle ? (
+                        <div
+                          data-testid="source-view-bar"
+                          className="flex h-[36px] shrink-0 items-center justify-end border-b border-foreground/[0.06] bg-background px-2"
+                        >
+                          {writingDocumentViewToggle}
+                        </div>
+                      ) : null}
+                      <div className="relative flex min-h-0 flex-1 flex-col">
+                        <TextDocumentSource
+                          model={selectedNovelDocumentModel}
+                          state={selectedNovelDocumentState}
+                          searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
+                        />
+                        {writingDocumentStatusNode ? (
+                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
+                        ) : null}
+                      </div>
+                    </>
                   )}
                 </div>
               ) : (
@@ -3593,7 +3629,7 @@ function AppShellContent({
     canMountRightWorkspace && rightWorkspaceVisible && isWorkspaceContentRoute,
   )
 
-  const writingWorkspaceHeader = showNovelDocumentNavigator && novelWorkspaceRoot ? (
+  const renderWritingWorkspaceHeader = (embedded: boolean) => showNovelDocumentNavigator && novelWorkspaceRoot ? (
     <NovelDocumentTabStrip
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
@@ -3623,30 +3659,31 @@ function AppShellContent({
         void window.electronAPI?.showInFolder?.(path)
       }}
       onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
-      leadingActions={directoryToggleButton}
+      embedded={embedded}
       visible={isAutoCompact ? (compactWorkspaceRoot === novelWorkspaceRoot) : (showWritingDocumentColumn && activeRightCapability === 'files')}
-      trailingActions={selectedNovelFile ? (
-        <WorkspaceFileHeaderActions
-          path={selectedNovelFile.path}
-          busy={!!selectedNovelDocumentState && (selectedNovelDocumentState.loading || selectedNovelDocumentState.saving)}
-          beforeOpen={ensureNovelDocumentSaved}
-          onRefresh={async () => {
-            if (!await ensureNovelDocumentSaved()) return
-            // A delayed save must not reload a different document or newer edits.
-            if (latestNovelDocumentPathRef.current !== selectedNovelDocumentPath || isCurrentNovelDocumentDirty()) return
-            setNovelDocumentReloadVersion(version => version + 1)
-          }}
-        />
-      ) : null}
+      trailingActions={(
+        <>
+          {selectedNovelFile ? (
+            <WorkspaceFileHeaderActions
+              compactMenu={embedded}
+              path={selectedNovelFile.path}
+              busy={!!selectedNovelDocumentState && (selectedNovelDocumentState.loading || selectedNovelDocumentState.saving)}
+              beforeOpen={ensureNovelDocumentSaved}
+              onRefresh={async () => {
+                if (!await ensureNovelDocumentSaved()) return
+                // A delayed save must not reload a different document or newer edits.
+                if (latestNovelDocumentPathRef.current !== selectedNovelDocumentPath || isCurrentNovelDocumentDirty()) return
+                setNovelDocumentReloadVersion(version => version + 1)
+              }}
+            />
+          ) : null}
+          {directoryToggleButton}
+        </>
+      )}
     />
   ) : null
 
-  const fallbackReviewableChanges = React.useMemo(
-    () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
-    [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
-  )
-  const activeSessionDiffReview = effectiveSessionId ? diffReviewBySession[effectiveSessionId] : undefined
-  const diffChanges = activeSessionDiffReview?.changes ?? fallbackReviewableChanges
+  const writingWorkspaceHeader = renderWritingWorkspaceHeader(!isAutoCompact)
 
   const rightWorkspaceCapabilities: readonly RightWorkspaceCapabilityModule[] = [
     {
@@ -3669,7 +3706,6 @@ function AppShellContent({
         />
       ) : (
         <WorkspaceDockLayout
-          header={writingWorkspaceHeader}
           directory={projectDirectoryVisible ? activityWorkspaceDirectory : undefined}
           directoryMode={projectDirectoryMode}
           directoryWidth={clampedDirectoryWidth}
@@ -3705,12 +3741,12 @@ function AppShellContent({
         />
       ),
     },
-    {
-      id: 'diff',
+    ...(hasDiffChanges ? [{
+      id: 'diff' as const,
       label: t('rightWorkspace.capabilities.diff', '改动对比'),
       icon: <GitCompareArrows className="h-3.5 w-3.5" strokeWidth={1.7} />,
-      badge: diffChanges.length > 0 ? diffChanges.length : undefined,
-      render: () => diffChanges.length > 0 ? (
+      badge: diffChanges.length,
+      render: () => (
         <MultiDiffPreviewOverlay
           isOpen
           embedded
@@ -3734,15 +3770,8 @@ function AppShellContent({
             }
           }}
         />
-      ) : (
-        <div
-          data-testid="right-workspace-diff-empty"
-          className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground"
-        >
-          {t('rightWorkspace.diffEmpty', '暂无文件改动对比，点击对话中的文件改动卡片即可在此查看。')}
-        </div>
       ),
-    },
+    }] : []),
   ]
   return (
     <AppShellProvider value={appShellContextValueWithWorkspace}>
@@ -4583,6 +4612,7 @@ function AppShellContent({
           capabilities={rightWorkspaceCapabilities}
           activeCapability={activeRightCapability}
           onSelectCapability={handleSelectRightCapability}
+          headerCenterSlot={!isFreeConversationRuntime && activeRightCapability === 'files' ? writingWorkspaceHeader : undefined}
         />
         </div>
 
