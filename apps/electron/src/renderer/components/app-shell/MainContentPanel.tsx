@@ -90,7 +90,7 @@ export function MainContentPanel({
     ? navState.filter?.automationType === 'scheduled' ? FREE_CONVERSATION_WORKSPACE_ID : activeWorkspaceId
     : null
   const {
-    automations, automationWorkspace,
+    automations, automationWorkspace, loadState, retryLoad,
     automationTestResults,
     getAutomationHistory,
     handleDeleteAutomation,
@@ -286,6 +286,8 @@ export function MainContentPanel({
           <ScheduledTasksOverview
             automations={automations}
             workspace={automationWorkspace}
+            loadState={loadState}
+            onRetry={retryLoad}
             onSelectAutomation={(automationId) => navigate(routes.view.automationsScheduled(automationId))}
             selectedAutomationId={automation?.id}
             detail={detail}
