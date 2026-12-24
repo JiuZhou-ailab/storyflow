@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
 import { parseArgs as parseNodeArgs } from "node:util";
 
 export interface ElectronPerfMetric {
@@ -62,16 +62,23 @@ interface CliOptions {
 const DEFAULT_SLOW_THRESHOLD_MS = 250;
 const DEFAULT_SLOW_LIMIT = 10;
 
-function defaultElectronLogPath(): string {
-  if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Logs", "@craft-agent", "electron", "main.log");
+export function defaultElectronLogPath(
+  platform = process.platform,
+  home = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const appName = env.CRAFT_APP_NAME || "Storyflow";
+  if (platform === "darwin") {
+    return posix.join(home, "Library", "Logs", appName, "main.log");
   }
 
-  if (process.platform === "win32") {
-    return join(process.env.APPDATA ?? homedir(), "@craft-agent", "electron", "logs", "main.log");
+  if (platform === "win32") {
+    const appData = env.APPDATA || win32.join(home, "AppData", "Roaming");
+    return win32.join(appData, appName, "logs", "main.log");
   }
 
-  return join(homedir(), ".config", "@craft-agent", "electron", "logs", "main.log");
+  const config = env.XDG_CONFIG_HOME || posix.join(home, ".config");
+  return posix.join(config, appName, "logs", "main.log");
 }
 
 function parseMetadata(raw: string | undefined): Record<string, unknown> | undefined {
@@ -523,7 +530,7 @@ function parseArgs(argv: string[]): CliOptions {
   }
 
   const options: CliOptions = {
-    logPath: defaultElectronLogPath(),
+    logPath: parsed.values.log || defaultElectronLogPath(),
     json: parsed.values.json ?? false,
     expectListFiles: parsed.values["expect-list-files"] ?? false,
     limit: DEFAULT_SLOW_LIMIT,
@@ -531,9 +538,6 @@ function parseArgs(argv: string[]): CliOptions {
     slowThresholdMs: DEFAULT_SLOW_THRESHOLD_MS,
   };
 
-  if (parsed.values.log) {
-    options.logPath = parsed.values.log;
-  }
   if (parsed.values.limit) {
     const value = Number(parsed.values.limit);
     if (!Number.isFinite(value) || value < 1) throw new Error("--limit requires a positive number");
@@ -562,7 +566,7 @@ if (import.meta.main) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (!existsSync(options.logPath)) {
-      console.error(`Electron log not found: ${options.logPath}`);
+      console.error(`Electron log not found: ${options.logPath}\nUse --log <path> to specify main.log.`);
       process.exit(1);
     }
 

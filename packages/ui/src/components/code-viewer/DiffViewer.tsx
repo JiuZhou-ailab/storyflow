@@ -68,17 +68,18 @@ export function DiffViewer({
     ? '[data-diffs-header] { cursor: pointer; } [data-diffs-header]:hover [data-title] { text-decoration: underline; }'
     : undefined
 
+  const wrap = /\.(md|txt)$/i.test(filePath)
   const options: FileDiffProps<undefined>['options'] = useMemo(() => ({
     theme: resolvedThemeName,
     diffStyle,
     diffIndicators: 'bars',
     disableBackground,
     lineDiffType: 'word',
-    overflow: 'scroll',
+    overflow: wrap ? 'wrap' : 'scroll',
     disableFileHeader,
     themeType: theme === 'dark' ? 'dark' : 'light',
     unsafeCSS,
-  }), [resolvedThemeName, theme, diffStyle, disableBackground, disableFileHeader, unsafeCSS])
+  }), [resolvedThemeName, theme, diffStyle, disableBackground, disableFileHeader, unsafeCSS, wrap])
 
   // Call onReady after first render
   useEffect(() => {

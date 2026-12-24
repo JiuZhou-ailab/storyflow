@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import * as fsPromises from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { RPC_CHANNELS, type SessionFile } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type SessionFile, type SessionFileTree } from '@craft-agent/shared/protocol'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { cleanupSessionFileWatchForClient, registerSessionsHandlers } from './sessions'
@@ -235,6 +235,19 @@ describe('sessions file tree RPC', () => {
       expect(files.map(file => file.name)).toEqual(['a.txt', 'z.txt'])
     } finally {
       scan.mockRestore()
+    }
+  })
+
+  it('returns the current mtime for same-size thumbnail replacements', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-thumbnail-'))
+    const path = join(tempRoot, 'preview.png')
+    const { getFiles } = createHarness(tempRoot)
+    const ctx = { clientId: 'client-1', workspaceId: null, webContentsId: null }
+    for (const [content, time] of [['old', 100], ['new', 200]] as const) {
+      writeFileSync(path, content)
+      await fsPromises.utimes(path, time, time)
+      const tree = await getFiles(ctx, 'session-1', 'tree') as SessionFileTree
+      expect(tree.files[0]?.modifiedAt).toBe(time * 1000)
     }
   })
 

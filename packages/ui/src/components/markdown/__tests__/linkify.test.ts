@@ -47,6 +47,12 @@ describe('preprocessLinks', () => {
   })
 
   describe('still wraps bare URLs that are not already linked', () => {
+    it('wraps explicit mailto links and bare email addresses', () => {
+      expect(preprocessLinks('Email mailto:team@example.com or team@example.com')).toBe(
+        'Email [mailto:team@example.com](mailto:team@example.com) or [team@example.com](mailto:team@example.com)'
+      )
+    })
+
     it('wraps a bare URL', () => {
       const input = 'Visit https://example.com for more info'
       expect(preprocessLinks(input)).toBe('Visit [https://example.com](https://example.com) for more info')

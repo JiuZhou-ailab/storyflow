@@ -103,31 +103,68 @@ try {
   })()` }, live.sid)
   assert.equal(captured.exceptionDetails, undefined)
   const headerButton = (label: string) => `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="${label}"]')`
-  for (const label of ['重试', '打开', '打开文件位置', '展开目录']) {
-    assert.ok(await evalOn(live, `!!${headerButton(label)}`), `Project header includes ${label}`)
+  const moreTrigger = `document.querySelector('[data-testid="workspace-file-actions-trigger"]')`
+  const openMenu = async () => {
+    await evalOn(live, `(() => {
+      document.querySelectorAll('[data-sonner-toast] button[data-close-button], [data-sonner-toast] button[aria-label]').forEach(b => b.click())
+    })()`)
+    // A top-right error toast can temporarily cover the header buttons until dismissed.
+    await waitFor(live, `(() => {
+      const el = document.querySelector('[data-testid="workspace-file-actions-trigger"]')
+      if (!el) return false
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return hit === el || el.contains(hit)
+    })()`, 10_000, 'file actions trigger unobstructed')
+    await click(moreTrigger, 'left')
+    await waitFor(live, `!!document.querySelector('[role="menu"]')`, 5000, 'file actions menu open')
   }
+  const clickMenuAction = async (label: string) => {
+    await openMenu()
+    await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${JSON.stringify(label)})`, 5000, `menuitem ${label}`)
+    await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${JSON.stringify(label)})?.click()`)
+    await waitFor(live, `!document.querySelector('[role="menu"]')`, 5000, `menu closed after ${label}`)
+  }
+  const dismissMenu = async () => {
+    await evalOn(live, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+    await evalOn(live, `(document.querySelector('[role="menu"]') || document.activeElement || document).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))`)
+    await waitFor(live, `!document.querySelector('[role="menu"]')`, 5000, 'file actions menu dismissed')
+  }
+  const isMenuActionDisabled = async (label: string) => {
+    await openMenu()
+    const disabled = await evalOn<boolean>(live, `(() => { const el=Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${JSON.stringify(label)}); return !el || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled') })()`)
+    await dismissMenu()
+    return disabled
+  }
+  assert.ok(await evalOn(live, `!!${moreTrigger}`), 'Project header includes compact file actions menu')
+  assert.ok(await evalOn(live, `!!(${headerButton('展开目录')} || ${headerButton('收起目录')})`), 'Project header includes directory toggle')
+  await openMenu()
+  for (const label of ['重试', '打开', '打开文件位置']) {
+    assert.ok(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${JSON.stringify(label)})`), `Project header menu includes ${label}`)
+  }
+  await dismissMenu()
   assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')`), 'Unified shell header includes 收起右侧栏')
   writeFileSync(filePath, '# 刷新后的节拍表\n')
-  await evalOn(live, `${headerButton('重试')}.click()`)
+  await clickMenuAction('重试')
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('刷新后的节拍表')`)
   chmodSync(filePath, 0o444)
   try {
     await evalOn(live, `(() => { const editor=document.querySelector('.ProseMirror'); editor.focus(); const range=document.createRange(); range.selectNodeContents(editor); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range) })()`)
     await live.cdp.send('Input.insertText', {text:' 未保存的修改'}, live.sid)
-    await evalOn(live, `${headerButton('重试')}.click()`)
+    await clickMenuAction('重试')
     await waitFor(live, `document.body.textContent.includes('自动保存失败') || document.body.textContent.includes('EACCES')`)
     assert.ok(await evalOn(live, `document.querySelector('.ProseMirror').textContent.includes('未保存的修改')`), 'Failed save must not discard edits during refresh')
-    await waitFor(live, `!${headerButton('打开')}.disabled`)
-    await evalOn(live, `${headerButton('打开')}.click()`)
+    for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
+    await clickMenuAction('打开')
     await sleep(300)
     const blocked = await live.cdp.send('Runtime.evaluate', {contextId:preload.id, expression:'globalThis.__fileActions', returnByValue:true},live.sid)
     assert.deepEqual(blocked.result.value, [], 'Failed save must not open a stale disk file')
     assert.ok(!readFileSync(filePath, 'utf8').includes('未保存的修改'))
   } finally { chmodSync(filePath, 0o644) }
-  await waitFor(live, `!${headerButton('打开')}.disabled`)
-  await evalOn(live, `${headerButton('打开')}.click()`)
-  await waitFor(live, `!${headerButton('打开')}.disabled`)
-  await evalOn(live, `${headerButton('打开文件位置')}.click()`)
+  for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
+  await clickMenuAction('打开')
+  for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
+  await clickMenuAction('打开文件位置')
   await sleep(300)
   const actions = await live.cdp.send('Runtime.evaluate', {contextId:preload.id, expression:'globalThis.__fileActions', returnByValue:true},live.sid)
   assert.deepEqual(actions.result.value, [

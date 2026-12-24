@@ -17,6 +17,8 @@ import { getUpcomingScheduledTasks } from './schedule-overview'
 export interface ScheduledTasksOverviewProps {
   automations: AutomationListItem[]
   workspace: Workspace | null
+  loadState: 'loading' | 'ready' | 'error'
+  onRetry: () => void
   onSelectAutomation: (automationId: string) => void
   selectedAutomationId?: string
   detail?: ReactNode
@@ -41,6 +43,8 @@ function formatRunAt(date: Date, locale: string, timezone?: string): string {
 export function ScheduledTasksOverview({
   automations,
   workspace,
+  loadState,
+  onRetry,
   onSelectAutomation,
   selectedAutomationId,
   detail,
@@ -82,11 +86,19 @@ export function ScheduledTasksOverview({
           </div>
           {creationAction}
         </header>
+        {loadState === 'error' && (
+          <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 text-sm text-destructive">
+            {t('automations.scheduledLoadFailed')}
+            <Button size="sm" variant="outline" onClick={onRetry}>{t('automations.retry')}</Button>
+          </div>
+        )}
+        {loadState === 'loading' && <p role="status" className="mt-4 text-sm text-muted-foreground">{t('common.loading')}</p>}
       </div>
     </div>
   )
 
   if (scheduledTasks.length === 0) {
+    if (loadState !== 'ready') return pageHeader
     return (
       <div className="flex h-full min-h-0 flex-col">
         {pageHeader}
@@ -99,9 +111,7 @@ export function ScheduledTasksOverview({
               {t('automations.scheduledEmptyTitle')}
             </h2>
             <p className="mt-2 max-w-sm text-[13px] leading-5 text-muted-foreground">
-              {workspaceRootPath
-                ? t('automations.scheduledEmptyDescription')
-                : t('common.loading')}
+              {t('automations.scheduledEmptyDescription')}
             </p>
           </section>
         </main>

@@ -64,16 +64,20 @@ export function TelegramConnectDialog({
   const handleTest = async () => {
     const trimmed = token.trim()
     if (!trimmed) return
-    setTest({ state: 'testing' })
+    const request: TestResult = { state: 'testing' }
+    setTest(request)
+    const finish = (result: TestResult) => {
+      setTest(current => current === request ? result : current)
+    }
     try {
       const result = await window.electronAPI.testTelegramToken(trimmed)
       if (result.success) {
-        setTest({ state: 'success', botName: result.botName, botUsername: result.botUsername })
+        finish({ state: 'success', botName: result.botName, botUsername: result.botUsername })
       } else {
-        setTest({ state: 'error', error: result.error ?? t('common.error') })
+        finish({ state: 'error', error: result.error ?? t('common.error') })
       }
     } catch (err) {
-      setTest({
+      finish({
         state: 'error',
         error: err instanceof Error ? err.message : t('common.error'),
       })
@@ -113,7 +117,10 @@ export function TelegramConnectDialog({
         <div className="space-y-3 py-2">
           <SettingsSecretInput
             value={token}
-            onChange={setToken}
+            onChange={value => {
+              setTest({ state: 'idle' })
+              setToken(value)
+            }}
             placeholder={t('settings.messaging.telegram.tokenPlaceholder')}
             disabled={saving}
           />

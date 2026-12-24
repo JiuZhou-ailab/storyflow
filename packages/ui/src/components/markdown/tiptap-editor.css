@@ -45,6 +45,22 @@
   display: none;
 }
 
+.tiptap-toolbar-scroll {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.tiptap-toolbar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 .tiptap-toolbar-group {
   display: inline-flex;
   flex: 0 0 auto;
@@ -107,28 +123,39 @@
 
 .tiptap-editor--manuscript .tiptap-toolbar {
   position: relative;
-  height: 42px;
-  min-height: 42px;
-  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  justify-content: space-between;
+  gap: 0.25rem;
+  overflow: hidden;
   border-bottom-color: color-mix(in oklch, var(--foreground) 6%, transparent);
   background: var(--background);
-  padding: 0 0.5rem 0 1rem;
+  padding: 0 0.5rem;
   -webkit-app-region: drag;
   app-region: drag;
 }
 
+.tiptap-editor--manuscript .tiptap-toolbar-scroll {
+  justify-content: flex-start;
+  gap: 0;
+}
+
+.tiptap-editor--manuscript .tiptap-toolbar-group {
+  gap: 0;
+}
+
 .tiptap-editor--manuscript .tiptap-toolbar-accessory {
-  position: absolute;
-  top: 50%;
-  right: 0.5rem;
-  transform: translateY(-50%);
+  position: static;
+  flex: 0 0 auto;
+  transform: none;
+  gap: 0.25rem;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 
 .tiptap-editor--manuscript .tiptap-toolbar-btn {
-  height: 25px;
-  width: 25px;
+  height: 24px;
+  width: 21px;
   border-radius: 5px;
   color: color-mix(in oklch, var(--foreground) 44%, transparent);
   -webkit-app-region: no-drag;
@@ -142,7 +169,8 @@
 }
 
 .tiptap-editor--manuscript .tiptap-toolbar-divider {
-  height: 16px;
+  height: 14px;
+  margin: 0 2px;
   background: color-mix(in oklch, var(--border) 58%, transparent);
 }
 
@@ -173,6 +201,9 @@
   right: 12px;
   bottom: 10px;
   z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
   border-radius: 999px;
   border: 1px solid color-mix(in oklch, var(--border) 52%, transparent);

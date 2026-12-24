@@ -53,6 +53,7 @@ import {
   extractSessionMeta,
   sessionMetaMapAtom,
   sessionMetadataReadyAtom,
+  windowWorkspacesAtom,
   workspaceSessionLoadErrorsAtom,
   workspaceSessionRetryTriggerAtom,
   type SessionMeta,
@@ -137,7 +138,20 @@ const RECENT_SESSION_LIMIT = 5
 const PROJECT_WORKSPACE_LIMIT = 8
 const activityFreeSessionMetasAtom = atom<SessionMeta[] | null>(null)
 const activityExpandedProjectIdsAtom = atom<Set<string>>(new Set<string>())
-const activityProjectSessionMetasAtom = atom<Record<string, SessionMeta[]>>({})
+export const activityProjectSessionMetasAtom = atom<Record<string, SessionMeta[]>>({})
+
+export function getRailDeleteLabel(
+  store: ReturnType<typeof useStore>, workspaceId: string, sessionId: string,
+) {
+  const sessions = workspaceId === FREE_CONVERSATION_WORKSPACE_ID
+    ? store.get(activityFreeSessionMetasAtom)
+    : store.get(activityProjectSessionMetasAtom)[workspaceId]
+  const target = sessions?.find(meta => meta.workspaceId === workspaceId && meta.id === sessionId)
+  const workspaceName = store.get(windowWorkspacesAtom).find(workspace => workspace.id === workspaceId)?.name
+  const title = target ? getSessionTitle(target) : 'Untitled'
+  return workspaceName ? `${title} · ${workspaceName}` : title
+}
+
 const activityActiveWorkspaceIdsAtom = atom<Set<string>>(new Set<string>())
 const activityShowAllRecentAtom = atom(false)
 const activityShowAllProjectsAtom = atom(false)
@@ -210,6 +224,7 @@ export function ActivityRail({
   const sessionIdsWithPendingPrompt = useAtomValue(sessionIdsWithPendingPromptAtom)
   const [freeSessionMetas, setFreeSessionMetas] = useAtom(activityFreeSessionMetasAtom)
   const [unreadByWorkspace, setUnreadByWorkspace] = useAtom(activityUnreadByWorkspaceAtom)
+  const fixedListRef = React.useRef<HTMLDivElement>(null)
   const [fixedExpanded, setFixedExpanded] = React.useState(true)
   const [recentExpanded, setRecentExpanded] = React.useState(() => (
     storage.get(storage.KEYS.activityRecentExpanded, true)
@@ -802,9 +817,10 @@ export function ActivityRail({
           {fixedSessions.length > 0 ? (
             <section aria-label="固定">
               <SidebarSectionHeader label="固定" count={fixedSessions.length} expanded={fixedExpanded} onToggle={() => setFixedExpanded(!fixedExpanded)} />
-              {fixedExpanded ? <div className="space-y-0.5 pb-3" data-testid="activity-fixed-sessions" data-session-group="fixed">
+              {fixedExpanded ? <div ref={fixedListRef} className="space-y-0.5 pb-3" data-testid="activity-fixed-sessions" data-session-group="fixed">
                 {fixedSessions.map(meta => (
                   <RecentConversationRow key={`${meta.workspaceId}:${meta.id}`} meta={meta} active={runtimeWorkspaceId === meta.workspaceId && (selectedSessionId === meta.id || selectedProjectSessionId === meta.id)}
+                    workspaceName={projectWorkspaces.find(workspace => workspace.id === meta.workspaceId)?.name}
                     dragHandlers={createDragHandlers(meta.workspaceId ?? FREE_CONVERSATION_WORKSPACE_ID, meta.workspaceId === FREE_CONVERSATION_WORKSPACE_ID ? sessionMetas : orderedProjectSessions[meta.workspaceId] ?? [])}
                     disabled={!onSelectSession} onSelect={() => onSelectSession?.(meta.id, meta.workspaceId)} sessionActions={railSessionActions}
                     onRename={() => { setRenameTarget({ kind: 'session', id: meta.id, workspaceId: meta.workspaceId, name: getSessionTitle(meta) }); setRenameValue(getSessionTitle(meta)) }} />
@@ -920,7 +936,17 @@ export function ActivityRail({
                           expandable={Boolean(onSelectSession && rootAvailable)}
                           expanded={expanded}
                           onToggleExpanded={() => toggleProjectExpanded(workspace.id)}
-                          sessions={hasLoadedProjectSessions ? workspaceSessions.filter(meta => !meta.isPinned) : undefined}
+                          sessions={hasLoadedProjectSessions ? workspaceSessions : undefined}
+                          onShowPinned={() => {
+                            setFixedExpanded(true)
+                            requestAnimationFrame(() => {
+                              const row = fixedListRef.current?.querySelector<HTMLButtonElement>(
+                                `[data-workspace-id="${CSS.escape(workspace.id)}"] > button`,
+                              )
+                              row?.focus()
+                              row?.scrollIntoView({ block: 'nearest' })
+                            })
+                          }}
                           loadingSessions={loadingProjectIds.has(workspace.id)}
                           sessionsFailed={projectSessionsFailed}
                           onRetrySessions={() => { void refreshProjectSessionMetas(workspace.id) }}

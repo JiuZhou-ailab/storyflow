@@ -91,8 +91,8 @@ async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTre
           const children = await scan(path)
           if (children.length) files.push({ name: entry.name, path, type: 'directory', children })
         } else {
-          const { size } = await stat(path)
-          files.push({ name: entry.name, path, type: 'file', size })
+          const { size, mtimeMs } = await stat(path)
+          files.push({ name: entry.name, path, type: 'file', size, modifiedAt: mtimeMs })
         }
       } catch (error) {
         // Only a child that vanished after readdir is skippable. Root failures propagate.

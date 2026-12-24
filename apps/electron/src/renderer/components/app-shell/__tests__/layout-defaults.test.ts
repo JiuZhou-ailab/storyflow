@@ -234,11 +234,10 @@ describe('app shell layout defaults', () => {
     expect(appShellSource).not.toContain('preservingNovelWorkspaceAssistant')
   })
 
-  it('resizes the unified right panel from its left sash and left directory from its right sash', () => {
+  it('resizes the unified right panel and right-edge directory from their left sashes', () => {
     expect(appShellSource).toContain("if (mode === 'directory-dock')")
-    expect(appShellSource).toContain('const delta = clientX - resizeStartXRef.current')
+    expect(appShellSource.match(/const delta = resizeStartXRef\.current - clientX/g)).toHaveLength(2)
     expect(appShellSource).toContain("if (mode === 'document-dock')")
-    expect(appShellSource).toContain('const delta = resizeStartXRef.current - clientX')
   })
 
   it('bounds the directory column cleanly beside the document area', () => {
@@ -258,9 +257,9 @@ describe('app shell layout defaults', () => {
     expect(editorPanelSource).toContain('toolbarAccessory={toolbarAccessory}')
     expect(editorPanelSource).not.toContain('flex h-[42px] shrink-0')
     expect(tiptapEditorStyles).toContain('.tiptap-editor--manuscript .tiptap-toolbar')
-    expect(tiptapEditorStyles).toContain('height: 42px')
+    expect(tiptapEditorStyles).toContain('height: 36px')
     expect(workspaceEmptyStateSource).not.toContain('h-[42px]')
-    expect(novelDocumentTabStripSource).toContain('h-[42px]')
+    expect(novelDocumentTabStripSource).toContain("h-[38px]")
     expect(panelHeaderSource).toContain('h-[42px]')
   })
 
@@ -376,7 +375,7 @@ describe('app shell layout defaults', () => {
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 
-  it('hosts project files and left directory inside the unified RightWorkspaceHost', () => {
+  it('hosts project files and right-edge directory inside the unified RightWorkspaceHost', () => {
     const hostStart = appShellSource.indexOf('<RightWorkspaceHost')
     const directoryColumnStart = workspaceDockSource.indexOf('<ResizableColumn')
     const directoryColumnEnd = workspaceDockSource.indexOf('</ResizableColumn>', directoryColumnStart)
@@ -386,8 +385,10 @@ describe('app shell layout defaults', () => {
     expect(directoryColumnEnd).toBeGreaterThan(directoryColumnStart)
     const directoryColumnSource = workspaceDockSource.slice(directoryColumnStart, directoryColumnEnd)
 
-    expect(directoryColumnSource).toContain('sashSide="right"')
-    expect(workspaceDockSource.indexOf('<ResizableColumn')).toBeLessThan(workspaceDockSource.indexOf('{children}'))
+    expect(directoryColumnSource).toContain('sashSide="left"')
+    expect(workspaceDockSource.indexOf('{children}')).toBeLessThan(workspaceDockSource.indexOf('<ResizableColumn'))
+    expect(workspaceDockSource).not.toContain('bg-background/40')
+    expect(workspaceDockSource).toContain('right-0')
     expect(localStorageSource).toContain("writingWorkspaceVisible: 'writing-workspace-visible'")
     expect(localStorageSource).toContain("workspaceDirectoryVisible: 'workspace-directory-visible'")
     expect(localStorageSource).toContain("rightWorkspaceWidth: 'right-workspace-width'")
@@ -402,7 +403,9 @@ describe('app shell layout defaults', () => {
     expect(appShellSource).toContain("onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}")
     expect(novelDocumentTabStripSource).toContain("t('writing.createFile.menu'")
     expect(novelDocumentTabStripSource).not.toContain('chatOpening.project.emptyTitle')
-    expect(appShellSource).toContain('leadingActions={directoryToggleButton}')
+    expect(appShellSource).toContain('{directoryToggleButton}')
+    expect(appShellSource).toContain('headerCenterSlot=')
+    expect(appShellSource).not.toContain('right-workspace-diff-empty')
     expect(appShellSource).not.toContain('absolute right-2 top-[46px] z-panel')
     expect(directoryColumnSource).not.toContain('header={(')
     expect(directoryColumnSource).not.toContain('data-panel-role="directory-header"')
@@ -426,7 +429,7 @@ describe('app shell layout defaults', () => {
     expect(panelSlotSource).toContain('? { flexGrow: 1, minWidth: isCompact ? 0 : minWidth }')
     expect(panelSlotSource).toContain(': { flexGrow: proportion, flexShrink: 1, flexBasis: 0, minWidth }')
     expect(WRITING_ASSISTANT_MIN_WIDTH).toBe(400)
-    expect(RIGHT_WORKSPACE_DEFAULT_WIDTH).toBe(460)
+    expect(RIGHT_WORKSPACE_DEFAULT_WIDTH).toBe(680)
     expect(appShellSource).toContain('contentPanelMinWidth={showWritingDocumentColumn ? WRITING_ASSISTANT_MIN_WIDTH : PANEL_MIN_WIDTH}')
     expect(panelStackSource).toContain('minWidth={contentPanelMinWidth}')
   })

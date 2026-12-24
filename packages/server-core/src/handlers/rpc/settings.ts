@@ -242,11 +242,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.userProfile.READ, async () => {
     const path = getUserProfilePath()
     try {
-      if (!existsSync(path)) {
-        return { content: '', exists: false, path }
-      }
       return { content: readFileSync(path, 'utf-8'), exists: true, path }
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return { content: '', exists: false, path }
     }
   })
@@ -263,11 +261,9 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.systemInstructions.READ, async () => {
     const path = getSystemInstructionsPath()
     try {
-      if (!existsSync(path)) {
-        return { content: '', exists: false, path }
-      }
       return { content: readFileSync(path, 'utf-8'), exists: true, path }
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return { content: '', exists: false, path }
     }
   })

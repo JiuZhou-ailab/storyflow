@@ -137,6 +137,7 @@ class SessionPersistenceQueue {
     const entry = this.pending.get(sessionId)
     if (!entry) return undefined
 
+    clearTimeout(entry.timer)
     this.pending.delete(sessionId)
 
     const previous = this.writeInProgress.get(sessionId)
@@ -301,19 +302,22 @@ class SessionPersistenceQueue {
     }
   }
 
-  /**
-   * Immediately flush a specific session if pending.
-   * Waits for any in-progress write to complete before starting a new one
-   * to prevent race conditions on the shared .tmp file.
-   */
-  async flush(sessionId: string): Promise<void> {
-    const entry = this.pending.get(sessionId)
-    if (entry) {
-      clearTimeout(entry.timer)
-    }
+  /** Commit only the current snapshot. Later snapshots may depend on its outcome. */
+  flushCurrent(sessionId: string): Promise<void> | undefined {
+    return this.scheduleWrite(sessionId) ?? this.writeInProgress.get(sessionId)
+  }
 
-    const write = this.scheduleWrite(sessionId) ?? this.writeInProgress.get(sessionId)
-    if (write) await write
+  /** Drain both debounced and timer-started writes, including arrivals during I/O. */
+  async flush(sessionId: string): Promise<void> {
+    for (;;) {
+      const write = this.flushCurrent(sessionId)
+      if (!write) return
+      await write
+    }
+  }
+
+  hasUnflushedWrites(sessionId: string): boolean {
+    return this.pending.has(sessionId) || this.writeInProgress.has(sessionId)
   }
 
   /**

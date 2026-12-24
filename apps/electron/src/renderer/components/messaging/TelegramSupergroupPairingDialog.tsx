@@ -37,6 +37,8 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
   const [expiresAt, setExpiresAt] = React.useState<number | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [secondsLeft, setSecondsLeft] = React.useState(0)
+  const [generation, setGeneration] = React.useState(0)
+  const expired = secondsLeft === 0
   const onPairedRef = React.useRef(onPaired)
   onPairedRef.current = onPaired
 
@@ -44,17 +46,16 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
   // produces a new code rather than recycling — that matches user expectation
   // and avoids racing the previous code's TTL.
   React.useEffect(() => {
-    if (!open) {
-      setCode(null)
-      setExpiresAt(null)
-      setError(null)
-      return
-    }
+    setCode(null)
+    setExpiresAt(null)
+    setError(null)
+    if (!open) return
     let cancelled = false
     window.electronAPI
       .generateMessagingSupergroupCode('telegram')
       .then((res) => {
         if (cancelled) return
+        setSecondsLeft(Math.max(0, Math.ceil((res.expiresAt - Date.now()) / 1000)))
         setCode(res.code)
         setExpiresAt(res.expiresAt)
       })
@@ -63,25 +64,30 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
         setError(err instanceof Error ? err.message : t('common.error'))
       })
     return () => { cancelled = true }
-  }, [open, t])
+  }, [open, generation, t])
 
   // Countdown
   React.useEffect(() => {
     if (!expiresAt) return
-    const update = () => setSecondsLeft(Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)))
+    let timer: number
+    const update = () => {
+      const remaining = expiresAt - Date.now()
+      setSecondsLeft(Math.max(0, Math.ceil(remaining / 1000)))
+      if (remaining > 0) timer = window.setTimeout(update, remaining % 1000 || 1000)
+    }
     update()
-    const timer = setInterval(update, 1000)
-    return () => clearInterval(timer)
+    return () => window.clearTimeout(timer)
   }, [expiresAt])
 
   // Poll for completion. Stop on close, on success, or when the code expires.
   React.useEffect(() => {
-    if (!open || !code) return
+    if (!open || !code || !expiresAt || expired) return
     let cancelled = false
     const tick = async () => {
+      if (Date.now() >= expiresAt) return
       try {
         const sg = await window.electronAPI.getMessagingSupergroup()
-        if (cancelled) return
+        if (cancelled || Date.now() >= expiresAt) return
         if (sg) {
           toast.success(
             t('settings.messaging.telegram.supergroup.pairedToast', {
@@ -100,7 +106,7 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
       cancelled = true
       clearInterval(interval)
     }
-  }, [open, code, t, onOpenChange])
+  }, [open, code, expiresAt, expired, t, onOpenChange])
 
   const minutes = Math.floor(secondsLeft / 60)
   const seconds = secondsLeft % 60
@@ -108,7 +114,7 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
   const botLink = botUsername ? `https://t.me/${botUsername}` : null
 
   const handleCopy = async () => {
-    if (!pairCommand) return
+    if (!pairCommand || !expiresAt || Date.now() >= expiresAt) return
     try {
       await navigator.clipboard.writeText(pairCommand)
       toast.success(t('toast.copied'))
@@ -147,20 +153,30 @@ export function TelegramSupergroupPairingDialog({ open, onOpenChange, botUsernam
                 <code className="rounded bg-muted px-2 py-1 font-mono">{pairCommand}</code>
                 <button
                   type="button"
+                  disabled={expired}
                   onClick={handleCopy}
-                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-accent"
+                  className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                   title={t('common.copy')}
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              <p className="text-center text-sm text-muted-foreground">
-                {t('settings.messaging.telegram.supergroup.dialogSendHint', {
-                  defaultValue:
-                    'Send this command from any topic in your supergroup. The dialog closes once paired.',
-                })}
-              </p>
+              {expired ? (
+                <>
+                  <p role="status" className="text-xs text-destructive">{t('dialog.pairingCode.expired')}</p>
+                  <button type="button" className="text-sm text-primary hover:underline" onClick={() => setGeneration(value => value + 1)}>
+                    {t('dialog.pairingCode.regenerate')}
+                  </button>
+                </>
+              ) : (
+                <p className="text-center text-sm text-muted-foreground">
+                  {t('settings.messaging.telegram.supergroup.dialogSendHint', {
+                    defaultValue:
+                      'Send this command from any topic in your supergroup. The dialog closes once paired.',
+                  })}
+                </p>
+              )}
 
               {botLink && (
                 <a

@@ -71,6 +71,25 @@ function normalizeHeaderPermissionModes<T extends SessionHeader>(header: T): T {
   return header;
 }
 
+const HEADER_CHUNK_SIZE = 8192;
+
+class SessionHeaderReader {
+  private readonly chunks: Buffer[] = [];
+
+  // Keep raw bytes until the line is complete: UTF-8 characters can span reads.
+  append(chunk: Buffer): boolean {
+    const newline = chunk.indexOf(0x0a);
+    this.chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
+    return newline >= 0 || chunk.length === 0;
+  }
+
+  parse(sessionFile: string): SessionHeader {
+    const bytes = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks);
+    const line = expandSessionPath(bytes.toString('utf8'), dirname(sessionFile));
+    return normalizeHeaderPermissionModes(safeJsonParse(line) as SessionHeader);
+  }
+}
+
 /**
  * Read only the header (first line) from a session.jsonl file.
  * Uses low-level fs to read minimal bytes for fast list loading.
@@ -78,16 +97,16 @@ function normalizeHeaderPermissionModes<T extends SessionHeader>(header: T): T {
 export function readSessionHeader(sessionFile: string): SessionHeader | null {
   try {
     const fd = openSync(sessionFile, 'r');
-    const buffer = Buffer.alloc(8192); // 8KB is plenty for metadata header
-    const bytesRead = readSync(fd, buffer, 0, 8192, 0);
-    closeSync(fd);
-
-    const content = buffer.toString('utf-8', 0, bytesRead);
-    const firstNewline = content.indexOf('\n');
-    const firstLine = firstNewline > 0 ? content.slice(0, firstNewline) : content;
-
-    const parsed = safeJsonParse(expandSessionPath(firstLine, dirname(sessionFile))) as SessionHeader;
-    return normalizeHeaderPermissionModes(parsed);
+    try {
+      const reader = new SessionHeaderReader();
+      while (true) {
+        const buffer = Buffer.alloc(HEADER_CHUNK_SIZE);
+        const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+        if (reader.append(buffer.subarray(0, bytesRead))) return reader.parse(sessionFile);
+      }
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     debug('[jsonl] Failed to read session header:', sessionFile, error);
     return null;
@@ -248,13 +267,12 @@ export async function readSessionHeaderAsync(sessionFile: string): Promise<Sessi
   try {
     const handle = await open(sessionFile, 'r');
     try {
-      const buffer = Buffer.alloc(8192);
-      const { bytesRead } = await handle.read(buffer, 0, 8192, 0);
-      const content = buffer.toString('utf-8', 0, bytesRead);
-      const firstNewline = content.indexOf('\n');
-      const firstLine = firstNewline > 0 ? content.slice(0, firstNewline) : content;
-      const parsed = safeJsonParse(expandSessionPath(firstLine, dirname(sessionFile))) as SessionHeader;
-      return normalizeHeaderPermissionModes(parsed);
+      const reader = new SessionHeaderReader();
+      while (true) {
+        const buffer = Buffer.alloc(HEADER_CHUNK_SIZE);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (reader.append(buffer.subarray(0, bytesRead))) return reader.parse(sessionFile);
+      }
     } finally {
       await handle.close();
     }

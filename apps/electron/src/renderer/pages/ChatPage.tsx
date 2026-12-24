@@ -555,6 +555,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
               <ChatDisplay
                 ref={chatDisplayRef}
                 session={skeletonSession}
+                conversationStarted={conversationStarted}
                 onSendMessage={() => {}}
                 onOpenFile={handleOpenFile}
                 onOpenUrl={handleOpenUrl}
@@ -638,6 +639,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
           <ChatDisplay
             ref={chatDisplayRef}
             session={session}
+            conversationStarted={conversationStarted}
             onSendMessage={(message, attachments, skillSlugs, runtimeOptions) => {
               if (session) {
                 return onSendMessage(

@@ -89,6 +89,7 @@ export interface ActivityRailSessionDragHandlers {
 
 export function RecentConversationRow({
   meta,
+  workspaceName,
   active,
   disabled,
   onSelect,
@@ -98,6 +99,7 @@ export function RecentConversationRow({
   dragHandlers,
 }: {
   meta: SessionMeta
+  workspaceName?: string
   active: boolean
   disabled: boolean
   onSelect: () => void
@@ -140,6 +142,7 @@ export function RecentConversationRow({
   // Titles stay left-aligned: only real status occupies the trailing marker slot.
   const row = (
     <div
+      data-workspace-id={meta.workspaceId}
       data-session-id={meta.id}
       data-session-fixed={meta.isPinned ? 'true' : 'false'}
       onDragOver={dragHandlers ? event => event.preventDefault() : undefined}
@@ -152,7 +155,7 @@ export function RecentConversationRow({
     >
       <button
         type="button"
-        aria-label={getSessionTitle(meta)}
+        aria-label={workspaceName ? `${getSessionTitle(meta)} · ${workspaceName}` : getSessionTitle(meta)}
         aria-current={active ? 'page' : undefined}
         disabled={disabled}
         draggable={!disabled && Boolean(dragHandlers)}
@@ -169,6 +172,9 @@ export function RecentConversationRow({
         <span className="min-w-0 flex-1 truncate text-left text-[13px] leading-4 text-foreground/85">
           {getSessionTitle(meta)}
         </span>
+        {workspaceName && (
+          <span className="max-w-[35%] truncate text-[11px] text-muted-foreground" title={workspaceName}>{workspaceName}</span>
+        )}
         {statusLabel ? <span className="sr-only">{statusLabel}</span> : null}
         {showStatus ? (
           <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">{statusIndicator}</span>
@@ -392,6 +398,7 @@ export function ProjectFolderRow({
   expanded = false,
   onToggleExpanded,
   sessions,
+  onShowPinned,
   loadingSessions = false,
   sessionsFailed = false,
   onRetrySessions,
@@ -419,6 +426,7 @@ export function ProjectFolderRow({
   expanded?: boolean
   onToggleExpanded?: () => void
   sessions?: SessionMeta[]
+  onShowPinned?: () => void
   loadingSessions?: boolean
   sessionsFailed?: boolean
   onRetrySessions?: () => void
@@ -437,6 +445,7 @@ export function ProjectFolderRow({
   onRemove?: () => void
 }) {
   const { t } = useTranslation()
+  const regularSessions = sessions?.filter(meta => !meta.isPinned) ?? []
   // One action list feeds both the "…" dropdown and the right-click menu so they cannot drift.
   const actions = [
     onOpenFolder && { key: 'open-folder', icon: Folder, label: t('sessionMenu.showInFileManager', { fileManager: getFileManagerName() }), onSelect: onOpenFolder },
@@ -568,9 +577,13 @@ export function ProjectFolderRow({
             </div>
           ) : loadingSessions && !sessions ? (
             <div className="py-1.5 pl-[30px] pr-2 text-[11px] text-muted-foreground/70" role="status">正在加载对话…</div>
+          ) : sessions && sessions.length > 0 && regularSessions.length === 0 ? (
+            <button type="button" className="py-1.5 pl-[30px] pr-2 text-xs text-muted-foreground hover:underline" onClick={onShowPinned}>
+              {t('sessions.pinnedCount', { count: sessions.length })}
+            </button>
           ) : (
             <ActivityRailSessionList
-              sessions={sessions ?? []}
+              sessions={regularSessions}
               activeSessionId={activeSessionId}
               disabled={!onSelectSession}
               onSelectSession={meta => onSelectSession?.(meta.id)}

@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  defaultElectronLogPath,
   filterElectronLogTextSince,
   formatElectronPerfSummary,
   getElectronInstrumentationGaps,
@@ -11,6 +12,39 @@ import {
   summarizeElectronSearchActivity,
   summarizeElectronPerfMetrics,
 } from "../electron-perf-summary";
+
+describe("Electron log lookup", () => {
+  for (const name of [undefined, "", "Storyflow [2]"]) {
+    test(`resolves platform paths with CRAFT_APP_NAME=${name}`, () => {
+      const env = { CRAFT_APP_NAME: name, APPDATA: "D:\\Roaming" };
+      const app = name || "Storyflow";
+      expect(defaultElectronLogPath("darwin", "/home/me", env))
+        .toBe(`/home/me/Library/Logs/${app}/main.log`);
+      expect(defaultElectronLogPath("win32", "C:\\Users\\me", env))
+        .toBe(`D:\\Roaming\\${app}\\logs\\main.log`);
+      expect(defaultElectronLogPath("linux", "/home/me", env))
+        .toBe(`/home/me/.config/${app}/logs/main.log`);
+    });
+  }
+
+  test("uses the roaming fallback and respects XDG_CONFIG_HOME", () => {
+    expect(defaultElectronLogPath("win32", "C:\\Users\\me", {}))
+      .toBe("C:\\Users\\me\\AppData\\Roaming\\Storyflow\\logs\\main.log");
+    expect(defaultElectronLogPath("linux", "/home/me", { XDG_CONFIG_HOME: "/config" }))
+      .toBe("/config/Storyflow/logs/main.log");
+  });
+
+  test("reports a missing default log without printing a summary", () => {
+    const appName = `Storyflow [${crypto.randomUUID()}]`;
+    const result = Bun.spawnSync([process.execPath, import.meta.dir + "/../electron-perf-summary.ts", "--json"], {
+      env: { ...process.env, CRAFT_APP_NAME: appName },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain(appName);
+    expect(result.stderr.toString()).toContain("--log");
+  });
+});
 
 describe("electron perf summary", () => {
   const log = [

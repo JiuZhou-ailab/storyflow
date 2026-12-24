@@ -34,7 +34,7 @@ import { loadAllSources, isSourceUsable } from '@craft-agent/shared/sources'
 import { perf } from '@craft-agent/shared/utils'
 import type { AutomationSystem } from '@craft-agent/shared/automations'
 import { McpClientPool } from '../mcp'
-import { resizeImageForAPI } from '@craft-agent/server-core/services'
+import { compressToolImageBuffer, resizeImageForAPI } from '@craft-agent/server-core/services'
 import { buildBackendRuntimeSignature, buildRestartRequiredSignature } from './runtime-config'
 import {
   consumePendingSdkFork,
@@ -737,6 +737,10 @@ export class AgentRuntime {
               return null
             }
           },
+          // Inline tool-result image compressor — keeps screenshots / MCP images within 1280px & 1MB
+          compressToolImage: async (buffer, mimeType, options) => (
+            compressToolImageBuffer(buffer, mimeType, options)
+          ),
           // Source configs for postInit() — backends set up their own runtime state
           initialSources: {
             enabledSources: resolvedSources,

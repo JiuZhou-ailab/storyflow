@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readSessionHeader, readSessionHeaderAsync } from '../jsonl.ts';
 import { createSession, deleteSession, getSessionFilePath, listSessions, listSessionsAsync, loadSession, recoverSessionFile, setSessionFileReplacementActive } from '../storage.ts';
 
 let workspaceRoot: string | undefined;
@@ -53,6 +54,33 @@ describe('session storage listing', () => {
     await createSession(workspaceRoot, { name: 'second' });
 
     expect(await listSessionsAsync(workspaceRoot)).toEqual(listSessions(workspaceRoot));
+  });
+
+  it.each(['newline', 'EOF'])('lists a multi-chunk UTF-8 header ending at %s', async (ending) => {
+    workspaceRoot = mkdtempSync(join(tmpdir(), 'session-listing-large-'));
+    const { id } = await createSession(workspaceRoot, { name: 'large' });
+    const file = getSessionFilePath(workspaceRoot, id);
+    const original = readSessionHeader(file)!;
+    expect(original).toMatchObject({ id, name: 'large' });
+    expect(await readSessionHeaderAsync(file)).toEqual(original);
+    const header = {
+      ...original,
+      pendingPlanExecution: {
+        planPath: 'plan.md',
+        awaitingCompaction: true,
+        draftInputSnapshot: '草稿'.repeat(3500),
+      },
+      transferredSessionSummary: '摘要',
+    };
+    const line = JSON.stringify(header);
+    expect(Buffer.byteLength(line)).toBeGreaterThan(20 * 1024);
+    writeFileSync(file, ending === 'EOF' ? line : line + '\n{"type":"user","content":"hello"}\n');
+
+    const expected = [{ id, name: 'large', transferredSessionSummary: '摘要' }];
+    expect(listSessions(workspaceRoot)).toMatchObject(expected);
+    expect(await listSessionsAsync(workspaceRoot)).toMatchObject(expected);
+    expect(readSessionHeader(file)).toEqual(header);
+    expect(await readSessionHeaderAsync(file)).toEqual(header);
   });
 
   it.each(['.tmp', '.bak'])('rejects dangling %s symlinks on direct recovery while skipping only that session during listing', async (suffix) => {

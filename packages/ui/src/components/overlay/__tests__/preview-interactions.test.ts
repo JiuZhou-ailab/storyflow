@@ -21,6 +21,8 @@ it('supports wheel/pinch zoom on open overlays, reads empty HTML once, and cance
       import { I18nextProvider, initReactI18next } from 'react-i18next'
       import en from './packages/shared/src/i18n/locales/en.json'
       import { PlatformProvider } from './packages/ui/src/context/PlatformContext'
+      import zh from './packages/shared/src/i18n/locales/zh-Hans.json'
+      import { MultiDiffPreviewOverlay } from './packages/ui/src/components/overlay/MultiDiffPreviewOverlay'
       import { ImagePreviewOverlay } from './packages/ui/src/components/overlay/ImagePreviewOverlay'
       import { MermaidPreviewOverlay } from './packages/ui/src/components/overlay/MermaidPreviewOverlay'
       import { HTMLPreviewOverlay } from './packages/ui/src/components/overlay/HTMLPreviewOverlay'
@@ -178,6 +180,21 @@ it('supports wheel/pinch zoom on open overlays, reads empty HTML once, and cance
       }
 
       testI18n.init({ lng: 'en', keySeparator: false, resources: { en: { translation: en } } }).then(() => {
+        const paragraph = '晨光照亮了远处的山峦。'.repeat(20)
+        const changes = ['chapter.md', 'notes.TXT', 'code.ts'].map((filePath, index) => ({
+          id: String(index), filePath, toolType: 'Edit', original: '旧文', modified: paragraph,
+          unifiedDiff: index === 1 ? '@@ -1 +1 @@\\n-旧文\\n+' + paragraph + '\\n' : undefined,
+        }))
+        const diffI18n = i18n.createInstance()
+        diffI18n.init({ lng: 'zh-Hans', keySeparator: false, resources: { 'zh-Hans': { translation: zh } } })
+        const preview = document.body.appendChild(document.createElement('div'))
+        preview.id = 'diff-preview'
+        preview.style.width = '413px'
+        createRoot(preview).render(
+          <I18nextProvider i18n={diffI18n}>
+            <MultiDiffPreviewOverlay embedded isOpen onClose={() => {}} changes={changes} />
+          </I18nextProvider>
+        )
         createRoot(document.getElementById('root')).render(<App />)
       })
     `
@@ -394,7 +411,15 @@ it('supports wheel/pinch zoom on open overlays, reads empty HTML once, and cance
       pendingPdfBReject.reject(new Error('UNMOUNTED_PDF_ERROR'));
       await pause(30);
 
+      const preview = document.getElementById('diff-preview');
+      const overflow = await wait(() => {
+        const modes = [...preview.querySelectorAll('diffs-container')].map(el =>
+          el.shadowRoot?.querySelector('pre')?.getAttribute('data-overflow'));
+        return modes.length === 3 && modes.every(Boolean) && modes;
+      });
       return {
+        overflow,
+        diffHeader: preview.innerText,
         imgAfterWheel,
         imgAfterPinch,
         imgReopenReset,
@@ -450,6 +475,8 @@ it('supports wheel/pinch zoom on open overlays, reads empty HTML once, and cance
     expect(exit, stderr).toBe(0)
 
     const result = JSON.parse(stdout.split('RESULT:')[1]!.trim())
+    expect(result.overflow).toEqual(['wrap', 'wrap', 'scroll'])
+    expect(result.diffHeader).toContain('3 个文件，3 处改动')
     const parseScale = (transform: string) => {
       const match = transform.match(/scale\(([^)]+)\)/)
       return match ? parseFloat(match[1]!) : 1

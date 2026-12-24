@@ -51,11 +51,15 @@ export function createElectronPlatform(opts: ElectronPlatformOptions): PlatformS
           const fit = processOpts.fit ?? 'inside'
           if (fit === 'inside') {
             const { width: sw, height: sh } = result.getSize()
-            const scale = Math.min(tw / sw, th / sh, 1)
-            result = result.resize({
-              width: Math.round(sw * scale),
-              height: Math.round(sh * scale),
-            })
+            if (sw > 0 && sh > 0) {
+              const scale = Math.min(tw / sw, th / sh, 1)
+              if (scale < 1) {
+                result = result.resize({
+                  width: Math.max(1, Math.round(sw * scale)),
+                  height: Math.max(1, Math.round(sh * scale)),
+                })
+              }
+            }
           } else {
             result = result.resize({ width: tw, height: th })
           }
