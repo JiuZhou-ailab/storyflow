@@ -36,6 +36,8 @@ export interface GlobalSearchWorkspaceResult {
 }
 
 export interface GlobalSearchResults {
+  workspaceCount: number
+  sessionCount: number
   workspaces: GlobalSearchWorkspaceResult[]
   sessions: GlobalSearchSessionResult[]
   files: GlobalSearchFileResult[]
@@ -43,6 +45,8 @@ export interface GlobalSearchResults {
 
 export interface BuildGlobalSearchResultsOptions {
   query: string
+  expandWorkspaces?: boolean
+  expandSessions?: boolean
   workspaces?: Workspace[]
   sessions: SessionMeta[]
   novelFiles: NovelWorkspaceFile[]
@@ -62,6 +66,11 @@ function scoreText(text: string | null | undefined, normalizedQuery: string): nu
   if (!normalizedText) return 0
   if (normalizedText.includes(normalizedQuery)) return normalizedQuery.length + 100
   return fuzzyScore(text, normalizedQuery)
+}
+
+function scoreTitle(title: string, normalizedQuery: string): number {
+  // A full title match outranks even a large number of body matches.
+  return normalize(title) === normalizedQuery ? Number.MAX_SAFE_INTEGER : scoreText(title, normalizedQuery)
 }
 
 function compareByScoreThenRecent(
@@ -101,6 +110,8 @@ function insertBoundedResult<T>(results: T[], result: T, compare: (a: T, b: T) =
 export function buildGlobalSearchResults({
   query,
   workspaces = [],
+  expandWorkspaces = false,
+  expandSessions = false,
   sessions,
   novelFiles,
   sessionContentResults,
@@ -109,15 +120,19 @@ export function buildGlobalSearchResults({
 }: BuildGlobalSearchResultsOptions): GlobalSearchResults {
   const normalizedQuery = normalize(query)
   if (normalizedQuery.length < MIN_QUERY_LENGTH) {
-    return { workspaces: [], sessions: [], files: [] }
+    return { workspaceCount: 0, sessionCount: 0, workspaces: [], sessions: [], files: [] }
   }
 
+  let workspaceCount = 0
   const workspaceResults: GlobalSearchWorkspaceResult[] = []
   for (const workspace of workspaces) {
     if (workspace.archivedAt) continue
-    const score = scoreText(workspace.name, normalizedQuery)
+    const score = scoreTitle(workspace.name, normalizedQuery)
     if (score > 0) {
-      insertBoundedResult(workspaceResults, { workspace, score }, compareWorkspaceResults)
+      workspaceCount++
+      const result = { workspace, score }
+      if (expandWorkspaces) workspaceResults.push(result)
+      else insertBoundedResult(workspaceResults, result, compareWorkspaceResults)
     }
   }
 
@@ -131,6 +146,7 @@ export function buildGlobalSearchResults({
     }
   }
 
+  let sessionCount = 0
   const sessionResults: GlobalSearchSessionResult[] = []
   for (const session of sessions) {
     if (session.hidden) continue
@@ -139,17 +155,16 @@ export function buildGlobalSearchResults({
     const contentResult = contentResults.get(session.id)
     const preview = contentResult?.snippet || getSessionPreviewText(session)
     const score = Math.max(
-      scoreText(title, normalizedQuery),
+      scoreTitle(title, normalizedQuery),
       scoreText(preview, normalizedQuery),
       contentResult ? contentResult.matchCount + 90 : 0,
     )
 
     if (score > 0) {
-      insertBoundedResult(
-        sessionResults,
-        { session, title, preview, score, matchCount: contentResult?.matchCount },
-        compareByScoreThenRecent,
-      )
+      sessionCount++
+      const result = { session, title, preview, score, matchCount: contentResult?.matchCount }
+      if (expandSessions) sessionResults.push(result)
+      else insertBoundedResult(sessionResults, result, compareByScoreThenRecent)
     }
   }
 
@@ -182,8 +197,10 @@ export function buildGlobalSearchResults({
   }
 
   return {
-    workspaces: workspaceResults,
-    sessions: sessionResults,
+    workspaceCount,
+    sessionCount,
+    workspaces: expandWorkspaces ? workspaceResults.sort(compareWorkspaceResults) : workspaceResults,
+    sessions: expandSessions ? sessionResults.sort(compareByScoreThenRecent) : sessionResults,
     files: fileResults,
   }
 }

@@ -545,6 +545,39 @@ describe('model gateway wallet', () => {
     expect(await response.text()).toBe('data: done\n\n')
   })
 
+  it('records and settles the single upstream receipt on a pre-stream 524', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
+    const calls: string[] = []
+    const pending: { id: string, requestId: string }[] = []
+    const env = billingEnv({
+      async recordUsage(id, requestId) {
+        calls.push(`record:${id}:${requestId}`)
+        if (requestId) pending.push({ id, requestId })
+      },
+      async pendingUsage() { return pending.splice(0) },
+      async settleUsage(id, requestId) {
+        calls.push(`settle:${id}:${requestId}`)
+        return true
+      },
+    })
+    const response = await handleRequest(modelPost(token), env, async () => {
+      calls.push('forward')
+      return new Response('private diagnostic', {
+        status: 524,
+        headers: { 'x-oneapi-request-id': 'timeout-1', 'x-should-retry': 'true', 'retry-after': '1' },
+      })
+    })
+    expect(response.status).toBe(504)
+    expect(response.headers.get('x-should-retry')).toBe('false')
+    expect(response.headers.has('retry-after')).toBe(false)
+    const metadata = { code: 'upstream_response_timeout', retryable: false, upstream_status: 524 }
+    const body = await response.json()
+    expect(body).toMatchObject({ ...metadata, error: metadata })
+    expect(JSON.stringify(body)).not.toContain('private diagnostic')
+    await handleScheduled(env, async () => Response.json({ request_id: 'timeout-1', formatted_cost: '0.003271' }))
+    expect(calls).toEqual(['forward', 'record:billing-1:timeout-1', 'settle:billing-1:timeout-1'])
+  })
+
   it.each(['Bun/1.4.5', 'Storyflow/0.26.8', null])('bills a hosted request regardless of User-Agent (%s)', async (userAgent) => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     const calls: string[] = []
@@ -2266,6 +2299,58 @@ describe('model gateway worker', () => {
     expect(result.upstreamCalls).toBe(4)
   }, 30_000)
 
+  it('keeps fresh pricing when the cold model list fetch fails', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'pricing-cold-failure', scopes: ['catalog:read'] })
+    const env = billingEnv()
+    const fetchStub = async (request: Request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/v1/models') return new Response('models down', { status: 503 })
+      if (path === '/api/status') return Response.json({ success: true, data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 } })
+      return Response.json({ success: true, group_ratio: { default: 0.5 }, data: [{ model_name: 'claude-sonnet-5', quota_type: 0, model_ratio: 1.5, completion_ratio: 5, enable_groups: ['default'] }] })
+    }
+    const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub)
+    const model = ((await response.json()) as { data: Array<{ id: string, pricing?: { inputPerMillion?: number } }> }).data.find(item => item.id === 'claude-sonnet-5')
+    expect(response.status).toBe(200)
+    expect(model?.pricing?.inputPerMillion).toBe(93.75)
+  })
+
+  it('backs off repeated pricing failures and keeps catalog requests non-blocking', async () => {
+    let nowMs = Date.now()
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'pricing-backoff', scopes: ['catalog:read'] })
+    const pendingTasks: Promise<unknown>[] = []
+    const ctx: ExecutionContextLike = { waitUntil(promise) { pendingTasks.push(promise) } }
+    let modelCalls = 0
+    let pricingCalls = 0
+    let pricingDelayMs = 0
+    const fetchStub = async (request: Request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/v1/models') { modelCalls += 1; return Response.json({ data: [{ id: 'claude-sonnet-5' }] }) }
+      if (path === '/api/status') return Response.json({ success: true, data: { quota_display_type: 'CUSTOM', custom_currency_exchange_rate: 125, quota_per_unit: 500_000 } })
+      pricingCalls += 1
+      if (pricingDelayMs) await new Promise(resolve => setTimeout(resolve, pricingDelayMs))
+      return new Response('pricing down', { status: 503 })
+    }
+    try {
+      const env = billingEnv()
+      await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+      await Promise.all(pendingTasks.splice(0))
+      nowMs += 45_000
+      pricingDelayMs = 250
+      const startedAt = performance.now()
+      const nonBlocking = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+      expect(nonBlocking.status).toBe(200)
+      expect(performance.now() - startedAt).toBeLessThan(100)
+      for (let i = 0; i < 5; i++) {
+        const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', { headers: { authorization: `Bearer ${token}` } }), env, fetchStub, ctx)
+        expect(response.status).toBe(200)
+      }
+      await Promise.all(pendingTasks.splice(0))
+      expect(modelCalls).toBe(2)
+      expect(pricingCalls).toBe(2)
+    } finally { nowSpy.mockRestore() }
+  })
+
   it('caches /v1/models across isolate & edge cache with stale-while-revalidate while preserving per-user filtering', async () => {
     let nowMs = Date.now()
     const token = await signTestJwt(CURRENT_MODEL_SECRET, {
@@ -2290,6 +2375,7 @@ describe('model gateway worker', () => {
     let upstreamPricingCalls = 0
     let upstreamModels = [{ id: 'gemini-3.6-pro-preview' }]
     let claudeModelRatio = 1.5
+    let pricingFailures = 0
     const fetchStub = async (request: Request) => {
       const pathname = new URL(request.url).pathname
       if (pathname === '/api/status') {
@@ -2300,6 +2386,10 @@ describe('model gateway worker', () => {
       }
       if (pathname === '/api/pricing') {
         upstreamPricingCalls += 1
+        if (pricingFailures > 0) {
+          pricingFailures -= 1
+          return new Response('pricing unavailable', { status: 503 })
+        }
         return Response.json({
           success: true,
           group_ratio: { default: 0.5 },
@@ -2400,6 +2490,7 @@ describe('model gateway worker', () => {
 
       // Stale-while-revalidate after 45s TTL serves cached value immediately and refreshes in background.
       nowMs += 30_000 // total age 50s > 45s TTL
+      pricingFailures = 1
       upstreamModels = [{ id: 'gemini-3.6-pro-preview' }, { id: 'gemini-3.6-ultra-preview' }]
       claudeModelRatio = 2
       const staleRes = await handleRequest(
@@ -2421,6 +2512,29 @@ describe('model gateway worker', () => {
       expect(upstreamCalls).toBe(2)
       expect(upstreamPricingCalls).toBe(2)
 
+      // The failed flight stays quiet during the bounded backoff.
+      const quietRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', { headers: { Authorization: `Bearer ${token}` } }),
+        unrestrictedEnv, fetchStub, ctx, edgeCache,
+      )
+      expect(quietRes.status).toBe(200)
+      expect(upstreamPricingCalls).toBe(2)
+
+      // A pricing failure keeps the old price and its old timestamp. Retry after the bounded backoff.
+      nowMs += 15_000
+      const retryRes = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        unrestrictedEnv,
+        fetchStub,
+        ctx,
+        edgeCache,
+      )
+      expect(retryRes.status).toBe(200)
+      await Promise.all(pendingTasks.splice(0))
+      expect(upstreamPricingCalls).toBe(3)
+
       // Next request immediately sees the background-refreshed catalog and pricing without another upstream call.
       const refreshedRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
@@ -2433,7 +2547,7 @@ describe('model gateway worker', () => {
       )
       expect(refreshedRes.status).toBe(200)
       expect(upstreamCalls).toBe(2)
-      expect(upstreamPricingCalls).toBe(2)
+      expect(upstreamPricingCalls).toBe(3)
       const refreshedData = ((await refreshedRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
       expect(refreshedData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
       expect(refreshedData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({

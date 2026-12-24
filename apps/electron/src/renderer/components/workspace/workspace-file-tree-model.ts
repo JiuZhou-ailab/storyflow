@@ -2,6 +2,7 @@
 // output: Stable tree projection, file-open targets, and deterministic catalog/selection/expansion transitions
 // pos: Pure workspace-tree state boundary between filesystem truth and React Arborist
 
+import { FILE_EXTENSIONS_PATTERN } from '@craft-agent/ui/file-classification'
 import { isNovelDocumentFilePath } from '@/lib/writing-workspace'
 
 export interface WorkspaceCatalogFile {
@@ -33,6 +34,31 @@ const collator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
 })
+
+const digits = '零一二三四五六七八九'
+const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000, 万: 10000 }
+
+function chapterSortKey(name: string): string {
+  return name.replace(/第([零〇一二两三四五六七八九十百千万]+)(?=[章卷节回部篇])/g, (_, numeral: string) => {
+    let total = 0
+    let number = 0
+    for (const char of numeral.replaceAll('两', '二').replaceAll('〇', '零')) {
+      const unit = units[char]
+      if (!unit) {
+        number = number * 10 + digits.indexOf(char)
+      } else {
+        total = unit === 10000 ? (total + number || 1) * unit : total + (number || 1) * unit
+        number = 0
+      }
+    }
+    return `第${total + number}`
+  })
+}
+
+function compareEntries(left: { name: string }, right: { name: string }): number {
+  return collator.compare(chapterSortKey(left.name), chapterSortKey(right.name))
+}
+
 export type WorkspaceFileOpenTarget = 'editor' | 'file-handler'
 
 function joinWorkspacePath(rootPath: string, relativePath: string): string {
@@ -64,9 +90,26 @@ function joinRelativePath(parentRelativePath: string, name: string): string {
   return parent ? `${parent}/${name}` : name
 }
 
+const knownExtensions = new Set(FILE_EXTENSIONS_PATTERN.split('|'))
+
 function getFileExtension(name: string): string | null {
   const match = name.match(/(\.[^/.]+)$/)
-  return match?.[1]?.toLowerCase() ?? null
+  return match?.[1] ?? null
+}
+
+export function workspaceRenameStem(entry: WorkspaceFileTreeNode): string {
+  const dot = entry.name.lastIndexOf('.')
+  return entry.type === 'file' && dot > 0 ? entry.name.slice(0, dot) : entry.name
+}
+
+export function resolveWorkspaceRename(entry: WorkspaceFileTreeNode, input: string): string {
+  const name = normalizeWorkspaceEntryName(input)
+  if (!name || entry.type !== 'file') return input
+  const extension = entry.name.slice(workspaceRenameStem(entry).length)
+  const supplied = getFileExtension(name)
+  if (!extension || supplied?.toLowerCase() === extension.toLowerCase()
+    || (supplied && knownExtensions.has(supplied.slice(1).toLowerCase()))) return name
+  return name + extension
 }
 
 export function getWorkspaceFileOpenTarget(path: string): WorkspaceFileOpenTarget {
@@ -92,7 +135,7 @@ export function resolveWorkspaceCreateRelativePath(
 
   if (kind === 'file') {
     const extension = getFileExtension(name)
-    if (!extension) {
+    if (!extension || !knownExtensions.has(extension.slice(1).toLowerCase())) {
       name = `${name}.md`
     } else if (!isNovelDocumentFilePath(name) || name.length === extension.length) {
       return null
@@ -159,9 +202,9 @@ function ensureDirectory(root: MutableDirectoryNode, relativePath: string, rootP
 function finalizeDirectory(node: MutableDirectoryNode, workspaceId: string): WorkspaceFileTreeNode {
   const children = [
     ...[...node.directories.values()]
-      .sort((left, right) => collator.compare(left.name, right.name))
+      .sort(compareEntries)
       .map(child => finalizeDirectory(child, workspaceId)),
-    ...node.files.sort((left, right) => collator.compare(left.name, right.name)),
+    ...node.files.sort(compareEntries),
   ]
   node.fileCount = children.reduce((count, child) => count + (child.type === 'file' ? 1 : child.fileCount), 0)
 

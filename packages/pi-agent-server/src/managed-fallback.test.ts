@@ -367,6 +367,9 @@ for (const partial of ["text", "reasoning", "tool", "empty"] as const)
           session.messages.filter((m) => m.role === "assistant").at(-1)
             ?.stopReason,
         ).toBe("error");
+        // Pi may retry on the same model, but must not replay the user turn.
+        expect(session.messages.filter((m) => m.role === "user")).toHaveLength(1);
+        expect(session.messages.filter((m) => m.role === "toolResult")).toHaveLength(0);
         if (partial !== "empty")
           expect(new Set(requests.map((r) => r.model))).toEqual(
             new Set(["deepseek-v4-pro"]),

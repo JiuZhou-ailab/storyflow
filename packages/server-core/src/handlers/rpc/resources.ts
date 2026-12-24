@@ -3,7 +3,7 @@
 // pos: Server-side trust boundary for portable resources and modification-preserving Market upgrades
 
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { getSourceCredentialManager, loadSource } from '@craft-agent/shared/sources'
+import { getSourceCredentialManager } from '@craft-agent/shared/sources'
 import { isFreeConversationWorkspaceId } from '@craft-agent/shared/workspaces'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -74,10 +74,9 @@ export function registerResourcesHandlers(server: RpcServer, deps: HandlerDeps):
         : getPiUserSkillsDir()
 
       const result = await importResources(workspace.rootPath, bundle, mode, {
-        // Clear all credential types for a source slug on overwrite
-        clearSourceCredentials: async (_wsId: string, sourceSlug: string) => {
-          const source = loadSource(workspace.rootPath, sourceSlug, workspace.id)
-          if (source) await getSourceCredentialManager().deleteAll(source)
+        workspaceId: workspace.id,
+        clearSourceCredentials: async source => {
+          await getSourceCredentialManager().deleteAll(source)
         },
       }, skillsRootPath, hasSkills ? { ...options, skillScope } : options)
 

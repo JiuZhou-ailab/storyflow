@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -60,6 +62,91 @@ class _Repository:
 class _Handler(CatalogHandler):
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+
+class _SqlCursor(sqlite3.Cursor):
+    """Run the adapter's window and count queries on in-memory fixtures."""
+
+    def execute(self, sql, params=()):
+        sql = sql.replace("%s", "?").replace("%%", "%").replace("BINARY ", "")
+        return super().execute(sql, params)
+
+
+class CatalogSourceTest(unittest.TestCase):
+    def setUp(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = lambda cursor, row: dict(zip(
+            (column[0] for column in cursor.description), row
+        ))
+        db.create_function("CONCAT_WS", -1, lambda sep, *args: sep.join(filter(None, args)))
+        db.create_function(
+            "REGEXP_LIKE", -1,
+            lambda value, pattern, *flags: bool(re.search(
+                pattern.replace("[:space:]", r"\s"), value or ""
+            )),
+        )
+        self.cursor = db.cursor(_SqlCursor)
+
+    def test_video_total_counts_only_returnable_rows_even_past_last_page(self):
+        self.cursor.execute("""CREATE TABLE reelshort_episode_detail (
+            book_id, title, chapter_id, serial_number, episode, video_url, updated_at
+        )""")
+        self.cursor.executemany(
+            "INSERT INTO reelshort_episode_detail VALUES (?, ?, ?, 0, '', ?, NULL)",
+            [
+                ("book", "Title", "1", "https://one"),
+                ("", "Title", "2", "https://two"),
+                ("book", "  ", "3", "https://three"),
+                ("book", "Title", None, "https://four"),
+                ("book", "Title", "5", "HTTPS://five"),
+                ("book", "Title", "6", "https://six"),
+            ],
+        )
+        for offset, ids in enumerate((["1"], ["6"], [])):
+            page = catalog_sources.query_video_assets(self.cursor, "reelshort", "", "", 1, offset)
+            self.assertEqual(page["total"], 2)
+            self.assertEqual([a["sourceAssetId"] for a in page["assets"]], ids)
+
+    def test_pagination_advances_over_rows_rejected_during_conversion(self):
+        valid = dict(source_series_id="book", series_title="Title", playback_url="https://one")
+        rows = [dict(valid, source_asset_id=i, total=5) for i in ("", "2", "", "", "5")]
+        offset = 0
+        ids = []
+        for expected in (2, 4, None):
+            page = catalog_sources.query_video_assets(
+                _Cursor(rows[offset:offset + 2]), "reelshort", "", "", 2, offset
+            )
+            ids.extend(a["sourceAssetId"] for a in page["assets"])
+            offset = page["nextOffset"]
+            self.assertEqual(offset, expected)
+        self.assertEqual(ids, ["2", "5"])
+
+    def test_next_offset_stays_within_api_limit(self):
+        row = dict(source_series_id="book", series_title="Title", source_asset_id="1",
+                   playback_url="https://one", total=1_000_010)
+        page = catalog_sources.query_video_assets(
+            _Cursor([row, row]), "reelshort", "", "", 2, 999_999
+        )
+        self.assertIsNone(page["nextOffset"])
+
+    def test_dataeye_week_spacing_round_trips(self):
+        for kind, table in (("weekly_rank", "rank"), ("weekly_hot", "hot")):
+            name = f"dataeye_playlet_{table}_list"
+            self.cursor.execute(f"""CREATE TABLE {name} (
+                week, playlet_id, playlet_name, ranking, update_time,
+                consume_num, total_consume_num, material_cnt, release_day
+            )""")
+            for week in ("2026-07-20~2026-07-26", "2026-07-20   ~  2026-07-26"):
+                self.cursor.execute(f"DELETE FROM {name}")
+                self.cursor.execute(
+                    f"""INSERT INTO {name} (week, playlet_id, playlet_name, ranking, update_time)
+                    VALUES (?, 1, 'Drama', 1, '2026-07-26 12:00:00')""",
+                    (week,),
+                )
+                snapshot, = catalog_sources.list_snapshots(self.cursor, "dataeye", kind)
+                entries = catalog_sources.list_rankings(self.cursor, "dataeye", kind, snapshot)
+                self.assertEqual([e["series"]["title"] for e in entries], ["Drama"])
 
 
 class CatalogApiCompatibilityTest(unittest.TestCase):

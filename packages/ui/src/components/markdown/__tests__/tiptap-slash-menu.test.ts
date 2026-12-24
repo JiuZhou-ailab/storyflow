@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test'
-import type { Editor } from '@tiptap/core'
-import { createSlashCommandItems, filterSlashCommandItems } from '../TiptapSlashMenu'
+import { Editor } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import { createSlashCommandItems, filterSlashCommandItems, SlashCommandPluginKey, TiptapSlashMenu } from '../TiptapSlashMenu'
 import { RICH_BLOCK_EDIT_EVENT } from '../rich-block-events'
 
 function createMockEditor() {
@@ -92,6 +93,34 @@ function createMockEditor() {
 }
 
 describe('tiptap slash menu', () => {
+  it('only suggests commands at line start or after a space', () => {
+    const editor = new Editor({
+      extensions: [StarterKit, TiptapSlashMenu],
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    })
+    try {
+      const state = editor.state.reconfigure({ plugins: editor.extensionManager.plugins })
+      const active = (text: string) => SlashCommandPluginKey.getState(state.apply(state.tr.insertText(text))).active
+      expect(active('他/她走了')).toBe(false)
+      expect(active('2026/12/22')).toBe(false)
+      expect(active('进度1/2')).toBe(false)
+      expect(active('/2')).toBe(true)
+      expect(active('正文 /2')).toBe(true)
+      expect(active('\u3000/2')).toBe(true)
+      expect(active('\u3000\u3000/标题')).toBe(true)
+      expect(active('正文\u3000/2')).toBe(true)
+      expect(active('正文\u00a0/2')).toBe(true)
+      expect(active('正文\u00a0/标题')).toBe(true)
+
+      const formatted = state.tr.insertText('进度1/2').addMark(1, 4, editor.schema.marks.bold.create())
+      expect(SlashCommandPluginKey.getState(state.apply(formatted)).active).toBe(false)
+      const line = state.tr.insertText('正文').replaceSelectionWith(editor.schema.nodes.hardBreak.create()).insertText('/2')
+      expect(SlashCommandPluginKey.getState(state.apply(line)).active).toBe(true)
+    } finally {
+      editor.destroy()
+    }
+  })
+
   it('filters by title, description, and aliases', () => {
     const { editor } = createMockEditor()
     const items = createSlashCommandItems(editor)

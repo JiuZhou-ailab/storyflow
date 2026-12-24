@@ -66,7 +66,11 @@ export function LarkConnectDialog({
 
   const handleTest = async () => {
     if (!ready) return
-    setTest({ state: 'testing' })
+    const request: TestResult = { state: 'testing' }
+    setTest(request)
+    const finish = (result: TestResult) => {
+      setTest(current => current === request ? result : current)
+    }
     try {
       const result = await window.electronAPI.testLarkCredentials({
         appId: appId.trim(),
@@ -74,12 +78,12 @@ export function LarkConnectDialog({
         domain,
       })
       if (result.success) {
-        setTest({ state: 'success' })
+        finish({ state: 'success' })
       } else {
-        setTest({ state: 'error', error: result.error ?? t('common.error') })
+        finish({ state: 'error', error: result.error ?? t('common.error') })
       }
     } catch (err) {
-      setTest({ state: 'error', error: err instanceof Error ? err.message : t('common.error') })
+      finish({ state: 'error', error: err instanceof Error ? err.message : t('common.error') })
     }
   }
 
@@ -126,7 +130,10 @@ export function LarkConnectDialog({
               <Button
                 variant={domain === 'lark' ? 'default' : 'outline'}
                 size="sm"
-                onClick={() => setDomain('lark')}
+                onClick={() => {
+                  if (domain !== 'lark') setTest({ state: 'idle' })
+                  setDomain('lark')
+                }}
                 disabled={saving}
               >
                 {t('settings.messaging.lark.domainLark')}
@@ -134,7 +141,10 @@ export function LarkConnectDialog({
               <Button
                 variant={domain === 'feishu' ? 'default' : 'outline'}
                 size="sm"
-                onClick={() => setDomain('feishu')}
+                onClick={() => {
+                  if (domain !== 'feishu') setTest({ state: 'idle' })
+                  setDomain('feishu')
+                }}
                 disabled={saving}
               >
                 {t('settings.messaging.lark.domainFeishu')}
@@ -148,7 +158,10 @@ export function LarkConnectDialog({
             </div>
             <SettingsSecretInput
               value={appId}
-              onChange={setAppId}
+              onChange={value => {
+                setTest({ state: 'idle' })
+                setAppId(value)
+              }}
               placeholder={t('settings.messaging.lark.appIdPlaceholder')}
               disabled={saving}
             />
@@ -160,7 +173,10 @@ export function LarkConnectDialog({
             </div>
             <SettingsSecretInput
               value={appSecret}
-              onChange={setAppSecret}
+              onChange={value => {
+                setTest({ state: 'idle' })
+                setAppSecret(value)
+              }}
               placeholder={t('settings.messaging.lark.appSecretPlaceholder')}
               disabled={saving}
             />

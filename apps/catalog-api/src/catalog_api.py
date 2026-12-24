@@ -537,7 +537,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
             search,
             source_series_id,
             _query_integer(query, "limit", 20, 1, 100),
-            _query_integer(query, "offset", 0, 0, 1_000_000),
+            _query_integer(query, "offset", 0, 0, catalog_sources.MAX_VIDEO_OFFSET),
         )
         self._json(HTTPStatus.OK, {"version": 2, "status": "ok", **page})
 

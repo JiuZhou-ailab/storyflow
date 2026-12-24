@@ -36,6 +36,8 @@ export type {
   LlmAuthType,
   LlmProviderType,
   PostInitResult,
+  ToolImageCompressResult,
+  ToolImageCompressor,
 } from './types.ts';
 
 // Enums need to be exported as values, not just types

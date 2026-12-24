@@ -403,6 +403,10 @@ export interface DirectoryListingResult {
 // File types
 // ---------------------------------------------------------------------------
 
+export type ManuscriptReadResult =
+  | { manuscriptText: string }
+  | { error: 'unsupported' | 'tooLarge' | 'encoding' | 'read' }
+
 export interface FileAttachment {
   type: 'image' | 'text' | 'pdf' | 'office' | 'unknown'
   path: string
@@ -432,6 +436,7 @@ export interface SessionFile {
   path: string
   type: 'file' | 'directory'
   size?: number
+  modifiedAt?: number
   children?: SessionFile[]
 }
 
@@ -443,7 +448,6 @@ export interface SessionFileTree {
 
 /** User-facing files owned by one conversation, not its runtime storage tree. */
 export interface ConversationFile extends SessionFile {
-  modifiedAt?: number
   children?: ConversationFile[]
   readOnly?: boolean
   unavailable?: boolean

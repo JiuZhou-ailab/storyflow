@@ -43,6 +43,40 @@ for (const [api, models] of protocols) {
       { api, models: [...models], providerRetries: 1 });
     });
   }
+  for (const [format, body] of [
+    ['text/html', '<html>private</html>'],
+    ['text/plain', 'error code: 524'],
+    ['empty', null],
+    ['application/json', '{"error":{"code":"server_error","message":"private","retryable":true}}'],
+  ] as const) {
+    test(`${api} ${format} 524 stops both retry layers without counting toward fallback or cooldown`, async () => {
+      await fixture(async ({ session, requests, notices, events }) => {
+        // Two explicit timeouts would trigger cooldown if counted as transient failures.
+        for (const turn of [1, 2]) {
+          await session.prompt('test');
+          await session.waitForIdle();
+          expect(requests).toHaveLength(turn);
+          expect(events).not.toContain('auto_retry_start');
+          const message = session.messages.at(-1)!;
+          expect(message).toMatchObject({ role: 'assistant', stopReason: 'error' });
+          if (message.role !== 'assistant') throw new Error('Missing assistant failure');
+          const projected = parseError(new Error(message.errorMessage));
+          expect(projected.canRetry).toBe(false);
+          expect(projected.retryDelayMs).toBeUndefined();
+          expect(projected.actions.map(action => action.action)).toEqual(['retry']);
+        }
+        await session.prompt('next turn');
+        await session.waitForIdle();
+        expect(requests.map(request => request.model)).toEqual([models[0], models[0], models[0]]);
+        expect(notices).toHaveLength(0);
+        expect(session.getLastAssistantText()).toBe('OK');
+      }, async (model, index) => index > 2 ? protocolCompletion(api, model)
+        : (await normalizeUpstreamError(new Response(body, {
+          status: 524, headers: format === 'empty' ? {} : { 'content-type': format },
+        }))).response, undefined,
+      { api, models: [...models], catalog: cloneManagedModelCatalog(api), providerRetries: 1 });
+    });
+  }
   for (const status of [520, 525]) {
     test(`${api} normalized ${status} uses only the native session budget and projects safe UI text`, async () => {
       await fixture(async ({ session, requests, notices, events }) => {

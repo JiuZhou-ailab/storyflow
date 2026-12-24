@@ -25,6 +25,15 @@ interface ShortcutSection {
 // Component-specific shortcuts that aren't in the centralized registry
 function useComponentSpecificSections(): ShortcutSection[] {
   const { t } = useTranslation()
+  const [sendKey, setSendKey] = React.useState<'enter' | 'cmd-enter'>()
+  React.useEffect(() => {
+    let active = true
+    void window.electronAPI.getSendMessageKey().then(key => {
+      if (active) setSendKey(key)
+    }).catch(error => console.error('Failed to read send key', error))
+    return () => { active = false }
+  }, [])
+  const modifier = sendKey === 'cmd-enter'
   return React.useMemo(() => [
     {
       title: t('shortcuts.listNavigation'),
@@ -45,12 +54,14 @@ function useComponentSpecificSections(): ShortcutSection[] {
     {
       title: t('shortcuts.chatInput'),
       shortcuts: [
-        { keys: ['Enter'], description: t('shortcuts.sendMessage') },
-        { keys: ['Shift', 'Enter'], description: t('shortcuts.newLine') },
+        ...(sendKey ? [
+          { keys: modifier ? [isMac ? '⌘' : 'Ctrl', 'Enter'] : ['Enter'], description: t('shortcuts.sendMessage') },
+          { keys: modifier ? ['Enter'] : ['Shift', 'Enter'], description: t('shortcuts.newLine') },
+        ] : []),
         { keys: ['Esc'], description: t('shortcuts.closeDialogBlur') },
       ],
     },
-  ], [t])
+  ], [t, sendKey, modifier])
 }
 
 function Kbd({ children }: { children: React.ReactNode }) {

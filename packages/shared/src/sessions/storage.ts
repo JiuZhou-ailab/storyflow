@@ -703,7 +703,6 @@ export async function updateSessionMetadata(
     | 'isPinned'
     | 'name'
     | 'sessionStatus'
-    | 'labels'
     | 'lastReadMessageId'
     | 'hasUnread'
     | 'enabledSourceSlugs'
@@ -716,16 +715,26 @@ export async function updateSessionMetadata(
     | 'llmConnection'
     | 'isArchived'
     | 'archivedAt'
-  >>
+  >> & {
+    labels?: string[] | ((current: string[]) => string[]);
+  }
 ): Promise<void> {
-  const session = await loadSessionForUpdate(workspaceRootPath, sessionId);
+  // Storage-only callers have no ManagedSession. A competing updater can enqueue
+  // between flush resolving and this continuation, so recheck before reading.
+  // Keep the read, patch and enqueue in the same synchronous turn.
+  do {
+    await sessionPersistenceQueue.flush(sessionId);
+  } while (sessionPersistenceQueue.hasUnflushedWrites(sessionId));
+  const session = loadSession(workspaceRootPath, sessionId);
   if (!session) return;
 
   if (updates.isFlagged !== undefined) session.isFlagged = updates.isFlagged;
   if (updates.isPinned !== undefined) session.isPinned = updates.isPinned;
   if (updates.name !== undefined) session.name = updates.name;
   if (updates.sessionStatus !== undefined) session.sessionStatus = updates.sessionStatus;
-  if (updates.labels !== undefined) session.labels = updates.labels;
+  if (updates.labels !== undefined) {
+    session.labels = typeof updates.labels === 'function' ? updates.labels(session.labels ?? []) : updates.labels;
+  }
   if (updates.enabledSourceSlugs !== undefined) session.enabledSourceSlugs = updates.enabledSourceSlugs;
   if (updates.workingDirectory !== undefined) session.workingDirectory = updates.workingDirectory;
   if (updates.sdkCwd !== undefined) session.sdkCwd = updates.sdkCwd;

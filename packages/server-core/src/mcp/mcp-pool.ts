@@ -23,11 +23,16 @@ import { ApiSourcePoolClient } from './api-source-pool-client.ts';
 import type {
   ApiServerConfig,
   McpClientConfig,
+  McpImageContent,
   McpToolResult,
   PoolClient,
   ProxyToolDef,
   SdkMcpServerConfig,
 } from '@craft-agent/shared/mcp';
+import {
+  decodeToolImageBase64,
+  normalizeToolImageMimeType,
+} from '@craft-agent/shared/agent';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ApiToolPermissionDefinition, ApiToolPermission } from '@craft-agent/shared/sources/types';
 import { guardLargeResult } from '@craft-agent/shared/utils';
@@ -412,6 +417,7 @@ export class McpClientPool {
 
       const contentBlocks = result.content || [];
       const parts: string[] = [];
+      const images: McpImageContent[] = [];
 
       // 1. Process each content block — handle text, image, audio
       for (const block of contentBlocks) {
@@ -422,7 +428,34 @@ export class McpClientPool {
           } else if (block.text !== undefined && block.text !== null) {
             parts.push(JSON.stringify(block.text, null, 2));
           }
-        } else if ((block.type === 'image' || block.type === 'audio') && block.data && this.sessionPath) {
+        } else if (block.type === 'image' && typeof block.data === 'string' && block.data.trim()) {
+          const buffer = decodeToolImageBase64(block.data);
+          if (!buffer) continue;
+
+          if (this.sessionPath) {
+            try {
+              const ext = detectExtensionFromMagic(buffer) || '.bin';
+              const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+              const safeName = sanitizeFilename(proxyName);
+              const filename = `${safeName}_${timestamp}${ext}`;
+              const saved = saveBinaryResponse(this.sessionPath, filename, buffer, block.mimeType ?? null);
+              if (saved.type === 'file_download') {
+                parts.push(`[Image saved: ${saved.path} (${saved.sizeHuman})]`);
+              }
+            } catch {
+              // Disk save failed — still forward inline image if valid below
+            }
+          }
+
+          const normalizedMime = normalizeToolImageMimeType(block.mimeType, buffer);
+          if (!result.isError && normalizedMime) {
+            images.push({
+              type: 'image',
+              data: buffer.toString('base64'),
+              mimeType: normalizedMime,
+            });
+          }
+        } else if (block.type === 'audio' && block.data && this.sessionPath) {
           // Decode base64 binary content and save to downloads/
           try {
             const buffer = Buffer.from(block.data, 'base64');
@@ -432,7 +465,7 @@ export class McpClientPool {
             const filename = `${safeName}_${timestamp}${ext}`;
             const saved = saveBinaryResponse(this.sessionPath, filename, buffer, block.mimeType ?? null);
             if (saved.type === 'file_download') {
-              parts.push(`[${block.type.charAt(0).toUpperCase() + block.type.slice(1)} saved: ${saved.path} (${saved.sizeHuman})]`);
+              parts.push(`[Audio saved: ${saved.path} (${saved.sizeHuman})]`);
             }
           } catch {
             // Base64 decode failed — skip this block
@@ -440,8 +473,11 @@ export class McpClientPool {
         }
       }
 
-      // 2. Combine parts (fallback to JSON.stringify if no content extracted)
-      const text = parts.join('\n') || JSON.stringify(result);
+      // 2. Combine parts (never dump raw base64 image payloads via JSON.stringify)
+      const text = parts.join('\n')
+        || (images.length > 0
+          ? (images.length === 1 ? '[Image returned by tool]' : `[${images.length} images returned by tool]`)
+          : JSON.stringify(result));
 
       // 3. Centralized binary + large response handling
       if (!result.isError && this.sessionPath) {
@@ -452,13 +488,18 @@ export class McpClientPool {
           summarize: this.summarizeCallback,
         });
         if (guarded) {
-          return { content: guarded, isError: false };
+          return {
+            content: guarded,
+            isError: false,
+            ...(images.length > 0 ? { images } : {}),
+          };
         }
       }
 
       return {
         content: text,
         isError: !!result.isError,
+        ...(!result.isError && images.length > 0 ? { images } : {}),
       };
     } catch (err) {
       return {

@@ -104,6 +104,9 @@ import { WorkingDirectoryBadge } from './WorkingDirectoryBadge'
 import { resolveContextUsage } from './context-usage'
 import { formatManagedModelPrice } from './model-pricing'
 import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_MIB,
+  oversizedAttachmentNames,
   MAX_DROPPED_ATTACHMENT_FILES,
   assignSharedInputHandle,
   getPrimaryInputAction,
@@ -371,12 +374,14 @@ export function FreeFormInput({
   // Default rotating placeholders for onboarding/empty state (i18n-aware)
   const defaultPlaceholders = React.useMemo(() => [
     t("chatInput.placeholder.workOn"),
-    t("chatInput.placeholder.shiftTab"),
+    t("chatInput.placeholder.cycleModes", {
+      modes: new Intl.ListFormat(i18n.language).format(enabledModes.map(mode => t(`mode.${mode}`))),
+    }),
     t("chatInput.placeholder.mention"),
     t("chatInput.placeholder.labels"),
     t("chatInput.placeholder.newLine"),
     t("chatInput.placeholder.sidebar", { key: cmdKey }),
-  ], [t])
+  ], [t, enabledModes, i18n.language])
 
   const effectivePlaceholderProp = placeholder ?? defaultPlaceholders
 
@@ -677,6 +682,15 @@ export function FreeFormInput({
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const [loadingCount, setLoadingCount] = React.useState(0)
   const pendingAttachmentWork = React.useRef(0)
+  const [attachmentsBusy, setAttachmentsBusy] = React.useState(false)
+  const beginAttachmentWork = () => {
+    pendingAttachmentWork.current++
+    setAttachmentsBusy(true)
+  }
+  const endAttachmentWork = () => {
+    pendingAttachmentWork.current--
+    setAttachmentsBusy(pendingAttachmentWork.current > 0)
+  }
   const attachmentDraftVersion = React.useRef(0)
   React.useImperativeHandle(attachmentDraftRef, () => ({
     hasAttachments: () => attachments.length > 0 || loadingCount > 0 || pendingAttachmentWork.current > 0,
@@ -1256,6 +1270,11 @@ export function FreeFormInput({
 
   const processFileAttachments = async (files: File[], overrideNames?: string[]) => {
     if (files.length === 0) return
+    const oversized = oversizedAttachmentNames(files, overrideNames)
+    if (oversized.length) {
+      toast.error(t('chatInput.attachmentTooLarge', { names: oversized.join(', '), limit: MAX_ATTACHMENT_MIB }))
+      if (oversized.length === files.length) return
+    }
     const limitError = getAttachmentBatchLimitError(files)
     if (limitError) {
       toast.error(limitError === 'too_many_files'
@@ -1265,10 +1284,11 @@ export function FreeFormInput({
     }
 
     const draftVersion = attachmentDraftVersion.current
-    pendingAttachmentWork.current++
+    beginAttachmentWork()
     setLoadingCount(prev => prev + files.length)
     try {
       const loadedAttachments = await readAttachmentBatch(files, async (file, index) => {
+        if (file.size > MAX_ATTACHMENT_BYTES) return null
         try {
           return await readFileAsAttachment(file, overrideNames?.[index])
         } catch (error) {
@@ -1280,7 +1300,7 @@ export function FreeFormInput({
         setAttachments(prev => draftVersion === attachmentDraftVersion.current ? [...prev, ...loadedAttachments] : prev)
       }
     } finally {
-      pendingAttachmentWork.current--
+      endAttachmentWork()
       setLoadingCount(prev => prev - files.length)
     }
   }
@@ -1378,13 +1398,20 @@ export function FreeFormInput({
     if (disabled) return
 
     const draftVersion = attachmentDraftVersion.current
-    pendingAttachmentWork.current++
+    beginAttachmentWork()
     try {
       const droppedFiles = await collectDroppedFiles(e.dataTransfer)
       if (draftVersion !== attachmentDraftVersion.current) return
       if (droppedFiles.skippedSensitiveFiles > 0) {
         toast.warning(`Skipped ${droppedFiles.skippedSensitiveFiles} sensitive file${droppedFiles.skippedSensitiveFiles === 1 ? '' : 's'}.`)
       }
+      const { emptyDirectories, failedPaths, skippedPaths } = droppedFiles
+      const summary = [
+        emptyDirectories.length && t('chatInput.emptyDirectories', { paths: emptyDirectories.join(', ') }),
+        failedPaths.length && t('chatInput.failedPaths', { paths: failedPaths.join(', ') }),
+        skippedPaths.length && t('chatInput.skippedPaths', { paths: skippedPaths.join(', ') }),
+      ].filter(Boolean)
+      if (summary.length) toast.warning(summary.join(' · '))
       const files = droppedFiles.files.map(({ file }) => file)
       const relativePaths = droppedFiles.files.map(({ relativePath }) => relativePath)
       await processFileAttachments(files, relativePaths)
@@ -1394,14 +1421,14 @@ export function FreeFormInput({
         ? `You can attach up to ${MAX_DROPPED_ATTACHMENT_FILES} files at once.`
         : 'Attachments can total up to 200 MB at once.')
     } finally {
-      pendingAttachmentWork.current--
+      endAttachmentWork()
     }
   }
 
   // Submit message - backend handles queueing and interruption
   const submitMessage = React.useCallback(async () => {
     const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
-    if (!hasContent || disabled || loadingCount > 0 || submitInFlight.current) return
+    if (!hasContent || disabled || attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current) return
 
     // Tutorial may disable sending to guide user through specific steps
     if (disableSend) return
@@ -1449,7 +1476,7 @@ export function FreeFormInput({
     requestAnimationFrame(() => {
       richInputRef.current?.focus()
     })
-  }, [input, attachments, followUpItems, disabled, disableSend, loadingCount, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
+  }, [input, attachments, followUpItems, disabled, disableSend, attachmentsBusy, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {
@@ -2145,6 +2172,8 @@ export function FreeFormInput({
             setIsFocused(false)
             onFocusChange?.(false)
           }}
+          aria-label={t('chatInput.label')}
+          aria-description={Array.isArray(effectivePlaceholder) ? effectivePlaceholder[0] : effectivePlaceholder}
           placeholder={effectivePlaceholder}
           disabled={disabled}
           skills={skills}
@@ -2553,7 +2582,7 @@ export function FreeFormInput({
               size="icon"
               aria-label={t('shortcuts.sendMessage')}
               className="send-btn h-7 w-7 rounded-full shrink-0 ml-2"
-              disabled={!hasContent || disabled || disableSend || loadingCount > 0}
+              disabled={!hasContent || disabled || disableSend || attachmentsBusy}
               data-tutorial="send-button"
             >
               <ArrowUp className="h-4 w-4" />

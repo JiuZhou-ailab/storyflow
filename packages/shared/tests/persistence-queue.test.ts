@@ -16,7 +16,10 @@ import * as fsPromises from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { SessionPersistenceQueue } from '../src/sessions/persistence-queue.ts';
-import { getSessionFilePath, listSessions, loadSession } from '../src/sessions/storage.ts';
+import { deleteLabel } from '../src/labels/crud.ts';
+import {
+  getSessionFilePath, listSessions, loadSession, saveSession, sessionPersistenceQueue, updateSessionMetadata,
+} from '../src/sessions/storage.ts';
 import type { StoredSession } from '../src/sessions/types.ts';
 
 // Create a minimal stored session for testing
@@ -128,6 +131,85 @@ describe('SessionPersistenceQueue', () => {
 
     // Before the fix, this could randomly be undefined due to race condition
     expect(header.sdkSessionId).toBe('new-thread-id');
+  });
+
+  it('drains snapshots enqueued during each write without waiting for debounce', async () => {
+    const session = createTestSession('drain', testDir);
+    let writes = 0;
+    queue = new SessionPersistenceQueue(60_000, async (...args) => {
+      if (++writes < 3) queue.enqueue({ ...session, name: `revision-${writes}` });
+      await writeFile(...args);
+    });
+    queue.enqueue(session);
+    try {
+      await queue.flush(session.id);
+      expect(queue.pendingCount).toBe(0);
+      expect(loadSession(testDir, session.id)?.name).toBe('revision-2');
+    } finally {
+      queue.cancel(session.id);
+    }
+  });
+
+  it.each([
+    { operation: 'change model', updates: { model: 'new-model' } },
+    { operation: 'pin', updates: { isPinned: true } },
+    { operation: 'remove label', updates: { labels: ['keep'] } },
+  ])('preserves a message queued while waiting to $operation', async ({ updates }) => {
+    const session = { ...createTestSession('metadata-race', testDir), labels: ['bug', 'keep'] };
+    const message = { id: 'new', type: 'assistant' as const, content: 'new reply', timestamp: 2 };
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const original = fsPromises.rename;
+    const rename = spyOn(fsPromises, 'rename').mockImplementationOnce(async (from, to) => {
+      started.resolve();
+      await resume.promise;
+      return original(from, to);
+    });
+    const writing = saveSession(session);
+    try {
+      await started.promise;
+      const updating = updateSessionMetadata(testDir, session.id, updates);
+      sessionPersistenceQueue.enqueue({ ...session, messages: [message] });
+      resume.resolve();
+      await Promise.all([writing, updating]);
+
+      const jsonl = readFileSync(getSessionFilePath(testDir, session.id), 'utf-8').trim().split('\n');
+      expect(JSON.parse(jsonl[0]!)).toMatchObject({ ...updates, messageCount: 1 });
+      expect(jsonl.slice(1).map(line => JSON.parse(line))).toEqual([message]);
+      expect(sessionPersistenceQueue.hasPending(session.id)).toBe(false);
+    } finally {
+      resume.resolve();
+      rename.mockRestore();
+      await sessionPersistenceQueue.retire(session.id);
+    }
+  });
+
+  it('preserves independent metadata edits that resume from the same flush', async () => {
+    const session = createTestSession('concurrent-metadata', testDir);
+    await saveSession(session);
+    try {
+      await Promise.all([
+        updateSessionMetadata(testDir, session.id, { isPinned: true }),
+        updateSessionMetadata(testDir, session.id, { model: 'new-model' }),
+      ]);
+      expect(loadSession(testDir, session.id)).toMatchObject({ isPinned: true, model: 'new-model' });
+    } finally {
+      await sessionPersistenceQueue.retire(session.id);
+    }
+  });
+
+  it('strips a deleted label tree once from the latest session before returning', async () => {
+    const session = { ...createTestSession('label-tree', testDir), labels: ['development', 'bug::1', 'keep'] };
+    await saveSession(session);
+    const message = { id: 'new', type: 'user' as const, content: 'new question', timestamp: 1 };
+    sessionPersistenceQueue.enqueue({ ...session, messages: [message], labels: [...session.labels, 'added'] });
+    try {
+      expect(await deleteLabel(testDir, 'development')).toEqual({ stripped: 1 });
+      expect(loadSession(testDir, session.id)).toMatchObject({ labels: ['keep', 'added'], messages: [message] });
+    } finally {
+      await sessionPersistenceQueue.flush(session.id);
+      await sessionPersistenceQueue.retire(session.id);
+    }
   });
 
   it('serializes a timer-triggered write with an overlapping flush', async () => {

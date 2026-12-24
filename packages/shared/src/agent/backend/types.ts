@@ -182,6 +182,28 @@ export interface BackendHostRuntimeContext {
   getChatGptPlanAccessToken?: () => Promise<string>;
 }
 
+/** Result of compressing an inline tool-result image buffer for model input. */
+export type ToolImageCompressResult =
+  | {
+      status: 'ok';
+      buffer: Buffer;
+      mimeType: string;
+      originalWidth: number;
+      originalHeight: number;
+      width: number;
+      height: number;
+      wasResized: boolean;
+    }
+  | { status: 'too_large'; reason?: string }
+  | { status: 'invalid'; reason?: string };
+
+/** Host-provided buffer compressor for inline tool-result images (screenshots, MCP images). */
+export type ToolImageCompressor = (
+  buffer: Buffer,
+  mimeType: string,
+  options: { maxEdge: number; maxRawBytes: number },
+) => Promise<ToolImageCompressResult>;
+
 /**
  * Provider-agnostic backend configuration used by the session layer.
  * Provider-specific runtime details are resolved by backend drivers internally.
@@ -310,6 +332,12 @@ export interface CoreBackendConfig {
    * Provided by the host app (Electron uses nativeImage, server could use sharp, etc.).
    */
   onImageResize?: (filePath: string, maxSizeBytes: number) => Promise<string | null>;
+
+  /**
+   * Optional buffer-level compressor for inline tool-result images (browser screenshots, MCP images).
+   * Provided by the host app (Electron uses nativeImage, headless server uses sharp).
+   */
+  compressToolImage?: ToolImageCompressor;
 
   /** Enable 1M context window for Opus 4.7. Default: true. Set false to use 200K and conserve usage limits. */
   enable1MContext?: boolean;

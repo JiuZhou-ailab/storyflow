@@ -32,6 +32,33 @@ export async function normalizeUpstreamError(
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   headers.delete("content-encoding");
+  // A 524 at the HTTP boundary precedes any successful stream. Do not wait
+  // for its diagnostic body. Some SDKs keep only the nested error and lose headers.
+  if (response.status === 524) {
+    void response.body?.cancel().catch(() => {});
+    headers.delete("retry-after");
+    headers.delete("retry-after-ms");
+    headers.set("content-type", "application/json");
+    headers.set("x-should-retry", "false");
+    const metadata = {
+      code: "upstream_response_timeout",
+      upstream_status: response.status,
+      scope: "upstream_timeout",
+      retryable: false,
+    };
+    return {
+      response: Response.json({
+        ...metadata,
+        error: {
+          ...metadata,
+          type: "upstream_error",
+          message: "Timed out waiting for the model to respond",
+        },
+      }, { status: 504, headers }),
+      code: metadata.code,
+      retryable: metadata.retryable,
+    };
+  }
   const rawRetryAfter = headers.get("retry-after");
   const seconds =
     rawRetryAfter && /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
@@ -136,12 +163,7 @@ export async function normalizeUpstreamError(
       },
     };
   } else if (html) {
-    status =
-      response.status === 524
-        ? 504
-        : response.status >= 500
-          ? 502
-          : response.status;
+    status = response.status >= 500 ? 502 : response.status;
     body = {
       error: {
         message: "Upstream gateway returned an unexpected HTML response",

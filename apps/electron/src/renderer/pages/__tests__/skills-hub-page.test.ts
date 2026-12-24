@@ -245,3 +245,12 @@ describe('SkillsHubPage contracts', () => {
     expect(normalizeMarketSkillExternalUrl('file:///tmp/private')).toBeNull()
   })
 })
+
+it('keeps the installed list position across the detail route within one workspace panel', () => {
+  const panel = readFileSync(new URL('../../components/app-shell/MainContentPanel.tsx', import.meta.url), 'utf8')
+  expect(panel).toContain('<SkillsHubPage key={activeWorkspaceId} detail=')
+  expect(source).toContain('onOpenInstalled({ query, scrollTop: listRef.current?.scrollTop ?? 0 })')
+  expect(source).toContain("position ? 'installed' : 'discover'")
+  expect(source).toContain("React.useState(position?.query ?? '')")
+  expect(source).toContain('listRef.current.scrollTop = position.scrollTop')
+})

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next"
 import { X, Image as ImageIcon } from "lucide-react"
 import { Spinner, FileTypeIcon, getFileTypeLabel } from "@craft-agent/ui"
 import { cn } from "@/lib/utils"
@@ -59,6 +60,7 @@ interface AttachmentBubbleProps {
 }
 
 function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubbleProps) {
+  const { t } = useTranslation()
   const isImage = attachment.type === 'image'
   const hasThumbnail = !!attachment.thumbnailBase64
   const hasImageBase64 = isImage && attachment.base64
@@ -74,13 +76,15 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
       {/* Remove button - appears on hover */}
       {!disabled && (
         <button
+          type="button"
+          aria-label={t('chatInput.removeAttachment', { name: attachment.name })}
           onClick={onRemove}
           className={cn(
             "absolute -top-1.5 -right-1.5 z-10",
             "h-5 w-5 rounded-full",
             "bg-muted-foreground/90 text-background",
             "flex items-center justify-center",
-            "opacity-0 group-hover:opacity-100 transition-opacity",
+            "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity",
             "hover:bg-muted-foreground"
           )}
         >

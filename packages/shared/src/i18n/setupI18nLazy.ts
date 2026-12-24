@@ -71,6 +71,12 @@ export function setupI18nLazy(plugins: unknown[] = []): Promise<I18nInstance> {
   }
   if (initialization) return initialization;
 
+  const { document } = globalThis as { document?: { documentElement: { lang: string } } };
+  if (document) {
+    i18n.on("languageChanged", (language) => {
+      document.documentElement.lang = i18n.resolvedLanguage ?? language;
+    });
+  }
   i18n.use(lazyLocaleBackend);
   initialization = i18n.init({
     backend: {},

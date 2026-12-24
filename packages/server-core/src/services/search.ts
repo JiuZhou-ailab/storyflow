@@ -5,6 +5,7 @@
 import { spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { relative } from 'path'
+import { StringDecoder } from 'string_decoder'
 import { resolveBackendHostTooling } from '@craft-agent/shared/agent/backend'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '../runtime/platform'
 
@@ -148,6 +149,7 @@ async function runRipgrep(
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const stdoutDecoder = new StringDecoder('utf8')
     let buffer = ''
     let stderr = ''
     let settled = false
@@ -191,7 +193,7 @@ async function runRipgrep(
     if (signal?.aborted) terminate()
 
     child.stdout.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString()
+      buffer += stdoutDecoder.write(chunk)
       consumeLines()
     })
     child.stderr.on('data', (chunk: Buffer) => {
@@ -201,6 +203,7 @@ async function runRipgrep(
       finish(new SearchUnavailableError(`ripgrep failed to start: ${error.message}`))
     })
     child.on('close', code => {
+      buffer += stdoutDecoder.end()
       consumeLines(true)
       if (signal?.aborted) {
         finish(signal.reason)
@@ -245,6 +248,7 @@ export async function searchSessions(
     sessionsDir,
   ]
 
+  const queryPattern = new RegExp(escapeRegex(trimmedQuery), ignoreCase ? 'iu' : 'u')
   searchLog.info('ripgrep:start', { searchId, queryLength: trimmedQuery.length, scope: 'sessions' })
   await runRipgrep(args, timeout, data => {
     const filePath = data.path?.text
@@ -255,16 +259,21 @@ export async function searchSessions(
     const jsonlIndex = pathParts.findIndex(part => part === 'session.jsonl')
     const sessionId = jsonlIndex > 0 ? pathParts[jsonlIndex - 1] : undefined
     const rawLine = data.lines?.text ?? ''
-    if (!sessionId || rawLine.includes('"isIntermediate":true') || rawLine.includes('base64')) return
+    if (!sessionId || rawLine.includes('"isIntermediate":true')) return
+
+    // The ripgrep match spans the message type and query, possibly including an
+    // entire thumbnail. Recheck the literal query after masking long base64 runs.
+    const searchableLine = rawLine.replace(/(?:data:[\w.+/-]+;base64,)?[A-Za-z0-9+/]{256,}={0,2}/g, ' ')
+    const matchText = queryPattern.exec(searchableLine)?.[0]
+    if (!matchText) return
 
     const result = results.get(sessionId) ?? { sessionId, matchCount: 0, matches: [] }
     result.matchCount += data.submatches?.length ?? 1
     if (results.size < maxSessions && result.matches.length < maxMatchesPerSession) {
-      const matchText = data.submatches?.[0]?.match?.text ?? trimmedQuery
       result.matches.push({
         sessionId,
         lineNumber,
-        snippet: extractSnippetFast(rawLine, matchText),
+        snippet: extractSnippetFast(searchableLine, matchText),
         matchText,
       })
     }

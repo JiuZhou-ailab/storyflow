@@ -277,6 +277,7 @@ import type {
   UnreadSummary,
   CreateSessionOptions,
   FileAttachment,
+  ManuscriptReadResult,
   StoreAttachmentResult,
   SendMessageOptions,
   NovelSelectionRewriteRequest,
@@ -461,8 +462,9 @@ export interface ElectronAPI {
   readFileDataUrl(path: string): Promise<string>
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>
-  openFileDialog(): Promise<string[]>
+  openFileDialog(mode?: 'manuscript'): Promise<string[]>
   readFileAttachment(path: string): Promise<FileAttachment | null>
+  readUserAttachment(path: string, mode: 'manuscript'): Promise<ManuscriptReadResult>
   /** Re-read a user-attached file by absolute path (bypasses workspace-dir validation).
    *  Used only by draft hydration for paths the user explicitly picked via OS dialog / drag. */
   readUserAttachment(path: string): Promise<FileAttachment | null>
@@ -657,7 +659,7 @@ export interface ElectronAPI {
   getSkillDetailFromMarket(skillSlug: string): Promise<import('@craft-agent/shared/skills/marketplace').MarketSkillDetail>
   downloadSkillFromMarket(input: Pick<import('@craft-agent/shared/skills/marketplace').MarketSkillSummary, 'slug' | 'version' | 'sha256'>): Promise<import('@craft-agent/shared/skills/marketplace').DownloadedMarketSkill>
   publishSkillToMarket(input: import('@craft-agent/shared/skills/marketplace').SkillMarketPublishInput): Promise<import('@craft-agent/shared/skills/marketplace').SkillMarketPublishResult>
-  listMcpServersFromMarket(search?: string): Promise<import('@craft-agent/shared/sources/marketplace').McpRegistryListResponse>
+  listMcpServersFromMarket(search?: string, cursor?: string): Promise<import('@craft-agent/shared/sources/marketplace').McpRegistryListResponse>
   createSkill(workspaceId: string, skillSlug: string, content: string): Promise<LoadedSkill>
   deleteSkill(workspaceId: string, skillSlug: string): Promise<void>
   openSkillInEditor(workspaceId: string, skillSlug: string): Promise<void>

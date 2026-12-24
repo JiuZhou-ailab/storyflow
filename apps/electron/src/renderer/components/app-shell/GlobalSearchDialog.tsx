@@ -98,7 +98,12 @@ function GlobalSearchDialogContent(props: GlobalSearchDialogProps) {
             <div className="text-[11px] text-muted-foreground/75">{scopeDescription}</div>
           </CommandEmpty>
         ) : (
-          <GlobalSearchResults {...props} query={query} isComposing={isComposing} />
+          <GlobalSearchResults
+            key={JSON.stringify([props.workspaceId, props.remoteWorkspaceId, query.trim()])}
+            {...props}
+            query={query}
+            isComposing={isComposing}
+          />
         )}
       </CommandList>
     </CommandDialog>
@@ -123,6 +128,8 @@ function GlobalSearchResults({
   const trimmedQuery = query.trim()
   const workspaceLabel = workspaceLabelProp?.trim() || t('globalSearch.currentWorkspace', 'Current workspace')
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
+  const [expandWorkspaces, setExpandWorkspaces] = React.useState(false)
+  const [expandSessions, setExpandSessions] = React.useState(false)
   const [contentResults, setContentResults] = React.useState<Map<string, WorkspaceSearchHit>>(new Map())
   const [searchState, setSearchState] = React.useState<SearchState>('idle')
   const clearContentResults = React.useCallback(() => {
@@ -188,10 +195,12 @@ function GlobalSearchResults({
       workspaces,
       sessions,
       novelFiles,
+      expandWorkspaces,
+      expandSessions,
       workspaceSearchHits: Array.from(contentResults.values()),
       formatNovelFileTitle,
     }),
-    [contentResults, formatNovelFileTitle, novelFiles, query, sessions, workspaces],
+    [contentResults, expandWorkspaces, expandSessions, formatNovelFileTitle, novelFiles, query, sessions, workspaces],
   )
   const hasResults = results.workspaces.length > 0 || results.sessions.length > 0 || results.files.length > 0
   const closeAndRun = (action: () => void | Promise<void>) => {
@@ -211,7 +220,7 @@ function GlobalSearchResults({
       ) : null}
 
       {results.workspaces.length > 0 ? (
-        <CommandGroup heading={t('globalSearch.switchProjects', 'Switch projects')}>
+        <CommandGroup heading={`${t('globalSearch.switchProjects', 'Switch projects')} (${results.workspaceCount})`}>
           {results.workspaces.map(({ workspace }) => (
             <CommandItem
               key={`workspace:${workspace.id}`}
@@ -225,14 +234,19 @@ function GlobalSearchResults({
               </div>
             </CommandItem>
           ))}
+          {results.workspaces.length < results.workspaceCount && (
+            <CommandItem value="more:workspaces" onSelect={() => setExpandWorkspaces(true)}>
+              {t('menu.showAll', 'Show All')}
+            </CommandItem>
+          )}
         </CommandGroup>
       ) : null}
 
       {results.sessions.length > 0 && workspaceId ? (
-        <CommandGroup heading={t('globalSearch.sessionsInWorkspace', {
+        <CommandGroup heading={`${t('globalSearch.sessionsInWorkspace', {
           workspace: workspaceLabel,
           defaultValue: '{{workspace}} · Conversations',
-        })}>
+        })} (${results.sessionCount})`}>
           {results.sessions.map(({ session, title, preview, matchCount }) => (
             <CommandItem
               key={`session:${session.id}`}
@@ -257,6 +271,11 @@ function GlobalSearchResults({
               ) : null}
             </CommandItem>
           ))}
+          {results.sessions.length < results.sessionCount && (
+            <CommandItem value="more:sessions" onSelect={() => setExpandSessions(true)}>
+              {t('menu.showAll', 'Show All')}
+            </CommandItem>
+          )}
         </CommandGroup>
       ) : null}
 

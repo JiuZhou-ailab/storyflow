@@ -3,6 +3,7 @@
 // pos: Edge ingestion boundary for user feedback without exposing GitHub tokens to desktop clients
 
 import {
+  collapseRepeatedDots,
   IMAGE_MIME_TYPES,
   parseFeedbackRequestStream,
   ValidationError,
@@ -314,7 +315,7 @@ async function handleAssetRequest(url: URL, env: Env): Promise<Response> {
   if (!bucket) return corsJson({ error: 'Feedback asset storage is not configured.' }, { status: 404 })
 
   const key = decodeURIComponent(url.pathname.slice('/assets/'.length))
-  if (!key || key.includes('..')) return corsJson({ error: 'Not found' }, { status: 404 })
+  if (!key || collapseRepeatedDots(key) !== key) return corsJson({ error: 'Not found' }, { status: 404 })
 
   const object = await bucket.get(key)
   if (!object || !IMAGE_MIME_TYPES.has(object.httpMetadata?.contentType ?? '')) {
@@ -344,8 +345,8 @@ async function uploadAttachments(
   const datePrefix = new Date().toISOString().slice(0, 10)
 
   const uploaded: UploadedAttachment[] = []
-  for (const attachment of attachments) {
-    const key = `feedback/${datePrefix}/${feedbackId}/${attachment.name}`
+  for (const [index, attachment] of attachments.entries()) {
+    const key = `feedback/${datePrefix}/${feedbackId}/${index + 1}-${attachment.name}`
     const bytes = attachment.bytes
     // Release decoded bytes reference as soon as this screenshot finishes uploading.
     attachment.bytes = EMPTY_BYTES

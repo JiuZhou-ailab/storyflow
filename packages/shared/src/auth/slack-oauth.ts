@@ -188,7 +188,7 @@ async function exchangeCodeForTokens(
 export async function refreshSlackToken(
   refreshToken: string,
   clientId?: string
-): Promise<{ accessToken: string; expiresAt?: number }> {
+): Promise<{ accessToken: string; refreshToken?: string; expiresAt?: number }> {
   const authHeader = Buffer.from(
     `${clientId || SLACK_CLIENT_ID}:${SLACK_CLIENT_SECRET}`
   ).toString('base64');
@@ -211,6 +211,7 @@ export async function refreshSlackToken(
     ok: boolean;
     error?: string;
     access_token?: string;
+    refresh_token?: string;
     expires_in?: number;
   };
 
@@ -220,6 +221,7 @@ export async function refreshSlackToken(
 
   return {
     accessToken: data.access_token!,
+    refreshToken: data.refresh_token,
     expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
   };
 }

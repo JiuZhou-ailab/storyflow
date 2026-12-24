@@ -148,8 +148,8 @@ describe('right-workspace geometry and directory modes', () => {
     })
     expect(max1280).toBe(640)
     const width1280 = clampRightWorkspaceWidth(RIGHT_WORKSPACE_DEFAULT_WIDTH, max1280)
-    expect(width1280).toBe(460)
-    expect(1280 - railWidth - width1280).toBe(580)
+    expect(width1280).toBe(640)
+    expect(1280 - railWidth - width1280).toBe(400)
     expect(1280 - railWidth - width1280).toBeGreaterThanOrEqual(WRITING_ASSISTANT_MIN_WIDTH)
     expect(1280 - railWidth - clampRightWorkspaceWidth(900, max1280)).toBe(400)
 
@@ -159,7 +159,8 @@ describe('right-workspace geometry and directory modes', () => {
       navigatorWidth: 0,
     })
     expect(max1440).toBe(800)
-    expect(clampRightWorkspaceWidth(RIGHT_WORKSPACE_DEFAULT_WIDTH, max1440)).toBe(460)
+    expect(clampRightWorkspaceWidth(RIGHT_WORKSPACE_DEFAULT_WIDTH, max1440)).toBe(680)
+    expect(1440 - railWidth - clampRightWorkspaceWidth(RIGHT_WORKSPACE_DEFAULT_WIDTH, max1440)).toBe(520)
     expect(clampRightWorkspaceWidth(100, max1280)).toBe(RIGHT_WORKSPACE_MIN_WIDTH)
   })
 
@@ -264,6 +265,26 @@ describe('RightWorkspaceHost capability and extension contracts (#367 / #368 / #
     expect(html).toContain('>2<')
     expect(html).toContain('aria-label="最大化右侧栏"')
     expect(html).toContain('Files Content')
+  })
+
+  it('renders headerCenterSlot inline inside the single top bar and omits diff when absent', () => {
+    const html = renderHost({
+      visible: true,
+      width: 680,
+      onResizeStart: () => {},
+      onClose: () => {},
+      capabilities: makeCapabilities().filter(c => c.id !== 'diff'),
+      activeCapability: 'files',
+      onSelectCapability: () => {},
+      headerCenterSlot: <div data-testid="inline-tabs">Inline Tabs</div>,
+    })
+
+    expect(html).toContain('data-testid="inline-tabs"')
+    expect(html).not.toContain('data-capability="diff"')
+    const headerStart = html.indexOf('data-panel-role="right-workspace-header"')
+    const headerEnd = html.indexOf('</header>', headerStart)
+    expect(html.indexOf('data-testid="inline-tabs"')).toBeGreaterThan(headerStart)
+    expect(html.indexOf('data-testid="inline-tabs"')).toBeLessThan(headerEnd)
   })
 
   it('hides shell on non-workspace routes without dropping keepAlive modules (#368)', () => {

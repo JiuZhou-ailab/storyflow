@@ -164,6 +164,7 @@ export class MessagingGateway {
       pendingStore: this.pendingStore,
     }
 
+    this.planTokens = new PlanTokenRegistry()
     this.commands = new Commands(
       opts.sessionManager,
       this.bindingStore,
@@ -171,6 +172,12 @@ export class MessagingGateway {
       opts.pairingConsumer,
       this.log.child({ component: 'commands' }),
       this.accessDeps,
+      (bindingId) => {
+        this.planTokens.revokeForBinding(bindingId)
+        for (const [token, record] of this.planMessages) {
+          if (record.bindingId === bindingId) this.planMessages.delete(token)
+        }
+      },
     )
     this.router = new Router(
       opts.sessionManager,
@@ -182,7 +189,6 @@ export class MessagingGateway {
         pendingStore: this.pendingStore,
       },
     )
-    this.planTokens = new PlanTokenRegistry()
     this.renderer = new Renderer({
       planTokens: this.planTokens,
       // The renderer hands us the exact binding that sent the message.
@@ -467,14 +473,16 @@ export class MessagingGateway {
       return
     }
 
-    // Disable the buttons so the user can't tap twice. Non-fatal if it fails.
-    const record = this.planMessages.get(token)
-    if (record && adapter.clearButtons) {
-      await adapter.clearButtons(record.channelId, record.messageId).catch(() => {})
-    }
+    const binding = this.bindingStore.findByChannel(platform, press.channelId, press.threadId)
+    if (!binding || binding.id !== entry.bindingId) return
 
+    // Consume before awaiting platform I/O so concurrent taps cannot reuse the token.
+    const record = this.planMessages.get(token)
     this.planTokens.revoke(token)
     this.planMessages.delete(token)
+    if (record && adapter.clearButtons) {
+      void adapter.clearButtons(record.channelId, record.messageId).catch(() => {})
+    }
 
     if (action === 'accept') {
       try {
@@ -498,9 +506,6 @@ export class MessagingGateway {
     // action === 'compact': persist the "waiting for compaction" intent, send
     // /compact, and let onSessionEvent → finishPendingCompactAccept dispatch
     // the approval once compaction finishes.
-    const binding = this.bindingStore.findByChannel(platform, press.channelId, press.threadId)
-    if (!binding) return
-
     this.pendingCompactAccepts.set(entry.sessionId, {
       token,
       sessionId: entry.sessionId,
@@ -581,12 +586,7 @@ export class MessagingGateway {
         press.channelId,
         press.threadId,
       )
-      if (!binding) {
-        // No binding to evaluate against — fall through to the existing
-        // "not bound" handling in the caller (which will silently no-op
-        // for perm/plan since they require a binding lookup anyway).
-        return true
-      }
+      if (!binding) return false
       extra = { bindingId: binding.id, sessionId: binding.sessionId }
       verdict = evaluateBindingAccess({
         msg: this.synthesizeMsgForGate(press),

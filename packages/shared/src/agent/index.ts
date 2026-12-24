@@ -153,3 +153,21 @@ export {
 
 // Export PowerShell validator root setter (for Electron startup on Windows)
 export { setPowerShellValidatorRoot } from './powershell-validator.ts';
+
+// Export shared tool-result inline image policy and limits
+export {
+  TOOL_IMAGE_MAX_EDGE,
+  TOOL_IMAGE_MAX_RAW_BYTES,
+  MAX_IMAGES_PER_TOOL_RESULT,
+  MAX_IMAGES_PER_TURN,
+  MAX_IMAGES_IN_CONTEXT,
+  detectSupportedImageMimeFromMagic,
+  normalizeToolImageMimeType,
+  decodeToolImageBase64,
+  prepareInlineToolImages,
+  enforceToolResultImageBudget,
+  pruneContextToolImages,
+  type PrepareInlineToolImagesOptions,
+  type PreparedInlineToolImages,
+  type ToolResultImageBudgetResult,
+} from './tool-result-images.ts';

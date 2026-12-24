@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
+
+
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class ReelShortSearchError(Exception):
@@ -33,8 +36,11 @@ class ReelShortSearchClient:
         url = f"{self.base_url}/api/v1/search?{urlencode({'q': query, 'platform': 'reelshort'})}"
         try:
             with self.open_url(url, timeout=self.timeout) as response:  # type: ignore[attr-defined]
-                payload = json.load(response)
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as error:
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ReelShortSearchError("response_too_large")
+            payload = json.loads(body)
+        except (OSError, HTTPException, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ReelShortSearchError("upstream_unavailable") from error
 
         if (

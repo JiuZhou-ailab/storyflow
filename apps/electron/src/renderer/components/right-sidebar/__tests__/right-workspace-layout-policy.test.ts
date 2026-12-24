@@ -26,7 +26,7 @@ describe('right-workspace-layout-policy', () => {
       isMaximized: false,
     }
 
-    // 1440px: full split view (chat + right pane + directory)
+    // 1440px shell with default 680px outer width: chat=520, right=680 (460 doc + 220 dir)
     const wide = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1440 })
     expect(wide.yieldStage).toBe('expanded')
     expect(wide.directoryVisible).toBe(true)
@@ -67,7 +67,7 @@ describe('right-workspace-layout-policy', () => {
     expect(restored.rightPaneVisible).toBe(true)
   })
 
-  it('supports outer-total width model aligned with #372 RightWorkspaceHost (460 default / 640 two-column / 400 chat floor)', () => {
+  it('supports outer-total width model aligned with RightWorkspaceHost (680 default / 640 two-column / 400 chat floor)', () => {
     const base = {
       activityRailWidth: 240,
       chatMinWidth: RIGHT_WORKSPACE_CHAT_MIN_WIDTH,
@@ -79,11 +79,23 @@ describe('right-workspace-layout-policy', () => {
       isMaximized: false,
     }
 
-    // 1280px shell with #372 default 460px outer width: chat=580 >= 400, single-column (460 < 640)
-    const default1280 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1280, rightPaneDesiredWidth: 460 })
+    // 1440px shell with default 680px outer width: two-column (460 doc + 220 dir) and chat=520 (>500)
+    const default1440 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1440 })
+    expect(default1440.yieldStage).toBe('expanded')
+    expect(default1440.totalRightWidth).toBe(680)
+    expect(default1440.rightPaneWidth).toBe(460)
+    expect(default1440.directoryWidth).toBe(220)
+    expect(default1440.directoryVisible).toBe(true)
+    expect(default1440.canDockDirectory).toBe(true)
+    expect(default1440.chatWidth).toBe(520)
+
+    // 1280px shell with default 680px outer width (rightBudget=640 < 680): auto-folds directory into right-edge drawer
+    const default1280 = resolveResponsiveRightWorkspaceLayout({ ...base, shellWidth: 1280 })
+    expect(default1280.yieldStage).toBe('directory-collapsed')
     expect(default1280.totalRightWidth).toBe(460)
     expect(default1280.chatWidth).toBe(580)
     expect(default1280.directoryVisible).toBe(false)
+    expect(default1280.canDockDirectory).toBe(false)
     expect(default1280.rightPaneVisible).toBe(true)
 
     // 1440px shell with widened 700px outer width (>= 640): two-column expanded (220 dir + 480 pane)

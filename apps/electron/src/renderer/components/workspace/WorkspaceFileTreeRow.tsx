@@ -24,7 +24,7 @@ import {
   StyledContextMenuSeparator,
 } from '@/components/ui/styled-context-menu'
 import { cn } from '@/lib/utils'
-import type { WorkspaceFileTreeNode } from './workspace-file-tree-model'
+import { workspaceRenameStem, type WorkspaceFileTreeNode } from './workspace-file-tree-model'
 
 export interface WorkspaceFileTreeMenuAction {
   id: string
@@ -71,10 +71,11 @@ function EntryIcon({ entry }: { entry: WorkspaceFileTreeNode }) {
 function RenameInput({ node }: { node: NodeRendererProps<WorkspaceFileTreeNode>['node'] }) {
   const inputRef = React.useRef<HTMLInputElement>(null)
 
+  const stem = workspaceRenameStem(node.data)
   React.useEffect(() => {
     inputRef.current?.focus()
-    inputRef.current?.select()
-  }, [])
+    inputRef.current?.setSelectionRange(0, stem.length)
+  }, [stem])
 
   return (
     <input
@@ -103,6 +104,7 @@ function EntryContextMenu({
   context: WorkspaceFileTreeRowContextValue
 }) {
   const entry = node.data
+  const renameOnClose = React.useRef(false)
   const extraActions = context.getMenuActions?.(entry) ?? []
   const canRename = entry.type !== 'root' && context.canRename
   const canDelete = entry.type !== 'root' && !!context.onDelete
@@ -110,7 +112,16 @@ function EntryContextMenu({
   if (extraActions.length === 0 && !canMutate) return null
 
   return (
-    <StyledContextMenuContent>
+    <StyledContextMenuContent
+      onClick={event => event.stopPropagation()}
+      onCloseAutoFocus={event => {
+        if (!renameOnClose.current) return
+        // Restoring focus to the row would blur and cancel the new input.
+        event.preventDefault()
+        renameOnClose.current = false
+        void node.edit()
+      }}
+    >
       {extraActions.map(action => (
         <React.Fragment key={action.id}>
           {action.separatorBefore ? <StyledContextMenuSeparator /> : null}
@@ -126,7 +137,7 @@ function EntryContextMenu({
       {extraActions.length > 0 && canMutate ? <StyledContextMenuSeparator /> : null}
       {canMutate ? (
         <>
-          {canRename && <StyledContextMenuItem onSelect={() => void node.edit()}>
+          {canRename && <StyledContextMenuItem onSelect={() => { renameOnClose.current = true }}>
             <Pencil className="h-3.5 w-3.5" />
             {context.labels.rename}
           </StyledContextMenuItem>}

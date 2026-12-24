@@ -2,8 +2,8 @@
  * Tests for webhook utility functions (expandWebhookAction, etc.)
  */
 
-import { describe, it, expect } from 'bun:test';
-import { expandWebhookAction } from './webhook-utils.ts';
+import { describe, it, expect, spyOn } from 'bun:test';
+import { executeWebhookRequest, expandWebhookAction } from './webhook-utils.ts';
 import type { WebhookAction } from './types.ts';
 
 const env = {
@@ -87,4 +87,50 @@ describe('expandWebhookAction', () => {
     expect(result.bodyFormat).toBe('json');
     expect(result.captureResponse).toBe(true);
   });
+});
+
+describe('executeWebhookRequest', () => {
+  it('sends UTF-8 Basic auth credentials with Chinese characters', async () => {
+    let authorization: string | null = null;
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        authorization = request.headers.get('Authorization');
+        return new Response('ok');
+      },
+    });
+
+    try {
+      const result = await executeWebhookRequest({
+        type: 'webhook',
+        url: server.url.href,
+        auth: { type: 'basic', username: '用户', password: '密码' },
+      });
+      expect(result.success).toBe(true);
+      expect(authorization).toBe('Basic 55So5oi3OuWvhueggQ==');
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+it('preserves JSON values in immediate requests and deferred retries', async () => {
+  const label = 'a"b\\c\nd';
+  const action: WebhookAction = {
+    type: 'webhook',
+    url: 'https://example.com',
+    body: { '$KEY': ['${LABEL}', { name: 'label=$LABEL' }, false, 2, null] },
+  };
+  const variables = { KEY: 'data', LABEL: label };
+  const expected = { data: [label, { name: `label=${label}` }, false, 2, null] };
+  const request = spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+  try {
+    await executeWebhookRequest(action, { env: variables });
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual(expected);
+    expect(expandWebhookAction(action, variables).body).toEqual(expected);
+    expect(action.body).toHaveProperty('$KEY');
+  } finally {
+    request.mockRestore();
+  }
 });

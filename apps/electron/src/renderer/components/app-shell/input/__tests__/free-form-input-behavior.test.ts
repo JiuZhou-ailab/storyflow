@@ -473,3 +473,82 @@ describe('assignSharedInputHandle', () => {
     expect(shared.current).toBeNull()
   })
 })
+
+describe('composer attachment regressions', () => {
+  const composer = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf8')
+  const preview = readFileSync(new URL('../../AttachmentPreview.tsx', import.meta.url), 'utf8')
+
+  it('captures entries and fallback files before the drop event expires', async () => {
+    let active = true
+    const file = new File(['a'], 'a.txt')
+    const entry = {
+      isFile: true, name: file.name,
+      file: (success: FileCallback) => success(file),
+    } as FileSystemFileEntry
+    const pending = collectDroppedFiles({
+      items: [
+        { kind: 'file', webkitGetAsEntry: () => entry },
+        { kind: 'file', webkitGetAsEntry: () => active ? entry : null },
+        { kind: 'file', getAsFile: () => active ? new File([], 'b.txt') : null },
+      ], files: [],
+    })
+    active = false
+    expect((await pending).files.map(f => f.relativePath)).toEqual(['a.txt', 'a.txt', 'b.txt'])
+  })
+
+  it('distinguishes empty folders from failed reads and skipped paths', async () => {
+    const folder = (name: string, children: FileSystemEntry[] | null): FileSystemDirectoryEntry => ({
+      name, isDirectory: true,
+      createReader: () => ({
+        readEntries(success: FileSystemEntriesCallback, fail?: ErrorCallback) {
+          if (!children) return fail?.(new DOMException())
+          success(children.splice(0))
+        },
+      }),
+    } as FileSystemDirectoryEntry)
+    const root = folder('draft', [
+      folder('empty', []), folder('locked', null),
+      { name: '.env', isFile: true } as FileSystemEntry,
+      { name: 'missing', isFile: true, file: (_: FileCallback, fail: ErrorCallback) => fail(new DOMException()) } as FileSystemFileEntry,
+    ])
+    const result = await collectDroppedFiles({ items: [{ kind: 'file', webkitGetAsEntry: () => root }], files: [] })
+    expect(result.emptyDirectories).toEqual(['draft/empty'])
+    expect(result.failedPaths).toEqual(['draft/locked', 'draft/missing'])
+    expect(result.skippedPaths).toEqual(['draft/.env'])
+  })
+
+  it('keeps removal out of form submission even when duplicate paths reuse the button', () => {
+    expect(preview).toMatch(/<button\s+type="button"\s+aria-label=[^>]+onClick=\{onRemove\}/)
+  })
+
+  it('names the focused remove button and makes it visible', () => {
+    expect(preview).toContain('focus-visible:opacity-100')
+    expect(preview).toContain("aria-label={t('chatInput.removeAttachment', { name: attachment.name })}")
+  })
+
+  it('blocks both submit and the send button during enumeration', () => {
+    expect(composer).toContain('disabled={!hasContent || disabled || disableSend || attachmentsBusy}')
+    expect(composer).toContain('attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current')
+  })
+
+  it('gives the textbox a stable name independent of rotating tips', () => {
+    expect(composer).toContain("aria-label={t('chatInput.label')}")
+    expect(composer).toContain('aria-description=')
+  })
+
+  it('uses enabled mode labels for the Shift+Tab tip', () => {
+    expect(composer).toContain('enabledModes.map(mode => t(`mode.${mode}`))')
+  })
+})
+
+it('accepts the server limit and reports every oversized name including relative paths', async () => {
+  const { MAX_ATTACHMENT_BYTES } = await import('../../../../../../../../packages/shared/src/utils/files.ts')
+  const { oversizedAttachmentNames } = await import('../free-form-input-behavior')
+  const files = [
+    { name: 'ok', size: MAX_ATTACHMENT_BYTES },
+    { name: 'large', size: MAX_ATTACHMENT_BYTES + 1 },
+    { name: 'other', size: 21 * 1024 * 1024 },
+  ]
+  expect(oversizedAttachmentNames(files)).toEqual(['large', 'other'])
+  expect(oversizedAttachmentNames(files, ['ok', 'dir/large', 'other'])).toEqual(['dir/large', 'other'])
+})

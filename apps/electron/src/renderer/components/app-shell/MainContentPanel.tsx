@@ -90,7 +90,7 @@ export function MainContentPanel({
     ? navState.filter?.automationType === 'scheduled' ? FREE_CONVERSATION_WORKSPACE_ID : activeWorkspaceId
     : null
   const {
-    automations, automationWorkspace,
+    automations, automationWorkspace, loadState, retryLoad,
     automationTestResults,
     getAutomationHistory,
     handleDeleteAutomation,
@@ -230,22 +230,16 @@ export function MainContentPanel({
 
   // Skills uses one full-width native Hub with a dedicated detail route.
   if (isSkillsNavigation(navState)) {
-    if (navState.details?.type === 'skill') {
-      return wrapWithStoplight(
-        <Panel variant="grow" className={className}>
+    return wrapWithStoplight(
+      <Panel variant="grow" className={className}>
+        <SkillsHubPage key={activeWorkspaceId} detail={navState.details?.type === 'skill' ? (
           <SkillInfoPage
             skillSlug={navState.details.skillSlug}
             workspaceId={activeWorkspaceId || ''}
             workspaceRootPath={activeWorkspace?.rootPath ?? ''}
             canRevealLocally={!activeWorkspace?.remoteWorkspaceId}
           />
-        </Panel>
-      )
-    }
-    // The bare Skills route is the native discovery and management surface.
-    return wrapWithStoplight(
-      <Panel variant="grow" className={className}>
-        <SkillsHubPage />
+        ) : null} />
       </Panel>
     )
   }
@@ -286,6 +280,8 @@ export function MainContentPanel({
           <ScheduledTasksOverview
             automations={automations}
             workspace={automationWorkspace}
+            loadState={loadState}
+            onRetry={retryLoad}
             onSelectAutomation={(automationId) => navigate(routes.view.automationsScheduled(automationId))}
             selectedAutomationId={automation?.id}
             detail={detail}
