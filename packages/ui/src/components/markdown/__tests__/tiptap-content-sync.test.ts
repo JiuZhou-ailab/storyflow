@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { describe, expect, it } from 'bun:test'
 import { getIncomingContentSyncAction } from '../TiptapMarkdownEditor'
+import { splitFrontmatter } from '../manuscript-source'
 
 describe('getIncomingContentSyncAction', () => {
   it('ignores unchanged controlled content', () => {
@@ -79,17 +80,17 @@ describe('document synchronization acknowledgement', () => {
   }
   visit(file)
   const js = ts.transpileModule(`const effect = ${effectSource}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  function sync(options: { fail?: boolean; same?: boolean; absent?: boolean } = {}) {
+  function sync(options: { fail?: boolean; same?: boolean; absent?: boolean; opening?: boolean } = {}) {
     const events: unknown[] = []
     let prose = options.same ? '# New' : '# Old'
     const env = {
       editor: options.absent ? null : { commands: {
         setContent: (text: string) => { if (options.fail) throw new Error('parse failed'); prose = text; events.push('setContent') },
-      }, state: {}, view: { updateState: () => events.push('resetHistory') } },
-      EditorState: { create: () => ({}) },
-      prevIdentityRef: { current: '/old.md' }, onSyncedText: undefined,
+      }, state: { doc: { resolve: () => ({}) } }, view: { updateState: () => events.push('resetHistory') } },
+      EditorState: { create: () => ({}) }, caretNear: () => ({}),
+      prevIdentityRef: { current: options.opening ? '/new.md' : '/old.md' }, onSyncedText: undefined, headerRef: { current: '' }, splitFrontmatter,
       content: '# New', contentIdentity: '/new.md',
-      prevContentRef: { current: options.same ? '# New' : '# Old' },
+      prevContentRef: { current: options.opening ? '' : options.same ? '# New' : '# Old' },
       lastEmittedMarkdownRef: { current: null }, isApplyingExternalContentRef: { current: false }, hasLocalEditsRef: { current: false },
       setSyncedContent: (value: unknown) => { events.push({ acknowledgement: value, prose }) },
       getIncomingContentSyncAction, getOfficialMarkdown: () => prose,
@@ -113,6 +114,11 @@ describe('document synchronization acknowledgement', () => {
     const absent = sync({ absent: true })
     absent.run()
     expect(absent.events).toEqual([])
+  })
+  it('opens a file at its start when the text arrives after the empty loading state', () => {
+    const { events, run } = sync({ opening: true })
+    run()
+    expect(events.slice(0, 2)).toEqual(['setContent', 'resetHistory'])
   })
   it('clears history before acknowledging the same body in a different file', () => {
     const { events, run } = sync({ same: true })

@@ -1,19 +1,23 @@
-// input: Source text, edit capability and an optional source Search Hit
+// input: Source text, edit capability, line wrapping and an optional source Search Hit
 // output: Plain text input with a non-copyable line gutter and source selection
 // pos: File view only; content ownership and persistence belong to its caller
 import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { locateSourceSearch, type DocumentSearchTarget } from '@craft-agent/ui'
+import { cn } from '@/lib/utils'
 
-export function TextSource({ content, onChange, searchTarget, label }: {
+export function TextSource({ content, onChange, searchTarget, label, wrap = false }: {
   content: string
   onChange?: (content: string) => void
   searchTarget?: DocumentSearchTarget
   label: string
+  /** Wrap long lines. Meant for prose; code keeps its columns. */
+  wrap?: boolean
 }) {
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
-  const gutter = useRef<HTMLPreElement>(null)
+  const gutter = useRef<HTMLDivElement>(null)
+  const lines = useMemo(() => content.split('\n'), [content])
   const location = useMemo(() => searchTarget ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
   const locatedRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -22,19 +26,40 @@ export function TextSource({ content, onChange, searchTarget, label }: {
     locatedRequest.current = searchTarget.requestId
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
-    const row = content.slice(0, location.from).split('\n').length - 1
-    input.current.scrollTop = Math.max(0, row * 24 - input.current.clientHeight / 2)
+    const before = content.slice(0, location.from).split('\n')
+    let top = (before.length - 1) * 24
+    const row = wrap ? gutter.current?.children[before.length - 1]?.lastChild : null
+    if (row && gutter.current) {
+      const range = document.createRange()
+      range.setStart(row, before.at(-1)!.length)
+      top = range.getBoundingClientRect().top - gutter.current.getBoundingClientRect().top + gutter.current.scrollTop
+    }
+    input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
   }, [searchTarget?.requestId, location])
+  // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
+  // invisibly under the input: equal padding and scrollbars keep both in step.
+  const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`
+  const rowStyle = { paddingLeft: `calc(${gutterWidth} + 0.75rem)`, paddingRight: '0.75rem' }
   return <div className="flex h-full min-h-0 flex-col" data-document-search-state={location?.status}>
     {location && location.status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${location.status}`)}</div>}
-    <div className="flex min-h-0 flex-1 font-mono text-sm leading-6">
-      <pre ref={gutter} aria-hidden="true" className="select-none overflow-hidden border-r border-border/40 px-3 py-3 text-right text-muted-foreground">{Array.from({ length: content.split('\n').length }, (_, i) => i + 1).join('\n')}</pre>
+    <div className="relative flex min-h-0 flex-1 font-mono text-sm leading-6">
+      {wrap ? <>
+        <div aria-hidden="true" className="absolute inset-y-0 left-0 border-r border-border/40" style={{ width: gutterWidth }} />
+        <div ref={gutter} aria-hidden="true" data-testid="text-source-gutter" className="invisible absolute inset-0 select-none overflow-y-scroll py-3">
+          {lines.map((line, index) => <div key={index} className="relative whitespace-pre-wrap break-words" style={rowStyle}>
+            <span className="visible absolute left-0 pr-3 text-right text-muted-foreground" style={{ width: gutterWidth }}>{index + 1}</span>
+            {line || '\u200B'}
+          </div>)}
+        </div>
+      </> : <div ref={gutter} aria-hidden="true" className="select-none overflow-hidden whitespace-pre border-r border-border/40 px-3 py-3 text-right text-muted-foreground">{lines.map((_, index) => index + 1).join('\n')}</div>}
       <textarea ref={input} data-testid="text-source" aria-label={label} value={content}
         readOnly={!onChange} onChange={event => onChange?.(event.target.value)}
         onScroll={event => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop }}
-        spellCheck={false} autoCorrect="off" autoCapitalize="off" wrap="off"
-        className="min-w-0 flex-1 resize-none overflow-auto bg-transparent p-3 font-mono text-sm leading-6 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring" />
+        spellCheck={false} autoCorrect="off" autoCapitalize="off" wrap={wrap ? 'soft' : 'off'}
+        style={wrap ? rowStyle : undefined}
+        className={cn('min-w-0 flex-1 resize-none bg-transparent font-mono text-sm leading-6 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
+          wrap ? 'relative overflow-y-scroll py-3' : 'overflow-auto p-3')} />
     </div>
   </div>
 }

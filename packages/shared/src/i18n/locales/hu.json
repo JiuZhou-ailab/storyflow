@@ -2100,8 +2100,9 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "Nem sikerült beolvasni a szerkesztő legfrissebb tartalmát. Próbáld meg újra menteni.",
-  "writing.sourceRequired": "A nem támogatott Markdown-elemek megőrzéséhez szerkeszd a dokumentumot forrásnézetben.",
+  "writing.sourceRequired": "A dokumentum megjegyzéseket vagy lábjegyzeteket tartalmaz, ezért az írási nézetben csak olvasható.",
   "writing.switchBlockedByUnsavedEdits": "Mentsd ezt a dokumentumot fájlváltás előtt.",
+  "writing.switchToSource": "Váltás forrásnézetre",
   "writing.totalCharacters": "Összesen {{count}} karakter",
   "writing.workspace": "Írói munkaterület",
   "writing.workspaceUnavailable": "Nem található projektkönyvtár"

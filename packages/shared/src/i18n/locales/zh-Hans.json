@@ -2100,8 +2100,9 @@
   "writing.selectionRewrite.failed": "改写选中文本失败",
   "writing.selectionRewrite.runtimeReloadRequired": "请重启应用以完成选中文本改写桥接加载。",
   "writing.snapshotSaveBlocked": "无法读取编辑器中的最新内容，请重试保存。",
-  "writing.sourceRequired": "为保留写作视图不支持的 Markdown 语法，请切换到原文视图编辑。",
+  "writing.sourceRequired": "文中有注释或脚注，写作视图只能查看，不能编辑。",
   "writing.switchBlockedByUnsavedEdits": "先保存本文档，再切换文件。",
+  "writing.switchToSource": "切换到原文视图",
   "writing.totalCharacters": "总字数 {{count}}",
   "writing.workspace": "写作工作区",
   "writing.workspaceUnavailable": "未检测到项目目录"

@@ -2100,8 +2100,9 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "No se pudo leer el contenido más reciente del editor. Intenta guardar de nuevo.",
-  "writing.sourceRequired": "Para conservar el Markdown no compatible, edita este documento en la vista de código fuente.",
+  "writing.sourceRequired": "Este documento contiene comentarios o notas al pie, por lo que la vista de escritura es de solo lectura.",
   "writing.switchBlockedByUnsavedEdits": "Guarda este documento antes de cambiar de archivo.",
+  "writing.switchToSource": "Cambiar a la vista original",
   "writing.totalCharacters": "Total {{count}} caracteres",
   "writing.workspace": "Workspace de escritura",
   "writing.workspaceUnavailable": "No se detectó el directorio del proyecto"

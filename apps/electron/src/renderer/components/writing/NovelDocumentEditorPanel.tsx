@@ -1,5 +1,5 @@
 // input: Selected document content, read readiness, and save/open callbacks
-// output: Markdown document editor, selection actions and nullable live snapshots
+// output: Markdown document editor, selection actions, nullable live snapshots and the way out of a read-only view
 // pos: Shared document surface for project workspaces and conversation file previews
 
 import * as React from 'react'
@@ -11,7 +11,7 @@ import {
   formatNovelSelectionChatMessage,
   formatNovelSelectionContextForChat,
 } from '@craft-agent/shared/writing/selection-context'
-import { TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
+import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
 import { cn } from '@/lib/utils'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 
@@ -33,15 +33,6 @@ export function countMarkdownTextCharacters(markdown: string): number {
 function countTextCharacters(text: string) {
   const foldedText = text.replace(/(?:\u2026+|\.{3,})/gu, '…')
   return Array.from(foldedText).filter(character => !/\s/u.test(character)).length
-}
-
-// These constructs are lost by the rich editor's Markdown round trip.
-export function requiresSourceView(markdown: string): boolean {
-  const header = markdown.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/)
-  if (header && /^[^\s:][^\n:]*:/m.test(header[1]!)) return true
-  if (!markdown.includes('<!--') && !markdown.includes('[^')) return false
-  const prose = markdown.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$|`[^`\n]*`/gm, '')
-  return /<!--|^ {0,3}\[\^[^\]\n]+\]:/m.test(prose)
 }
 
 export interface NovelSelectionAiRequest {
@@ -66,6 +57,8 @@ export interface NovelDocumentEditorPanelProps {
   onAskAiForSelection?: (request: NovelSelectionAiRequest) => Promise<string>
   onAddSelectionToChat?: (message: string) => void
   onSendSelectionToChat?: (message: string) => Promise<void> | void
+  /** Offered when this view can only show the document. */
+  onSwitchToSource?: () => void
   toolbarAccessory?: React.ReactNode
   documentStatus?: React.ReactNode
   className?: string
@@ -85,6 +78,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   onAskAiForSelection,
   onAddSelectionToChat,
   onSendSelectionToChat,
+  onSwitchToSource,
   toolbarAccessory,
   documentStatus,
   className,
@@ -94,7 +88,13 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
     if (searchTarget) setSearchLocation({ ...location, requestId: searchTarget.requestId })
   }, [searchTarget])
-  const sourceRequired = React.useMemo(() => requiresSourceView(content), [content])
+  // Decided when text is loaded or changed outside. This editor's own snapshot coming
+  // back as `content` must not lock the view while the author is typing.
+  const emittedSnapshot = React.useRef<string | null>(null)
+  const sourceRequired = React.useMemo(
+    () => content !== emittedSnapshot.current && requiresSourceView(content),
+    [content],
+  )
   // Pending saves retain this handle across controlled content echoes.
   const protectedSource = React.useRef<string | null>(null)
   protectedSource.current = sourceRequired ? content : null
@@ -104,10 +104,14 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     [content]
   )
   React.useImperativeHandle(ref, () => ({
-    getMarkdownSnapshot: () => protectedSource.current ?? editorRef.current?.getMarkdownSnapshot() ?? null,
+    getMarkdownSnapshot: () => {
+      if (protectedSource.current !== null) return protectedSource.current
+      emittedSnapshot.current = editorRef.current?.getMarkdownSnapshot() ?? null
+      return emittedSnapshot.current
+    },
   }), [])
   const editable = canEdit && !sourceRequired
-  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(content))
+  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(splitFrontmatter(content).body))
   const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
   const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
   const statusBadgeContent = documentStatus ? (
@@ -167,8 +171,17 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
         </div>
       ) : null}
       {sourceRequired && !loading ? (
-        <div role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">
-          {t('writing.sourceRequired')}
+        <div role="status" className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+          <span className="min-w-0">{t('writing.sourceRequired')}</span>
+          {onSwitchToSource ? (
+            <button
+              type="button"
+              className="inline-flex h-6 shrink-0 items-center rounded-md bg-foreground/[0.05] px-2 text-foreground transition-colors hover:bg-foreground/[0.09] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              onClick={onSwitchToSource}
+            >
+              {t('writing.switchToSource')}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {error ? (

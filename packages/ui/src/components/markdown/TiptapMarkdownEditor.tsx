@@ -3,6 +3,7 @@
 // pos: Shared Markdown editor used by app document and writing surfaces
 
 import { locateDocumentSearch, type DocumentSearchTarget, type DocumentSearchLocation } from './document-search'
+import { FOOTNOTE_DEFINITION, joinFrontmatter, splitFrontmatter } from './manuscript-source'
 import * as React from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
@@ -17,10 +18,10 @@ import { Markdown as OfficialMarkdown } from '@tiptap/markdown'
 import { Extension, type MarkdownToken } from '@tiptap/core'
 import { Lexer } from 'marked'
 import Paragraph from '@tiptap/extension-paragraph'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
 import { closeHistory } from '@tiptap/pm/history'
 import type { Editor } from '@tiptap/react'
-import { EditorState } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, Selection, type Transaction } from '@tiptap/pm/state'
 import {
   Bold,
   Code,
@@ -303,19 +304,22 @@ function TiptapFixedToolbar({
 }
 
 
-export function getOfficialMarkdown(editor: Editor, original = ''): string | null {
+export function getOfficialMarkdown(editor: Editor, original = '', header = ''): string | null {
   if (editor.isDestroyed) return null
   try {
-    const markdown = editor.getMarkdown()
+    let markdown = editor.getMarkdown()
     if (typeof markdown !== 'string') return null
     // MarkdownManager collapses whitespace-only documents, including paragraph breaks.
     if (!markdown) {
       const { doc } = editor.state
       const text = doc.textBetween(0, doc.content.size, '\n')
-      return /^\s*$/.test(text) ? text : null
+      if (!/^\s*$/.test(text)) return null
+      const json = doc.toJSON()
+      if (!doc.content.content.some(node => node.attrs.blankMarker)) return joinFrontmatter(header, text)
+      markdown = editor.markdown!.renderNodes(json, json)
     }
     const ending = original.match(/\r?\n$/)?.[0]
-    return ending && !markdown.endsWith('\n') ? markdown + ending : markdown
+    return joinFrontmatter(header, ending && !markdown.endsWith('\n') ? markdown + ending : markdown)
   } catch {
     return null
   }
@@ -353,75 +357,151 @@ function scheduleShikiRefresh(editor: any) {
   setTimeout(run, 220)
 }
 
-// Consume the currency sign before inline math can pair it with the next price.
-// Marked handles code spans, fences and link destinations outside this tokenizer.
+// Dollars in prose are money unless they clearly delimit a formula: `$5，剩下$三块`
+// and `$三块，花了$5` stay text, `$2x$` is math. A formula that starts with a digit
+// holds no spaces and no prose outside its braces. Marked skips code and link targets.
+function isLiteralDollar(source: string): boolean {
+  if (!/^\$[^$\uFEFF]/.test(source)) return false
+  const latex = source.match(/^\$([^$]+)\$(?![$\d])/)?.[1]
+  return latex === undefined || (/^\d/.test(latex) && /[^!-~]/.test(latex.replace(/\{[^{}]*\}/g, '')))
+}
+
 export const Currency = Extension.create({
   name: 'currency',
   markdownTokenizer: {
     name: 'currency',
     level: 'inline',
-    start: source => source.search(/\$\d/),
-    tokenize: source => /^\$\d/.test(source) && !/^\$\d[^\s$]*\$(?!\d)/.test(source)
-      ? { type: 'text', raw: '$', text: '$' }
-      : undefined,
+    start: source => source.indexOf('$'),
+    tokenize: source => isLiteralDollar(source) ? { type: 'text', raw: '$', text: '$' } : undefined,
   },
 })
 
 export function preprocessMarkdownForOfficial(markdown: string): string {
   if (!markdown.includes('$$')) return markdown
-  // Convert same-line formulas to inline math only outside code.
+  // Convert same-line formulas to inline math only outside code. Next to a digit the
+  // result would read as money; a BOM marks it as math and the tokenizer trims it.
   return markdown.replace(
     /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$|`[^`\n]*`|\$\$([^\n]+?)\$\$/gm,
-    (raw, _fence, latex?: string) => latex === undefined ? raw : `$${latex}$`,
+    (raw, _fence, latex: string | undefined, offset: number) => {
+      if (latex === undefined) return raw
+      const ambiguous = /^\d/.test(latex) || /\d/.test(markdown[offset + raw.length] ?? '')
+      return `$${ambiguous ? '\uFEFF' : ''}${latex}$`
+    },
   )
 }
 
 // Limit relaxed escaping to unmarked prose. Keep the standard serializer for
 // literal escapes, links, emphasis, code, and anything resembling HTML.
 export const ProseParagraph = Paragraph.extend({
+  addAttributes() {
+    // `&nbsp;` alone on a line loads as an empty paragraph. Remember the source text,
+    // because the standard serializer writes the first empty paragraph as nothing.
+    return { ...this.parent?.(), blankMarker: { default: null, rendered: false, keepOnSplit: false } }
+  },
+  parseMarkdown(token, helpers) {
+    const node = Paragraph.config.parseMarkdown!(token, helpers)
+    const marker = token.tokens?.[0]?.raw
+    return marker && 'type' in node && node.type === 'paragraph' && !node.content?.length
+      ? { ...node, attrs: { blankMarker: marker } }
+      : node
+  },
   renderMarkdown(node, helpers, context) {
-    const child = node.content?.length === 1 ? node.content[0] : undefined
-    if (child?.type === 'text' && !child.marks?.length && child.text) {
-      const text = child.text
-      if (/[<>\[\]*_~]|&nbsp;/.test(text) && !/[\\`]|&(?!nbsp;)/.test(text) && text !== '&nbsp;') {
-        const tokens = Lexer.lex(text)
-        const first = tokens[0]
-        const inline = first?.type === 'paragraph' ? first.tokens : undefined
-        if (tokens.length === 1 && inline?.length === 1
-          && inline[0]?.type === 'text' && inline[0].text === text) return text
+    const content = node.content ?? []
+    if (!content.length && node.attrs?.blankMarker) return node.attrs.blankMarker
+    if (content.every(child => child.type === 'hardBreak' || (child.type === 'text' && !child.marks?.length))) {
+      const text = content.map(child => child.text ?? '\n').join('')
+      if (/[<>\[\]*_~]|&nbsp;/.test(text) && !/[\\`]|&(?!nbsp;)/.test(text) && text !== '&nbsp;'
+        && !FOOTNOTE_DEFINITION.test(text)
+        // A list item would turn a leading `[ ]` into its checkbox.
+        && !(context?.parentType === 'listItem' && /^\s*\[[ xX]\]/.test(text))) {
+        const markdown = content.map(child => child.text ?? '  \n').join('')
+        const tokens = Lexer.lex(markdown)
+        const inline = tokens.length === 1 && tokens[0]?.type === 'paragraph' ? tokens[0].tokens ?? [] : []
+        if (inline.every(token => token.type === 'text' || token.type === 'br')
+          && inline.map(token => token.type === 'text' ? token.text : '\n').join('') === text) return markdown
       }
     }
     return Paragraph.config.renderMarkdown!(node, helpers, context)
   },
 })
 
+/** Turns `before` into `after` without a replacement ever crossing a block boundary. */
+function patchBlock(tr: Transaction, before: ProseMirrorNode, after: ProseMirrorNode, start: number) {
+  if (before.isTextblock) {
+    const from = before.content.findDiffStart(after.content)
+    if (from === null) return
+    const end = before.content.findDiffEnd(after.content)!
+    // Repeated text can make the forward and backward scans overlap.
+    const overlap = Math.max(0, from - Math.min(end.a, end.b))
+    tr.replace(start + from, start + end.a + overlap, after.slice(from, end.b + overlap))
+    return
+  }
+
+  let first = 0
+  let last = before.childCount
+  let lastAfter = after.childCount
+  let from = start
+  let to = start + before.content.size
+  while (first < last && first < lastAfter && before.child(first).eq(after.child(first))) {
+    from += before.child(first++).nodeSize
+  }
+  while (last > first && lastAfter > first && before.child(last - 1).eq(after.child(lastAfter - 1))) {
+    to -= before.child(--last).nodeSize
+    lastAfter--
+  }
+  if (last !== lastAfter) {
+    tr.replaceWith(from, to, after.content.content.slice(first, lastAfter))
+    return
+  }
+  // Separate edits above and below the caret must not replace the block between
+  // them. Work backwards so the original offsets remain valid.
+  while (last > first) {
+    const old = before.child(--last)
+    const node = after.child(last)
+    to -= old.nodeSize
+    if (old.type === node.type && !old.isLeaf
+      && old.type.validContent(old.content) && node.type.validContent(node.content)) {
+      for (const [name, value] of Object.entries(node.attrs)) {
+        if (old.attrs[name] !== value) tr.setNodeAttribute(to, name, value)
+      }
+      patchBlock(tr, old, node, to + 1)
+    } else {
+      tr.replaceWith(to, to + old.nodeSize, node)
+    }
+  }
+}
+
+/** ProseMirror's default would select a nearby divider or image, and the next key would replace it. */
+function caretNear(position: ResolvedPos): Selection {
+  return Selection.findFrom(position, 1, true) ?? Selection.findFrom(position, -1, true) ?? Selection.near(position)
+}
+
 export function applyMarkdownReload(editor: Editor, markdown: string) {
   const { state, schema } = editor
   const parsed = editor.markdown!.parse(markdown)
-  const next = parsed.content?.length ? schema.nodeFromJSON(parsed) : schema.topNodeType.createAndFill()!
-  const tr = closeHistory(state.tr).setMeta('addToHistory', false).setMeta('preventUpdate', true)
-  function patch(before: ProseMirrorNode, after: ProseMirrorNode, offset: number) {
-    const start = before.content.findDiffStart(after.content)
-    if (start === null) return
-    const end = before.content.findDiffEnd(after.content)!
-    // Repeated text can make the forward and backward scans overlap.
-    const overlap = Math.max(0, start - Math.min(end.a, end.b))
-    tr.replace(offset + start, offset + end.a + overlap, after.slice(start, end.b + overlap))
+  let next = parsed.content?.length ? schema.nodeFromJSON(parsed) : schema.topNodeType.createAndFill()!
+  // The editor keeps an empty paragraph after a final table or list. Expect it here
+  // too, otherwise every such reload would look like a changed block count.
+  const { lastChild } = state.doc
+  if (lastChild?.type.name === 'paragraph' && !lastChild.childCount && next.lastChild!.type !== lastChild.type) {
+    next = next.copy(next.content.addToEnd(lastChild.type.create()))
   }
 
-  // Separate edits above and below the caret must not replace the paragraph
-  // between them. Work backwards so the original offsets remain valid.
-  if (state.doc.childCount === next.childCount) {
-    let offset = state.doc.content.size
-    for (let i = next.childCount - 1; i >= 0; i--) {
-      const before = state.doc.child(i)
-      const after = next.child(i)
-      offset -= before.nodeSize
-      if (before.sameMarkup(after)) patch(before, after, offset + 1)
-      else tr.replaceWith(offset, offset + before.nodeSize, after)
-    }
-  } else {
-    patch(state.doc, next, 0)
+  const reload = () => closeHistory(state.tr).setMeta('addToHistory', false).setMeta('preventUpdate', true)
+  let tr = reload()
+  let exact = false
+  try {
+    patchBlock(tr, state.doc, next, 0)
+    exact = tr.doc.eq(next)
+  } catch {
+    // Markdown can parse into content the schema rejects, such as an image inside a paragraph.
+  }
+  // Correct text outranks the caret and undo steps that a full replacement gives up.
+  if (!exact) tr = reload().replaceWith(0, state.doc.content.size, next)
+  const { selection } = tr
+  if (selection instanceof NodeSelection
+    && !(state.selection instanceof NodeSelection && state.selection.node.eq(selection.node))) {
+    tr.setSelection(caretNear(selection.$from))
   }
   if (tr.docChanged) editor.view.dispatch(tr)
 }
@@ -514,6 +594,10 @@ async function handleDroppedOrPastedFiles(
       const src = await readFileAsDataUrl(file)
       const dimensions = await readImageDimensions(src)
       insertImageNode(editor, src, pos, dimensions)
+      // In an empty document Chromium keeps typing above the new image, although the DOM
+      // selection already reads as the paragraph below it. Setting it again clears that.
+      editor.view.dom.ownerDocument.getSelection()?.removeAllRanges()
+      editor.view.focus()
       continue
     }
 
@@ -656,11 +740,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     ]
   }, [placeholder])
 
-  const initialContent = preprocessMarkdownForOfficial(content)
+  const initial = splitFrontmatter(content)
+  // Fixed at load: text typed below the header must never be absorbed into it.
+  const headerRef = React.useRef(initial.header)
 
   const editor = useEditor({
     extensions,
-    content: initialContent,
+    content: preprocessMarkdownForOfficial(initial.body),
     immediatelyRender: false,
     contentType: 'markdown',
     editable,
@@ -703,7 +789,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       if (isApplyingExternalContentRef.current || !transaction.docChanged || !editor.isEditable) return
       hasLocalEditsRef.current = true
       if (onUpdateRef.current) {
-        const md = getOfficialMarkdown(editor, prevContentRef.current)
+        const md = getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
         if (md !== null) {
           lastEmittedMarkdownRef.current = md
           onUpdateRef.current(md)
@@ -729,7 +815,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   React.useImperativeHandle(ref, () => ({
     getMarkdownSnapshot() {
       if (!editor || syncedContent?.identity !== contentIdentity) return null
-      return getOfficialMarkdown(editor, prevContentRef.current)
+      return getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
     },
   }), [editor, contentIdentity, syncedContent?.identity])
 
@@ -753,7 +839,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         return
       }
 
-      const currentMd = switched ? null : getOfficialMarkdown(editor, prevContentRef.current)
+      const currentMd = switched ? null : getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
       const syncAction = getIncomingContentSyncAction({
         previousContent: prevContentRef.current,
         incomingContent: content,
@@ -768,18 +854,22 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         return
       }
 
+      // A file opens empty and receives its text under the same identity.
+      const opening = switched || (!prevContentRef.current && !hasLocalEditsRef.current)
       try {
         isApplyingExternalContentRef.current = true
         hasLocalEditsRef.current = false
-        const normalized = preprocessMarkdownForOfficial(content)
-        if (switched) {
+        const { header, body } = splitFrontmatter(content)
+        const normalized = preprocessMarkdownForOfficial(body)
+        if (opening) {
           editor.commands.setContent(normalized, { contentType: 'markdown', emitUpdate: false })
           // Rebuild plugin state even for identical bodies to discard undo AND redo.
-          const { state } = editor
-          editor.view.updateState(EditorState.create({ doc: state.doc, plugins: state.plugins }))
+          const { doc, plugins } = editor.state
+          editor.view.updateState(EditorState.create({ doc, plugins, selection: caretNear(doc.resolve(0)) }))
         } else {
           applyMarkdownReload(editor, normalized)
         }
+        headerRef.current = header
         prevIdentityRef.current = contentIdentity
         lastEmittedMarkdownRef.current = null
       } finally {
@@ -799,12 +889,12 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   React.useEffect(() => {
     if (!editor || !editable || !searchTarget || handledSearchRef.current === searchTarget.requestId) return
     const source = hasLocalEditsRef.current
-      ? getOfficialMarkdown(editor, prevContentRef.current)
+      ? getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
       : content
     if (source === null) return
     handledSearchRef.current = searchTarget.requestId
     const location = locateDocumentSearch(source, searchTarget, editor.state.doc, value =>
-      editor.schema.nodeFromJSON(editor.markdown!.parse(preprocessMarkdownForOfficial(value))))
+      editor.schema.nodeFromJSON(editor.markdown!.parse(preprocessMarkdownForOfficial(splitFrontmatter(value).body))))
     if (location.from !== undefined && location.to !== undefined) {
       editor.chain().focus().setTextSelection({ from: location.from, to: location.to }).scrollIntoView().run()
     }

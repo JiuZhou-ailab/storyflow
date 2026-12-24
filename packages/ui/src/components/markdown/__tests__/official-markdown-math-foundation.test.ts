@@ -16,6 +16,7 @@ import {
   applyMarkdownReload,
   insertImageNode,
 } from '../TiptapMarkdownEditor'
+import { requiresSourceView } from '../manuscript-source'
 import { applySelectionAiResult } from '../TiptapBubbleMenus'
 import { tiptapCodeBlock } from '../TiptapCodeBlockView'
 import { MermaidBlock } from '../extensions/MermaidBlock'
@@ -46,6 +47,30 @@ describe('official markdown + mathematics foundation', () => {
     expect(normalized).toContain('formula $E=mc^2$')
     const code = '`$$x$$`\n\n```txt\n$5 ¤5 $$x$$\n```'
     expect(preprocessMarkdownForOfficial(code)).toBe(code)
+  })
+
+  it.each([
+    ['花了$5，剩下$三块', 0, undefined],
+    ['剩下$三块，花了$5', 0, undefined],
+    ['$5 ¤5', 0, undefined],
+    ['从$5 到$6，共$7', 0, undefined],
+    ['公式 $x$ 价 $5 和 $6', 1, undefined],
+    ['a $2x$ b', 1, undefined],
+    ['a $2\\text{元}$ b', 1, undefined],
+    ['a $$2 + 3$$ b', 1, 'a $2 + 3$ b'],
+    ['$$2 + 3$$', 1, '$2 + 3$'],
+    ['共$$x$$2个', 1, '共$x$2个'],
+  ] as const)('tells money from formulas: %s', (source, formulas, saved) => {
+    const editor = new Editor({
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Mathematics, Currency, Markdown],
+      content: preprocessMarkdownForOfficial(source),
+      contentType: 'markdown',
+    })
+    let count = 0
+    editor.state.doc.descendants(node => { if (node.type.name === 'inlineMath') count++ })
+    expect(count).toBe(formulas)
+    expect(editor.getMarkdown()).toBe(saved ?? source)
+    editor.destroy()
   })
 
   it('round-trips official math without inlineMath placeholder leakage', () => {
@@ -268,8 +293,8 @@ describe('manuscript snapshots', () => {
   function open(content: string) {
     const editor = new Editor({
       extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Image, Markdown],
-      content,
-      contentType: 'markdown',
+      // TipTap needs a window to create a document from an empty string.
+      ...(content ? { content, contentType: 'markdown' as const } : { content: { type: 'doc', content: [{ type: 'paragraph' }] } }),
     })
     // Headless TipTap has a view proxy but skips mount-time plugin registration.
     Object.defineProperty(editor, 'isDestroyed', { value: false })
@@ -318,6 +343,41 @@ describe('manuscript snapshots', () => {
     const reopened = open(snapshot)
     expect(reopened.state.doc.textContent).toBe(editor.state.doc.textContent)
     reopened.destroy()
+    editor.destroy()
+  })
+
+  it('keeps list brackets escaped so they do not reopen as checkboxes', () => {
+    const source = '- \\[ \\] 待定\n- \\[x\\] 甲\n- [备注] 乙'
+    const editor = open(source)
+    expect(getOfficialMarkdown(editor)).toBe(source)
+    editor.commands.setContent('\\[ \\] 段落', { contentType: 'markdown' })
+    expect(getOfficialMarkdown(editor)).toBe('[ ] 段落')
+    editor.destroy()
+  })
+
+  it('escapes typed text that would lock the document as a footnote or comment', () => {
+    for (const text of ['[^1]: 说明 文字', '[^1]: 说明', '<!-- 旁白 -->', '甲 <!-- 旁白 --> 乙', '甲 <!-- 乙']) {
+      const editor = open('')
+      editor.view.dispatch(editor.state.tr.insertText(text))
+      const snapshot = getOfficialMarkdown(editor)!
+      expect(requiresSourceView(snapshot)).toBe(false)
+      const reopened = open(snapshot)
+      expect(reopened.state.doc.textContent).toBe(text)
+      reopened.destroy()
+      editor.destroy()
+    }
+  })
+
+  it('keeps a user-written &nbsp; line, with or without blank lines around it', () => {
+    for (const source of ['甲\n\n&nbsp;\n\n乙', '甲\n\n&nbsp;\n\n&nbsp;\n\n乙', '甲  \n&nbsp;  \n乙', '&nbsp;', '> &nbsp;\n>\n> 乙']) {
+      const editor = open(source)
+      expect(getOfficialMarkdown(editor)).toBe(source)
+      editor.destroy()
+    }
+    const editor = open('甲\n\n&nbsp;\n\n乙')
+    editor.commands.setTextSelection(4)
+    editor.view.dispatch(editor.state.tr.insertText('写'))
+    expect(getOfficialMarkdown(editor)).toBe('甲\n\n写\n\n乙')
     editor.destroy()
   })
 

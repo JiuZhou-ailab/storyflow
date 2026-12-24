@@ -2100,8 +2100,9 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "エディターの最新の内容を読み取れませんでした。もう一度保存してください。",
-  "writing.sourceRequired": "未対応の Markdown 構文を保持するため、原文表示に切り替えて編集してください。",
+  "writing.sourceRequired": "コメントまたは脚注が含まれているため、執筆表示では閲覧のみ可能です。",
   "writing.switchBlockedByUnsavedEdits": "ファイルを切り替える前に、この文書を保存してください。",
+  "writing.switchToSource": "原文表示に切り替える",
   "writing.totalCharacters": "合計 {{count}} 文字",
   "writing.workspace": "執筆ワークスペース",
   "writing.workspaceUnavailable": "プロジェクトディレクトリが検出されません"

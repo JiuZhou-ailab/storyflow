@@ -151,13 +151,20 @@ describe('novel writing workspace layout', () => {
     expect(html).not.toContain('Source')
   })
 
-  it('protects metadata, comments and footnotes outside code in the writing view', async () => {
-    const { requiresSourceView } = await import('../NovelDocumentEditorPanel')
-    expect(requiresSourceView('---\ntitle: Chapter\ntags: [test]\n---\nBody')).toBe(true)
-    expect(requiresSourceView('Body <!-- comment -->')).toBe(true)
-    expect(requiresSourceView('Body[^1]\n\n[^1]: note')).toBe(true)
-    expect(requiresSourceView('```md\n<!-- example -->\n[^1]: note\n```')).toBe(false)
-    expect(requiresSourceView('Ordinary **text**')).toBe(false)
+  it('offers the source view only when comments or footnotes make the writing view read-only', () => {
+    const render = (content: string) => renderLocalized(
+      <NovelDocumentEditorPanel
+        file={{ path: '/novel/a.md', relativePath: 'a.md' }}
+        content={content}
+        loading={false}
+        saving={false}
+        onSwitchToSource={() => {}}
+      />
+    )
+    expect(render('Body <!-- comment -->')).toContain('Switch to Source view</button>')
+    const withHeader = render('---\ntitle: Chapter\n---\n\n正文')
+    expect(withHeader).not.toContain('Switch to Source view')
+    expect(withHeader).toContain('Total 2 characters')
   })
 
   it('counts punctuation while folding ellipsis variants as one writing character', () => {

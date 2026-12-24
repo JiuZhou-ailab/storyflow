@@ -2100,8 +2100,9 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "Der aktuelle Editorinhalt konnte nicht gelesen werden. Versuche erneut zu speichern.",
-  "writing.sourceRequired": "Bearbeite dieses Dokument in der Quelltextansicht, um nicht unterstütztes Markdown zu erhalten.",
+  "writing.sourceRequired": "Dieses Dokument enthält Kommentare oder Fußnoten und ist in der Schreibansicht schreibgeschützt.",
   "writing.switchBlockedByUnsavedEdits": "Speichere dieses Dokument, bevor du die Datei wechselst.",
+  "writing.switchToSource": "Zur Quelltextansicht wechseln",
   "writing.totalCharacters": "Gesamt {{count}} Zeichen",
   "writing.workspace": "Schreib-Workspace",
   "writing.workspaceUnavailable": "Projektverzeichnis nicht erkannt"

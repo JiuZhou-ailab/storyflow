@@ -3513,20 +3513,21 @@ function AppShellContent({
       {t(`textDocument.${selectedNovelDocumentStatus.status}`)}
     </span>
   ) : null
+  const switchWritingDocumentView = (view: WritingDocumentView) => {
+    if (!selectedNovelFile || !flushSelectedNovelDocument()) return
+    const path = selectedNovelFile.path
+    setNovelSourceViewPaths(current => {
+      const next = new Set(current)
+      if (view === 'source') next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }
   const writingDocumentViewToggle = selectedNovelFile && canWriteInRichText(selectedNovelFile.path) ? (
     <SettingsSegmentedControl<WritingDocumentView>
       size="sm"
       value={selectedNovelDocumentView}
-      onValueChange={(view) => {
-        if (!flushSelectedNovelDocument()) return
-        const path = selectedNovelFile.path
-        setNovelSourceViewPaths(current => {
-          const next = new Set(current)
-          if (view === 'source') next.add(path)
-          else next.delete(path)
-          return next
-        })
-      }}
+      onValueChange={switchWritingDocumentView}
       options={[
         { value: 'writing', label: t('textDocument.viewWriting') },
         { value: 'source', label: t('textDocument.viewSource') },
@@ -3568,6 +3569,7 @@ function AppShellContent({
                       onAskAiForSelection={handleAskAiForNovelSelection}
                       onAddSelectionToChat={handleAddNovelSelectionToChat}
                       onSendSelectionToChat={handleSendNovelSelectionToChat}
+                      onSwitchToSource={() => switchWritingDocumentView('source')}
                     />
                   ) : (
                     <>
