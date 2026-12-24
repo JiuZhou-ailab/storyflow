@@ -65,14 +65,16 @@ export async function recoverFailedSend({
     if (isConfirmed()) return 'accepted'
   }
 
+  const stored = Boolean(optimisticMessageId && host?.messages.some(message =>
+    message.id === optimisticMessageId && message.role === 'user' && message.isPending === false))
   updateSession(session => {
     const recovery = loadHost
       ? reconcileFailedSend(session, host, optimisticMessageId, wasProcessing)
       : session
     return {
       isProcessing: runStateChanged ? session.isProcessing : recovery.isProcessing,
-      messages: [...recovery.messages, errorMessage],
+      messages: stored ? recovery.messages : [...recovery.messages, errorMessage],
     }
   })
-  return 'unknown'
+  return stored ? 'accepted' : 'unknown'
 }

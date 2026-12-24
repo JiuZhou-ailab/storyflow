@@ -78,6 +78,7 @@ import {
   replaceLoadedSessionAtom,
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
+  sessionDraftsAtom,
   sessionMetaMapAtom,
   sessionMetadataReadyAtom,
   sessionIdsAtom,
@@ -1620,6 +1621,7 @@ function AppContent() {
     let optimisticMessageId: string | undefined
     let wasProcessing = false
     let previewStarted = false
+    let rejected = false
     try {
       const session = store.get(sessionAtomFamily(sessionId))
       const connectionSlug = resolveEffectiveConnectionSlug(
@@ -1806,20 +1808,25 @@ function AppContent() {
       if (optimisticMessageId) sessionDrafts.awaitConfirmation(optimisticMessageId, sessionId, receipt)
 
       // Step 6: Send to Claude with processed attachments + stored attachments for persistence
-      await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, {
+      const result = await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, {
+        reportRejection: true,
         skillSlugs,
         badges: badges.length > 0 ? badges : undefined,
         optimisticMessageId,
         oneTimeContext: sendOptions?.oneTimeContext,
         hideUserMessage,
       })
+      if (result && !result.accepted) {
+        rejected = true
+        throw new Error(result.error)
+      }
       if (optimisticMessageId) sessionDrafts.confirm(optimisticMessageId)
       else sessionDrafts.accept(receipt)
       return 'accepted' as const
     } catch (error) {
       console.error('Failed to send message:', error)
       const sessionAtom = sessionAtomFamily(sessionId)
-      return recoverFailedSend({
+      const outcome = await recoverFailedSend({
         getSession: () => store.get(sessionAtom),
         updateSession: update => updateSessionById(sessionId, update),
         subscribe: listener => store.sub(sessionAtom, listener),
@@ -1835,6 +1842,12 @@ function AppContent() {
           timestamp: Date.now(),
         },
       })
+      if (outcome === 'accepted' && optimisticMessageId) sessionDrafts.confirm(optimisticMessageId)
+      if (outcome === 'unknown' && (!previewStarted || rejected)) {
+        if (optimisticMessageId) sessionDrafts.reject(optimisticMessageId)
+        return 'rejected' as const
+      }
+      return outcome
     }
   }, [
     updateSessionById,
@@ -1876,7 +1889,13 @@ function AppContent() {
   // Handle input draft changes per session with debounced persistence
 
   // Cleanup draft save timers on unmount to prevent memory leaks
-  useEffect(() => () => sessionDrafts.dispose(), [sessionDrafts])
+  useEffect(() => {
+    store.set(sessionDraftsAtom, sessionDrafts)
+    return () => {
+      store.set(sessionDraftsAtom, null)
+      sessionDrafts.dispose()
+    }
+  }, [store, sessionDrafts])
 
   // Reads the live store without triggering re-renders
   const getDraft = useCallback((sessionId: string) => sessionDrafts.getText(sessionId), [sessionDrafts])

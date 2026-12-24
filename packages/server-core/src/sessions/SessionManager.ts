@@ -2801,6 +2801,15 @@ export class SessionManager implements ISessionManager {
     await this.updatePendingPlan(sessionId, markPendingPlanExecutionDispatched)
   }
 
+  async releasePendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void> {
+    await this.updatePendingPlan(sessionId, managed => {
+      const claim = managed.pendingPlanExecution
+      if (claim?.executionDispatched && claim.planPath === planPath && claim.draftInputSnapshot === draftInputSnapshot) {
+        managed.pendingPlanExecution = { ...claim, executionDispatched: false }
+      }
+    })
+  }
+
   async clearPendingPlanExecution(sessionId: string, expectedWaitingPath?: string): Promise<void> {
     const expected = this.getMutableSession(sessionId)?.pendingPlanExecution
     await this.updatePendingPlan(sessionId, managed => {

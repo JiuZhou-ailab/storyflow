@@ -260,6 +260,28 @@ describe('sendMessage durability', () => {
       expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution).toEqual(ready)
     })
 
+    it('allows a desktop retry only for the rejected plan and note', async () => {
+      await sm.markCompactionComplete(id)
+      await sm.markPendingPlanExecutionDispatched(id)
+      const writer = injectDiskFull(() => true)
+      try {
+        await expect(sendViaRpc(id, 'approval', { reportRejection: true })).resolves.toEqual({
+          accepted: false, error: expect.stringContaining('ENOSPC'),
+        })
+      } finally {
+        writer.mockRestore()
+      }
+      const release = (draftInputSnapshot?: string) => rpcHandlers().get(RPC_CHANNELS.sessions.COMMAND)!(
+        rpcContext, id, { type: 'releasePendingPlanExecution', planPath: ready.planPath, draftInputSnapshot },
+      )
+      await release('different note')
+      expect(sm.getPendingPlanExecution(id)?.executionDispatched).toBe(true)
+      await release(ready.draftInputSnapshot)
+      expect(loadStoredSession(tmpRoot, id)?.pendingPlanExecution).toEqual(ready)
+      await sm.markPendingPlanExecutionDispatched(id)
+      await expect(sm.markPendingPlanExecutionDispatched(id)).rejects.toThrow()
+    })
+
     it('releases a rejected approval without persisting its message', async () => {
       await sm.markCompactionComplete(id)
       await sm.markPendingPlanExecutionDispatched(id)

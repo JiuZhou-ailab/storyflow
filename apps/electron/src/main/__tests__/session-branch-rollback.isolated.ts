@@ -317,6 +317,7 @@ mock.module('@craft-agent/shared/sessions', () => ({
   setPendingPlanExecution: async () => {},
   markCompactionComplete: async () => {},
   markPendingPlanExecutionDispatched: async () => {},
+  releasePendingPlanExecution: async () => {},
   clearPendingPlanExecution: async () => {},
   getPendingPlanExecution: async () => null,
   getSessionAttachmentsPath: () => '/tmp/attachments',

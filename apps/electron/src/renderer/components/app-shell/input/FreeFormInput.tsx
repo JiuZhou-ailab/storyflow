@@ -933,8 +933,6 @@ export function FreeFormInput({
   React.useEffect(() => {
     if (!sessionId) return
 
-    let hasExecuted = false
-
     const isExpectedReconnectError = (error: unknown): boolean => {
       const message = error instanceof Error ? error.message : String(error)
       return message.includes('Connection closed')
@@ -946,7 +944,6 @@ export function FreeFormInput({
     const executePendingPlan = async (held?: DraftClaim) => {
       let claim = held
       try {
-        if (hasExecuted) return
         const pending = await window.electronAPI.getPendingPlanExecution(sessionId)
         if (!pending || pending.awaitingCompaction || pending.executionDispatched) return
 
@@ -956,9 +953,6 @@ export function FreeFormInput({
           type: 'markPendingPlanExecutionDispatched',
         })
 
-        // Compaction completed but we never sent the execution message (page reloaded).
-        // Send it now and clear the pending state.
-        hasExecuted = true
         const executionMessage = buildPlanApprovalMessage({
           planPath: pending.planPath,
           draftInput: pending.draftInputSnapshot,
@@ -971,9 +965,15 @@ export function FreeFormInput({
         const outcome = await onSubmitRef.current(executionMessage, undefined, undefined, { draft: claim })
         if (outcome === 'accepted' && isSavedNote) clearLocalText(note)
 
-        await window.electronAPI.sessionCommand(sessionId, {
-          type: 'clearPendingPlanExecution',
-        })
+        // Acceptance consumes the plan on the Host. A lost reply must leave the
+        // dispatch claim intact, even if this composer remounts.
+        if (outcome === 'rejected') {
+          await window.electronAPI.sessionCommand(sessionId, {
+            type: 'releasePendingPlanExecution',
+            planPath: pending.planPath,
+            draftInputSnapshot: pending.draftInputSnapshot,
+          })
+        }
       } catch (error) {
         if (!isExpectedReconnectError(error)) {
           console.error('[FreeFormInput] Failed to resume pending plan execution:', error)

@@ -56,7 +56,7 @@ const deferred = <T = void>() => Promise.withResolvers<T>()
 
 const host = {
   /** Resolves when the Host acknowledges the send. */
-  send: async (_message: SentMessage): Promise<void> => {},
+  send: async (_message: SentMessage): ReturnType<ElectronAPI['sendMessage']> => {},
   store: async () => {},
   rewind: async (): Promise<SessionRewindResult> => { throw new Error('no rewind scripted') },
   lookup: async () => {},
@@ -96,7 +96,9 @@ const overrides: Partial<ElectronAPI> = {
   sendMessage: async (sessionId, text, attachments, _stored, options) => {
     const message = { sessionId, text, files: (attachments ?? []).map(item => item.name), id: options!.optimisticMessageId! }
     sent.push(message)
-    await host.send(message)
+    const result = await host.send(message)
+    if (result && !result.accepted && options?.reportRejection) return result
+    if (pendingPlan?.executionDispatched && text !== '/compact') pendingPlan = null
   },
   rewindSession: () => host.rewind(),
   sessionCommand: (async (_id: string, command: { type: string; planPath?: string; draftInputSnapshot?: string }) => {
@@ -106,10 +108,14 @@ const overrides: Partial<ElectronAPI> = {
         awaitingCompaction: true, executionDispatched: false,
       }
     }
-    if (command.type === 'markPendingPlanExecutionDispatched') pendingPlan!.executionDispatched = true
+    if (command.type === 'markPendingPlanExecutionDispatched') {
+      if (!pendingPlan || pendingPlan.executionDispatched) throw new Error('already dispatched')
+      pendingPlan.executionDispatched = true
+    }
+    if (command.type === 'releasePendingPlanExecution') pendingPlan!.executionDispatched = false
     if (command.type === 'clearPendingPlanExecution') pendingPlan = null
   }) as ElectronAPI['sessionCommand'],
-  getPendingPlanExecution: async () => pendingPlan,
+  getPendingPlanExecution: async id => id === 'chat' ? structuredClone(pendingPlan) : null,
   getHomeDir: async () => '/home/me',
   getToolIconMappings: async () => [],
 }
@@ -208,7 +214,7 @@ const approvePlan = (event: string) => window.dispatchEvent(new CustomEvent(even
 
 // --- Scenarios ------------------------------------------------------------------
 
-async function reconnectAfterLostSend(outcome: 'stored' | 'edited' | 'missing' | 'unconfirmed') {
+async function reconnectAfterLostSend(outcome: 'stored' | 'edited' | 'missing' | 'unconfirmed' | 'away') {
   host.send = async () => { throw new Error('connection lost') }
   await type('hello')
   await attach('mine.txt')
@@ -224,13 +230,48 @@ async function reconnectAfterLostSend(outcome: 'stored' | 'edited' | 'missing' |
   })
   if (outcome === 'edited') await type('new draft')
   chat.messageCount = chat.messages.length
+  if (outcome === 'away') await openPinned('other-project')
   await Promise.all([...reconnectListeners].map(listener => listener(true)))
   await settle()
-  if (outcome === 'stored') {
+  if (outcome === 'away') {
+    await openPinned('chat')
+    await settle()
+  }
+  if (outcome === 'stored' || outcome === 'away') {
     pressEnter()
     await settle()
   }
   return { composer: composer(), saved: await savedDraft(sessionId), sent: sent.length }
+}
+
+async function compactPlan(note: string) {
+  await type(note)
+  const before = sent.length
+  approvePlan('craft:approve-plan-with-compact')
+  await until('compact', () => sent.length > before)
+  await settle()
+  pendingPlan!.awaitingCompaction = false
+  for (let i = 0; i < 2; i++) {
+    emit({ type: 'info', sessionId: 'chat', message: 'Compacted', statusType: 'compaction_complete' })
+  }
+  await settle()
+  emit({ type: 'complete', sessionId: 'chat' })
+  await settle()
+}
+
+async function failedExecution(rejected: boolean) {
+  host.send = async ({ text }) => {
+    if (text === '/compact') return
+    if (rejected) return { accepted: false, error: 'disk full' }
+    throw new Error('connection lost')
+  }
+  await compactPlan('shorter please')
+  const failed = { dispatched: pendingPlan?.executionDispatched, note: pendingPlan?.draftInputSnapshot, text: composer().text }
+  host.send = async () => {}
+  await open('elsewhere')
+  await open('chat')
+  await settle()
+  return { failed, attempts: sent.filter(item => item.text.includes('shorter please')).length, text: composer().text }
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
@@ -357,6 +398,7 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     return { sent: sent.length, composer: composer(), saved: await savedDraft('signed-out') }
   },
 
+  'reconnect: away': () => reconnectAfterLostSend('away'),
   'reconnect: stored': () => reconnectAfterLostSend('stored'),
   'reconnect: edited': () => reconnectAfterLostSend('edited'),
   'reconnect: missing': () => reconnectAfterLostSend('missing'),
@@ -423,6 +465,14 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await settle()
     return { waiting, notes: sent.map(item => item.text.includes('shorter please')), composer: composer(), saved: await savedDraft('chat') }
   },
+
+  async 'plan: consecutive'() {
+    await compactPlan('first note')
+    await compactPlan('second note')
+    return sent.map(({ text }) => text === '/compact' ? text : text.includes('first note') ? 'first' : 'second')
+  },
+  'plan: rejected execution': () => failedExecution(true),
+  'plan: unknown execution': () => failedExecution(false),
 
   async 'plan: note sent once after compaction'() {
     await type('shorter please')

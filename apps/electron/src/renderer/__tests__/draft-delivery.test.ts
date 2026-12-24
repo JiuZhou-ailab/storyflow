@@ -202,3 +202,23 @@ test('a plan approval that fails keeps its note', () => {
 test('a popover composer empties after every message', () => {
   expect(results['popover: every message leaves the box']).toEqual({ sent: 3, left: ['', '', ''] })
 })
+
+test('switching projects before reconnect still settles the original draft on return', () => {
+  expect(results['reconnect: away']).toEqual({ composer: empty, saved: empty, sent: 1 })
+})
+
+test('successive plans execute once each without remounting the composer', () => {
+  expect(results['plan: consecutive']).toEqual(['/compact', 'first', '/compact', 'second'])
+})
+
+test('a refused execution retains the plan and note for a successful retry', () => {
+  expect(results['plan: rejected execution']).toEqual({
+    failed: { dispatched: false, note: 'shorter please', text: 'shorter please' }, attempts: 2, text: '',
+  })
+})
+
+test('an unknown execution keeps its claim and never retries on remount', () => {
+  expect(results['plan: unknown execution']).toEqual({
+    failed: { dispatched: true, note: 'shorter please', text: 'shorter please' }, attempts: 1, text: 'shorter please',
+  })
+})

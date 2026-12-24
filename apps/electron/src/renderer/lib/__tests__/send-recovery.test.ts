@@ -58,3 +58,11 @@ test('a confirmation during the lookup counts as sent', async () => {
     messages: session.messages.map(message => message.id === 'new' ? { ...message, isPending: false } : message),
   }))).toEqual({ outcome: 'accepted', isProcessing: true, ids: ['prior', 'new'] })
 })
+
+test('a durable Host lookup confirms a lost response without a reconnect', async () => {
+  for (const isPending of [undefined, true, false]) {
+    const result = await recover(() => ({}), { messages: [prior, { ...preview, isPending }] })
+    expect(result.outcome).toBe(isPending === false ? 'accepted' : 'unknown')
+    expect(result.ids.includes('error')).toBe(isPending !== false)
+  }
+})

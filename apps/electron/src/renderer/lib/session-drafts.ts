@@ -184,6 +184,10 @@ export class SessionDrafts {
     this.unconfirmed.set(messageId, { sessionId, receipt })
   }
 
+  reject(messageId: string) {
+    this.unconfirmed.delete(messageId)
+  }
+
   unconfirmedSessionIds() {
     return new Set([...this.unconfirmed.values()].map(entry => entry.sessionId))
   }
