@@ -351,15 +351,18 @@ SELECT
   episode.decoded_play_info AS media_variants
 FROM reelshort_app_episode_detail episode
 LEFT JOIN reelshort_app_book_detail book ON book.book_id = episode.book_id
+-- Keep an explicit outer column in the projection. MySQL 8 can lose the
+-- JSON_TABLE correlation with EXISTS or SELECT 1. Limit to one hit per episode.
+JOIN LATERAL (
+  SELECT episode.chapter_id AS playable_chapter_id
+  FROM JSON_TABLE(
+    episode.decoded_play_info,
+    '$[*]' COLUMNS(play_url TEXT PATH '$.PlayURL' NULL ON ERROR)
+  ) AS variant
+  WHERE REGEXP_LIKE(variant.play_url, '^[[:space:]]*https://', 'c')
+  LIMIT 1
+) AS playable_variant ON TRUE
 WHERE JSON_TYPE(episode.decoded_play_info) = 'ARRAY'
-  AND EXISTS (
-    SELECT 1
-    FROM JSON_TABLE(
-      episode.decoded_play_info,
-      '$[*]' COLUMNS(play_url TEXT PATH '$.PlayURL' NULL ON ERROR)
-    ) AS variant
-    WHERE REGEXP_LIKE(variant.play_url, '^[[:space:]]*https://', 'c')
-  )
 """,
     "dataeye": """
 SELECT
@@ -441,7 +444,7 @@ WHERE (%s = '' OR BINARY source_series_id = BINARY %s)
   )
   AND REGEXP_LIKE(CAST(source_series_id AS CHAR), '[^[:space:]]')
   AND REGEXP_LIKE(CAST(source_asset_id AS CHAR), '[^[:space:]]')
-  AND REGEXP_LIKE(series_title, '[^[:space:]]')
+  AND REGEXP_LIKE(CAST(series_title AS CHAR), '[^[:space:]]')
 """
     # App playback comes from the variant checked in its source query.
     if source != "reelshort-app":
