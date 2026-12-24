@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'bun:test';
-import { expandWebhookAction } from './webhook-utils.ts';
+import { executeWebhookRequest, expandWebhookAction } from './webhook-utils.ts';
 import type { WebhookAction } from './types.ts';
 
 const env = {
@@ -86,5 +86,31 @@ describe('expandWebhookAction', () => {
     expect(result.method).toBe('PUT');
     expect(result.bodyFormat).toBe('json');
     expect(result.captureResponse).toBe(true);
+  });
+});
+
+describe('executeWebhookRequest', () => {
+  it('sends UTF-8 Basic auth credentials with Chinese characters', async () => {
+    let authorization: string | null = null;
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        authorization = request.headers.get('Authorization');
+        return new Response('ok');
+      },
+    });
+
+    try {
+      const result = await executeWebhookRequest({
+        type: 'webhook',
+        url: server.url.href,
+        auth: { type: 'basic', username: '用户', password: '密码' },
+      });
+      expect(result.success).toBe(true);
+      expect(authorization).toBe('Basic 55So5oi3OuWvhueggQ==');
+    } finally {
+      server.stop(true);
+    }
   });
 });
