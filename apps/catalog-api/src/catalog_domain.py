@@ -187,7 +187,7 @@ def video_asset(
     asset_id = str(source_asset_id or "").strip()
     playback = str(playback_url or "").strip()
     download = str(download_url or "").strip()
-    if not series_id or not title or not asset_id or not playback:
+    if not series_id or not title or not asset_id or not playback.startswith("https://"):
         return None
     episode_number = positive_int(episode)
     download_method = (
