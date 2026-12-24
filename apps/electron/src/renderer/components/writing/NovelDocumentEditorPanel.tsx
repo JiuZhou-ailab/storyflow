@@ -11,29 +11,12 @@ import {
   formatNovelSelectionChatMessage,
   formatNovelSelectionContextForChat,
 } from '@craft-agent/shared/writing/selection-context'
-import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
+import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle, type TiptapMarkdownEditorProps } from '@/components/markdown'
 import { cn } from '@/lib/utils'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
+import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from '../files/DocumentStatus'
 
-export function countMarkdownTextCharacters(markdown: string): number {
-  const text = markdown
-    .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, ''))
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[[^\]]*]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, '')
-    .replace(/[*_~]/g, '')
-
-  return countTextCharacters(text)
-}
-
-function countTextCharacters(text: string) {
-  const foldedText = text.replace(/(?:\u2026+|\.{3,})/gu, '…')
-  return Array.from(foldedText).filter(character => !/\s/u.test(character)).length
-}
+export { countMarkdownTextCharacters } from '../files/DocumentStatus'
 
 export interface NovelSelectionAiRequest {
   selectedText: string
@@ -46,6 +29,7 @@ export interface NovelSelectionChatRequest {
 
 export interface NovelDocumentEditorPanelProps {
   file?: NovelWorkspaceFile
+  positions?: TiptapMarkdownEditorProps['positions']
   content: string
   searchTarget?: DocumentSearchTarget
   loading: boolean
@@ -68,6 +52,7 @@ export type NovelDocumentEditorPanelHandle = TiptapMarkdownEditorHandle
 
 export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPanelHandle, NovelDocumentEditorPanelProps>(function NovelDocumentEditorPanel({
   file,
+  positions,
   content,
   searchTarget,
   loading,
@@ -115,14 +100,6 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const headerHidden = Boolean(header)
   const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(body))
   const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
-  const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
-  const statusBadgeContent = documentStatus ? (
-    <>
-      {documentStatus}
-      <span aria-hidden="true" className="opacity-45">·</span>
-      <span>{totalCharactersLabel}</span>
-    </>
-  ) : totalCharactersLabel
   const handleAddSelectionToChat = React.useCallback(({ selectedText }: NovelSelectionChatRequest) => {
     if (!file || !onAddSelectionToChat) return
 
@@ -205,6 +182,9 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ref={editorRef}
             content={content}
             contentIdentity={file.path}
+            ariaLabel={file.path.split(/[\\/]/).pop()}
+            loading={loading}
+            positions={positions}
             searchTarget={loading ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
             onSyncedText={handleText}
@@ -215,7 +195,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             toolbarAccessory={toolbarAccessory}
             surface="manuscript"
             showLineNumbers
-            bottomRightAccessory={statusBadgeContent}
+            bottomRightAccessory={<DocumentStatus status={documentStatus} count={loading ? undefined : characterCount} />}
             onAskAiForSelection={onSendSelectionToChat || onAskAiForSelection ? handleAskAiForSelection : undefined}
             onAddSelectionToChat={onAddSelectionToChat ? handleAddSelectionToChat : undefined}
             className="min-h-0 flex-1"

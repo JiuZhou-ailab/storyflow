@@ -4,9 +4,10 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { DocumentSearchTarget } from '@craft-agent/ui'
+import { splitFrontmatter, type DocumentSearchTarget } from '@craft-agent/ui'
 import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
+import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from './DocumentStatus'
 import { TextSource } from './TextSource'
 import { documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
 
@@ -95,6 +96,18 @@ export function TextDocumentAlertBanner({ model, state, save }: {
   )
 }
 
+export function SourceDocumentStatus({ model, state, status }: {
+  model: DocumentModel; state: DocumentState; status: ReactNode
+}) {
+  const path = model.target.path
+  const count = useMemo(() => {
+    if (state.loading || state.page || (state.error && !state.content)) return
+    if (classifyFile(path).type === 'markdown') return countMarkdownTextCharacters(splitFrontmatter(state.content).body)
+    if (/\.txt$/i.test(path)) return countTextCharacters(state.content)
+  }, [path, state.content, state.loading, state.page, state.error])
+  return <DocumentStatus status={status} count={count} />
+}
+
 /** One bar per document: every view of the file shares its status and conflict choice. */
 export function TextDocumentBar({ model, state, save, leading, trailing }: {
   model: DocumentModel; state: DocumentState; save: () => Promise<boolean>; leading?: ReactNode; trailing?: ReactNode
@@ -104,7 +117,9 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
   return <>
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 text-xs">
       {leading}
-      <span role="status" className={cn('mr-auto shrink-0 pl-2', dirty ? 'text-foreground/70' : 'text-muted-foreground')}>{t(`textDocument.${status}`)}</span>
+      <div className={cn('mr-auto flex shrink-0 items-center gap-1 pl-2', dirty ? 'text-foreground/70' : 'text-muted-foreground')}>
+        <SourceDocumentStatus model={model} state={state} status={<span role="status">{t(`textDocument.${status}`)}</span>} />
+      </div>
       {trailing}
     </div>
     <TextDocumentAlertBanner model={model} state={state} save={save} />

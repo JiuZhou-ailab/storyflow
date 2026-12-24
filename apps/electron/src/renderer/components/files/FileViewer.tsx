@@ -6,7 +6,8 @@ import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react
 import { useTranslation } from 'react-i18next'
 import { documentErrorMessage, TextDocument } from './TextDocument'
 import { TextSource } from './TextSource'
-import { ExternalLink, FileText, FileVideo } from 'lucide-react'
+import { ExternalLink, FileText } from 'lucide-react'
+import { externalFileIcon } from './external-file-icon'
 import { Spinner, type DocumentSearchTarget } from '@craft-agent/ui'
 import { classifyFile, isVideoFile } from '@craft-agent/ui/file-classification'
 import { useTheme } from '@/hooks/useTheme'
@@ -110,6 +111,7 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, displayPath,
     ? classification.type
     : 'external'
 
+  const ExternalIcon = previewKind === 'external' ? externalFileIcon(fileName) : FileText
   const openExternalButton = onOpenExternal ? (
     <button
       type="button"
@@ -150,7 +152,7 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, displayPath,
       {/* Non-managed previews render a single relative-path bar; TextDocument owns TextDocumentBar. */}
       {!usesManagedTextDocument && (
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-foreground/[0.06] px-3">
-          <FileText className="size-4 text-muted-foreground shrink-0" />
+          <ExternalIcon className="size-4 text-muted-foreground shrink-0" />
           <p className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={visibleLabel}>
             {visibleLabel}
           </p>
@@ -207,7 +209,7 @@ export function FileViewer({ workspaceId, sessionId, refresh, path, displayPath,
       ) : previewKind === 'external' ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-muted-foreground">
           <div className="flex size-16 items-center justify-center rounded-2xl bg-foreground/[0.04]">
-            <FileVideo className="size-8 opacity-55" />
+            <ExternalIcon className="size-8 opacity-55" />
           </div>
           <p className="max-w-md truncate text-sm font-medium text-foreground/80">{fileName}</p>
           <p className="max-w-md text-xs leading-5">

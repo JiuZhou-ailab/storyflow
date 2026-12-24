@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -2361,6 +2361,10 @@ function AppShellContent({
     && !novelSourceViewPaths.has(selectedNovelDocumentPath)
     ? 'writing'
     : 'source'
+  const documentPositions = React.useMemo(
+    () => activeWorkspaceId ? new Map<string, { head: number; scrollTop: number }>() : undefined,
+    [activeWorkspaceId],
+  )
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
@@ -3584,6 +3588,7 @@ function AppShellContent({
                   {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
+                      positions={documentPositions}
                       className="h-auto min-h-0 flex-1"
                       file={selectedNovelFile}
                       content={selectedNovelDocumentState.content}
@@ -3616,7 +3621,9 @@ function AppShellContent({
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
                         />
                         {writingDocumentStatusNode ? (
-                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
+                          <div className="tiptap-editor-status-badge">
+                            <SourceDocumentStatus model={selectedNovelDocumentModel} state={selectedNovelDocumentState} status={writingDocumentStatusNode} />
+                          </div>
                         ) : null}
                       </div>
                     </>
