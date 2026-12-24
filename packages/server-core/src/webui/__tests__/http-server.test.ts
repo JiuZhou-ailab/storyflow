@@ -502,6 +502,54 @@ describe('startWebuiHttpServer', () => {
     expect(configRes.status).toBe(200)
   })
 
+  it('preserves only the workspace as a query value on login redirects', async () => {
+    const { baseUrl } = await createServer()
+    const query = new URLSearchParams({ workspace: '//other.example/?a=1&b=2' })
+    const response = await fetch(`${baseUrl}/?${query}&next=https://other.example`, { redirect: 'manual' })
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe(`/login?${query}`)
+  })
+
+  it('verifies and resends registration codes without creating a session', async () => {
+    const calls: unknown[] = []
+    const { baseUrl } = await createServer({
+      neonAuth: createNeonAuthConfig({
+        emailSignUpEnabled: true,
+        fetch: async (url, init) => {
+          const body = JSON.parse(String(init?.body))
+          calls.push([String(url).split('/').pop(), body])
+          return body.otp === '111111' ? Response.json({ message: 'Expired' }, { status: 400 }) : Response.json({ success: true })
+        },
+      }),
+    })
+    const email = 'reader@example.com'
+    const post = (path: string, otp?: string) => fetch(`${baseUrl}/api/auth/neon/${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, otp }),
+    })
+    expect((await post('verify', '123')).status).toBe(400)
+    expect((await post('verify', '111111')).status).toBe(400)
+    for (const response of [await post('resend'), await post('verify', '012345')]) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(await response.json()).toEqual({ ok: true })
+    }
+    expect(calls).toEqual([
+      ['verify-email', { email, otp: '111111' }],
+      ['send-verification-otp', { email, type: 'email-verification' }],
+      ['verify-email', { email, otp: '012345' }],
+    ])
+    await post('verify', '123')
+    expect((await post('resend')).status).toBe(429)
+  })
+
+  it('blocks verification and resend when registration is disabled', async () => {
+    const { baseUrl } = await createServer({ neonAuth: createNeonAuthConfig({ emailSignUpEnabled: false }) })
+    for (const action of ['verify', 'resend']) {
+      const result = await fetch(`${baseUrl}/api/auth/neon/${action}`, { method: 'POST' })
+      expect(result.status).toBe(403)
+    }
+  })
+
   it('reports Neon Auth email sign-up verification without setting a local session', async () => {
     const { baseUrl } = await createServer({
       neonAuth: createNeonAuthConfig({
@@ -722,14 +770,15 @@ describe('startWebuiHttpServer', () => {
       }),
     })
 
-    const authUrl = await startFeishuLogin(baseUrl)
+    const start = await fetch(`${baseUrl}/api/auth/feishu/start?workspace=sample`, { redirect: 'manual' })
+    const authUrl = new URL(start.headers.get('location')!)
     const callbackRes = await fetch(
       `${baseUrl}/api/auth/feishu/callback?code=auth_code&state=${authUrl.searchParams.get('state')}`,
       { redirect: 'manual' },
     )
 
     expect(callbackRes.status).toBe(302)
-    expect(callbackRes.headers.get('location')).toBe('/')
+    expect(callbackRes.headers.get('location')).toBe('/?workspace=sample')
     const cookie = extractSessionCookie(callbackRes)
 
     const configRes = await fetch(`${baseUrl}/api/config`, {

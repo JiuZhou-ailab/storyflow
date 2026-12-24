@@ -2,28 +2,55 @@
 // output: React login, registration, verification-pending, and error states.
 // pos: Public authentication UI for the headless Web UI.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
+import { setupI18n } from '@craft-agent/shared/i18n'
+import { initReactI18next, useTranslation } from 'react-i18next'
+import LanguageDetector from 'i18next-browser-languagedetector'
+import { workspaceUrl } from './workspace-url'
 import './login.css'
+
+setupI18n([LanguageDetector, initReactI18next])
 
 type EmailMode = 'sign-in' | 'sign-up'
 type Notice = { kind: 'error' | 'success', message: string } | null
 
-interface AuthConfig {
-  neonEnabled: boolean
-  emailSignUpEnabled: boolean
-  passwordAuthEnabled: boolean
-  feishuEnabled: boolean
-  usernameLoginEnabled: boolean
-}
+function useAuthConfig(provider: 'neon' | 'feishu') {
+  const [attempt, setAttempt] = useState(0)
+  const [data, setData] = useState<Record<string, unknown> | null>(null)
+  const [failed, setFailed] = useState(false)
 
-const DEFAULT_AUTH_CONFIG: AuthConfig = {
-  neonEnabled: false,
-  emailSignUpEnabled: false,
-  passwordAuthEnabled: true,
-  feishuEnabled: false,
-  usernameLoginEnabled: false,
+  useEffect(() => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 8000)
+    let cancelled = false
+    async function load() {
+      try {
+        const response = await fetch(`/api/auth/${provider}/config`, { signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const config = await readJson(response)
+        if (typeof config.enabled !== 'boolean') throw new Error()
+        if (!cancelled) setData(config)
+      } catch {
+        if (!cancelled) setFailed(true)
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [provider, attempt])
+
+  function retry() {
+    setFailed(false)
+    setAttempt(value => value + 1)
+  }
+  return { data, failed, retry }
 }
 
 function formatEmailAuthError(message: unknown): string {
@@ -50,8 +77,18 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
 }
 
 export default function LoginPage() {
-  const [authConfig, setAuthConfig] = useState<AuthConfig>(DEFAULT_AUTH_CONFIG)
-  const [configReady, setConfigReady] = useState(false)
+  const { t } = useTranslation()
+  const neon = useAuthConfig('neon')
+  const feishu = useAuthConfig('feishu')
+  const data = neon.data
+  const authConfig = {
+    neonEnabled: data?.enabled === true,
+    emailSignUpEnabled: data !== null && data.emailSignUpEnabled === true,
+    // The server omits this flag when enabled. Require a valid Neon response first.
+    passwordAuthEnabled: data !== null && (data.passwordAuthEnabled === undefined || data.passwordAuthEnabled === true),
+    usernameLoginEnabled: data?.usernameLoginEnabled === true,
+    feishuEnabled: feishu.data?.enabled === true,
+  }
   const [mode, setMode] = useState<EmailMode>('sign-in')
   const [notice, setNotice] = useState<Notice>(null)
   const [serverNotice, setServerNotice] = useState<Notice>(null)
@@ -59,46 +96,9 @@ export default function LoginPage() {
   const [emailLoading, setEmailLoading] = useState(false)
   const [serverLoading, setServerLoading] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadConfig() {
-      const [neonResult, feishuResult] = await Promise.allSettled([
-        fetch('/api/auth/neon/config'),
-        fetch('/api/auth/feishu/config'),
-      ])
-
-      if (cancelled) return
-
-      const nextConfig = { ...DEFAULT_AUTH_CONFIG }
-      if (neonResult.status === 'fulfilled' && neonResult.value.ok) {
-        const data = await readJson(neonResult.value)
-        nextConfig.neonEnabled = data.enabled === true
-        nextConfig.emailSignUpEnabled = data.emailSignUpEnabled === true
-        nextConfig.passwordAuthEnabled = data.passwordAuthEnabled !== false
-        nextConfig.usernameLoginEnabled = data.usernameLoginEnabled === true
-      }
-      if (feishuResult.status === 'fulfilled' && feishuResult.value.ok) {
-        const data = await readJson(feishuResult.value)
-        nextConfig.feishuEnabled = data.enabled === true
-      }
-
-      setAuthConfig(nextConfig)
-      setConfigReady(true)
-    }
-
-    void loadConfig()
-    return () => { cancelled = true }
-  }, [])
-
-  useEffect(() => {
-    if (!authConfig.emailSignUpEnabled && mode === 'sign-up') setMode('sign-in')
-  }, [authConfig.emailSignUpEnabled, mode])
-
-  const hasAuthMethod = useMemo(
-    () => authConfig.neonEnabled || authConfig.passwordAuthEnabled || authConfig.feishuEnabled,
-    [authConfig],
-  )
+  const hasAuthMethod = authConfig.neonEnabled || authConfig.passwordAuthEnabled || authConfig.feishuEnabled
+  const loadingConfig = (!data && !neon.failed) || (!feishu.data && !feishu.failed)
+  const busy = emailLoading || serverLoading
   const isSignUp = mode === 'sign-up'
   const identifierLabel = authConfig.usernameLoginEnabled && !isSignUp ? 'Email or username' : 'Email'
   const identifierPlaceholder = authConfig.usernameLoginEnabled && !isSignUp ? 'you@example.com or username' : 'you@example.com'
@@ -109,6 +109,7 @@ export default function LoginPage() {
   }
 
   function chooseMode(nextMode: EmailMode) {
+    if (busy) return
     if (nextMode === 'sign-up' && !authConfig.emailSignUpEnabled) return
     clearNotice()
     setPendingEmail(null)
@@ -117,6 +118,7 @@ export default function LoginPage() {
 
   async function submitEmail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
     clearNotice()
 
     const form = new FormData(event.currentTarget)
@@ -145,7 +147,7 @@ export default function LoginPage() {
       const data = await readJson(response)
 
       if (response.ok && data.ok === true) {
-        window.location.assign('/')
+        window.location.assign(workspaceUrl('/'))
         return
       }
 
@@ -165,6 +167,7 @@ export default function LoginPage() {
 
   async function submitServerToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
     clearNotice()
     setServerLoading(true)
 
@@ -177,7 +180,7 @@ export default function LoginPage() {
         body: JSON.stringify({ password: String(form.get('server-token') ?? '') }),
       })
       if (response.ok) {
-        window.location.assign('/')
+        window.location.assign(workspaceUrl('/'))
         return
       }
       const data = await readJson(response)
@@ -189,8 +192,30 @@ export default function LoginPage() {
     }
   }
 
-  if (!configReady) {
-    return <div className="boot-loader" aria-label="Loading Craft Agents"><span className="boot-loader__mark">CA</span></div>
+  async function verifyEmail(action: 'verify' | 'resend', otp?: string) {
+    if (!pendingEmail || busy) return
+    clearNotice()
+    setEmailLoading(true)
+    try {
+      const response = await fetch(`/api/auth/neon/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: pendingEmail, otp }),
+      })
+      const result = await readJson(response)
+      if (!response.ok || result.ok !== true) throw new Error()
+      if (action === 'verify') {
+        setPendingEmail(null)
+        setMode('sign-in')
+        setNotice({ kind: 'success', message: t('webui.verified') })
+      } else {
+        setNotice({ kind: 'success', message: t('webui.codeSent') })
+      }
+    } catch {
+      setNotice({ kind: 'error', message: action === 'verify' ? t('webui.verifyFailed') : t('webui.resendFailed') })
+    } finally {
+      setEmailLoading(false)
+    }
   }
 
   return (
@@ -220,21 +245,38 @@ export default function LoginPage() {
             <p className="subtitle">{isSignUp ? 'Use an email address you can access. We will send a verification code before the first sign-in.' : 'Choose the account method configured for this server.'}</p>
           </header>
 
-          {!hasAuthMethod && <div className="notice notice--error" role="alert">No login method is configured on this server.</div>}
+          {loadingConfig && <p role="status" className="subtitle">{t('common.loading')}</p>}
+          {(neon.failed || feishu.failed) && (
+            <div className="notice notice--error" role="alert">
+              <p>{t('webui.configFailed')}</p>
+              <button className="secondary-button" type="button" onClick={() => {
+                if (neon.failed) neon.retry()
+                if (feishu.failed) feishu.retry()
+              }}>{t('common.retry')}</button>
+            </div>
+          )}
+          {data && feishu.data && !hasAuthMethod && <div className="notice notice--error" role="alert">No login method is configured on this server.</div>}
 
           {pendingEmail ? (
-            <div className="verification-card" role="status" aria-live="polite">
-              <span className="verification-card__icon" aria-hidden="true">✓</span>
-              <div>
-                <h2>Check your inbox</h2>
-                <p>We sent a verification code to <strong>{pendingEmail}</strong>. Enter it in the email from Neon Auth, then return here to sign in.</p>
+            <form className="verification-card" onSubmit={event => {
+              event.preventDefault()
+              void verifyEmail('verify', String(new FormData(event.currentTarget).get('otp')))
+            }}>
+              <h2>Check your inbox</h2>
+              <p>{t('webui.codePrompt', { email: pendingEmail })}</p>
+              <div className="field">
+                <label htmlFor="otp">{t('webui.codeLabel')}</label>
+                <input id="otp" name="otp" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus />
               </div>
-              <button className="secondary-button" type="button" onClick={() => chooseMode('sign-in')}>Back to sign in</button>
-            </div>
+              {notice && <div className={`notice notice--${notice.kind}`} role="alert">{notice.message}</div>}
+              <button className="primary-button" type="submit" disabled={busy}>{t('webui.verify')}</button>
+              <button className="secondary-button" type="button" disabled={busy} onClick={() => verifyEmail('resend')}>{t('webui.resend')}</button>
+              <button className="secondary-button" type="button" disabled={busy} onClick={() => chooseMode('sign-in')}>Back to sign in</button>
+            </form>
           ) : (
             <div className="auth-methods">
               {authConfig.feishuEnabled && (
-                <button className="feishu-button" type="button" onClick={() => { window.location.href = '/api/auth/feishu/start' }}>Continue with Feishu</button>
+                <button className="feishu-button" type="button" disabled={busy} onClick={() => { window.location.href = workspaceUrl('/api/auth/feishu/start') }}>Continue with Feishu</button>
               )}
               {authConfig.feishuEnabled && authConfig.neonEnabled && <div className="method-divider">or use email</div>}
 
@@ -242,8 +284,8 @@ export default function LoginPage() {
                 <form className="email-form" onSubmit={submitEmail}>
                   {authConfig.emailSignUpEnabled && (
                     <div className="mode-switch" aria-label="Email auth mode">
-                      <button className={`mode-button${!isSignUp ? ' mode-button--active' : ''}`} type="button" onClick={() => chooseMode('sign-in')}>Sign in</button>
-                      <button className={`mode-button${isSignUp ? ' mode-button--active' : ''}`} type="button" onClick={() => chooseMode('sign-up')}>Create account</button>
+                      <button className={`mode-button${!isSignUp ? ' mode-button--active' : ''}`} type="button" disabled={busy} onClick={() => chooseMode('sign-in')}>Sign in</button>
+                      <button className={`mode-button${isSignUp ? ' mode-button--active' : ''}`} type="button" disabled={busy} onClick={() => chooseMode('sign-up')}>Create account</button>
                     </div>
                   )}
                   {isSignUp && (
@@ -262,7 +304,7 @@ export default function LoginPage() {
                   </div>
                   {isSignUp && <p className="field-hint">After registration, check your email for the verification code before signing in.</p>}
                   {notice && <div className={`notice notice--${notice.kind}`} role="alert">{notice.message}</div>}
-                  <button className="primary-button" type="submit" disabled={emailLoading}>{emailLoading ? (isSignUp ? 'Creating account…' : 'Signing in…') : (isSignUp ? 'Create account' : 'Sign in')}</button>
+                  <button className="primary-button" type="submit" disabled={busy}>{emailLoading ? (isSignUp ? 'Creating account…' : 'Signing in…') : (isSignUp ? 'Create account' : 'Sign in')}</button>
                 </form>
               )}
 
@@ -275,7 +317,7 @@ export default function LoginPage() {
                     <input id="server-token" name="server-token" type="password" placeholder="Enter the configured server token" autoComplete="current-password" required />
                   </div>
                   {serverNotice && <div className={`notice notice--${serverNotice.kind}`} role="alert">{serverNotice.message}</div>}
-                  <button className="secondary-button" type="submit" disabled={serverLoading}>{serverLoading ? 'Signing in…' : 'Sign in with token'}</button>
+                  <button className="secondary-button" type="submit" disabled={busy}>{serverLoading ? 'Signing in…' : 'Sign in with token'}</button>
                 </form>
               )}
             </div>

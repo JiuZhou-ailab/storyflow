@@ -375,7 +375,9 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       })
     }
 
-    if (path === '/api/auth/neon/email' && req.method === 'POST') {
+    const verifyEmail = path === '/api/auth/neon/verify'
+    const resendCode = path === '/api/auth/neon/resend'
+    if ((path === '/api/auth/neon/email' || verifyEmail || resendCode) && req.method === 'POST') {
       if (!neonAuth?.isConfigured()) {
         return Response.json({ error: 'Neon Auth is not configured' }, { status: 404 })
       }
@@ -387,6 +389,28 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
           { error: 'Too many attempts. Try again later.' },
           { status: 429 },
         )
+      }
+
+      if (verifyEmail || resendCode) {
+        if (!neonAuth.getClientConfig().emailSignUpEnabled) {
+          return Response.json({ error: 'Email sign-up is disabled' }, { status: 403 })
+        }
+        const raw = await req.json().catch(() => null)
+        const body = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+        const email = typeof body.email === 'string' ? body.email : ''
+        const origin = resolveRequestOrigin(req)
+        try {
+          if (verifyEmail) {
+            const otp = typeof body.otp === 'string' ? body.otp : ''
+            await neonAuth.verifyEmailOtp({ email, otp, origin })
+          } else {
+            await neonAuth.sendEmailVerificationOtp({ email, origin })
+          }
+          // Verification alone must never grant a browser session.
+          return Response.json({ ok: true })
+        } catch {
+          return Response.json({ ok: false }, { status: 400 })
+        }
       }
 
       const emailRequest = await readNeonEmailPasswordRequest(req)
@@ -543,7 +567,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       }
 
       const redirectUri = `${resolveRequestOrigin(req)}/api/auth/feishu/callback`
-      const { authUrl } = feishuLogin.startLogin(redirectUri)
+      const { authUrl } = feishuLogin.startLogin(redirectUri, url.searchParams.get('workspace') ?? undefined)
       return new Response(null, {
         status: 302,
         headers: { Location: authUrl },
@@ -588,7 +612,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         return new Response(null, {
           status: 302,
           headers: {
-            Location: '/',
+            Location: workspacePath('/', decision.workspace),
             'Set-Cookie': buildSessionCookie(jwt, useSecureCookies),
           },
         })
@@ -758,7 +782,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     if (!session) {
       const accept = req.headers.get('accept') ?? ''
       if (accept.includes('text/html') || path === '/' || path === '') {
-        return Response.redirect('/login', 302)
+        return Response.redirect(workspacePath('/login', url.searchParams.get('workspace')), 302)
       }
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
@@ -847,6 +871,10 @@ async function readNeonExchangeToken(req: Request): Promise<string | null> {
   if (!body || typeof body !== 'object') return null
   const token = (body as { token?: unknown }).token
   return typeof token === 'string' && token.trim() ? token.trim() : null
+}
+
+function workspacePath(path: '/' | '/login', workspace?: string | null): string {
+  return workspace ? `${path}?${new URLSearchParams({ workspace })}` : path
 }
 
 async function readNeonEmailPasswordRequest(req: Request): Promise<
