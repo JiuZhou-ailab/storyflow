@@ -61,6 +61,33 @@ describe('official markdown + mathematics foundation', () => {
     editor.destroy()
   })
 
+  it.each([
+    ['**单价：**$5，共两件。', '单价：$5，共两件。'],
+    ['- **单价：**$5\n- **运费：**$2', '单价：$5运费：$2'],
+    ['## **单价：**$5', '单价：$5'],
+    ['*“走吧。”*$5', '“走吧。”$5'],
+    ['2*$5*3', '2*$5*3'],
+    ['花了\\*\\*$5\\*\\*元', '花了**$5**元'],
+  ])('preserves emphasis and literal stars around amounts after reopening %s', (source, visible) => {
+    const editor = openMath(source)
+    const saved = editor.getMarkdown()
+    const reopened = openMath(saved)
+    expect(saved).toBe(source.replaceAll('\\*', '*'))
+    expect(reopened.getJSON()).toEqual(editor.getJSON())
+    expect(reopened.state.doc.textContent).toBe(visible)
+    reopened.destroy()
+    editor.destroy()
+  })
+
+  it('keeps adjacent currency symbols when every single-symbol marker is taken', () => {
+    const symbols = Array.from({ length: 33 }, (_, i) => String.fromCharCode(0x20a0 + i)).join('')
+    const source = symbols + '\n\n₠₡₡₠$5₡ ₡$6₠ **单价：**$7'
+    const editor = openMath(source)
+    expect(editor.getMarkdown()).toBe(source)
+    expect(editor.state.doc.textContent).toBe(symbols + '₠₡₡₠$5₡ ₡$6₠ 单价：$7')
+    editor.destroy()
+  })
+
   it('matches main when editing mixed formula paragraphs (seed 547)', () => {
     const fragments = [
       '前 $$x$$ 后', '$$u$$ 又 $$v$$', '引出 $$\ny\n$$ 结论', '$$\nz\n$$',
@@ -69,6 +96,7 @@ describe('official markdown + mathematics foundation', () => {
       '> 引用 $$\n> a\n> $$ 结束', '- 列表 $$\n  b\n  $$ 结束', '> 金额 $$100', '- 单价 $$50',
       '$$\na\n\nb\n$$', "$$\n\\text{`a'} + x_1 * y_1\n$$", '$$\n\\text{\\$5} + x_1\n$$',
       '共 $$100', '花了$$100，走了', '又花$$50 整', '# 题', '付$5，见 $$\nx_1 * y_1 \\\\ \\{b\\}\n$$ 后',
+      '**单价：**$5，共两件。', '*“走吧。”*$5', '_甲_$5', '**价格：**$2M–$4M',
     ]
     const editor = openMath('正文')
     Object.defineProperty(editor, 'isDestroyed', { value: false })

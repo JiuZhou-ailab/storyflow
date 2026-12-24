@@ -370,16 +370,26 @@ function restoreDollars(value: object, marker: string) {
   }
 }
 
+function currencyMarker(markdown: string): string {
+  // Marked uses the symbol class of '$' to decide where emphasis can close.
+  for (let code = 0x20a0; code <= 0x20c0; code++) {
+    const symbol = String.fromCharCode(code)
+    if (!markdown.includes(symbol)) return symbol
+  }
+
+  // A distinct first symbol prevents a match from overlapping adjacent text.
+  let suffix = '₡'
+  while (markdown.includes('₠' + suffix)) suffix += suffix
+  return '₠' + suffix
+}
+
 export function parseManuscript(editor: Editor, markdown: string) {
   const parser = editor.markdown!
   if (!markdown.includes('$')) return parser.parse(markdown)
 
   // Keep main's order: protect same-line formulas, mask amounts, then let
   // Mathematics parse the normalized Markdown. Never reserve a user's ¤.
-  let code = 0xe000
-  while (code < 0xf8ff && markdown.includes(String.fromCharCode(code))) code++
-  let marker = String.fromCharCode(code)
-  while (markdown.includes(marker)) marker += '\uf8ff'
+  const marker = currencyMarker(markdown)
 
   const normalized = markdown.split(INLINE_DOUBLE_DOLLAR_REGEX).map((part, index) => {
     if (index % 2) return '$' + part + '$'
