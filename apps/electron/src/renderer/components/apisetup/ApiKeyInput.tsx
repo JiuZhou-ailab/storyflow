@@ -10,7 +10,7 @@
  * Used in: Onboarding CredentialsStep, Settings API dialog
  */
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react"
+import { useState, useLayoutEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Command as CommandPrimitive } from "cmdk"
 import { Input } from "@/components/ui/input"
@@ -64,6 +64,7 @@ export interface ApiKeyInputProps {
   errorMessage?: string
   /** Called when the form is submitted with the key and optional endpoint config */
   onSubmit: (data: ApiKeySubmitData) => void
+  onModelsLoadingChange?: (loading: boolean) => void
   /** Form ID for external submit button binding (default: "api-key-form") */
   formId?: string
   /** Disable the input (e.g. during validation) */
@@ -75,6 +76,7 @@ export interface ApiKeyInputProps {
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
+    defaultModel?: string
     activePreset?: string
     models?: string[]
     /** Pre-fill the protocol toggle for custom endpoints */
@@ -169,6 +171,7 @@ export function ApiKeyInput({
   status,
   errorMessage,
   onSubmit,
+  onModelsLoadingChange,
   formId = "api-key-form",
   disabled,
   providerType = 'anthropic',
@@ -211,7 +214,7 @@ export function ApiKeyInput({
   const [tierFilter, setTierFilter] = useState('')
   const [tierDropdownPosition, setTierDropdownPosition] = useState<{ top: number; left: number; width: number } | null>(null)
   const tierFilterInputRef = useRef<HTMLInputElement>(null)
-  const hydratedTierProviderRef = useRef<string | null>(null)
+  const initialModels = useRef(initialValues?.models)
 
   const isDisabled = disabled || status === 'validating'
 
@@ -230,34 +233,40 @@ export function ApiKeyInput({
 
   // Fetch Pi SDK models when a provider is selected in pi_api_key flow.
   // Returns all models sorted by cost (expensive-first) for the searchable tier dropdowns.
-  const loadPiModels = useCallback(async (provider: string) => {
-    if (!isPiApiKeyFlow || !provider || provider === 'custom' || DEFAULT_ENDPOINT_PROVIDERS.has(provider)) {
-      setPiModels([])
-      return
-    }
-    setPiModelsLoading(true)
-    try {
-      const result = await window.electronAPI.getPiProviderModels(provider)
-      setPiModels(result.models)
+  useLayoutEffect(() => {
+    let current = true
+    setPiModels([])
+    setBestModel('')
+    setDefaultModel('')
+    setCheapModel('')
+    setOpenTier(null)
+    setTierFilter('')
+    const loading = isPiApiKeyFlow && !!activePreset && activePreset !== 'custom' && !isDefaultProviderPreset
+    setPiModelsLoading(loading)
+    onModelsLoadingChange?.(loading)
+    if (!loading) return
 
-      if (hydratedTierProviderRef.current !== provider) {
-        const tiers = resolveTierModels(result.models, provider === initialPreset ? initialValues?.models : undefined)
+    async function loadModels() {
+      try {
+        const { models } = await window.electronAPI.getPiProviderModels(activePreset)
+        if (!current) return
+        const tiers = resolveTierModels(models, activePreset === initialPreset ? initialModels.current : undefined)
+        setPiModels(models)
         setBestModel(tiers.best)
         setDefaultModel(tiers.default_)
         setCheapModel(tiers.cheap)
-        hydratedTierProviderRef.current = provider
+      } catch (err) {
+        if (current) console.error('[ApiKeyInput] Failed to load models for', activePreset, err)
+      } finally {
+        if (current) {
+          setPiModelsLoading(false)
+          onModelsLoadingChange?.(false)
+        }
       }
-    } catch (err) {
-      console.error('[ApiKeyInput] Failed to load models for', provider, err)
-      setPiModels([])
-    } finally {
-      setPiModelsLoading(false)
     }
-  }, [isPiApiKeyFlow])
-
-  useEffect(() => {
-    loadPiModels(activePreset)
-  }, [activePreset, loadPiModels])
+    void loadModels()
+    return () => { current = false }
+  }, [activePreset, initialPreset, isDefaultProviderPreset, isPiApiKeyFlow, onModelsLoadingChange])
 
   // Whether to show 3 tier dropdowns instead of text input
   const hasPiModels = isPiApiKeyFlow && piModels.length > 0 && !isDefaultProviderPreset && activePreset !== 'custom' && !isBedrock
@@ -300,6 +309,9 @@ export function ApiKeyInput({
       activePresetHasEmptyUrl: currentPresetObj?.url === '',
       lastNonCustomPreset,
     })
+    if (nextPresetState.activePreset !== activePreset && (hasPiModels || piModelsLoading)) {
+      setConnectionDefaultModel('')
+    }
     setActivePreset(nextPresetState.activePreset)
     setLastNonCustomPreset(nextPresetState.lastNonCustomPreset)
     setModelError(null)
@@ -318,6 +330,11 @@ export function ApiKeyInput({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (isDisabled || piModelsLoading) return
+
+    const savedDefault = activePreset === initialPreset ? initialValues?.defaultModel : undefined
+    const resolveDefault = (models: string[]) =>
+      savedDefault && models.includes(savedDefault) ? savedDefault : models[0]
 
     const effectivePiAuthProvider = isPiApiKeyFlow
       ? resolvePiAuthProviderForSubmit(activePreset, lastNonCustomPreset)
@@ -333,7 +350,7 @@ export function ApiKeyInput({
       onSubmit({
         apiKey: apiKey.trim(),
         baseUrl: baseUrl.trim() || undefined,
-        connectionDefaultModel: bestModel,
+        connectionDefaultModel: resolveDefault(models),
         models,
         piAuthProvider: effectivePiAuthProvider,
         modelSelectionMode: 'userDefined3Tier',
@@ -365,7 +382,7 @@ export function ApiKeyInput({
             ...(awsSessionToken.trim() ? { sessionToken: awsSessionToken.trim() } : {}),
           },
         } : {}),
-        connectionDefaultModel: parsedModels[0],
+        connectionDefaultModel: resolveDefault(parsedModels),
         models: parsedModels.length > 0 ? parsedModels : undefined,
       })
       return
@@ -398,7 +415,7 @@ export function ApiKeyInput({
     onSubmit({
       apiKey: apiKey.trim(),
       baseUrl: isUsingDefaultEndpoint ? undefined : effectiveBaseUrl,
-      connectionDefaultModel: parsedModels[0],
+      connectionDefaultModel: resolveDefault(parsedModels),
       models: parsedModels.length > 0 ? parsedModels : undefined,
       piAuthProvider: resolvedPiAuthProvider,
       modelSelectionMode: isPiApiKeyFlow
@@ -662,7 +679,7 @@ export function ApiKeyInput({
       )}
 
       {/* Model Selection — 3 tier dropdowns for Pi providers, text input for custom/compat */}
-      {hasPiModels ? (
+      {hasPiModels || piModelsLoading ? (
         <div className="space-y-3">
           {piModelsLoading ? (
             <div className="flex items-center gap-2 py-3 text-muted-foreground">

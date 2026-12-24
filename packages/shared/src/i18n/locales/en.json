@@ -22,6 +22,8 @@
   "auth.connectionRequired": "Connection required",
   "auth.continue": "Continue",
   "auth.enterApiCredentials": "Enter API credentials to continue.",
+  "auth.initializationFailed": "Authentication failed to initialize: {{error}}",
+  "auth.initializationTimeout": "The request timed out.",
   "auth.somethingWentWrong": "Something went wrong",
   "auth.somethingWentWrongRetry": "Something went wrong. Tap to retry.",
   "automations.addAutomation": "Add Automation",

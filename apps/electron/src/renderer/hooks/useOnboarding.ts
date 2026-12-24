@@ -13,7 +13,7 @@
  * 4. Credentials (API Key or Claude OAuth)
  * 5. Complete
  */
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import type {
   OnboardingState,
   OnboardingStep,
@@ -199,6 +199,9 @@ export function useOnboarding({
   editingSlug = null,
   existingSlugs = new Set(),
 }: UseOnboardingOptions): UseOnboardingReturn {
+  const submission = useRef(0)
+  useEffect(() => () => { submission.current++ }, [])
+
   // Main wizard state
   const [state, setState] = useState<OnboardingState>({
     step: initialStep,
@@ -255,6 +258,7 @@ export function useOnboarding({
     connectionSlugOverride?: string,
     updateOnly?: boolean,
   ): Promise<boolean> => {
+    const attempt = submission.current
     const method = methodOverride ?? state.apiSetupMethod
     if (!method) {
       return false
@@ -281,6 +285,7 @@ export function useOnboarding({
         updateOnly ? { ...setup, updateOnly: true } : setup
       )
 
+      if (attempt !== submission.current) return false
       if (result.success) {
         setState(s => ({ ...s, completionStatus: 'complete' }))
         // Notify caller immediately so UI can reflect billing/model changes
@@ -296,6 +301,7 @@ export function useOnboarding({
         return false
       }
     } catch (error) {
+      if (attempt !== submission.current) return false
       console.error('[Onboarding] handleSaveConfig error:', error)
       setState(s => ({
         ...s,
@@ -372,6 +378,7 @@ export function useOnboarding({
   // Submit credential (API key + optional endpoint config)
   // Tests the connection first before saving to catch issues early
   const handleSubmitCredential = useCallback(async (data: ApiKeySubmitData) => {
+    const attempt = ++submission.current
     setState(s => ({ ...s, credentialStatus: 'validating', errorMessage: undefined }))
 
     const isPiApiKeyFlow = state.apiSetupMethod === 'pi_api_key'
@@ -390,6 +397,7 @@ export function useOnboarding({
           awsRegion: data.awsRegion,
           bedrockAuthMethod: data.bedrockAuthMethod,
         })
+        if (attempt !== submission.current) return
         if (saved) {
           setState(s => ({ ...s, credentialStatus: 'success', step: 'complete' }))
         } else {
@@ -408,6 +416,7 @@ export function useOnboarding({
           modelSelectionMode: data.modelSelectionMode,
           customEndpoint: data.customEndpoint,
         })
+        if (attempt !== submission.current) return
         if (saved) {
           setState(s => ({ ...s, credentialStatus: 'success', step: 'complete' }))
         } else {
@@ -452,6 +461,7 @@ export function useOnboarding({
         customEndpoint: data.customEndpoint,
       })
 
+      if (attempt !== submission.current) return
       if (!testResult.success) {
         setState(s => ({
           ...s,
@@ -470,6 +480,7 @@ export function useOnboarding({
         customEndpoint: data.customEndpoint,
       })
 
+      if (attempt !== submission.current) return
       if (saved) {
         setState(s => ({
           ...s,
@@ -481,6 +492,7 @@ export function useOnboarding({
         setState(s => ({ ...s, credentialStatus: 'error' }))
       }
     } catch (error) {
+      if (attempt !== submission.current) return
       setState(s => ({
         ...s,
         credentialStatus: 'error',
@@ -774,6 +786,7 @@ export function useOnboarding({
 
   // Reset onboarding to initial state (used after logout or modal close)
   const reset = useCallback(() => {
+    submission.current++
     setState({
       step: initialStep,
       loginStatus: 'idle',

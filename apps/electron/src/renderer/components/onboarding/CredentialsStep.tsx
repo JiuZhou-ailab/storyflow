@@ -36,6 +36,7 @@ interface CredentialsStepProps {
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
+    defaultModel?: string
     activePreset?: string
     models?: string[]
     customApi?: CustomEndpointApi
@@ -59,6 +60,8 @@ export function CredentialsStep({
   const isClaudeOAuth = apiSetupMethod === 'claude_oauth'
   const isCopilotOAuth = apiSetupMethod === 'pi_copilot_oauth'
   const isPiApiKey = apiSetupMethod === 'pi_api_key'
+
+  const [modelsLoading, setModelsLoading] = useState(false)
 
   // Copilot device code clipboard handling
   const [copiedCode, setCopiedCode] = useState(false)
@@ -246,7 +249,7 @@ export function CredentialsStep({
           <ContinueButton
             type="submit"
             form="api-key-form"
-            disabled={false}
+            disabled={modelsLoading}
             loading={status === 'validating'}
             loadingText={t("common.validating")}
           />
@@ -259,6 +262,7 @@ export function CredentialsStep({
         errorMessage={errorMessage}
         onSubmit={onSubmit}
         providerType={providerType}
+        onModelsLoadingChange={setModelsLoading}
         initialValues={effectiveInitialValues}
       />
     </StepFormLayout>

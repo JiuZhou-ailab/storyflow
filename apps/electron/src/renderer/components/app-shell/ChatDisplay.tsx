@@ -57,7 +57,7 @@ import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
 import { useNavigationActions } from "@/contexts/NavigationContext"
 import { routes } from "@/lib/navigate"
-import { loadSendMessageKeySetting } from "@/lib/input-settings"
+import { subscribeSendMessageKey } from "@/lib/input-settings"
 import { CHAT_LAYOUT } from "@craft-agent/ui"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
 import { resolveBranchNewPanelOption } from "./branching"
@@ -1020,27 +1020,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
   }, [session?.id, isFocused, isSearchModeActive, isFocusedPanel])
 
-  useEffect(() => {
-    let isMounted = true
-
-    const loadSendMessageKey = async () => {
-      if (!window.electronAPI) return
-
-      try {
-        const key = await loadSendMessageKeySetting()
-        if (!isMounted) return
-        setSendMessageKey(key)
-      } catch (error) {
-        console.error('Failed to load send message key for follow-up view:', error)
-      }
-    }
-
-    loadSendMessageKey()
-
-    return () => {
-      isMounted = false
-    }
-  }, [])
+  useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
 
   // Reset match state when session or search query changes
   useEffect(() => {
