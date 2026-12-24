@@ -2100,6 +2100,7 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "Could not read the latest editor content. Try saving again.",
+  "writing.sourceRequired": "To preserve unsupported Markdown, edit this document in Source view.",
   "writing.switchBlockedByUnsavedEdits": "Save this document before switching files.",
   "writing.totalCharacters": "Total {{count}} characters",
   "writing.workspace": "Writing workspace",

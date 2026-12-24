@@ -27,8 +27,21 @@ export function countMarkdownTextCharacters(markdown: string): number {
     .replace(/^\s*\d+\.\s+/gm, '')
     .replace(/[*_~]/g, '')
 
+  return countTextCharacters(text)
+}
+
+function countTextCharacters(text: string) {
   const foldedText = text.replace(/(?:\u2026+|\.{3,})/gu, '…')
   return Array.from(foldedText).filter(character => !/\s/u.test(character)).length
+}
+
+// These constructs are lost by the rich editor's Markdown round trip.
+export function requiresSourceView(markdown: string): boolean {
+  const header = markdown.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/)
+  if (header && /^[^\s:][^\n:]*:/m.test(header[1]!)) return true
+  if (!markdown.includes('<!--') && !markdown.includes('[^')) return false
+  const prose = markdown.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$|`[^`\n]*`/gm, '')
+  return /<!--|^ {0,3}\[\^[^\]\n]+\]:/m.test(prose)
 }
 
 export interface NovelSelectionAiRequest {
@@ -65,7 +78,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   content,
   searchTarget,
   loading,
-  editable = true,
+  editable: canEdit = true,
   saving,
   error,
   onDocumentChanged,
@@ -81,15 +94,21 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
     if (searchTarget) setSearchLocation({ ...location, requestId: searchTarget.requestId })
   }, [searchTarget])
+  const sourceRequired = React.useMemo(() => requiresSourceView(content), [content])
+  // Pending saves retain this handle across controlled content echoes.
+  const protectedSource = React.useRef<string | null>(null)
+  protectedSource.current = sourceRequired ? content : null
   const editorRef = React.useRef<TiptapMarkdownEditorHandle>(null)
   const getMarkdownSnapshot = React.useCallback(
     () => editorRef.current?.getMarkdownSnapshot() ?? content,
     [content]
   )
   React.useImperativeHandle(ref, () => ({
-    getMarkdownSnapshot: () => editorRef.current?.getMarkdownSnapshot() ?? null,
+    getMarkdownSnapshot: () => protectedSource.current ?? editorRef.current?.getMarkdownSnapshot() ?? null,
   }), [])
-  const characterCount = React.useMemo(() => countMarkdownTextCharacters(content), [content])
+  const editable = canEdit && !sourceRequired
+  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(content))
+  const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
   const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
   const statusBadgeContent = documentStatus ? (
     <>
@@ -120,10 +139,10 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
         relativePath: file.relativePath,
       })
       await onSendSelectionToChat(formatNovelSelectionChatMessage(context, instruction))
-      return selectedText
+      return
     }
 
-    if (!onAskAiForSelection) return selectedText
+    if (!onAskAiForSelection) return
     return onAskAiForSelection({ selectedText, instruction })
   }, [file, getMarkdownSnapshot, onAskAiForSelection, onSendSelectionToChat])
 
@@ -147,6 +166,11 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
           {t(`globalSearch.location.${searchLocation.status}`)}
         </div>
       ) : null}
+      {sourceRequired && !loading ? (
+        <div role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">
+          {t('writing.sourceRequired')}
+        </div>
+      ) : null}
       {error ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -165,6 +189,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             contentIdentity={file.path}
             searchTarget={searchTarget}
             onSearchLocation={handleSearchLocation}
+            onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}
             placeholder={t('writing.emptySection')}
             editable={!loading && editable}

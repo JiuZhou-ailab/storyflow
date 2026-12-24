@@ -14,7 +14,11 @@ import Image from '@tiptap/extension-image'
 import FileHandler from '@tiptap/extension-file-handler'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { Markdown as OfficialMarkdown } from '@tiptap/markdown'
-import type { MarkdownToken } from '@tiptap/core'
+import { Extension, type MarkdownToken } from '@tiptap/core'
+import { Lexer } from 'marked'
+import Paragraph from '@tiptap/extension-paragraph'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { closeHistory } from '@tiptap/pm/history'
 import type { Editor } from '@tiptap/react'
 import { EditorState } from '@tiptap/pm/state'
 import {
@@ -299,11 +303,19 @@ function TiptapFixedToolbar({
 }
 
 
-function getOfficialMarkdown(editor: Editor): string | null {
+export function getOfficialMarkdown(editor: Editor, original = ''): string | null {
   if (editor.isDestroyed) return null
   try {
-    const markdown = editor.getMarkdown?.()
-    return typeof markdown === 'string' ? postprocessMarkdownFromOfficial(markdown) : null
+    const markdown = editor.getMarkdown()
+    if (typeof markdown !== 'string') return null
+    // MarkdownManager collapses whitespace-only documents, including paragraph breaks.
+    if (!markdown) {
+      const { doc } = editor.state
+      const text = doc.textBetween(0, doc.content.size, '\n')
+      return /^\s*$/.test(text) ? text : null
+    }
+    const ending = original.match(/\r?\n$/)?.[0]
+    return ending && !markdown.endsWith('\n') ? markdown + ending : markdown
   } catch {
     return null
   }
@@ -341,47 +353,77 @@ function scheduleShikiRefresh(editor: any) {
   setTimeout(run, 220)
 }
 
-const INLINE_DOUBLE_DOLLAR_REGEX = /\$\$([^\n]+?)\$\$/g
-// Currency marker used during official parse to avoid accidental math tokenization.
-const CURRENCY_MARKER = '¤'
-const CURRENCY_RANGE_REGEX = /\$(\d[\dA-Za-z.,]*\s*[–-]\s*)\$(\d[\dA-Za-z.,]*)/g
-const CURRENCY_AMOUNT_REGEX = /\$(\d[\dA-Za-z.,]*)/g
+// Consume the currency sign before inline math can pair it with the next price.
+// Marked handles code spans, fences and link destinations outside this tokenizer.
+export const Currency = Extension.create({
+  name: 'currency',
+  markdownTokenizer: {
+    name: 'currency',
+    level: 'inline',
+    start: source => source.search(/\$\d/),
+    tokenize: source => /^\$\d/.test(source) && !/^\$\d[^\s$]*\$(?!\d)/.test(source)
+      ? { type: 'text', raw: '$', text: '$' }
+      : undefined,
+  },
+})
 
-/**
- * Normalize markdown for official TipTap parser:
- * - Keep product policy: users write math with $$...$$
- * - Convert same-line $$...$$ to inline $...$ (TipTap inline math)
- * - Escape currency-like dollars ($100, $2M...) so they don't become inline math nodes
- */
 export function preprocessMarkdownForOfficial(markdown: string): string {
-  let index = 0
-  const placeholders = new Map<string, string>()
-
-  const withPlaceholders = markdown.replace(INLINE_DOUBLE_DOLLAR_REGEX, (_, latex: string) => {
-    const key = `@@CA_INLINE_MATH_${index++}@@`
-    placeholders.set(key, latex)
-    return key
-  })
-
-  const rangeProtected = withPlaceholders.replace(
-    CURRENCY_RANGE_REGEX,
-    (_match, left: string, right: string) => `${CURRENCY_MARKER}${left}${CURRENCY_MARKER}${right}`
+  if (!markdown.includes('$$')) return markdown
+  // Convert same-line formulas to inline math only outside code.
+  return markdown.replace(
+    /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$|`[^`\n]*`|\$\$([^\n]+?)\$\$/gm,
+    (raw, _fence, latex?: string) => latex === undefined ? raw : `$${latex}$`,
   )
-
-  const amountProtected = rangeProtected.replace(
-    CURRENCY_AMOUNT_REGEX,
-    (_match, amount: string) => `${CURRENCY_MARKER}${amount}`
-  )
-
-  return amountProtected.replace(/@@CA_INLINE_MATH_\d+@@/g, (key) => {
-    const latex = placeholders.get(key) ?? ''
-    return `$${latex}$`
-  })
 }
 
-/** Undo parser-safety escaping in serialized markdown. */
-export function postprocessMarkdownFromOfficial(markdown: string): string {
-  return markdown.replaceAll(CURRENCY_MARKER, '$')
+// Limit relaxed escaping to unmarked prose. Keep the standard serializer for
+// literal escapes, links, emphasis, code, and anything resembling HTML.
+export const ProseParagraph = Paragraph.extend({
+  renderMarkdown(node, helpers, context) {
+    const child = node.content?.length === 1 ? node.content[0] : undefined
+    if (child?.type === 'text' && !child.marks?.length && child.text) {
+      const text = child.text
+      if (/[<>\[\]*_~]|&nbsp;/.test(text) && !/[\\`]|&(?!nbsp;)/.test(text) && text !== '&nbsp;') {
+        const tokens = Lexer.lex(text)
+        const first = tokens[0]
+        const inline = first?.type === 'paragraph' ? first.tokens : undefined
+        if (tokens.length === 1 && inline?.length === 1
+          && inline[0]?.type === 'text' && inline[0].text === text) return text
+      }
+    }
+    return Paragraph.config.renderMarkdown!(node, helpers, context)
+  },
+})
+
+export function applyMarkdownReload(editor: Editor, markdown: string) {
+  const { state, schema } = editor
+  const parsed = editor.markdown!.parse(markdown)
+  const next = parsed.content?.length ? schema.nodeFromJSON(parsed) : schema.topNodeType.createAndFill()!
+  const tr = closeHistory(state.tr).setMeta('addToHistory', false).setMeta('preventUpdate', true)
+  function patch(before: ProseMirrorNode, after: ProseMirrorNode, offset: number) {
+    const start = before.content.findDiffStart(after.content)
+    if (start === null) return
+    const end = before.content.findDiffEnd(after.content)!
+    // Repeated text can make the forward and backward scans overlap.
+    const overlap = Math.max(0, start - Math.min(end.a, end.b))
+    tr.replace(offset + start, offset + end.a + overlap, after.slice(start, end.b + overlap))
+  }
+
+  // Separate edits above and below the caret must not replace the paragraph
+  // between them. Work backwards so the original offsets remain valid.
+  if (state.doc.childCount === next.childCount) {
+    let offset = state.doc.content.size
+    for (let i = next.childCount - 1; i >= 0; i--) {
+      const before = state.doc.child(i)
+      const after = next.child(i)
+      offset -= before.nodeSize
+      if (before.sameMarkup(after)) patch(before, after, offset + 1)
+      else tr.replaceWith(offset, offset + before.nodeSize, after)
+    }
+  } else {
+    patch(state.doc, next, 0)
+  }
+  if (tr.docChanged) editor.view.dispatch(tr)
 }
 
 const MERMAID_FILE_EXTENSIONS = new Set(['mmd', 'mermaid'])
@@ -443,7 +485,7 @@ function insertMermaidBlock(editor: NonNullable<ReturnType<typeof useEditor>>, s
   chain.insertContent(payload).run()
 }
 
-function insertImageNode(
+export function insertImageNode(
   editor: NonNullable<ReturnType<typeof useEditor>>,
   src: string,
   pos?: number,
@@ -451,12 +493,15 @@ function insertImageNode(
 ) {
   const chain = editor.chain().focus()
   if (typeof pos === 'number') chain.setTextSelection(pos)
-  chain.setImage({
-    src,
-    ...(dimensions?.width && dimensions?.height
-      ? { width: dimensions.width, height: dimensions.height }
-      : {}),
-  }).run()
+  chain.insertContent([{
+    type: 'image',
+    attrs: {
+      src,
+      ...(dimensions?.width && dimensions?.height
+        ? { width: dimensions.width, height: dimensions.height }
+        : {}),
+    },
+  }, { type: 'paragraph' }]).run()
 }
 
 async function handleDroppedOrPastedFiles(
@@ -491,6 +536,7 @@ export interface TiptapMarkdownEditorProps {
   onUpdate?: (markdown: string) => void
   /** Called when the document changes without forcing a Markdown snapshot. */
   onDocumentChanged?: () => void
+  onSyncedText?: (text: string) => void
   /** Placeholder text when empty */
   placeholder?: string
   className?: string
@@ -507,7 +553,7 @@ export interface TiptapMarkdownEditorProps {
   /** Optional fixed status content in the lower-right corner of the editor. */
   bottomRightAccessory?: React.ReactNode
   /** Called when the user asks AI to work on the current text selection. */
-  onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string>
+  onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string | void>
   /** Called when the user adds the current text selection to the chat draft. */
   onAddSelectionToChat?: (request: TiptapSelectionChatRequest) => void
 }
@@ -519,6 +565,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   onSearchLocation,
   onUpdate,
   onDocumentChanged,
+  onSyncedText,
   placeholder = 'Write something...',
   className,
   editable = true,
@@ -549,8 +596,10 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     const base = [
       StarterKit.configure({
         codeBlock: false,
+        paragraph: false,
         heading: { levels: [1, 2, 3] },
       }),
+      ProseParagraph,
       TaskList,
       TaskItem.configure({
         nested: true,
@@ -598,6 +647,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
           strict: false,
         },
       }),
+      Currency,
       OfficialMarkdown.configure({
         markedOptions: {
           gfm: true,
@@ -649,11 +699,11 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         scheduleShikiRefresh(editor)
       })
     },
-    onUpdate: ({ editor }) => {
-      if (isApplyingExternalContentRef.current || !editor.isFocused) return
+    onUpdate: ({ editor, transaction }) => {
+      if (isApplyingExternalContentRef.current || !transaction.docChanged || !editor.isEditable) return
       hasLocalEditsRef.current = true
       if (onUpdateRef.current) {
-        const md = getOfficialMarkdown(editor)
+        const md = getOfficialMarkdown(editor, prevContentRef.current)
         if (md !== null) {
           lastEmittedMarkdownRef.current = md
           onUpdateRef.current(md)
@@ -669,34 +719,33 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   // Sync editable prop
   React.useEffect(() => {
     if (editor && editor.isEditable !== editable) {
-      editor.setEditable(editable)
+      editor.setEditable(editable, false)
     }
   }, [editor, editable])
 
-  // Sync content when the selected task changes (key prop handles this,
-  // but as a safety net for direct content prop changes)
+  const prevIdentityRef = React.useRef(contentIdentity)
   const prevContentRef = React.useRef(content)
   const [syncedContent, setSyncedContent] = React.useState<{ identity: string; content: string } | null>(null)
   React.useImperativeHandle(ref, () => ({
     getMarkdownSnapshot() {
       if (!editor || syncedContent?.identity !== contentIdentity) return null
-      const markdown = getOfficialMarkdown(editor)
-      // The serializer also emits an empty string for whitespace-only output.
-      return markdown === '' && !editor.isEmpty ? null : markdown
+      return getOfficialMarkdown(editor, prevContentRef.current)
     },
   }), [editor, contentIdentity, syncedContent?.identity])
 
   React.useEffect(() => {
     const acknowledgeContent = () => {
+      if (editor && onSyncedText) onSyncedText(editor.getText())
       if (contentIdentity !== undefined) setSyncedContent({ identity: contentIdentity, content })
     }
     if (editor) {
+      const switched = prevIdentityRef.current !== contentIdentity
       const fastSyncAction = getIncomingContentSyncAction({
         previousContent: prevContentRef.current,
         incomingContent: content,
         lastEmittedMarkdown: lastEmittedMarkdownRef.current,
       })
-      if (fastSyncAction !== 'sync') {
+      if (!switched && fastSyncAction !== 'sync') {
         if (fastSyncAction === 'record') {
           prevContentRef.current = content
         }
@@ -704,16 +753,16 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         return
       }
 
-      const currentMd = getOfficialMarkdown(editor)
+      const currentMd = switched ? null : getOfficialMarkdown(editor, prevContentRef.current)
       const syncAction = getIncomingContentSyncAction({
         previousContent: prevContentRef.current,
         incomingContent: content,
         currentMarkdown: currentMd ?? undefined,
       })
 
-      if (syncAction === 'ignore') { acknowledgeContent(); return }
+      if (!switched && syncAction === 'ignore') { acknowledgeContent(); return }
 
-      if (syncAction === 'record') {
+      if (!switched && syncAction === 'record') {
         prevContentRef.current = content
         acknowledgeContent()
         return
@@ -723,26 +772,16 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         isApplyingExternalContentRef.current = true
         hasLocalEditsRef.current = false
         const normalized = preprocessMarkdownForOfficial(content)
-        editor.commands.setContent(normalized, {
-          contentType: 'markdown',
-          emitUpdate: false,
-        } as never)
-        // Drop undo stack from the previous document when content is replaced
-        // externally (chapter switch). Without this, reused editors retain prior
-        // document history and inflate memory across open/close cycles.
-        const commandsWithHistory = editor.commands as unknown as {
-          clearHistory?: () => boolean
-        }
-        if (typeof commandsWithHistory.clearHistory === 'function') {
-          commandsWithHistory.clearHistory()
-        } else {
-          // reconfigure() reuses plugin state; EditorState.create rebuilds it.
+        if (switched) {
+          editor.commands.setContent(normalized, { contentType: 'markdown', emitUpdate: false })
+          // Rebuild plugin state even for identical bodies to discard undo AND redo.
           const { state } = editor
-          editor.view.updateState(EditorState.create({
-            doc: state.doc,
-            plugins: state.plugins,
-          }))
+          editor.view.updateState(EditorState.create({ doc: state.doc, plugins: state.plugins }))
+        } else {
+          applyMarkdownReload(editor, normalized)
         }
+        prevIdentityRef.current = contentIdentity
+        lastEmittedMarkdownRef.current = null
       } finally {
         isApplyingExternalContentRef.current = false
       }
@@ -755,12 +794,12 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         }
       })
     }
-  }, [editor, content, contentIdentity])
+  }, [editor, content, contentIdentity, onSyncedText])
 
   React.useEffect(() => {
     if (!editor || !editable || !searchTarget || handledSearchRef.current === searchTarget.requestId) return
     const source = hasLocalEditsRef.current
-      ? getOfficialMarkdown(editor)
+      ? getOfficialMarkdown(editor, prevContentRef.current)
       : content
     if (source === null) return
     handledSearchRef.current = searchTarget.requestId

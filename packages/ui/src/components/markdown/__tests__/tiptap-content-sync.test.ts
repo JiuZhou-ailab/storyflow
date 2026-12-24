@@ -63,7 +63,7 @@ describe('getIncomingContentSyncAction', () => {
     const source = readFileSync(new URL('../TiptapMarkdownEditor.tsx', import.meta.url), 'utf-8')
 
     expect(source).toContain('emitUpdate: false')
-    expect(source).toContain('isApplyingExternalContentRef.current || !editor.isFocused')
+    expect(source).toContain('isApplyingExternalContentRef.current || !transaction.docChanged')
   })
 })
 
@@ -85,14 +85,15 @@ describe('document synchronization acknowledgement', () => {
     const env = {
       editor: options.absent ? null : { commands: {
         setContent: (text: string) => { if (options.fail) throw new Error('parse failed'); prose = text; events.push('setContent') },
-        clearHistory: () => {},
-      } },
+      }, state: {}, view: { updateState: () => events.push('resetHistory') } },
+      EditorState: { create: () => ({}) },
+      prevIdentityRef: { current: '/old.md' }, onSyncedText: undefined,
       content: '# New', contentIdentity: '/new.md',
       prevContentRef: { current: options.same ? '# New' : '# Old' },
       lastEmittedMarkdownRef: { current: null }, isApplyingExternalContentRef: { current: false }, hasLocalEditsRef: { current: false },
       setSyncedContent: (value: unknown) => { events.push({ acknowledgement: value, prose }) },
       getIncomingContentSyncAction, getOfficialMarkdown: () => prose,
-      postprocessMarkdownFromOfficial: (value: string) => value, preprocessMarkdownForOfficial: (value: string) => value,
+      preprocessMarkdownForOfficial: (value: string) => value,
       queueMicrotask: () => {},
     }
     const run = new Function(...Object.keys(env), `${js}; return effect`)(...Object.values(env))
@@ -102,7 +103,7 @@ describe('document synchronization acknowledgement', () => {
     const { events, run } = sync()
     expect(events).toEqual([])
     run()
-    expect(events).toEqual(['setContent', { acknowledgement: { identity: '/new.md', content: '# New' }, prose: '# New' }])
+    expect(events).toEqual(['setContent', 'resetHistory', { acknowledgement: { identity: '/new.md', content: '# New' }, prose: '# New' }])
   })
   it('does not acknowledge failed parsing or an editor that is not created yet', () => {
     const failed = sync({ fail: true })
@@ -113,9 +114,9 @@ describe('document synchronization acknowledgement', () => {
     absent.run()
     expect(absent.events).toEqual([])
   })
-  it('can acknowledge an identical body belonging to a new file without resetting the editor', () => {
+  it('clears history before acknowledging the same body in a different file', () => {
     const { events, run } = sync({ same: true })
     run()
-    expect(events).toEqual([{ acknowledgement: { identity: '/new.md', content: '# New' }, prose: '# New' }])
+    expect(events).toEqual(['setContent', 'resetHistory', { acknowledgement: { identity: '/new.md', content: '# New' }, prose: '# New' }])
   })
 })

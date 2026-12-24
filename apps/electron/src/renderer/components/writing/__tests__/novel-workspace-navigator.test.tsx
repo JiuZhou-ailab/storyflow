@@ -151,6 +151,15 @@ describe('novel writing workspace layout', () => {
     expect(html).not.toContain('Source')
   })
 
+  it('protects metadata, comments and footnotes outside code in the writing view', async () => {
+    const { requiresSourceView } = await import('../NovelDocumentEditorPanel')
+    expect(requiresSourceView('---\ntitle: Chapter\ntags: [test]\n---\nBody')).toBe(true)
+    expect(requiresSourceView('Body <!-- comment -->')).toBe(true)
+    expect(requiresSourceView('Body[^1]\n\n[^1]: note')).toBe(true)
+    expect(requiresSourceView('```md\n<!-- example -->\n[^1]: note\n```')).toBe(false)
+    expect(requiresSourceView('Ordinary **text**')).toBe(false)
+  })
+
   it('counts punctuation while folding ellipsis variants as one writing character', () => {
     expect(countMarkdownTextCharacters('他说：“你好。”')).toBe(8)
     expect(countMarkdownTextCharacters('番茄……起点......结束。')).toBe(9)

@@ -2102,6 +2102,7 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "Nie udało się odczytać najnowszej treści z edytora. Spróbuj zapisać ponownie.",
+  "writing.sourceRequired": "Aby zachować nieobsługiwaną składnię Markdown, edytuj dokument w widoku źródła.",
   "writing.switchBlockedByUnsavedEdits": "Zapisz ten dokument przed zmianą pliku.",
   "writing.totalCharacters": "Łącznie {{count}} znaków",
   "writing.workspace": "Workspace do pisania",

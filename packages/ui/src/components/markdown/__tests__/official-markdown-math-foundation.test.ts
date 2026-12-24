@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test'
 import { Editor } from '@tiptap/core'
+import { history } from '@tiptap/pm/history'
 import StarterKit from '@tiptap/starter-kit'
 import { Mathematics } from '@tiptap/extension-mathematics'
 import TaskList from '@tiptap/extension-task-list'
@@ -9,8 +10,13 @@ import { Markdown } from '@tiptap/markdown'
 import {
   createTiptapTableKit,
   preprocessMarkdownForOfficial,
-  postprocessMarkdownFromOfficial,
+  Currency,
+  ProseParagraph,
+  getOfficialMarkdown,
+  applyMarkdownReload,
+  insertImageNode,
 } from '../TiptapMarkdownEditor'
+import { applySelectionAiResult } from '../TiptapBubbleMenus'
 import { tiptapCodeBlock } from '../TiptapCodeBlockView'
 import { MermaidBlock } from '../extensions/MermaidBlock'
 import { LatexBlock } from '../extensions/LatexBlock'
@@ -35,17 +41,15 @@ describe('official markdown + mathematics foundation', () => {
 
     const normalized = preprocessMarkdownForOfficial(source)
     expect(normalized).toContain('Inline $x$')
-    expect(normalized).toContain('money ¤100')
-    expect(normalized).toContain('range ¤2M–¤4M')
+    expect(normalized).toContain('money $100')
+    expect(normalized).toContain('range $2M–$4M')
     expect(normalized).toContain('formula $E=mc^2$')
-
-    const restored = postprocessMarkdownFromOfficial(normalized)
-    expect(restored).toContain('$100')
-    expect(restored).toContain('$2M–$4M')
+    const code = '`$$x$$`\n\n```txt\n$5 ¤5 $$x$$\n```'
+    expect(preprocessMarkdownForOfficial(code)).toBe(code)
   })
 
   it('round-trips official math without inlineMath placeholder leakage', () => {
-    const source = 'Inline $$x$$ and value $100 and range $2M–$4M.\n\n$$E=mc^2$$'
+    const source = 'Inline $$x$$ and value $100 and range $2M–$4M. ¤5\n\n$$E=mc^2$$'
     const normalized = preprocessMarkdownForOfficial(source)
 
     const editor = new Editor({
@@ -57,13 +61,14 @@ describe('official markdown + mathematics foundation', () => {
             strict: false,
           },
         }),
+        Currency,
         Markdown,
       ],
       content: normalized,
       contentType: 'markdown',
     })
 
-    const md = postprocessMarkdownFromOfficial(editor.getMarkdown())
+    const md = editor.getMarkdown()
     const json = editor.getJSON()
 
     expect(md).not.toContain('[inlineMath]')
@@ -75,7 +80,8 @@ describe('official markdown + mathematics foundation', () => {
     // Guardrails: ensure math nodes exist while currency range remains literal text.
     const jsonText = JSON.stringify(json)
     expect(jsonText).toContain('inlineMath')
-    expect(jsonText).toContain('¤2M–¤4M')
+    expect(editor.state.doc.textContent).toContain('$2M–$4M. ¤5')
+    expect(md).toContain('¤5')
 
     editor.destroy()
   })
@@ -254,6 +260,85 @@ describe('official markdown + mathematics foundation', () => {
     expect(jsonText).toContain('"title":"Planner Board"')
     expect(md).toContain('![Planner board](https://picsum.photos/seed/planner-image-test/1200/600 "Planner Board")')
 
+    editor.destroy()
+  })
+})
+
+describe('manuscript snapshots', () => {
+  function open(content: string) {
+    const editor = new Editor({
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Image, Markdown],
+      content,
+      contentType: 'markdown',
+    })
+    // Headless TipTap has a view proxy but skips mount-time plugin registration.
+    Object.defineProperty(editor, 'isDestroyed', { value: false })
+    editor.registerPlugin(history())
+    return editor
+  }
+
+  it('leaves formatted chat context untouched and rejects stale rewrites', () => {
+    const editor = open('**春风拂面。**')
+    editor.commands.setTextSelection({ from: 1, to: 6 })
+    const original = editor.state
+    expect(applySelectionAiResult(editor, original, undefined)).toBe(true)
+    expect(editor.state.doc).toBe(original.doc)
+    editor.commands.setContent('白雪漫天飘落。', { contentType: 'markdown' })
+    editor.commands.setTextSelection({ from: 1, to: 6 })
+    expect(applySelectionAiResult(editor, original, '春风拂面。')).toBe(false)
+    expect(getOfficialMarkdown(editor)).toBe('白雪漫天飘落。')
+    const current = editor.state
+    editor.commands.setTextSelection(1)
+    expect(applySelectionAiResult(editor, current, 'stale')).toBe(false)
+    editor.commands.setTextSelection({ from: 1, to: 6 })
+    expect(applySelectionAiResult(editor, editor.state, '雪')).toBe(true)
+    expect(editor.state.doc.textContent).toBe('雪落。')
+    editor.destroy()
+  })
+
+  it('keeps indentation, empty paragraphs and the original final newline', () => {
+    const editor = open('　　')
+    expect(getOfficialMarkdown(editor)).toBe('　　')
+    editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }, { type: 'paragraph' }] })
+    expect(getOfficialMarkdown(editor)).toBe('\n')
+    editor.commands.setContent('new', { contentType: 'markdown' })
+    expect(getOfficialMarkdown(editor, 'old\n')).toBe('new\n')
+    expect(getOfficialMarkdown(editor, 'old')).toBe('new')
+    editor.destroy()
+  })
+
+  it('keeps unambiguous prose readable without unescaping code or Markdown syntax', () => {
+    const source = '开头。<旁白>他说[待定]5*3\n\n```txt\n&nbsp; \\[x\\] 5*3\n```'
+    const editor = open(source)
+    expect(getOfficialMarkdown(editor)).toBe(source)
+    editor.commands.setContent({ type: 'doc', content: [{
+      type: 'paragraph', content: [{ type: 'text', text: '[待定](url) *literal* \\' }],
+    }] })
+    const snapshot = getOfficialMarkdown(editor)!
+    const reopened = open(snapshot)
+    expect(reopened.state.doc.textContent).toBe(editor.state.doc.textContent)
+    reopened.destroy()
+    editor.destroy()
+  })
+
+  it('leaves a text cursor after consecutive pasted images', () => {
+    const editor = open('body')
+    editor.commands.setTextSelection(5)
+    insertImageNode(editor, 'one.png')
+    insertImageNode(editor, 'two.png')
+    editor.view.dispatch(editor.state.tr.insertText('next'))
+    expect(getOfficialMarkdown(editor)).toBe('body\n\n![](one.png)\n\n![](two.png)\n\nnext')
+    editor.destroy()
+  })
+
+  it('maps the caret through a same-file change and retains the earlier undo step', () => {
+    const editor = open('a\n\none\n\ntwo')
+    editor.commands.setTextSelection(7)
+    editor.view.dispatch(editor.state.tr.insertText('!'))
+    applyMarkdownReload(editor, 'above\n\none!\n\nchanged')
+    expect(editor.state.selection.from).toBe(12)
+    expect(editor.commands.undo()).toBe(true)
+    expect(getOfficialMarkdown(editor)).toBe('above\n\none\n\nchanged')
     editor.destroy()
   })
 })
