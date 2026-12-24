@@ -2077,6 +2077,7 @@
   "writing.fileLabels.storyHistory": "Story history",
   "writing.fileLabels.styleGuide": "Style guide",
   "writing.fileLabels.synopsis": "Synopsis",
+  "writing.frontmatterHidden": "The file header is hidden. Edit it in Source view.",
   "writing.generalWorkspace": "General workspace",
   "writing.importFile.encoding": "Unknown encoding. Use UTF-8 or GB18030.",
   "writing.importFile.failed": "Could not read or write the file",

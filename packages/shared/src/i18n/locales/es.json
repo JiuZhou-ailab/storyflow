@@ -2077,6 +2077,7 @@
   "writing.fileLabels.storyHistory": "Historia del relato",
   "writing.fileLabels.styleGuide": "Guía de estilo",
   "writing.fileLabels.synopsis": "Sinopsis",
+  "writing.frontmatterHidden": "La cabecera del archivo está oculta. Puedes editarla en la vista original.",
   "writing.generalWorkspace": "Workspace general",
   "writing.importFile.encoding": "Codificación desconocida. Usa UTF-8 o GB18030.",
   "writing.importFile.failed": "No se pudo leer o escribir el archivo",

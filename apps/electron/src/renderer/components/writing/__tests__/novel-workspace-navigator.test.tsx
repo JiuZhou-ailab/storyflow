@@ -151,7 +151,7 @@ describe('novel writing workspace layout', () => {
     expect(html).not.toContain('Source')
   })
 
-  it('offers the source view only when comments or footnotes make the writing view read-only', () => {
+  it('offers source view for hidden headers as well as read-only comments and footnotes', () => {
     const render = (content: string) => renderLocalized(
       <NovelDocumentEditorPanel
         file={{ path: '/novel/a.md', relativePath: 'a.md' }}
@@ -163,7 +163,10 @@ describe('novel writing workspace layout', () => {
     )
     expect(render('Body <!-- comment -->')).toContain('Switch to Source view</button>')
     const withHeader = render('---\ntitle: Chapter\n---\n\n正文')
-    expect(withHeader).not.toContain('Switch to Source view')
+    expect(withHeader).toContain('The file header is hidden.')
+    expect(withHeader).toContain('Switch to Source view</button>')
+    expect(render('正文')).not.toContain('Switch to Source view')
+    expect(render('---\n---')).toContain('The file header is hidden.')
     expect(withHeader).toContain('Total 2 characters')
   })
 

@@ -2,14 +2,15 @@ import { describe, it, expect } from 'bun:test'
 import { Editor } from '@tiptap/core'
 import { history } from '@tiptap/pm/history'
 import StarterKit from '@tiptap/starter-kit'
-import { Mathematics } from '@tiptap/extension-mathematics'
+import { InlineMath } from '@tiptap/extension-mathematics'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
 import Image from '@tiptap/extension-image'
 import { Markdown } from '@tiptap/markdown'
 import {
   createTiptapTableKit,
-  preprocessMarkdownForOfficial,
+  ManuscriptBlockMath,
+  ManuscriptImages,
   Currency,
   ProseParagraph,
   getOfficialMarkdown,
@@ -40,13 +41,40 @@ describe('official markdown + mathematics foundation', () => {
   it('normalizes one-line $$...$$ and protects currency ranges', () => {
     const source = 'Inline $$x$$, money $100, range $2M–$4M, formula $$E=mc^2$$'
 
-    const normalized = preprocessMarkdownForOfficial(source)
+    const editor = new Editor({
+      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
+      content: source,
+      contentType: 'markdown',
+    })
+    const normalized = editor.getMarkdown()
     expect(normalized).toContain('Inline $x$')
     expect(normalized).toContain('money $100')
     expect(normalized).toContain('range $2M–$4M')
     expect(normalized).toContain('formula $E=mc^2$')
     const code = '`$$x$$`\n\n```txt\n$5 ¤5 $$x$$\n```'
-    expect(preprocessMarkdownForOfficial(code)).toBe(code)
+    editor.commands.setContent(code, { contentType: 'markdown' })
+    expect(editor.getMarkdown()).toBe(code)
+    editor.destroy()
+  })
+
+  it.each([
+    '``$$2+3$$``',
+    '    $$2$$',
+    '-   item\n    ```txt\n    $$2$$\n    ```',
+    '[文](http://a.com/$$2$$)',
+    '\\$$2$$',
+  ])('never adds a BOM while editing after %j', literal => {
+    const editor = new Editor({
+      extensions: [StarterKit, ManuscriptBlockMath, InlineMath, Currency, Markdown],
+      content: literal + '\n\n正文',
+      contentType: 'markdown',
+    })
+    editor.view.dispatch(editor.state.tr.insertText('Q', editor.state.doc.content.size - 1))
+    const saved = editor.getMarkdown()
+    expect(saved).not.toContain('\uFEFF')
+    expect(saved).toContain('$$2')
+    expect(saved).toEndWith('正文Q')
+    editor.destroy()
   })
 
   it.each([
@@ -62,8 +90,8 @@ describe('official markdown + mathematics foundation', () => {
     ['共$$x$$2个', 1, '共$x$2个'],
   ] as const)('tells money from formulas: %s', (source, formulas, saved) => {
     const editor = new Editor({
-      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Mathematics, Currency, Markdown],
-      content: preprocessMarkdownForOfficial(source),
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, ManuscriptBlockMath, InlineMath, Currency, Markdown],
+      content: source,
       contentType: 'markdown',
     })
     let count = 0
@@ -75,12 +103,11 @@ describe('official markdown + mathematics foundation', () => {
 
   it('round-trips official math without inlineMath placeholder leakage', () => {
     const source = 'Inline $$x$$ and value $100 and range $2M–$4M. ¤5\n\n$$E=mc^2$$'
-    const normalized = preprocessMarkdownForOfficial(source)
-
     const editor = new Editor({
       extensions: [
         StarterKit,
-        Mathematics.configure({
+        ManuscriptBlockMath,
+        InlineMath.configure({
           katexOptions: {
             throwOnError: false,
             strict: false,
@@ -89,7 +116,7 @@ describe('official markdown + mathematics foundation', () => {
         Currency,
         Markdown,
       ],
-      content: normalized,
+      content: source,
       contentType: 'markdown',
     })
 
@@ -292,7 +319,7 @@ describe('official markdown + mathematics foundation', () => {
 describe('manuscript snapshots', () => {
   function open(content: string) {
     const editor = new Editor({
-      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, Image, Markdown],
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, ...ManuscriptImages, Markdown],
       // TipTap needs a window to create a document from an empty string.
       ...(content ? { content, contentType: 'markdown' as const } : { content: { type: 'doc', content: [{ type: 'paragraph' }] } }),
     })

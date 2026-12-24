@@ -2077,6 +2077,7 @@
   "writing.fileLabels.storyHistory": "Handlungsverlauf",
   "writing.fileLabels.styleGuide": "Stilleitfaden",
   "writing.fileLabels.synopsis": "Zusammenfassung",
+  "writing.frontmatterHidden": "Der Dateikopf ist ausgeblendet. Du kannst ihn in der Quelltextansicht bearbeiten.",
   "writing.generalWorkspace": "Allgemeiner Workspace",
   "writing.importFile.encoding": "Unbekannte Kodierung. Bitte UTF-8 oder GB18030 verwenden.",
   "writing.importFile.failed": "Lesen oder Schreiben fehlgeschlagen",

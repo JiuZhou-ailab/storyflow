@@ -94,7 +94,6 @@ describe('document synchronization acknowledgement', () => {
       lastEmittedMarkdownRef: { current: null }, isApplyingExternalContentRef: { current: false }, hasLocalEditsRef: { current: false },
       setSyncedContent: (value: unknown) => { events.push({ acknowledgement: value, prose }) },
       getIncomingContentSyncAction, getOfficialMarkdown: () => prose,
-      preprocessMarkdownForOfficial: (value: string) => value,
       queueMicrotask: () => {},
     }
     const run = new Function(...Object.keys(env), `${js}; return effect`)(...Object.values(env))

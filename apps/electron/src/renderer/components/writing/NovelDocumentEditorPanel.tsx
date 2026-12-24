@@ -57,7 +57,7 @@ export interface NovelDocumentEditorPanelProps {
   onAskAiForSelection?: (request: NovelSelectionAiRequest) => Promise<string>
   onAddSelectionToChat?: (message: string) => void
   onSendSelectionToChat?: (message: string) => Promise<void> | void
-  /** Offered when this view can only show the document. */
+  /** Opens hidden metadata or protected Markdown for editing. */
   onSwitchToSource?: () => void
   toolbarAccessory?: React.ReactNode
   documentStatus?: React.ReactNode
@@ -111,7 +111,9 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     },
   }), [])
   const editable = canEdit && !sourceRequired
-  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(splitFrontmatter(content).body))
+  const { header, body } = React.useMemo(() => splitFrontmatter(content), [content])
+  const headerHidden = Boolean(header)
+  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(body))
   const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
   const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
   const statusBadgeContent = documentStatus ? (
@@ -170,9 +172,12 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
           {t(`globalSearch.location.${searchLocation.status}`)}
         </div>
       ) : null}
-      {sourceRequired && !loading ? (
+      {(sourceRequired || headerHidden) && !loading ? (
         <div role="status" className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-          <span className="min-w-0">{t('writing.sourceRequired')}</span>
+          <div className="min-w-0">
+            {headerHidden && <div>{t('writing.frontmatterHidden')}</div>}
+            {sourceRequired && <div>{t('writing.sourceRequired')}</div>}
+          </div>
           {onSwitchToSource ? (
             <button
               type="button"
@@ -200,7 +205,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ref={editorRef}
             content={content}
             contentIdentity={file.path}
-            searchTarget={searchTarget}
+            searchTarget={loading ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
             onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}

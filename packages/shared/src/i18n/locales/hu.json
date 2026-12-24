@@ -2077,6 +2077,7 @@
   "writing.fileLabels.storyHistory": "Történetelőzmények",
   "writing.fileLabels.styleGuide": "Stílusútmutató",
   "writing.fileLabels.synopsis": "Szinopszis",
+  "writing.frontmatterHidden": "A fájl fejléce rejtett. A forrásnézetben szerkesztheted.",
   "writing.generalWorkspace": "Általános munkaterület",
   "writing.importFile.encoding": "Ismeretlen kódolás. Használj UTF-8 vagy GB18030 kódolást.",
   "writing.importFile.failed": "A fájl olvasása vagy írása sikertelen",

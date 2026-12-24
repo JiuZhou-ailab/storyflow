@@ -2077,6 +2077,7 @@
   "writing.fileLabels.storyHistory": "故事历史",
   "writing.fileLabels.styleGuide": "风格指南",
   "writing.fileLabels.synopsis": "故事梗概",
+  "writing.frontmatterHidden": "文件头已隐藏，可在原文视图修改",
   "writing.generalWorkspace": "通用工作区",
   "writing.importFile.encoding": "无法识别编码，请使用 UTF-8 或 GB18030",
   "writing.importFile.failed": "读取或写入失败",

@@ -5,14 +5,14 @@ import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from '@tiptap/extension-task-item'
-import Image from '@tiptap/extension-image'
+import { locateDocumentSearch } from '../document-search'
 import { Markdown } from '@tiptap/markdown'
-import { applyMarkdownReload, createTiptapTableKit, getOfficialMarkdown, ProseParagraph } from '../TiptapMarkdownEditor'
+import { applyMarkdownReload, createTiptapTableKit, getOfficialMarkdown, ManuscriptImages, ProseParagraph } from '../TiptapMarkdownEditor'
 
 function open(content: string) {
   const editor = new Editor({
     extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, TaskList, TaskItem.configure({ nested: true }),
-      Image, ...createTiptapTableKit(), Markdown],
+      ...ManuscriptImages, ...createTiptapTableKit(), Markdown],
     // TipTap needs a window to create a document from an empty string.
     ...(content ? { content, contentType: 'markdown' as const } : { content: { type: 'doc', content: [{ type: 'paragraph' }] } }),
   })
@@ -93,6 +93,28 @@ describe('reloading an open document', () => {
       expect(getOfficialMarkdown(editor)).toEndWith('\n\n新段')
       editor.destroy()
     }
+  })
+
+  it('keeps inline images through typing and undo in the same paragraph', () => {
+    const source = '文中 ![图](a.png) 图尾'
+    const editor = open(source)
+    caretAfter(editor, '图尾')
+    editor.view.dispatch(editor.state.tr.insertText('Q'))
+    expect(getOfficialMarkdown(editor)).toBe(source + 'Q')
+    expect(editor.commands.undo()).toBe(true)
+    expect(getOfficialMarkdown(editor)).toBe(source)
+    editor.state.doc.check()
+    editor.destroy()
+  })
+
+  it('locates text after an inline image without invalidating the paragraph', () => {
+    const source = '文中 ![图](a.png) 图尾'
+    const editor = open(source)
+    const hit = locateDocumentSearch(source, { requestId: 'img', query: '图尾', snippet: source, lineNumber: 1 },
+      editor.state.doc, value => editor.schema.nodeFromJSON(editor.markdown!.parse(value)))
+    expect(hit.status).toBe('located')
+    expect(editor.state.doc.textBetween(hit.from!, hit.to!)).toBe('图尾')
+    editor.destroy()
   })
 
   it('keeps the caret and undo when an image joins another paragraph', () => {

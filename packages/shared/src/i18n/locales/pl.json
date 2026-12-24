@@ -2079,6 +2079,7 @@
   "writing.fileLabels.storyHistory": "Historia opowieści",
   "writing.fileLabels.styleGuide": "Przewodnik stylu",
   "writing.fileLabels.synopsis": "Streszczenie",
+  "writing.frontmatterHidden": "Nagłówek pliku jest ukryty. Możesz go edytować w widoku źródła.",
   "writing.generalWorkspace": "Ogólny Workspace",
   "writing.importFile.encoding": "Nieznane kodowanie. Użyj UTF-8 lub GB18030.",
   "writing.importFile.failed": "Nie udało się odczytać lub zapisać pliku",

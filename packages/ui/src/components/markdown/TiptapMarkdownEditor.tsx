@@ -10,7 +10,7 @@ import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import TaskList from '@tiptap/extension-task-list'
 import TaskItem from './extensions/AnimatedTaskItem'
-import { Mathematics } from '@tiptap/extension-mathematics'
+import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import Image from '@tiptap/extension-image'
 import FileHandler from '@tiptap/extension-file-handler'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
@@ -361,7 +361,7 @@ function scheduleShikiRefresh(editor: any) {
 // and `$三块，花了$5` stay text, `$2x$` is math. A formula that starts with a digit
 // holds no spaces and no prose outside its braces. Marked skips code and link targets.
 function isLiteralDollar(source: string): boolean {
-  if (!/^\$[^$\uFEFF]/.test(source)) return false
+  if (!/^\$[^$]/.test(source)) return false
   const latex = source.match(/^\$([^$]+)\$(?![$\d])/)?.[1]
   return latex === undefined || (/^\d/.test(latex) && /[^!-~]/.test(latex.replace(/\{[^{}]*\}/g, '')))
 }
@@ -372,23 +372,42 @@ export const Currency = Extension.create({
     name: 'currency',
     level: 'inline',
     start: source => source.indexOf('$'),
-    tokenize: source => isLiteralDollar(source) ? { type: 'text', raw: '$', text: '$' } : undefined,
+    tokenize(source) {
+      const formula = source.match(/^\$\$([^$\n]+)\$\$/)
+      if (formula) return { type: 'inlineMath', raw: formula[0], latex: formula[1]!.trim() }
+      return isLiteralDollar(source) ? { type: 'text', raw: '$', text: '$' } : undefined
+    },
   },
 })
 
-export function preprocessMarkdownForOfficial(markdown: string): string {
-  if (!markdown.includes('$$')) return markdown
-  // Convert same-line formulas to inline math only outside code. Next to a digit the
-  // result would read as money; a BOM marks it as math and the tokenizer trims it.
-  return markdown.replace(
-    /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$|`[^`\n]*`|\$\$([^\n]+?)\$\$/gm,
-    (raw, _fence, latex: string | undefined, offset: number) => {
-      if (latex === undefined) return raw
-      const ambiguous = /^\d/.test(latex) || /\d/.test(markdown[offset + raw.length] ?? '')
-      return `$${ambiguous ? '\uFEFF' : ''}${latex}$`
+// Leave same-line $$...$$ to the inline tokenizer. Rewriting the raw source
+// would also change code, escaped dollars and link targets.
+export const ManuscriptBlockMath = BlockMath.extend({
+  markdownTokenizer: {
+    name: 'blockMath',
+    level: 'block',
+    start: source => source.search(/\$\$[^$\n]*\n[^$]*\$\$/),
+    tokenize(source) {
+      const match = source.match(/^\$\$([^$\n]*\n[^$]*)\$\$/)
+      if (match) return { type: 'blockMath', raw: match[0], latex: match[1]!.trim() }
     },
-  )
-}
+  },
+})
+
+// ProseMirror cannot mix block and inline children. Keep standalone and pasted
+// images as blocks, but parse images inside text as inline atoms.
+export const ManuscriptImages = [
+  Image.extend({ markdownTokenName: 'blockImage' }).configure({ allowBase64: true }),
+  Image.extend({
+    name: 'inlineImage',
+    markdownTokenName: 'image',
+    parseMarkdown: token => ({
+      type: 'inlineImage', attrs: { src: token.href, title: token.title, alt: token.text },
+    }),
+    addCommands: () => ({}),
+    addInputRules: () => [],
+  }).configure({ inline: true, allowBase64: true }),
+]
 
 // Limit relaxed escaping to unmarked prose. Keep the standard serializer for
 // literal escapes, links, emphasis, code, and anything resembling HTML.
@@ -399,11 +418,14 @@ export const ProseParagraph = Paragraph.extend({
     return { ...this.parent?.(), blankMarker: { default: null, rendered: false, keepOnSplit: false } }
   },
   parseMarkdown(token, helpers) {
+    if (token.tokens?.length === 1 && token.tokens[0]?.type === 'image') {
+      return helpers.parseChildren([{ ...token.tokens[0], type: 'blockImage' }])
+    }
     const node = Paragraph.config.parseMarkdown!(token, helpers)
-    const marker = token.tokens?.[0]?.raw
-    return marker && 'type' in node && node.type === 'paragraph' && !node.content?.length
-      ? { ...node, attrs: { blankMarker: marker } }
-      : node
+    if (!('type' in node) || node.type !== 'paragraph' || node.content?.length) return node
+    // Empty HTML elements have separate opening and closing tokens.
+    const blankMarker = token.tokens?.map(part => part.raw).join('')
+    return blankMarker ? { ...node, attrs: { blankMarker } } : node
   },
   renderMarkdown(node, helpers, context) {
     const content = node.content ?? []
@@ -494,7 +516,7 @@ export function applyMarkdownReload(editor: Editor, markdown: string) {
     patchBlock(tr, state.doc, next, 0)
     exact = tr.doc.eq(next)
   } catch {
-    // Markdown can parse into content the schema rejects, such as an image inside a paragraph.
+    // Markdown can parse into content the schema rejects, even when each individual node parses.
   }
   // Correct text outranks the caret and undo steps that a full replacement gives up.
   if (!exact) tr = reload().replaceWith(0, state.doc.content.size, next)
@@ -584,15 +606,20 @@ export function insertImageNode(
   }, { type: 'paragraph' }]).run()
 }
 
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect
+
 async function handleDroppedOrPastedFiles(
   editor: NonNullable<ReturnType<typeof useEditor>>,
   files: File[],
+  signal: AbortSignal,
   pos?: number,
 ): Promise<void> {
   for (const file of files) {
     if (file.type.startsWith('image/')) {
       const src = await readFileAsDataUrl(file)
+      if (signal.aborted) return
       const dimensions = await readImageDimensions(src)
+      if (signal.aborted || editor.isDestroyed || !editor.isEditable) return
       insertImageNode(editor, src, pos, dimensions)
       // In an empty document Chromium keeps typing above the new image, although the DOM
       // selection already reads as the paragraph below it. Setting it again clears that.
@@ -604,6 +631,7 @@ async function handleDroppedOrPastedFiles(
     if (!isMermaidFilename(file.name)) continue
     const text = await file.text()
     const source = extractMermaidSource(text) ?? text.trim()
+    if (signal.aborted || editor.isDestroyed || !editor.isEditable) return
     if (!source) continue
     insertMermaidBlock(editor, source, pos)
   }
@@ -672,9 +700,17 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   const [bubbleMenuAppendTo, setBubbleMenuAppendTo] = React.useState<HTMLElement | null>(null)
   const [bubbleMenuScrollTarget, setBubbleMenuScrollTarget] = React.useState<HTMLElement | null>(null)
 
-  // Ref for the editor instance — used by the Mathematics onClick callback
+  // Ref for the editor instance — used by the InlineMath onClick callback
   // which is created at extension-configure time (before useEditor returns).
   const editorRef = React.useRef<Editor | null>(null)
+
+  // A single editor is reused across files. Invalidate pending reads even on A → B → A.
+  const fileReads = React.useRef<AbortController | null>(null)
+  useIsomorphicLayoutEffect(() => {
+    const controller = new AbortController()
+    fileReads.current = controller
+    return () => controller.abort()
+  }, [contentIdentity])
 
   const extensions = React.useMemo(() => {
     const base = [
@@ -694,19 +730,16 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       MermaidBlock,
       LatexBlock,
       Placeholder.configure({ placeholder }),
-      Image.configure({
-        inline: false,
-        allowBase64: true,
-      }),
+      ...ManuscriptImages,
       ...createTiptapTableKit(),
       FileHandler.configure({
         onPaste: async (editor, files) => {
-          if (!editor.isEditable || files.length === 0) return
-          await handleDroppedOrPastedFiles(editor as NonNullable<ReturnType<typeof useEditor>>, files)
+          if (!editor.isEditable || files.length === 0 || !fileReads.current) return
+          await handleDroppedOrPastedFiles(editor as NonNullable<ReturnType<typeof useEditor>>, files, fileReads.current.signal)
         },
         onDrop: async (editor, files, pos) => {
-          if (!editor.isEditable || files.length === 0) return
-          await handleDroppedOrPastedFiles(editor as NonNullable<ReturnType<typeof useEditor>>, files, pos)
+          if (!editor.isEditable || files.length === 0 || !fileReads.current) return
+          await handleDroppedOrPastedFiles(editor as NonNullable<ReturnType<typeof useEditor>>, files, fileReads.current.signal, pos)
         },
       }),
       RichBlockInteractions,
@@ -716,15 +749,14 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
 
     return [
       ...base,
-      Mathematics.configure({
-        inlineOptions: {
-          onClick: (_node, pos) => {
-            const e = editorRef.current
-            if (!e) return
-            e.chain().focus().setNodeSelection(pos).run()
-            // Emit after selection so BubbleMenu mounts, then the event activates the input
-            queueMicrotask(() => (e as any).emit(INLINE_MATH_EDIT_EVENT))
-          },
+      ManuscriptBlockMath.configure({ katexOptions: { throwOnError: false, strict: false } }),
+      InlineMath.configure({
+        onClick: (_node, pos) => {
+          const e = editorRef.current
+          if (!e) return
+          e.chain().focus().setNodeSelection(pos).run()
+          // Emit after selection so BubbleMenu mounts, then the event activates the input
+          queueMicrotask(() => (e as any).emit(INLINE_MATH_EDIT_EVENT))
         },
         katexOptions: {
           throwOnError: false,
@@ -740,13 +772,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     ]
   }, [placeholder])
 
-  const initial = splitFrontmatter(content)
+  const initial = React.useMemo(() => splitFrontmatter(content), [content])
   // Fixed at load: text typed below the header must never be absorbed into it.
   const headerRef = React.useRef(initial.header)
 
   const editor = useEditor({
     extensions,
-    content: preprocessMarkdownForOfficial(initial.body),
+    content: initial.body,
     immediatelyRender: false,
     contentType: 'markdown',
     editable,
@@ -799,7 +831,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     },
   }, [extensions])
 
-  // Keep editorRef in sync for the Mathematics onClick callback
+  // Keep editorRef in sync for the InlineMath onClick callback
   editorRef.current = editor
 
   // Sync editable prop
@@ -860,14 +892,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         isApplyingExternalContentRef.current = true
         hasLocalEditsRef.current = false
         const { header, body } = splitFrontmatter(content)
-        const normalized = preprocessMarkdownForOfficial(body)
         if (opening) {
-          editor.commands.setContent(normalized, { contentType: 'markdown', emitUpdate: false })
+          editor.commands.setContent(body, { contentType: 'markdown', emitUpdate: false })
           // Rebuild plugin state even for identical bodies to discard undo AND redo.
           const { doc, plugins } = editor.state
           editor.view.updateState(EditorState.create({ doc, plugins, selection: caretNear(doc.resolve(0)) }))
         } else {
-          applyMarkdownReload(editor, normalized)
+          applyMarkdownReload(editor, body)
         }
         headerRef.current = header
         prevIdentityRef.current = contentIdentity
@@ -887,19 +918,29 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   }, [editor, content, contentIdentity, onSyncedText])
 
   React.useEffect(() => {
-    if (!editor || !editable || !searchTarget || handledSearchRef.current === searchTarget.requestId) return
+    if (!editor || !searchTarget || handledSearchRef.current === searchTarget.requestId) return
     const source = hasLocalEditsRef.current
       ? getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
       : content
-    if (source === null) return
     handledSearchRef.current = searchTarget.requestId
+    if (source === null) {
+      onSearchLocation?.({ status: 'not-visible' })
+      return
+    }
     const location = locateDocumentSearch(source, searchTarget, editor.state.doc, value =>
-      editor.schema.nodeFromJSON(editor.markdown!.parse(preprocessMarkdownForOfficial(splitFrontmatter(value).body))))
+      editor.schema.nodeFromJSON(editor.markdown!.parse(splitFrontmatter(value).body)))
     if (location.from !== undefined && location.to !== undefined) {
-      editor.chain().focus().setTextSelection({ from: location.from, to: location.to }).scrollIntoView().run()
+      const { from, to } = location
+      editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run()
+      if (!editor.isEditable) {
+        // ProseMirror only syncs a read-only DOM selection if one is already inside the view.
+        const start = editor.view.domAtPos(from)
+        const end = editor.view.domAtPos(to)
+        editor.view.dom.ownerDocument.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
+      }
     }
     onSearchLocation?.(location)
-  }, [editor, editable, searchTarget, content, onSearchLocation])
+  }, [editor, searchTarget, content, onSearchLocation])
 
 
   return (

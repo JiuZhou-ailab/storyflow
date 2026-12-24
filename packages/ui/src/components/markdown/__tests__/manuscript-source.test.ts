@@ -11,6 +11,23 @@ describe('splitFrontmatter', () => {
     expect(splitFrontmatter('\uFEFF---\r\ntitle: x\r\n...\r\n正文').body).toBe('正文')
   })
 
+  it.each([
+    'date created: 2026-01-01\ntitle: 春\n',
+    'date created: 2026-01-01\n',
+    '# 人物表\ntitle: 春\n',
+    '# 人物表\n标题: 春\n',
+    '\ntitle: 春\n',
+    '{{meta}}\ntitle: 春\n',
+    '',
+  ])('keeps the original header when editing below %j', fields => {
+    for (const newline of ['\n', '\r\n']) {
+      const header = ('---\n' + fields + '---\n\n').replaceAll('\n', newline)
+      const { header: saved, body } = splitFrontmatter(header + '正文')
+      expect(body).toBe('正文')
+      expect(joinFrontmatter(saved, body + 'Q')).toBe(header + '正文Q')
+    }
+  })
+
   it('separates prose added below a header that ends the file', () => {
     expect(splitFrontmatter('---\ntitle: x\n---')).toEqual({ header: '---\ntitle: x\n---', body: '' })
     expect(joinFrontmatter('---\ntitle: x\n---', '正文')).toBe('---\ntitle: x\n---\n正文')
