@@ -8,9 +8,9 @@ import { join } from 'node:path'
 
 // Linux CI runners lack a SUID chrome-sandbox; this test covers renderer boundaries, not the OS sandbox.
 const LINUX_CI_SANDBOX_ARGS = process.platform === 'linux' ? ['--no-sandbox'] : []
-// Chromium on Linux finishes animations over a second late in a hidden window, so the session exit
-// fade would outlast the checks. Linux CI has a virtual display to show the window on.
-const SHOW_WINDOW = process.platform === 'linux'
+// Offscreen rendering keeps Linux animations running without the visible window's
+// layout scroll firing before ResizeObserver when the oldest turn is evicted.
+const OFFSCREEN = process.platform === 'linux'
 
 const entry = `
   import React from 'react'
@@ -139,6 +139,22 @@ const checks = `async () => {
   window.appendMessage({id: 'c-a40', role: 'assistant', turnId: 'c-t40', content: '新增整段回复'.repeat(100), timestamp: 81})
   await wait(1200)
   result.afterReply = chat.textContent.includes('新增整段回复') && atBottom()
+  // Observe the same growth as ChatDisplay and locate the hit in this resize
+  // cycle, before the pending 200 ms scroll can pull the reader back down.
+  const content = chat.firstElementChild
+  const height = content.offsetHeight
+  await new Promise(resolve => {
+    const observer = new ResizeObserver(() => {
+      if (content.offsetHeight <= height) return
+      observer.disconnect()
+      window.openHit('c')
+      resolve()
+    })
+    observer.observe(content)
+    content.append(extra)
+  })
+  result.duringPendingScroll = await settle()
+  extra.remove()
   window.filterList('苏白'); await wait(300)
   window.focusSession('a'); result.listFilter = await settle()
   window.filterList(''); await wait(100); result.cleared = CSS.highlights.size
@@ -164,7 +180,7 @@ it('keeps the first search match visible and follows new replies in a long sessi
 app.dock?.hide();
 app.setPath('userData',${JSON.stringify(join(dir, 'profile'))});
 app.whenReady().then(async()=>{
- const win=new BrowserWindow({show:${SHOW_WINDOW},width:800,height:600,webPreferences:{sandbox:true,backgroundThrottling:false}});
+ const win=new BrowserWindow({show:false,width:800,height:600,webPreferences:{offscreen:${OFFSCREEN},sandbox:true,backgroundThrottling:false}});
  win.webContents.on('console-message',event=>console.log(event.message));
  await win.loadFile(${JSON.stringify(join(dir, 'index.html'))});
  console.log('RESULT:'+JSON.stringify(await win.webContents.executeJavaScript(${JSON.stringify(`(${checks})()`)})));
@@ -181,7 +197,7 @@ app.whenReady().then(async()=>{
     expect(exit, stdout + stderr).toBe(0)
     const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
     expect(JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!), stdout).toEqual({
-      beforeReply: true, afterReply: true,
+      beforeReply: true, afterReply: true, duringPendingScroll: first,
       fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
       fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
     })
