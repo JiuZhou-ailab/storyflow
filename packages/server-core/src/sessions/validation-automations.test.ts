@@ -43,3 +43,32 @@ it('deletes a session still being created at interruption without sending the pr
   await Promise.all([batch, cleanup])
   expect(deleted).toEqual(['late-session'])
 })
+
+it('waits for other deletions and history before reporting a deletion failure', async () => {
+  const failure = new Error('Could not delete Session')
+  const deletion = Promise.withResolvers<void>()
+  const history = Promise.withResolvers<void>()
+  const events: string[] = []
+  const run = new ValidationAutomations(async id => {
+    if (id === 'locked') throw failure
+    await deletion.promise
+    events.push(id)
+  })
+  const batch = run.track(async () => {
+    run.onCreated(run.matchers.pass)!('locked')
+    run.onCreated(run.matchers.blocked)!('other')
+    await history.promise
+    events.push('history')
+  })
+  const cleanup = run.stop().catch(error => {
+    events.push('error')
+    return error
+  })
+  await Bun.sleep(0)
+  deletion.resolve()
+  await Bun.sleep(0)
+  history.resolve()
+  await batch
+  expect(await cleanup).toBe(failure)
+  expect(events).toEqual(['other', 'history', 'error'])
+})

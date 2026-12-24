@@ -55,17 +55,23 @@ export class ValidationAutomations {
   private async drain() {
     // deleteSession aborts active turns. Waiting for the prompt first would
     // deadlock on a model that never answers.
-    await this.deleteSessions()
-    await Promise.all(this.batches)
-    // A creation already under the Project lock can finish during cleanup.
-    // The creation callback prevented it from starting a turn.
-    await this.deleteSessions()
+    const initial = new Set(this.sessions.keys())
+    const results = await Promise.allSettled([
+      ...Array.from(initial, id => this.removeSession(id)),
+      ...this.batches,
+    ])
+
+    // A creation under the Project lock may have finished during cleanup.
+    // Only delete late arrivals here. Failed deletions remain available for retry.
+    const late = [...this.sessions.keys()].filter(id => !initial.has(id))
+    const remaining = await Promise.allSettled(late.map(id => this.removeSession(id)))
+    for (const result of [...results, ...remaining]) {
+      if (result.status === 'rejected') throw result.reason
+    }
   }
 
-  private async deleteSessions() {
-    await Promise.all([...this.sessions.keys()].map(async id => {
-      await this.deleteSession(id)
-      this.sessions.delete(id)
-    }))
+  private async removeSession(id: string) {
+    await this.deleteSession(id)
+    this.sessions.delete(id)
   }
 }

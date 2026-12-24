@@ -437,6 +437,23 @@ describe('getValidateSteps', () => {
     })
   }
 
+  it('restores both automation files and propagates a failed session stop', async () => {
+    const cleanup = getValidateSteps().find(s => s.name === 'automation:cleanup')!
+    const backup = { config: '{"version":2}\r\n', history: '{}\r\n{}\n' }
+    const writes = new Map<string, string>()
+    const client = {
+      async invoke(channel: string, path: string, content: string) {
+        if (channel === 'workspaces:validationAutomations') throw new Error('Could not delete Session')
+        if (channel === 'file:write') writes.set(path, content)
+      },
+    }
+    await expect(cleanup.fn(client as never, {
+      workspaceRootPath: '/project', automationBackup: backup,
+    })).rejects.toThrow('Could not delete Session')
+    expect(writes.get('/project/automations.json')).toBe(backup.config)
+    expect(writes.get('/project/automations-history.jsonl')).toBe(backup.history)
+  })
+
   it('webhook:test passes an automation id so failed webhook tests are persisted to history', async () => {
     const step = getValidateSteps().find((s) => s.name === 'webhook:test (RPC)')
     expect(step).toBeDefined()

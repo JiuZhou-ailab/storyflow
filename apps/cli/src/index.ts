@@ -969,17 +969,16 @@ async function cleanupAutomationArtifacts(
   const cleaned: string[] = []
 
   if (ctx.workspaceRootPath && ctx.automationBackup) {
-    // The server tracks sessions from creation, including before our first poll.
-    // It returns only after aborting their turns and finishing history writes.
-    await client.invoke('workspaces:validationAutomations', true)
-    ctx.automationTestSessionId = undefined
     const { config, history } = ctx.automationBackup
     try {
+      // Stop even sessions created before our first poll and wait for history writes.
+      await client.invoke('workspaces:validationAutomations', true)
+      ctx.automationTestSessionId = undefined
       if (ctx.registeredForValidation) {
         await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', false)
       }
     } finally {
-      // A failed settings update must not prevent either file from being restored.
+      // Restore both files even if stopping sessions or updating settings failed.
       const results = await Promise.allSettled([
         restoreValidationFile(client, `${ctx.workspaceRootPath}/automations.json`, config),
         restoreValidationFile(client, `${ctx.workspaceRootPath}/automations-history.jsonl`, history),
