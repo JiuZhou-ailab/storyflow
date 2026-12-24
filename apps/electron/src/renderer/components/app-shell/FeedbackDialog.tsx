@@ -131,8 +131,6 @@ export function FeedbackDialog({ open, onOpenChange }: FeedbackDialogProps) {
         attachments: screenshots.map(({ previewUrl: _previewUrl, ...attachment }) => attachment),
       })
       setIssueUrl(result.url)
-      onOpenChange(false)
-      reset()
     } catch (err) {
       setError(formatFeedbackErrorMessage(err))
     } finally {
@@ -144,18 +142,18 @@ export function FeedbackDialog({ open, onOpenChange }: FeedbackDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange} busy={submitting}>
-      <DialogContent size="xl">
+      <DialogContent size="xl" className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageSquarePlus className="h-5 w-5" />
             {t("feedback.title", "反馈")}
           </DialogTitle>
-          <DialogDescription className="text-left">
+          <DialogDescription hidden={!!issueUrl} className="text-left">
             {t("feedback.description", "描述你遇到的问题或建议，可以直接粘贴截图。")}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4" onPaste={handlePaste}>
+        <div data-feedback-form hidden={!!issueUrl} className="min-h-0 space-y-4 overflow-y-auto p-1" onPaste={handlePaste}>
           <div className="space-y-1.5">
             <label className="text-sm font-medium" htmlFor="feedback-title">
               {t("feedback.summary", "标题")}
@@ -215,19 +213,19 @@ export function FeedbackDialog({ open, onOpenChange }: FeedbackDialogProps) {
               disabled={submitting || !!issueUrl}
             />
           </div>
-
-          {error && (
-            <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-              {error}
-            </div>
-          )}
-
-          {issueUrl && (
-            <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">
-              {t("feedback.sent", "反馈已提交到 GitHub issue。")}
-            </div>
-          )}
         </div>
+
+        {error && !issueUrl && (
+          <div role="alert" className="max-h-[20dvh] overflow-y-auto rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+
+        {issueUrl && (
+          <div role="status" className="overflow-y-auto rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-700 dark:text-emerald-300">
+            {t("feedback.sent", "反馈已提交到 GitHub issue。")}
+          </div>
+        )}
 
         <DialogFooter>
           {issueUrl ? (

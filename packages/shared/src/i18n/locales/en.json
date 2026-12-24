@@ -1035,6 +1035,7 @@
   "sessions.create.storageBusy": "Files are temporarily busy. Please try again shortly.",
   "sessions.delete.failed": "Could not delete the conversation. Please retry.",
   "sessions.load.failed": "Could not load conversations.",
+  "sessions.pinnedCount": "Pinned: {{count}}",
   "settings.about.checkForUpdates": "Check for updates",
   "settings.about.checkNow": "Check Now",
   "settings.about.downloading": "Downloading v{{version}} ({{percent}}%)",

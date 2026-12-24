@@ -1035,6 +1035,7 @@
   "sessions.create.storageBusy": "A fájlok átmenetileg foglaltak. Próbáld újra egy kicsit később.",
   "sessions.delete.failed": "A beszélgetés nem törölhető. Próbálja újra.",
   "sessions.load.failed": "A beszélgetések nem tölthetők be.",
+  "sessions.pinnedCount": "Rögzítve: {{count}}",
   "settings.about.checkForUpdates": "Frissítések keresése",
   "settings.about.checkNow": "Ellenőrzés most",
   "settings.about.downloading": "v{{version}} letöltése ({{percent}}%)",
