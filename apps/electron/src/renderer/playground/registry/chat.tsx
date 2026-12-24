@@ -2,6 +2,7 @@
 // output: Interactive registry entries for chat surfaces and composer states
 // pos: Renderer playground catalog for chat UI regression checks
 
+import { applySessionLabelChange } from '@craft-agent/shared/labels'
 import * as React from 'react'
 import type { ComponentEntry } from './types'
 import { AttachmentPreview } from '@/components/app-shell/AttachmentPreview'
@@ -723,7 +724,7 @@ function InputContainerPlayground({
           sessionId={playgroundSessionId}
           sessionLabels={showLabels ? sessionLabels : []}
           labels={showLabels ? labels : []}
-          onLabelsChange={setSessionLabels}
+          onLabelsChange={change => setSessionLabels(prev => applySessionLabelChange(prev, change))}
           sessionStatuses={showStatuses ? inputContainerSampleStatuses : []}
           currentSessionStatus={showStatuses ? currentSessionStatus : undefined}
           onSessionStatusChange={setCurrentSessionStatus}

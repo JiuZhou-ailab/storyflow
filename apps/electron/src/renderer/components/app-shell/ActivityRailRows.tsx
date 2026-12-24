@@ -8,6 +8,8 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Folder,
   FolderOpen,
@@ -108,7 +110,7 @@ export function RecentConversationRow({
   nested?: boolean
   dragHandlers?: ActivityRailSessionDragHandlers
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const hasPendingPrompt = useAtomValue(hasPendingPromptAtomFamily(meta.id))
   const runtimeStatus = deriveSessionRuntimeStatus({
     isProcessing: meta.isProcessing,
@@ -131,13 +133,13 @@ export function RecentConversationRow({
     )} />
   )
   const statusLabel = isRunning
-    ? '正在运行'
+    ? t('rail.running')
     : runtimeStatus === 'waiting-input'
-      ? '等待处理'
+      ? t('rail.pending')
       : runtimeStatus === 'error'
-        ? '运行出错'
+        ? t('common.failed')
         : meta.hasUnread
-          ? '未读'
+          ? t('rail.unread')
           : null
   // Titles stay left-aligned: only real status occupies the trailing marker slot.
   const row = (
@@ -180,7 +182,7 @@ export function RecentConversationRow({
           <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">{statusIndicator}</span>
         ) : null}
         {!nested ? (
-          <span className={cn('shrink-0 text-[11px] leading-4 text-muted-foreground/70', sessionActions && 'group-hover/session-row:hidden group-focus-within/session-row:hidden')}>{formatRelativeTimestamp(meta.lastMessageAt, '')}</span>
+          <span className={cn('shrink-0 text-[11px] leading-4 text-muted-foreground/70', sessionActions && 'group-hover/session-row:hidden group-focus-within/session-row:hidden')}>{formatRelativeTimestamp(meta.lastMessageAt, '', i18n.language)}</span>
         ) : null}
       </button>
       {sessionActions ? (
@@ -189,8 +191,8 @@ export function RecentConversationRow({
             <button
               type="button"
               data-session-action="pin"
-              title={meta.isPinned ? '取消固定' : '固定会话'}
-              aria-label={meta.isPinned ? '取消固定' : '固定会话'}
+              title={meta.isPinned ? t('rail.unpin') : t('rail.pin')}
+              aria-label={meta.isPinned ? t('rail.unpin') : t('rail.pin')}
               disabled={disabled}
               className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
               onClick={() => { void (meta.isPinned ? sessionActions.onUnpin : sessionActions.onPin)?.(meta.id, meta.workspaceId) }}
@@ -201,8 +203,8 @@ export function RecentConversationRow({
           <button
             type="button"
             data-session-action="archive"
-            title="归档聊天"
-            aria-label="归档聊天"
+            title={t('sessionMenu.archive')}
+            aria-label={t('sessionMenu.archive')}
             disabled={disabled}
             className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
             onClick={() => sessionActions.onArchive(meta.id, meta.workspaceId)}
@@ -217,11 +219,11 @@ export function RecentConversationRow({
   const handleCopySessionId = React.useCallback(async () => {
     try {
       await navigator.clipboard.writeText(meta.id)
-      toast.success('已复制到剪贴板')
+      toast.success(t('toast.copied'))
     } catch {
-      toast.error('复制失败')
+      toast.error(t('toast.copyFailed'))
     }
-  }, [meta.id])
+  }, [meta.id, t])
 
   const rowWithActions = sessionActions ? (
     <ContextMenu>
@@ -229,26 +231,26 @@ export function RecentConversationRow({
       <StyledContextMenuContent>
         <StyledContextMenuItem onSelect={onRename}>
           <Pencil className="h-3.5 w-3.5" />
-          重命名
+          {t('common.rename')}
         </StyledContextMenuItem>
         <StyledContextMenuItem onSelect={() => { void handleCopySessionId() }}>
           <Copy className="h-3.5 w-3.5" />
-          复制对话 ID
+          {t('sessionMenu.copyId')}
         </StyledContextMenuItem>
         {meta.isPinned && sessionActions.onUnpin ? (
           <StyledContextMenuItem onSelect={() => { void sessionActions.onUnpin?.(meta.id, meta.workspaceId) }}>
             <PinOff className="h-3.5 w-3.5" />
-            取消固定
+            {t('rail.unpin')}
           </StyledContextMenuItem>
         ) : sessionActions.onPin ? (
           <StyledContextMenuItem onSelect={() => { void sessionActions.onPin?.(meta.id, meta.workspaceId) }}>
             <Pin className="h-3.5 w-3.5" />
-            固定会话
+            {t('rail.pin')}
           </StyledContextMenuItem>
         ) : null}
         <StyledContextMenuItem onSelect={() => sessionActions.onArchive(meta.id, meta.workspaceId)}>
           <Archive className="h-3.5 w-3.5" />
-          归档
+          {t('sessionMenu.archive')}
         </StyledContextMenuItem>
         <StyledContextMenuSeparator />
         <StyledContextMenuItem
@@ -256,7 +258,7 @@ export function RecentConversationRow({
           onSelect={() => { void deleteConversationWithFeedback(() => sessionActions.onDelete(meta.id, meta.workspaceId), t) }}
         >
           <Trash2 className="h-3.5 w-3.5" />
-          删除
+          {t('common.delete')}
         </StyledContextMenuItem>
       </StyledContextMenuContent>
     </ContextMenu>
@@ -277,7 +279,7 @@ export function ActivityRailSessionList({
   regularLimit = PROJECT_SESSION_LIMIT,
   showAll: controlledShowAll,
   onShowAllChange,
-  emptyLabel = '暂无对话',
+  emptyLabel,
 }: {
   sessions: SessionMeta[]
   activeSessionId: string | null
@@ -292,6 +294,7 @@ export function ActivityRailSessionList({
   onShowAllChange?: (showAll: boolean) => void
   emptyLabel?: string
 }) {
+  const { t } = useTranslation()
   const [internalShowAll, setInternalShowAll] = React.useState(false)
   const showAll = controlledShowAll ?? internalShowAll
   const setShowAll = onShowAllChange ?? setInternalShowAll
@@ -325,7 +328,7 @@ export function ActivityRailSessionList({
         'py-1.5 text-[11px] text-muted-foreground/60',
         nested ? 'pl-[30px] pr-2' : 'px-3 py-3 text-xs',
       )}>
-        {emptyLabel}
+        {emptyLabel ?? t('rail.empty')}
       </div>
     )
   }
@@ -340,7 +343,7 @@ export function ActivityRailSessionList({
         >
           <div className={cn('flex items-center gap-1 text-[10px] font-medium text-muted-foreground/65', groupLabelClass)}>
             <Pin className="size-3" />
-            <span>固定会话</span>
+            <span>{t('rail.pin')}</span>
           </div>
           {fixed.map(renderSession)}
         </div>
@@ -352,7 +355,7 @@ export function ActivityRailSessionList({
           onDrop={dragHandlers ? event => dragHandlers.onDropOnGroup(event, false) : undefined}
         >
           {showFixedGroup ? (
-            <div className={cn('text-[10px] font-medium text-muted-foreground/65', groupLabelClass)}>普通会话</div>
+            <div className={cn('text-[10px] font-medium text-muted-foreground/65', groupLabelClass)}>{t('rail.regular')}</div>
           ) : null}
           {visibleRegular.map(renderSession)}
         </div>
@@ -367,9 +370,7 @@ export function ActivityRailSessionList({
           )}
           onClick={() => setShowAll(!showAll)}
         >
-          {showAll
-            ? (nested ? '收起显示' : '收起对话')
-            : (nested ? `展开显示 ${regular.length} 个普通会话` : `显示全部 ${regular.length} 个普通会话`)}
+          {showAll ? t('rail.fewer') : t('rail.allChats', { total: regular.length })}
         </button>
       ) : null}
     </>
@@ -377,14 +378,14 @@ export function ActivityRailSessionList({
 }
 
 /** Hover text: an unavailable Project explains why, so a moved folder is not mistaken for app breakage. */
-function getProjectRowTitle(workspace: Workspace, canRelink: boolean): string {
+function getProjectRowTitle(workspace: Workspace, canRelink: boolean, t: TFunction): string {
   if (workspace.rootAvailable !== false) return workspace.name
   const reason = workspace.rootUnavailableReason === 'mismatch'
-    ? '原位置的文件夹已不是这个项目'
+    ? t('rail.mismatch')
     : workspace.rootUnavailableReason === 'unreadable'
-      ? '无法读取项目文件夹（权限或磁盘错误）'
-      : '项目文件夹已被移动、重命名或删除'
-  return `${workspace.name}\n${reason}\n原位置：${workspace.rootPath}${canRelink ? '\n右键或在“…”菜单中重新关联' : ''}`
+      ? t('rail.unreadable')
+      : t('rail.missing')
+  return [workspace.name, reason, t('rail.original', { path: workspace.rootPath }), canRelink ? t('rail.relink') : ''].filter(Boolean).join('\n')
 }
 
 export function ProjectFolderRow({
@@ -397,6 +398,7 @@ export function ProjectFolderRow({
   expandable = false,
   expanded = false,
   onToggleExpanded,
+  onOpenProject,
   sessions,
   onShowPinned,
   loadingSessions = false,
@@ -424,6 +426,7 @@ export function ProjectFolderRow({
   disabled: boolean
   expandable?: boolean
   expanded?: boolean
+  onOpenProject?: () => void
   onToggleExpanded?: () => void
   sessions?: SessionMeta[]
   onShowPinned?: () => void
@@ -450,10 +453,10 @@ export function ProjectFolderRow({
   const actions = [
     onOpenFolder && { key: 'open-folder', icon: Folder, label: t('sessionMenu.showInFileManager', { fileManager: getFileManagerName() }), onSelect: onOpenFolder },
     onRelink && { key: 'relink', icon: FolderOpen, label: t('workspace.reconnect', { name: workspace.name }), onSelect: onRelink },
-    onOpenInNewWindow && { key: 'new-window', icon: ArrowUpRight, label: '新窗口打开', onSelect: onOpenInNewWindow },
-    onRename && { key: 'rename', icon: Pencil, label: '重命名', onSelect: onRename },
-    onArchive && { key: 'archive', icon: Archive, label: '归档', onSelect: onArchive },
-    onRestore && { key: 'restore', icon: ArchiveRestore, label: '恢复', onSelect: onRestore },
+    onOpenInNewWindow && { key: 'new-window', icon: ArrowUpRight, label: t('sidebarMenu.openInNewWindow'), onSelect: onOpenInNewWindow },
+    onRename && { key: 'rename', icon: Pencil, label: t('common.rename'), onSelect: onRename },
+    onArchive && { key: 'archive', icon: Archive, label: t('sessionMenu.archive'), onSelect: onArchive },
+    onRestore && { key: 'restore', icon: ArchiveRestore, label: t('rail.restore'), onSelect: onRestore },
   ].filter(action => !!action)
   const hasMenu = actions.length > 0 || !!onRemove
 
@@ -462,12 +465,23 @@ export function ProjectFolderRow({
         'group flex min-w-0 items-center rounded-[6px] hover:bg-foreground/[0.045]',
         active && 'bg-foreground/[0.07] text-foreground',
       )}>
+        {expandable && onOpenProject && (
+          <button
+            type="button"
+            aria-label={t('rail.toggleProject', { name: workspace.name })}
+            aria-expanded={expanded}
+            className="flex size-6 shrink-0 items-center justify-center rounded hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={onToggleExpanded}
+          >
+            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+          </button>
+        )}
         <button
           type="button"
-          aria-label={`项目：${workspace.name}`}
-          title={getProjectRowTitle(workspace, !!onRelink)}
+          aria-label={t('rail.project', { name: workspace.name })}
+          title={getProjectRowTitle(workspace, !!onRelink, t)}
           aria-current={active ? 'page' : undefined}
-          aria-expanded={expandable ? expanded : undefined}
+          aria-expanded={expandable && !onOpenProject ? expanded : undefined}
           // aria-disabled instead of disabled: Chromium drops hover/contextmenu events on disabled
           // buttons, which would hide the unavailable-reason tooltip and the right-click menu.
           aria-disabled={disabled || undefined}
@@ -476,7 +490,7 @@ export function ProjectFolderRow({
             'focus-visible:ring-1 focus-visible:ring-ring aria-disabled:cursor-default',
             archived && 'opacity-60',
           )}
-          onClick={() => { if (!disabled) onToggleExpanded?.() }}
+          onClick={() => { if (!disabled) (onOpenProject ?? onToggleExpanded)?.() }}
         >
           {expanded
             ? <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -490,7 +504,7 @@ export function ProjectFolderRow({
           ) : loadingSessions || hasActiveSession ? (
             <Loader2
               className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground/75"
-              aria-label={loadingSessions ? '正在加载对话' : '项目中有对话正在运行'}
+              aria-label={loadingSessions ? t('common.loading') : t('rail.activeChats')}
             />
           ) : sessionsFailed ? (
             <ShieldAlert
@@ -498,7 +512,7 @@ export function ProjectFolderRow({
               aria-label={t('sessions.load.failed')}
             />
           ) : hasUnread ? (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label="有未读对话" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label={t('rail.unreadChats')} />
           ) : null}
         </button>
         {hasMenu ? (
@@ -506,7 +520,7 @@ export function ProjectFolderRow({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label={`管理 ${workspace.name}`}
+                aria-label={t('rail.manage', { name: workspace.name })}
                 className={cn(
                   'flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100 data-[state=open]:opacity-100',
                   !onCreateConversation && 'mr-1',
@@ -535,8 +549,8 @@ export function ProjectFolderRow({
         {onCreateConversation ? (
           <button
             type="button"
-            aria-label={`在 ${workspace.name} 中新建任务`}
-            title="新建任务"
+            aria-label={t('rail.createIn', { name: workspace.name })}
+            title={t('rail.newTask')}
             className="mr-1 flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
             onClick={onCreateConversation}
           >
@@ -576,7 +590,11 @@ export function ProjectFolderRow({
               <button type="button" disabled={loadingSessions} onClick={onRetrySessions} className="mt-1 rounded underline focus-visible:ring-1 focus-visible:ring-ring">{t('common.retry')}</button>
             </div>
           ) : loadingSessions && !sessions ? (
-            <div className="py-1.5 pl-[30px] pr-2 text-[11px] text-muted-foreground/70" role="status">正在加载对话…</div>
+            <div className="py-1.5 pl-[30px] pr-2 text-[11px] text-muted-foreground/70" role="status">{t('common.loading')}</div>
+          ) : sessions?.length === 0 && onOpenProject ? (
+            <div className="py-1.5 pl-[30px] pr-2 text-xs text-muted-foreground">
+              {t('rail.empty')} <button type="button" className="underline" onClick={onOpenProject}>{t('rail.openProject')}</button>
+            </div>
           ) : sessions && sessions.length > 0 && regularSessions.length === 0 ? (
             <button type="button" className="py-1.5 pl-[30px] pr-2 text-xs text-muted-foreground hover:underline" onClick={onShowPinned}>
               {t('sessions.pinnedCount', { count: sessions.length })}

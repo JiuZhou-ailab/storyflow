@@ -169,6 +169,22 @@ describe('cold-session metadata persistence', () => {
     expect(managed.pendingExternalMetadata).toBeDefined()
   })
 
+  it('merges concurrent label edits against current metadata before flushing', async () => {
+    const id = 'cold-label-edits'
+    seedColdSession(id, { labels: ['x::old'] })
+    await Promise.all([
+      sm.updateSessionLabel(id, { action: 'add', entry: 'a' }),
+      sm.updateSessionLabel(id, { action: 'add', entry: 'b' }),
+      sm.updateSessionLabel(id, { action: 'add', entry: 'x' }),
+    ])
+    expect(readDiskHeader(id).labels).toEqual(['x::old', 'a', 'b'])
+    await Promise.all([
+      sm.updateSessionLabel(id, { action: 'remove', entry: 'x' }),
+      sm.updateSessionLabel(id, { action: 'edit', entry: 'b::new' }),
+    ])
+    expect(readDiskHeader(id).labels).toEqual(['a', 'b::new'])
+  })
+
   it('setSessionLabels on a cold session is on disk after flushSession resolves', async () => {
     const sessionId = 'cold-labels'
     seedColdSession(sessionId, { labels: [] })

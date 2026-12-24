@@ -35,7 +35,7 @@ describe('local Project registration request', () => {
   it('keeps the rail trigger as a direct application action', () => {
     expect(activityRailSource).not.toContain('ProjectSwitcherPopover')
     expect(activityRailSource).toContain(
-      "aria-label={isAddingLocalProject ? '正在添加本地项目' : '添加本地项目'}"
+      "aria-label={isAddingLocalProject ? t('rail.adding') : t('rail.add')}"
     )
     expect(activityRailSource).toContain('onClick={() => { void onAddLocalProject?.() }}')
   })

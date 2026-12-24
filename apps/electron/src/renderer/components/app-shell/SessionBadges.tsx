@@ -1,7 +1,7 @@
 import { parseLabelEntry } from "@craft-agent/shared/labels"
 import { EntityListLabelBadge } from "@/components/ui/entity-list-label-badge"
 import type { SessionMeta } from "@/atoms/sessions"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 
 export interface ResolvedSessionLabelBadge {
   config: LabelConfig
@@ -11,7 +11,7 @@ export interface ResolvedSessionLabelBadge {
 interface SessionBadgesProps {
   item: SessionMeta
   resolvedLabels: ResolvedSessionLabelBadge[]
-  onLabelsChange?: (sessionId: string, labels: string[]) => void
+  onLabelsChange?: (sessionId: string, change: SessionLabelChange) => void
 }
 
 export function resolveSessionLabelBadges(
@@ -39,7 +39,6 @@ export function SessionBadges({ item, resolvedLabels, onLabelsChange }: SessionB
           key={`${config.id}-${idx}`}
           label={config}
           rawValue={rawValue}
-          sessionLabels={item.labels || []}
           onLabelsChange={(updated) => onLabelsChange?.(item.id, updated)}
         />
       ))}

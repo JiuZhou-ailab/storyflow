@@ -2,6 +2,7 @@
 // output: Session metadata mutations — flag/pin/archive/status/connection/rename/model/labels/thinking-level/working-dir/permission-mode/read-unread/viewing-session
 // pos: Largest CRUD subdomain under the SessionManager facade; createSession/deleteSession stay in the Facade
 
+import { applySessionLabelChange, type SessionLabelChange } from '@craft-agent/shared/labels'
 import type { SessionEvent } from '@craft-agent/shared/protocol'
 import {
   setPermissionMode,
@@ -570,6 +571,13 @@ export class SessionCrudMetadata {
       changedAt: diagnostics.lastChangedAt,
       changedBy: diagnostics.lastChangedBy,
     }
+  }
+
+  async updateSessionLabel(sessionId: string, change: SessionLabelChange): Promise<void> {
+    const managed = this.deps.getSession(sessionId)
+    if (!managed) return
+    // Merge and publish synchronously before the first persistence await.
+    await this.setSessionLabels(sessionId, applySessionLabelChange(managed.labels ?? [], change))
   }
 
   /**

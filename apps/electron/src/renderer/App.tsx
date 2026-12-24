@@ -1506,22 +1506,29 @@ function AppContent() {
     [updatePinnedSession],
   )
 
-  const handleArchiveSession = useCallback(async (sessionId: string, workspaceId?: string) => {
+  const setSessionArchived = useCallback(async function changeArchive(
+    sessionId: string, archived: boolean, workspaceId = store.get(windowWorkspaceIdAtom) ?? undefined,
+  ): Promise<void> {
     try {
-      await window.electronAPI.sessionCommand(sessionId, { type: 'archive' }, workspaceId)
-      if (!workspaceId || workspaceId === store.get(windowWorkspaceIdAtom)) {
-        updateSessionById(sessionId, { isArchived: true, archivedAt: Date.now() })
+      await window.electronAPI.sessionCommand(sessionId, { type: archived ? 'archive' : 'unarchive' }, workspaceId)
+      if (workspaceId === store.get(windowWorkspaceIdAtom)) {
+        updateSessionById(sessionId, { isArchived: archived, archivedAt: archived ? Date.now() : undefined })
       }
+      // Undo targets the original owner even if the user has since switched projects.
+      toast(archived ? t('toast.sessionArchived') : t('toast.sessionRestored'), {
+        description: archived ? t('toast.sessionArchivedDesc') : t('toast.sessionRestoredDesc'),
+        action: { label: t('toast.undo'), onClick: () => void changeArchive(sessionId, !archived, workspaceId) },
+      })
     } catch (error) {
-      console.error('[App] Failed to archive session:', error)
-      toast.error('归档会话失败')
+      console.error('[App] Failed to change session archive state:', error)
+      toast.error(archived ? t('rail.archiveFailed') : t('rail.restoreFailed'))
     }
-  }, [updateSessionById, store])
+  }, [updateSessionById, store, t])
 
-  const handleUnarchiveSession = useCallback((sessionId: string) => {
-    updateSessionById(sessionId, { isArchived: false, archivedAt: undefined })
-    window.electronAPI.sessionCommand(sessionId, { type: 'unarchive' })
-  }, [updateSessionById])
+  const handleArchiveSession = useCallback((sessionId: string, workspaceId?: string) =>
+    setSessionArchived(sessionId, true, workspaceId), [setSessionArchived])
+  const handleUnarchiveSession = useCallback((sessionId: string) =>
+    setSessionArchived(sessionId, false), [setSessionArchived])
 
   /**
    * Set which session user is actively viewing (for unread state machine).

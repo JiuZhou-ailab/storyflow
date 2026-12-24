@@ -95,6 +95,18 @@ export function extractLabelId(entry: string): string {
   return separatorIndex === -1 ? entry : entry.substring(0, separatorIndex);
 }
 
+export type SessionLabelChange = { action: 'add' | 'edit' | 'remove'; entry: string };
+
+export function applySessionLabelChange(labels: string[], change: SessionLabelChange): string[] {
+  const id = extractLabelId(change.entry);
+  const matches = (entry: string) => extractLabelId(entry) === id;
+  switch (change.action) {
+    case 'add': return labels.some(matches) ? labels : [...labels, change.entry];
+    case 'remove': return labels.filter(entry => !matches(entry));
+    case 'edit': return labels.map(entry => matches(entry) ? change.entry : entry);
+  }
+}
+
 /**
  * Check whether `rawValue` is well-formed for the declared `valueType`.
  *
