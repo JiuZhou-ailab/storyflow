@@ -518,16 +518,26 @@ export class MessagingGateway {
       createdAt: Date.now(),
     })
 
+    let installed = false
+    let accepted = false
     try {
       await this.sessionManager.setPendingPlanExecution(entry.sessionId, entry.planPath)
-      await this.sessionManager.sendMessage(entry.sessionId, '/compact', undefined, undefined, { externalTrigger: 'messaging' })
-      await adapter.sendText(
-        press.channelId,
-        '♻️ Compacting conversation, then executing the plan…',
-        pressOpts,
-      )
+      installed = true
+      await this.sessionManager.sendMessage(entry.sessionId, '/compact', undefined, undefined,
+        { externalTrigger: 'messaging' }, undefined, () => { accepted = true })
     } catch (err) {
-      this.pendingCompactAccepts.delete(entry.sessionId)
+      if (accepted) {
+        await adapter.sendText(press.channelId, '❌ Compaction was accepted. Check the desktop app before retrying /compact.', pressOpts)
+        return
+      }
+      if (this.pendingCompactAccepts.get(entry.sessionId)?.token === token) {
+        this.pendingCompactAccepts.delete(entry.sessionId)
+        if (installed) {
+          await this.sessionManager.clearPendingPlanExecution(entry.sessionId, entry.planPath).catch(error => {
+            this.log.error('Could not clear pending plan after failed compaction start', { error })
+          })
+        }
+      }
       this.log.error('compact dispatch failed', {
         event: 'plan_compact_failed',
         sessionId: entry.sessionId,
@@ -538,7 +548,9 @@ export class MessagingGateway {
         '❌ Couldn\'t start compaction. Check the desktop app.',
         pressOpts,
       )
+      return
     }
+    await adapter.sendText(press.channelId, '♻️ Compacting conversation, then executing the plan…', pressOpts)
   }
 
   /**
@@ -638,9 +650,8 @@ export class MessagingGateway {
   private async finishPendingCompactAccept(sessionId: string): Promise<void> {
     const entry = this.pendingCompactAccepts.get(sessionId)
     if (!entry) return
-    this.pendingCompactAccepts.delete(sessionId)
-
     if (Date.now() - entry.createdAt > COMPACT_ACCEPT_TTL_MS) {
+      this.pendingCompactAccepts.delete(sessionId)
       this.log.warn('dropping stale compact-accept entry', {
         event: 'plan_compact_stale',
         sessionId,
@@ -651,8 +662,15 @@ export class MessagingGateway {
     const adapter = this.adapters.get(entry.platform)
     const opts = entry.threadId !== undefined ? { threadId: entry.threadId } : {}
     try {
+      // Desktop recovery observes the same event. Claim the ready plan before
+      // submitting, and ignore a completion after the user moved on.
+      const pending = this.sessionManager.getPendingPlanExecution(sessionId)
+      // Automatic compaction can finish while our /compact is still queued.
+      if (pending?.planPath === entry.planPath && pending.awaitingCompaction && !pending.executionDispatched) return
+      this.pendingCompactAccepts.delete(sessionId)
+      if (!pending || pending.planPath !== entry.planPath || pending.executionDispatched) return
+      await this.sessionManager.markPendingPlanExecutionDispatched(sessionId)
       await this.sessionManager.acceptPlan(sessionId, entry.planPath)
-      await this.sessionManager.clearPendingPlanExecution(sessionId)
       if (adapter?.isConnected()) {
         await adapter.sendText(entry.channelId, '✅ Plan executing after compaction.', opts)
       }
@@ -665,7 +683,7 @@ export class MessagingGateway {
       if (adapter?.isConnected()) {
         await adapter.sendText(
           entry.channelId,
-          '❌ Compaction finished but the plan couldn\'t execute. Check the desktop app.',
+          '❌ Could not confirm plan execution. Open this conversation in Storyflow on desktop. If you see no approval or execution in progress, manually send “Please execute the plan.”',
           opts,
         )
       }

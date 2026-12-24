@@ -2490,7 +2490,7 @@ describe('model gateway worker', () => {
 
       // Stale-while-revalidate after 45s TTL serves cached value immediately and refreshes in background.
       nowMs += 30_000 // total age 50s > 45s TTL
-      pricingFailures = 1
+      pricingFailures = 2
       upstreamModels = [{ id: 'gemini-3.6-pro-preview' }, { id: 'gemini-3.6-ultra-preview' }]
       claudeModelRatio = 2
       const staleRes = await handleRequest(
@@ -2522,6 +2522,27 @@ describe('model gateway worker', () => {
 
       // A pricing failure keeps the old price and its old timestamp. Retry after the bounded backoff.
       nowMs += 15_000
+      const failedRetry = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/models', { headers: { Authorization: `Bearer ${token}` } }),
+        unrestrictedEnv, fetchStub, undefined, edgeCache,
+      )
+      expect(await failedRetry.json()).toMatchObject({
+        data: expect.arrayContaining([expect.objectContaining({
+          id: 'claude-sonnet-5',
+          pricing: expect.objectContaining({ inputPerMillion: 93.75 }),
+        })]),
+      })
+      expect(upstreamCalls).toBe(2)
+      expect(upstreamPricingCalls).toBe(3)
+      // A pricing-only failure advances only the retry clock.
+      const [stored] = edgeStore.values()
+      expect(await stored?.clone().json()).toMatchObject({
+        fetchedAt: nowMs - 15_000,
+        pricingFetchedAt: nowMs - 65_000,
+        pricingAttemptedAt: nowMs,
+      })
+
+      nowMs += 15_000
       const retryRes = await handleRequest(
         new Request('https://model.storyflow.example.com/v1/models', {
           headers: { Authorization: `Bearer ${token}` },
@@ -2533,7 +2554,7 @@ describe('model gateway worker', () => {
       )
       expect(retryRes.status).toBe(200)
       await Promise.all(pendingTasks.splice(0))
-      expect(upstreamPricingCalls).toBe(3)
+      expect(upstreamPricingCalls).toBe(4)
 
       // Next request immediately sees the background-refreshed catalog and pricing without another upstream call.
       const refreshedRes = await handleRequest(
@@ -2547,7 +2568,7 @@ describe('model gateway worker', () => {
       )
       expect(refreshedRes.status).toBe(200)
       expect(upstreamCalls).toBe(2)
-      expect(upstreamPricingCalls).toBe(3)
+      expect(upstreamPricingCalls).toBe(4)
       const refreshedData = ((await refreshedRes.json()) as { data: Array<{ id: string; pricing?: unknown }> }).data
       expect(refreshedData.map(m => m.id)).toContain('gemini-3.6-ultra-preview')
       expect(refreshedData.find(m => m.id === 'claude-sonnet-5')?.pricing).toEqual({
