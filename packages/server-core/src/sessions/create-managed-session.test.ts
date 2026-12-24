@@ -2,12 +2,13 @@
 // output: Regression coverage for restored state, immutable Free cwd, and non-materializing Project observers
 // pos: Guards ManagedSession construction and its Project runtime-service boundary
 
-import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
-import { getSessionPath, sessionPersistenceQueue } from '@craft-agent/shared/sessions'
+import * as configStorage from '@craft-agent/shared/config/storage'
+import { getSessionFilePath, getSessionPath, sessionPersistenceQueue } from '@craft-agent/shared/sessions'
 import { getSourceGrantRef } from '@craft-agent/shared/sources'
 import { createManagedSession, SessionManager } from './SessionManager.ts'
 import {
@@ -236,6 +237,70 @@ describe('createManagedSession', () => {
 
     expect(managed.workingDirectory).toBe(initialWorkingDirectory)
     expect(managed.sdkCwd).toBe(initialWorkingDirectory)
+  })
+
+  function mockConnectionLookup() {
+    return spyOn(configStorage, 'getLlmConnection').mockReturnValue({
+      slug: 'other', name: 'Other', providerType: 'anthropic', authType: 'api_key', createdAt: 1,
+    })
+  }
+
+  it.each(['connection', 'cwd'])('locks %s when only the message count is loaded', async (field) => {
+    const sessionManager = new SessionManager((_workspaceId, managed) => managed.workspace)
+    const header = {
+      id: 'session_cold_' + field,
+      workspaceRootPath: workspace.rootPath,
+      llmConnection: 'original',
+      workingDirectory: workspace.rootPath,
+      messageCount: 1,
+    }
+    const message = { id: 'msg', role: 'user', content: 'Hello', timestamp: Date.now() }
+    mkdirSync(getSessionPath(workspace.rootPath, header.id), { recursive: true })
+    const file = getSessionFilePath(workspace.rootPath, header.id)
+    writeFileSync(file, JSON.stringify(header) + '\n' + JSON.stringify(message) + '\n')
+    const managed = createManagedSession(header, workspace as any)
+    ;(sessionManager as unknown as { sessions: Map<string, unknown> })
+      .sessions.set(managed.id, managed)
+
+    const lookup = mockConnectionLookup()
+    try {
+      expect(managed.messagesLoaded).toBe(false)
+      expect(managed.messages).toEqual([])
+      if (field === 'connection') {
+        await expect(sessionManager.setSessionConnection(managed.id, 'other'))
+          .rejects.toThrow('Cannot change connection after session has started')
+      } else {
+        const target = join(workspace.rootPath, 'other')
+        mkdirSync(target)
+        await sessionManager.updateWorkingDirectory(managed.id, target)
+        expect(managed.workingDirectory).toBe(workspace.rootPath)
+      }
+      await sessionPersistenceQueue.flush(managed.id)
+      expect(managed.llmConnection).toBe('original')
+      expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]!).llmConnection).toBe('original')
+    } finally {
+      lookup.mockRestore()
+      sessionManager.cleanup()
+    }
+  })
+
+  it('lets an empty conversation switch connections and persists the selection', async () => {
+    const sessionManager = new SessionManager((_workspaceId, managed) => managed.workspace)
+    const managed = createManagedSession({
+      id: 'session_empty_connection', llmConnection: 'original', messageCount: 0,
+    }, workspace as any, { messagesLoaded: true })
+    ;(sessionManager as unknown as { sessions: Map<string, unknown> })
+      .sessions.set(managed.id, managed)
+    const lookup = mockConnectionLookup()
+    try {
+      await sessionManager.setSessionConnection(managed.id, 'other')
+      expect(managed.llmConnection).toBe('other')
+      const file = getSessionFilePath(workspace.rootPath, managed.id)
+      expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]!).llmConnection).toBe('other')
+    } finally {
+      lookup.mockRestore()
+      sessionManager.cleanup()
+    }
   })
 
   it('lets an empty Project conversation select an external Pi cwd', async () => {
