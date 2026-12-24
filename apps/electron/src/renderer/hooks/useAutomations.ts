@@ -85,21 +85,23 @@ export interface UseAutomationActionsResult {
   handleDeleteAutomation: (automationId: string) => void
   confirmDeleteAutomation: () => void
   getAutomationHistory: (automationId: string) => Promise<ExecutionEntry[]>
-  handleReplayAutomation: (automationId: string, event: string) => Promise<void>
+  handleReplayAutomation: (entry: ExecutionEntry) => Promise<void>
 }
 
 export function useAutomationActions(
   activeWorkspaceId: string | null | undefined,
   automations: AutomationListItem[],
+  refresh?: () => void,
 ): UseAutomationActionsResult {
   const { t } = useTranslation()
   const [testResultsByRuntime, setTestResultsByRuntime] = useState<Record<string, Record<string, TestResult>>>({})
-  const [pendingDelete, setPendingDelete] = useState<{ workspaceId: string; automationId: string } | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{ workspaceId: string; automation: AutomationListItem } | null>(null)
   const automationTestResults = activeWorkspaceId ? testResultsByRuntime[activeWorkspaceId] ?? {} : {}
-  const automationPendingDelete = pendingDelete && pendingDelete.workspaceId === activeWorkspaceId ? pendingDelete.automationId : null
+  const automationPendingDelete = pendingDelete && pendingDelete.workspaceId === activeWorkspaceId ? pendingDelete.automation.id : null
   const setAutomationPendingDelete = useCallback((automationId: string | null) => {
-    setPendingDelete(automationId && activeWorkspaceId ? { workspaceId: activeWorkspaceId, automationId } : null)
-  }, [activeWorkspaceId])
+    const automation = automations.find(item => item.id === automationId)
+    setPendingDelete(automation && activeWorkspaceId ? { workspaceId: activeWorkspaceId, automation } : null)
+  }, [activeWorkspaceId, automations])
   const setTestResult = useCallback((automationId: string, result: TestResult) => {
     if (!activeWorkspaceId) return
     setTestResultsByRuntime(previous => ({
@@ -170,14 +172,21 @@ export function useAutomationActions(
   // Delete: show confirmation dialog
   const handleDeleteAutomation = setAutomationPendingDelete
 
-  const pendingDeleteAutomation = automationPendingDelete ? findAutomation(automationPendingDelete) : undefined
+  const pendingDeleteAutomation = automationPendingDelete ? pendingDelete?.automation : undefined
 
   const confirmDeleteAutomation = useCallback(() => {
     if (!pendingDeleteAutomation || !activeWorkspaceId) return
-    window.electronAPI.deleteAutomation(activeWorkspaceId, pendingDeleteAutomation.event, pendingDeleteAutomation.matcherIndex)
-      .catch(() => toast.error(t('toast.failedToDeleteAutomation')))
+    const failed = () => {
+      toast.error(t('toast.failedToDeleteAutomation'), { description: t('automations.checkTarget') })
+      refresh?.()
+    }
+    if (pendingDeleteAutomation.target) {
+      window.electronAPI.deleteAutomation(activeWorkspaceId, pendingDeleteAutomation.target).catch(failed)
+    } else {
+      failed()
+    }
     setAutomationPendingDelete(null)
-  }, [pendingDeleteAutomation, activeWorkspaceId, setAutomationPendingDelete])
+  }, [pendingDeleteAutomation, activeWorkspaceId, setAutomationPendingDelete, refresh, t])
 
   // Both history views refetch when this callback changes. Replays write history
   // without necessarily triggering an automations.json change event.
@@ -187,8 +196,9 @@ export function useAutomationActions(
     try {
       const entries = await window.electronAPI.getAutomationHistory(activeWorkspaceId, automationId, 20)
       const automation = findAutomation(automationId)
-      return entries.map(e => ({
-        id: `${e.id}-${e.ts}`,
+      return entries.map((e, index) => ({
+        id: `${e.id}-${e.ts}-${index}`,
+        target: automation?.target,
         automationId: e.id,
         event: automation?.event ?? 'LabelAdd',
         status: e.ok ? 'success' as const : 'error' as const,
@@ -215,10 +225,18 @@ export function useAutomationActions(
   }, [activeWorkspaceId, findAutomation, historyRevision])
 
   // Replay failed webhook actions for a specific automation
-  const handleReplayAutomation = useCallback(async (automationId: string, event: string) => {
+  const handleReplayAutomation = useCallback(async (entry: ExecutionEntry) => {
     if (!activeWorkspaceId) return
     try {
-      const { results } = await window.electronAPI.replayAutomation(activeWorkspaceId, automationId, event)
+      const { target, webhookDetails } = entry
+      if (!target || !webhookDetails || entry.status !== 'error') {
+        toast.error(t('automations.checkTarget'))
+        refresh?.()
+        return
+      }
+      const { results } = await window.electronAPI.replayAutomation(activeWorkspaceId, target, {
+        ts: entry.timestamp, method: webhookDetails.method, url: webhookDetails.url,
+      })
       const failures = results.filter(result => !result.success)
       if (failures.length) {
         const reasons = failures.map(result => result.error || (result.statusCode ? `HTTP ${result.statusCode}` : t('automations.noResponse')))
@@ -229,11 +247,14 @@ export function useAutomationActions(
         toast.success(t('toast.webhookReplayCompleted'))
       }
     } catch (err) {
-      toast.error(t('toast.replayFailed', { error: err instanceof Error ? err.message : String(err) }))
+      toast.error(t('toast.replayFailed', { error: err instanceof Error ? err.message : String(err) }), {
+        description: t('automations.checkTarget'),
+      })
+      refresh?.()
     } finally {
       setHistoryRevision(value => value + 1)
     }
-  }, [activeWorkspaceId, t])
+  }, [activeWorkspaceId, refresh, t])
 
   return {
     automationTestResults,
@@ -258,10 +279,11 @@ export function useAutomations(
   const [loaded, setLoaded] = useState<{ workspace: Workspace; automations: AutomationListItem[] } | null>(null)
   const [failedWorkspace, setFailedWorkspace] = useState<string | null>(null)
   const [retry, setRetry] = useState(0)
-  const retryLoad = () => {
+  const retryLoad = useCallback(() => {
+    if (activeWorkspaceId) automationsLoadCache.delete(activeWorkspaceId)
     setFailedWorkspace(null)
     setRetry(value => value + 1)
-  }
+  }, [activeWorkspaceId])
   const current = loaded?.workspace.id === activeWorkspaceId ? loaded : null
   const automations = current?.automations ?? EMPTY_AUTOMATIONS
   const automationWorkspace = current?.workspace ?? null
@@ -293,7 +315,7 @@ export function useAutomations(
     return () => { cancelled = true; unsubscribe() }
   }, [activeWorkspaceId, retry])
 
-  const actions = useAutomationActions(activeWorkspaceId, automations)
+  const actions = useAutomationActions(activeWorkspaceId, automations, retryLoad)
   const loadState = activeWorkspaceId && failedWorkspace === activeWorkspaceId ? 'error' : current ? 'ready' : 'loading'
   return { automations, automationWorkspace, loadState, retryLoad, ...actions }
 }

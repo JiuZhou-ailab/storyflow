@@ -1107,7 +1107,7 @@ function AppShellContent({
     automations, automationWorkspace, automationTestResults,
     automationPendingDelete, pendingDeleteAutomation, setAutomationPendingDelete,
     handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, confirmDeleteAutomation,
-    getAutomationHistory, handleReplayAutomation,
+    retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
@@ -4472,6 +4472,7 @@ function AppShellContent({
                 onTestAutomation={handleTestAutomation}
                 onToggleAutomation={handleToggleAutomation}
                 onDuplicateAutomation={handleDuplicateAutomation}
+                onRefresh={refreshAutomations}
                 onDeleteAutomation={handleDeleteAutomation}
                 selectedAutomationId={isAutomationsNavigation(navState) && navState.details ? navState.details.automationId : null}
                 workspaceRootPath={automationWorkspace?.rootPath}

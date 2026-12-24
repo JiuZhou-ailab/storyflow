@@ -22,7 +22,7 @@ const {
   useSelectedIds: useAutomationSelectedIds,
 } = automationSelection
 
-export function BatchAutomationMenu({ automations, activeWorkspaceId }: { automations: AutomationListItem[]; activeWorkspaceId?: string | null }) {
+export function BatchAutomationMenu({ automations, activeWorkspaceId, onRefresh }: { onRefresh?: () => void; automations: AutomationListItem[]; activeWorkspaceId?: string | null }) {
   const { t } = useTranslation()
   const { MenuItem, Separator } = useMenuComponents()
 
@@ -61,21 +61,20 @@ export function BatchAutomationMenu({ automations, activeWorkspaceId }: { automa
     )
   }, [activeWorkspaceId, selectedAutomations, allEnabled, clearMultiSelect, t])
 
-  // Batch delete — sequential IPC in reverse matcherIndex order so earlier indices stay valid
   const handleBatchDelete = useCallback(async () => {
     if (!activeWorkspaceId) return
-    const count = selectedIds.size
     clearMultiSelect()
-    const sorted = [...selectedAutomations].sort((a, b) => b.matcherIndex - a.matcherIndex)
-    for (const a of sorted) {
-      await window.electronAPI.deleteAutomation(
-        activeWorkspaceId,
-        a.event,
-        a.matcherIndex,
-      ).catch(() => {})
+    try {
+      for (const item of selectedAutomations) {
+        if (!item.target) throw new Error('Missing automation ID')
+        await window.electronAPI.deleteAutomation(activeWorkspaceId, item.target)
+      }
+      toast(t('automations.batchDeleted', { count: selectedAutomations.length }))
+    } catch {
+      toast.error(t('toast.failedToDeleteAutomation'), { description: t('automations.checkTarget') })
+      onRefresh?.()
     }
-    toast(t('automations.batchDeleted', { count }))
-  }, [activeWorkspaceId, selectedIds.size, selectedAutomations, clearMultiSelect, t])
+  }, [activeWorkspaceId, selectedAutomations, clearMultiSelect, onRefresh, t])
 
   const count = selectedIds.size
 

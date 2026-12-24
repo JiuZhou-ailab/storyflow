@@ -59,9 +59,14 @@ describe('Project Automation execution lifecycle', () => {
           });
         };
         registerHandlers();
-        const invoke = (action, ...args) => handlers.get(RPC_CHANNELS.automations[action])(
-          null, 'project-1', 'LabelAdd', 0, ...args,
-        );
+        const invoke = (action, ...args) => {
+          const handler = handlers.get(RPC_CHANNELS.automations[action]);
+          if (action === 'DELETE') {
+            const item = JSON.parse(fs.readFileSync(configPath, 'utf-8')).automations.LabelAdd[0];
+            return handler(null, 'project-1', { event: 'LabelAdd', id: item.id, snapshot: JSON.stringify(item) });
+          }
+          return handler(null, 'project-1', 'LabelAdd', 0, ...args);
+        };
         const writeSync = fs.writeFileSync;
         const writeAsync = fsPromises.writeFile;
         writeSync(configPath, original, { mode: 0o600 });
@@ -89,9 +94,13 @@ describe('Project Automation execution lifecycle', () => {
         let reload;
         try {
           for (const [action, ...args] of [['SET_ENABLED', false], ['DUPLICATE'], ['DELETE']]) {
-            writeSync(configPath, original);
+            // Deletes require a persisted ID. Keep startup and reload fixtures ID-less for backfill.
+            const before = action === 'DELETE'
+              ? Buffer.from(original.toString().replace('"name":', '"id": "abcdef", "name":'))
+              : original;
+            writeSync(configPath, before);
             const rejected = await invoke(action, ...args).then(() => false, error => error === interrupted);
-            mutations.push({ rejected, intact: intact() });
+            mutations.push({ rejected, intact: fs.readFileSync(configPath).equals(before) });
           }
           writeSync(configPath, original);
           manager.setupConfigWatcher(root, 'project-1');

@@ -5,10 +5,10 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
-import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { RPC_CHANNELS, type AutomationTarget, type WebhookReplayTarget } from '@craft-agent/shared/protocol'
 import { isFreeConversationWorkspaceId, resolveRuntimeWorkspaceById } from '@craft-agent/shared/workspaces'
 import { appendAutomationHistoryEntry } from '@craft-agent/shared/automations/history-store'
-import { AUTOMATION_HISTORY_MAX_RUNS_PER_MATCHER } from '@craft-agent/shared/automations/constants'
+import { AUTOMATION_HISTORY_MAX_RUNS_PER_MATCHER, DEFAULT_WEBHOOK_METHOD } from '@craft-agent/shared/automations/constants'
 import { replaceAutomationsConfigSync } from '@craft-agent/shared/automations/config-store'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -35,11 +35,22 @@ function withConfigMutex<T>(workspaceRoot: string, fn: () => Promise<T>): Promis
 
 // Shared helper: resolve workspace, read automations.json, validate matcher, mutate, write back
 interface AutomationsConfigJson { automations?: Record<string, Record<string, unknown>[]>; [key: string]: unknown }
+function targetIndex(config: AutomationsConfigJson, target: AutomationTarget): number {
+  // The list and history identify tasks by ID across all events.
+  const events = config.automations ?? {}
+  const matches = Object.values(events).flat().filter(m => m.id === target.id)
+  const index = events[target.event]?.findIndex(m => m.id === target.id) ?? -1
+  if (!target.id || index < 0 || matches.length !== 1 || JSON.stringify(matches[0]) !== target.snapshot) {
+    throw new Error('Automation changed')
+  }
+  return index
+}
+
 async function withAutomationMatcher(
   deps: HandlerDeps,
   workspaceId: string,
   eventName: string,
-  matcherIndex: number,
+  reference: number | AutomationTarget,
   mutate: (matchers: Record<string, unknown>[], index: number, config: AutomationsConfigJson, genId: () => string) => void,
 ) {
   await deps.sessionManager.withProjectLifecycle(workspaceId, async workspace => {
@@ -56,6 +67,7 @@ async function withAutomationMatcher(
 
       const eventMap = config.automations ?? {}
       const matchers = eventMap[eventName]
+      const matcherIndex = typeof reference === 'number' ? reference : targetIndex(config, reference)
       if (!Array.isArray(matchers) || matcherIndex < 0 || matcherIndex >= matchers.length) {
         throw new Error(`Invalid automation reference: ${eventName}[${matcherIndex}]`)
       }
@@ -73,6 +85,17 @@ async function withAutomationMatcher(
       replaceAutomationsConfigSync(workspace.rootPath, config)
     })
   })
+}
+
+async function readHistory(rootPath: string, automationId: string): Promise<HistoryEntry[]> {
+  const { resolveAutomationOwnedPath } = await import('@craft-agent/shared/automations/resolve-config-path')
+  const content = await readFile(
+    resolveAutomationOwnedPath(rootPath, join(rootPath, HISTORY_FILE)),
+    'utf-8',
+  )
+  return content.trim().split('\n').filter(Boolean)
+    .map(line => { try { return JSON.parse(line) } catch { return null } })
+    .filter((e): e is HistoryEntry => e?.id === automationId)
 }
 
 function appendProjectAutomationHistory(
@@ -256,12 +279,13 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
   })
 
   // Delete an automation matcher
-  server.handle(RPC_CHANNELS.automations.DELETE, async (_ctx, workspaceId: string, eventName: string, matcherIndex: number) => {
-    await withAutomationMatcher(deps, workspaceId, eventName, matcherIndex, (matchers, idx, config) => {
+  server.handle(RPC_CHANNELS.automations.DELETE, async (_ctx, workspaceId: string, target: AutomationTarget) => {
+    if (typeof target?.event !== 'string') throw new Error('Missing automation target')
+    await withAutomationMatcher(deps, workspaceId, target.event, target, (matchers, idx, config) => {
       matchers.splice(idx, 1)
       if (matchers.length === 0) {
         const eventMap = config.automations
-        if (eventMap) delete eventMap[eventName]
+        if (eventMap) delete eventMap[target.event]
       }
     })
   })
@@ -271,14 +295,7 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
     const clampedLimit = Math.max(1, Math.min(limit, AUTOMATION_HISTORY_MAX_RUNS_PER_MATCHER))
     try {
       return await deps.sessionManager.withProjectLifecycle(workspaceId, async workspace => {
-        const { resolveAutomationOwnedPath } = await import('@craft-agent/shared/automations/resolve-config-path')
-        const content = await readFile(
-          resolveAutomationOwnedPath(workspace.rootPath, join(workspace.rootPath, HISTORY_FILE)),
-          'utf-8',
-        )
-        return content.trim().split('\n').filter(Boolean)
-          .map(line => { try { return JSON.parse(line) } catch { return null } })
-          .filter((e): e is HistoryEntry => e?.id === automationId)
+        return (await readHistory(workspace.rootPath, automationId))
           .slice(-clampedLimit)
           .reverse()
       })
@@ -287,50 +304,46 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
     }
   })
 
-  // Replay webhook actions for a specific automation matcher
-  server.handle(RPC_CHANNELS.automations.REPLAY, async (_ctx, workspaceId: string, automationId: string, eventName: string) => {
+  // History stores redacted URLs. Never guess when multiple actions share one.
+  server.handle(RPC_CHANNELS.automations.REPLAY, async (_ctx, workspaceId: string, target: AutomationTarget, row: WebhookReplayTarget) => {
     return deps.sessionManager.withProjectOperation(workspaceId, async workspace => {
       requireAutomationExecutionGrant(workspace)
       const { resolveAutomationOwnedPath, resolveAutomationsConfigPath } = await import('@craft-agent/shared/automations/resolve-config-path')
+      const { executeWebhookRequest, createWebhookHistoryEntry, redactUrl } = await import('@craft-agent/shared/automations/webhook-utils')
+      const history = await readHistory(workspace.rootPath, target.id)
+      const matches = history.filter(e => e.ts === row.ts && e.webhook
+        && e.webhook.method === row.method && e.webhook.url === row.url)
+      if (matches.length !== 1 || matches[0]!.ok !== false) throw new Error('Failed webhook record unavailable')
+
       const raw = await readFile(
-        resolveAutomationOwnedPath(
-          workspace.rootPath,
-          resolveAutomationsConfigPath(workspace.rootPath),
-        ),
+        resolveAutomationOwnedPath(workspace.rootPath, resolveAutomationsConfigPath(workspace.rootPath)),
         'utf-8',
       )
-      const config = JSON.parse(raw) as { automations?: Record<string, Array<{ id?: string; actions?: Array<{ type: string; [key: string]: unknown }> }>> }
-      const matcher = (config.automations?.[eventName] ?? []).find(m => m.id === automationId)
-      if (!matcher) throw new Error('Automation not found')
-      const webhookActions = (matcher.actions ?? []).filter(a => a.type === 'webhook')
-      if (webhookActions.length === 0) throw new Error('No webhook actions to replay')
+      const config: AutomationsConfigJson = JSON.parse(raw)
+      const matchers = config.automations?.[target.event] ?? []
+      const matcher = matchers[targetIndex(config, target)]!
+      const actions = matcher.actions as import('@craft-agent/shared/automations').AutomationAction[]
+      const candidates = actions.filter(a => a.type === 'webhook'
+        && (a.method ?? DEFAULT_WEBHOOK_METHOD) === row.method && redactUrl(a.url) === row.url)
+      const action = candidates[0]
+      if (candidates.length !== 1 || action?.type !== 'webhook') throw new Error('Webhook changed or ambiguous')
 
-      const { executeWebhookRequest, createWebhookHistoryEntry } = await import('@craft-agent/shared/automations/webhook-utils')
-      const results = await Promise.all(
-        webhookActions.map(a => executeWebhookRequest(a as unknown as import('@craft-agent/shared/automations').WebhookAction))
-      )
-
-      // Write history entries for replay — use index to correctly attribute method per action.
-      for (let i = 0; i < results.length; i++) {
-        const result = results[i]!
-        const action = webhookActions[i]!
-        const entry = createWebhookHistoryEntry({
-          matcherId: automationId,
-          ok: result.success,
-          method: (action as { method?: string }).method,
-          url: result.url,
-          statusCode: result.statusCode,
-          durationMs: result.durationMs ?? 0,
-          error: result.error,
-        })
-        try {
-          await appendAutomationHistoryEntry(workspace.rootPath, entry)
-        } catch (e) {
-          log.warn('[Automations] Failed to write replay history:', e)
-        }
+      const result = await executeWebhookRequest(action)
+      const entry = createWebhookHistoryEntry({
+        matcherId: target.id,
+        ok: result.success,
+        method: action.method,
+        url: result.url,
+        statusCode: result.statusCode,
+        durationMs: result.durationMs ?? 0,
+        error: result.error,
+      })
+      try {
+        await appendAutomationHistoryEntry(workspace.rootPath, entry)
+      } catch (e) {
+        log.warn('[Automations] Failed to write replay history:', e)
       }
-
-      return { results: results.map(r => ({ ...r, duration: r.durationMs ?? 0 })) }
+      return { results: [{ ...result, duration: result.durationMs ?? 0 }] }
     })
   })
 

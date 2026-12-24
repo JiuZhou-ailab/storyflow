@@ -25,8 +25,10 @@ it('keeps pending deletion and late test results owned by their original runtime
       deleteAutomation: async (...args) => { deleted.push(args); },
     } };
     const { useAutomationActions } = await import(${JSON.stringify(join(import.meta.dir, '../useAutomations.ts'))});
-    const items = [{ id: 'same-id', name: 'Task', event: 'SchedulerTick', matcherIndex: 0, actions: [] }];
-    const render = workspace => { cursor = 0; return useAutomationActions(workspace, items); };
+    const target = { id: 'same-id', event: 'SchedulerTick', snapshot: 'original' };
+    const items = [{ target, id: 'same-id', name: 'Task', event: 'SchedulerTick', matcherIndex: 0, actions: [] }];
+    let refreshes = 0;
+    const render = workspace => { cursor = 0; return useAutomationActions(workspace, items, () => refreshes++); };
     const first = render('project');
     first.handleTestAutomation('same-id'); first.handleDeleteAutomation('same-id');
     assert.equal(render('project').automationPendingDelete, 'same-id');
@@ -39,8 +41,14 @@ it('keeps pending deletion and late test results owned by their original runtime
     pending.get('project')({ actions: [{ success: false, stderr: 'Project failure' }] }); await Promise.resolve();
     assert.equal(render('free').automationTestResults['same-id'].state, 'success');
     assert.equal(render('project').automationTestResults['same-id'].stderr, 'Project failure');
+    items[0] = { ...items[0], target: { ...target, snapshot: 'edited' } };
     render('project').confirmDeleteAutomation();
-    assert.deepEqual(deleted, [['project', 'SchedulerTick', 0]]);
+    assert.deepEqual(deleted, [['project', target]]);
+    window.electronAPI.deleteAutomation = async () => { throw new Error('Automation changed'); };
+    render('project').handleDeleteAutomation('same-id');
+    render('project').confirmDeleteAutomation();
+    await Promise.resolve();
+    assert.equal(refreshes, 1);
   `], { encoding: 'utf8' })
   expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' })
 })

@@ -11,6 +11,7 @@
  */
 
 import { computeNextRuns } from './utils'
+import type { AutomationTarget } from '@craft-agent/shared/protocol'
 import type { PermissionMode } from '../../../shared/types'
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import { DEFAULT_WEBHOOK_METHOD } from './constants'
@@ -204,6 +205,8 @@ export interface AutomationListItem {
   event: AutomationTrigger
   /** Index of this matcher within its event array in automations.json (for write-back) */
   matcherIndex: number
+  /** Only persisted IDs can authorize a delete or replay. */
+  target?: AutomationTarget
   /** Display name (user-set or auto-derived) */
   name: string
   /** Human-readable summary */
@@ -268,6 +271,7 @@ export interface WebhookDetails {
 }
 
 export interface ExecutionEntry {
+  target?: AutomationTarget
   id: string
   automationId: string
   event: AutomationTrigger
@@ -470,6 +474,7 @@ export function parseAutomationsConfig(json: unknown): AutomationListItem[] {
         id: matcher.id ?? `${eventName}-${index}`,
         event,
         matcherIndex: matcherIdx,
+        target: matcher.id ? { id: matcher.id, event, snapshot: JSON.stringify(matcher) } : undefined,
         sessionId: matcher.sessionId,
         name: deriveAutomationName(eventName, matcher),
         summary: deriveAutomationSummary(eventName, matcher),

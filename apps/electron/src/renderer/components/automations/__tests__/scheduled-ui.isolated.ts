@@ -1,7 +1,7 @@
 import { expect, it, mock } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ExecutionEntry } from '../types'
+import { parseAutomationsConfig, type ExecutionEntry } from '../types'
 import { describeCron } from '../utils'
 
 const errors: string[] = []
@@ -67,7 +67,10 @@ it('144 reports partial and total failures after replay', async () => {
   for (const count of [1, 2, 0]) {
     const results = [0, 1].map(i => ({ success: i >= count, error: i < count ? 'HTTP 500' : undefined }))
     Object.assign(globalThis, { window: { electronAPI: { replayAutomation: async () => ({ results }) } } })
-    await actions.handleReplayAutomation('id', 'SchedulerTick')
+    await actions.handleReplayAutomation({
+      ...entry, target: { event: entry.event, id: entry.automationId, snapshot: '{}' },
+      webhookDetails: { method: 'GET', url: '/', statusCode: 500, durationMs: 1 },
+    })
     expect(successes.length).toBe(count ? 0 : 1)
     if (count) {
       expect(errors.at(-1)).toContain('HTTP 500')
@@ -91,4 +94,29 @@ it('180 keeps retry outside the keyboard disclosure control', () => {
   const webhook = { ...entry, webhookDetails: { method: 'GET', url: '/', statusCode: 500, durationMs: 1 } }
   const html = renderToStaticMarkup(createElement(AutomationEventTimeline, { entries: [webhook], onReplay() {} }))
   expect(html).toMatch(/<button[^>]+aria-expanded="false".*?<\/button>.*?<button[^>]*>automations.retry<\/button>/)
+})
+
+it('70 forwards the selected failure and its exact matcher snapshot', async () => {
+  const matcher = { id: 'id', actions: ['a', 'b'].map(url => ({ type: 'webhook', url })) }
+  const items = parseAutomationsConfig({ automations: { SchedulerTick: [matcher] } })
+  let actions!: ReturnType<typeof useAutomationActions>
+  function Probe() {
+    actions = useAutomationActions('workspace', items)
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  const replay = mock(async (..._args: unknown[]) => ({ results: [{ success: true }] }))
+  Object.assign(globalThis, { window: { electronAPI: {
+    getAutomationHistory: async () => matcher.actions.map(({ url }) => ({
+      id: 'id', ts: 42, ok: url === 'a', webhook: { method: 'POST', url },
+    })),
+    replayAutomation: replay,
+  } } })
+  const [first, second] = await actions.getAutomationHistory('id')
+  expect(first.id).not.toBe(second.id)
+  await actions.handleReplayAutomation(second)
+  expect(replay.mock.calls).toEqual([[
+    'workspace', { id: 'id', event: 'SchedulerTick', snapshot: JSON.stringify(matcher) },
+    { ts: 42, method: 'POST', url: 'b' },
+  ]])
 })
