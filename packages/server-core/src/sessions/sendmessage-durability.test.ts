@@ -254,6 +254,20 @@ describe('sendMessage durability', () => {
     expect(ackedMessageId).not.toBeNull()
     expect(onDiskAtAck).toBe(true)
     expectAcceptMetric(acceptMetricAtAck, 'accepted')
+    expect((await sm.getSession(sessionId))?.messages.find(m => m.id === ackedMessageId)?.isPending).toBe(false)
+  })
+
+  it('does not confirm an in-memory user message when the write fails', async () => {
+    const managed = buildSession('normal-write-enospc')
+    const writer = injectDiskFull(() => true)
+    try {
+      await expect(sendViaRpc(managed.id, 'hello', { optimisticMessageId: 'unsaved' })).rejects.toThrow('ENOSPC')
+      const snapshot = await sm.getSession(managed.id)
+      expect(snapshot?.messages.some(m => m.id === 'unsaved' && m.isPending === false)).toBe(false)
+    } finally {
+      writer.mockRestore()
+      await sessionPersistenceQueue.retire(managed.id)
+    }
   })
 
   it('persists the first deterministic title in the same durable acceptance write', async () => {
@@ -336,6 +350,9 @@ describe('sendMessage durability', () => {
     ;(sm as any).getOrCreateAgentLocked = async () => agent
     const first = sm.sendMessage(managed.id, 'first')
     await flushing
+    const beforeFlush = await sm.getSession(managed.id)
+    expect(beforeFlush?.messages.find(m => m.content === 'first')).toBeDefined()
+    expect(beforeFlush?.messages.find(m => m.content === 'first')?.isPending).not.toBe(false)
     const second = sm.sendMessage(managed.id, 'second', undefined, undefined, undefined, undefined, acknowledgeSecond)
     // Give the competing send time to reach admission while the first flush is blocked.
     await Bun.sleep(20)
@@ -576,6 +593,7 @@ describe('sendMessage durability', () => {
     expect(onDiskAtAck).toBe(true)
     expect(queuedOnDiskAtEvent).toEqual([true])
     expectAcceptMetric(acceptMetricAtAck, 'queued')
+    expect((await sm.getSession(sessionId))?.messages.find(m => m.id === ackedMessageId)?.isPending).toBe(false)
 
     const restoredManager = new SessionManager((_workspaceId, managed) => managed.workspace)
     const restored = createManagedSession(
@@ -588,6 +606,7 @@ describe('sendMessage durability', () => {
     await ((restoredManager as unknown as {
       persistence: { loadMessagesFromDisk(session: typeof restored): Promise<void> }
     }).persistence).loadMessagesFromDisk(restored)
+    expect(restored.messages.find(m => m.id === ackedMessageId)?.isPending).toBe(false)
     expect(restored.messageQueue.map(entry => entry.messageId as string | null)).toEqual([ackedMessageId])
   })
 

@@ -594,6 +594,7 @@ function AppContent() {
 
         clearStreamingState(sessionId)
         replaceLoadedSession(nextSession)
+        sessionDrafts.confirmSnapshot(sessionId, fresh.messages ?? [])
         // The events that end a compaction can be lost with the connection.
         if (!nextSession.isProcessing) sessionDrafts.abandonCompaction(sessionId)
         syncSessionOptionsFromSession(nextSession)
@@ -1378,10 +1379,13 @@ function AppContent() {
           : undefined
       )
 
+      // A local send error can make the message counts match even when the receipt was lost.
+      for (const id of sessionDrafts.unconfirmedSessionIds()) {
+        if (metaMap.has(id) && !refreshIds.includes(id)) refreshIds.push(id)
+      }
+
       console.info(`[App] Stale reconnect — refreshing ${refreshIds.length} session(s):`, refreshIds)
 
-      // Refresh full message content only for the active session plus any
-      // session still marked processing after the metadata refresh.
       for (const sessionId of refreshIds) {
         if (isDisposed) break
         let refreshResult = await refreshSessionFromServer(sessionId)
@@ -1418,7 +1422,7 @@ function AppContent() {
       reconnectRetryTimeouts.clear()
       cleanup()
     }
-  }, [store, sessionSelection.selected, refreshSessionFromServer, refreshSessionListMetadataFromServer])
+  }, [store, sessionDrafts, sessionSelection.selected, refreshSessionFromServer, refreshSessionListMetadataFromServer])
 
   // Listen for menu bar events
   useEffect(() => {

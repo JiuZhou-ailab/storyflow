@@ -42,6 +42,7 @@ const sessions = new Map([
 const sent: SentMessage[] = []
 const saved = new Map<string, { text: string; attachments?: { name: string }[] }>()
 const listeners = new Set<(event: SessionEvent) => void>()
+const reconnectListeners = new Set<(stale: boolean) => void>()
 let activeWorkspace = workspace.id
 let pendingPlan: Awaited<ReturnType<ElectronAPI['getPendingPlanExecution']>> = null
 
@@ -83,6 +84,7 @@ const overrides: Partial<ElectronAPI> = {
     sessions.set(created.id, created)
     return structuredClone(created)
   },
+  onReconnected: callback => { reconnectListeners.add(callback); return () => { reconnectListeners.delete(callback) } },
   onSessionEvent: callback => { listeners.add(callback); return () => { listeners.delete(callback) } },
   setDraft: async (id, draft) => { saved.set(id, structuredClone(draft)) },
   storeAttachment: async (_id, attachment) => {
@@ -205,6 +207,31 @@ const approvePlan = (event: string) => window.dispatchEvent(new CustomEvent(even
 }))
 
 // --- Scenarios ------------------------------------------------------------------
+
+async function reconnectAfterLostSend(outcome: 'stored' | 'edited' | 'missing' | 'unconfirmed') {
+  host.send = async () => { throw new Error('connection lost') }
+  await type('hello')
+  await attach('mine.txt')
+  pressEnter()
+  await until('send', () => sent.length)
+  await settle()
+  const { sessionId, id, text } = sent[0]!
+  const chat = sessions.get(sessionId)!
+  chat.messages.push({
+    id: outcome === 'missing' ? 'another-id' : id,
+    role: 'user', content: text, timestamp: Date.now(),
+    isPending: outcome === 'unconfirmed' ? undefined : false,
+  })
+  if (outcome === 'edited') await type('new draft')
+  chat.messageCount = chat.messages.length
+  await Promise.all([...reconnectListeners].map(listener => listener(true)))
+  await settle()
+  if (outcome === 'stored') {
+    pressEnter()
+    await settle()
+  }
+  return { composer: composer(), saved: await savedDraft(sessionId), sent: sent.length }
+}
 
 const scenarios: Record<string, () => Promise<unknown>> = {
   async 'draft: switch project and back'() {
@@ -329,6 +356,11 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await settle()
     return { sent: sent.length, composer: composer(), saved: await savedDraft('signed-out') }
   },
+
+  'reconnect: stored': () => reconnectAfterLostSend('stored'),
+  'reconnect: edited': () => reconnectAfterLostSend('edited'),
+  'reconnect: missing': () => reconnectAfterLostSend('missing'),
+  'reconnect: unconfirmed': () => reconnectAfterLostSend('unconfirmed'),
 
   async 'send: receipt lost, confirmed late'() {
     host.send = async () => { throw new Error('connection lost') }

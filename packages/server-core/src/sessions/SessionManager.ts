@@ -3515,8 +3515,10 @@ export class SessionManager implements ISessionManager {
       // Persist + flush before announcing — the user message must be
       // genuinely on disk before we tell the renderer "accepted", and
       // `persistSession` is debounced (500ms). #616.
-      this.persistSession(managed)
+      // A failed enqueue must not let an empty flush certify an in-memory message.
+      const enqueued = this.persistence.persistSession(managed)
       await this.flushSession(managed.id)
+      if (enqueued) userMessage.isPending = false
       acceptSpan.mark('session.flushed')
       ackAccepted(userMessage.id, 'accepted')
 

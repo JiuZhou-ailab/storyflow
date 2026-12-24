@@ -157,6 +157,15 @@ test('a lost receipt keeps the draft until the same message is confirmed', () =>
     .toEqual({ failed: { text: 'hello', files: ['mine.txt'] }, composer: empty, saved: empty, sent: 1 })
 })
 
+test('a durable reconnect snapshot alone prevents resending the message on Enter', () => {
+  expect(results['reconnect: stored']).toEqual({ composer: empty, saved: empty, sent: 1 })
+})
+
+test.each(['edited', 'missing', 'unconfirmed'])('reconnect keeps the draft when %s', outcome => {
+  const draft = { text: outcome === 'edited' ? 'new draft' : 'hello', files: ['mine.txt'] }
+  expect(results['reconnect: ' + outcome]).toEqual({ composer: draft, saved: draft, sent: 1 })
+})
+
 test('a late confirmation spares a draft edited since', () => {
   const draft = { text: 'something else', files: [] }
   expect(results['send: receipt lost, draft edited']).toEqual({ composer: draft, saved: draft })

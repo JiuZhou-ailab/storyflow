@@ -21,7 +21,7 @@ export function reconcileFailedSend(
 
 /**
  * Work out what happened to a send whose RPC failed. GET_MESSAGES includes Host memory before the
- * durability flush, so only an accepted user_message event can stand in for the lost result.
+ * durability flush, so a matching ID alone cannot stand in for the lost result.
  */
 export async function recoverFailedSend({
   getSession,

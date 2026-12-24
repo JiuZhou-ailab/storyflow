@@ -3,7 +3,7 @@
 // pos: App-level draft owner; panels and composers come and go while a send or rewind is pending
 
 import type { DraftAttachmentRef, SessionDraft } from '@craft-agent/shared/config'
-import type { FileAttachment } from '../../shared/types'
+import type { FileAttachment, Message } from '../../shared/types'
 import { seedDraftFiles, toDraftRef, type ComposerSnapshot, type DraftFile } from './drafts'
 import { coerceInputText } from './input-text'
 
@@ -182,6 +182,21 @@ export class SessionDrafts {
   /** Keep the receipt until the Host names the message, which can be after the RPC gave up. */
   awaitConfirmation(messageId: string, sessionId: string, receipt: SendReceipt) {
     this.unconfirmed.set(messageId, { sessionId, receipt })
+  }
+
+  unconfirmedSessionIds() {
+    return new Set([...this.unconfirmed.values()].map(entry => entry.sessionId))
+  }
+
+  confirmSnapshot(sessionId: string, messages: readonly Message[]) {
+    if (!this.unconfirmed.size) return
+    for (const message of messages) {
+      // Older Hosts and pre-flush snapshots omit isPending. Neither proves acceptance.
+      if (message.role === 'user' && message.isPending === false
+        && this.unconfirmed.get(message.id)?.sessionId === sessionId) {
+        this.confirm(message.id)
+      }
+    }
   }
 
   /** Settle by message id. The RPC result and the Host event can both arrive, in either order. */
