@@ -1983,6 +1983,7 @@
   "webui.logoutFailed": "Could not confirm sign-out. Try logging out again.",
   "webui.resend": "Resend code",
   "webui.resendFailed": "Could not send a code. Try again later.",
+  "webui.tryLater": "Please try again later.",
   "webui.verified": "Email verified. Sign in to continue.",
   "webui.verify": "Verify email",
   "webui.verifyFailed": "Could not verify your email. Check the code or request a new one.",

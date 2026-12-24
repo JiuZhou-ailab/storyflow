@@ -1983,6 +1983,7 @@
   "webui.logoutFailed": "No se pudo confirmar el cierre de sesión. Vuelve a intentarlo.",
   "webui.resend": "Reenviar código",
   "webui.resendFailed": "No se pudo enviar el código. Inténtalo más tarde.",
+  "webui.tryLater": "Vuelve a intentarlo más tarde.",
   "webui.verified": "Correo verificado. Inicia sesión para continuar.",
   "webui.verify": "Verificar correo",
   "webui.verifyFailed": "No se pudo verificar el correo. Comprueba el código o solicita uno nuevo.",

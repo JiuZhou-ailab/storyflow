@@ -35,7 +35,7 @@ import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
 import type { ISessionManager } from '../handlers/session-manager-interface'
 import { FeishuLoginService, type FeishuAuthConfig } from './feishu-auth'
-import { NeonAuthService, type NeonAuthConfig, type NeonAuthIdentity } from './neon-auth'
+import { NeonAuthRequestError, NeonAuthService, type NeonAuthConfig, type NeonAuthIdentity } from './neon-auth'
 
 // ---------------------------------------------------------------------------
 // MIME types for static file serving
@@ -237,7 +237,11 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
   }
 
   const rateLimiter = new RateLimiter(5, 60_000)
-  const cleanupTimer = setInterval(() => rateLimiter.cleanup(), 120_000)
+  const feishuStartLimiter = new RateLimiter(60, 60_000, 120)
+  const cleanupTimer = setInterval(() => {
+    rateLimiter.cleanup()
+    feishuStartLimiter.cleanup()
+  }, 120_000)
   const feishuLogin = options.feishuAuth ? new FeishuLoginService(options.feishuAuth) : null
   const neonAuth = options.neonAuth ? new NeonAuthService(options.neonAuth) : null
   const passwordAuthEnabled = options.passwordAuthEnabled ?? true
@@ -398,17 +402,28 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         const raw = await req.json().catch(() => null)
         const body = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
         const email = typeof body.email === 'string' ? body.email : ''
+        const otp = typeof body.otp === 'string' ? body.otp.trim() : ''
+        if (!email.includes('@') || (verifyEmail && !/^\d{6}$/.test(otp))) {
+          return Response.json({ ok: false }, { status: 400 })
+        }
         const origin = resolveRequestOrigin(req)
         try {
           if (verifyEmail) {
-            const otp = typeof body.otp === 'string' ? body.otp : ''
             await neonAuth.verifyEmailOtp({ email, otp, origin })
           } else {
             await neonAuth.sendEmailVerificationOtp({ email, origin })
           }
           // Verification alone must never grant a browser session.
           return Response.json({ ok: true })
-        } catch {
+        } catch (err) {
+          const status = err instanceof NeonAuthRequestError ? err.status : undefined
+          if (status === 429) return Response.json({ ok: false }, { status: 429 })
+          if (!status || status === 408 || status >= 500) {
+            return Response.json({ ok: false }, { status: 503 })
+          }
+          if (resendCode && status >= 400) {
+            return Response.json({ ok: true })
+          }
           return Response.json({ ok: false }, { status: 400 })
         }
       }
@@ -418,15 +433,28 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         return Response.json({ error: emailRequest.error }, { status: 400 })
       }
 
+      const resumeVerification = () => {
+        if (!neonAuth.getClientConfig().emailSignUpEnabled) {
+          return Response.json({ error: 'Email verification is required' }, { status: 401 })
+        }
+        return Response.json({
+          ok: false,
+          status: 'verification-required',
+          email: neonAuth.resolveSignInEmail(emailRequest.email),
+        }, { status: 202 })
+      }
+
       try {
         const requestOrigin = resolveRequestOrigin(req)
         const result = await neonAuth.authenticateWithEmailPassword({
           ...emailRequest,
+          resumeVerification: true,
           origin: requestOrigin,
           callbackURL: `${requestOrigin}/login`,
         })
 
         if (result.status === 'verification-required') {
+          if (emailRequest.mode === 'sign-in') return resumeVerification()
           return Response.json({
             ok: false,
             status: 'verification-required',
@@ -443,7 +471,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
               user: toPublicNeonIdentity(identity),
             }, { status: 202 })
           }
-          return Response.json({ error: 'Email verification is required' }, { status: 401 })
+          return resumeVerification()
         }
         const jwt = await createSessionToken(secret, identity.subject)
         logger.info(`[webui] Successful Neon Auth email ${emailRequest.mode} for ${formatNeonIdentity(identity)}`)
@@ -566,8 +594,13 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         return Response.json({ error: 'Feishu login is not configured' }, { status: 404 })
       }
 
+      if (!feishuStartLimiter.check(getClientIp(req))) {
+        return Response.json({ error: 'Too many attempts. Try again later.' }, { status: 429 })
+      }
       const redirectUri = `${resolveRequestOrigin(req)}/api/auth/feishu/callback`
-      const { authUrl } = feishuLogin.startLogin(redirectUri, url.searchParams.get('workspace') ?? undefined)
+      const workspace = url.searchParams.get('workspace')
+      const { authUrl } = feishuLogin.startLogin(redirectUri,
+        workspace && /^[a-zA-Z0-9_-]{1,128}$/.test(workspace) ? workspace : undefined)
       return new Response(null, {
         status: 302,
         headers: { Location: authUrl },
@@ -609,10 +642,13 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
 
         const jwt = await createSessionToken(secret, `feishu:${decision.user.openId}`)
         logger.info(`[webui] Successful Feishu auth (${decision.reason}) for ${formatFeishuIdentity(decision.user)}`)
-        return new Response(null, {
-          status: 302,
+        // Commit a same-site document before navigating with the Strict session cookie.
+        const target = workspacePath('/', decision.workspace)
+        return new Response(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${target}">`, {
           headers: {
-            Location: workspacePath('/', decision.workspace),
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
             'Set-Cookie': buildSessionCookie(jwt, useSecureCookies),
           },
         })

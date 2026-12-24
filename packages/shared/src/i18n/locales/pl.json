@@ -1985,6 +1985,7 @@
   "webui.logoutFailed": "Nie udało się potwierdzić wylogowania. Spróbuj wylogować się ponownie.",
   "webui.resend": "Wyślij kod ponownie",
   "webui.resendFailed": "Nie udało się wysłać kodu. Spróbuj ponownie później.",
+  "webui.tryLater": "Spróbuj ponownie później.",
   "webui.verified": "Adres e-mail zweryfikowany. Zaloguj się, aby kontynuować.",
   "webui.verify": "Zweryfikuj adres e-mail",
   "webui.verifyFailed": "Nie udało się zweryfikować adresu. Sprawdź kod lub poproś o nowy.",

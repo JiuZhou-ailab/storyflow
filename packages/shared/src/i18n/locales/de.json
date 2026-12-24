@@ -1983,6 +1983,7 @@
   "webui.logoutFailed": "Abmeldung nicht bestätigt. Bitte melde dich erneut ab.",
   "webui.resend": "Code erneut senden",
   "webui.resendFailed": "Code konnte nicht gesendet werden. Versuche es später erneut.",
+  "webui.tryLater": "Bitte versuche es später erneut.",
   "webui.verified": "E-Mail-Adresse bestätigt. Melde dich an, um fortzufahren.",
   "webui.verify": "E-Mail-Adresse bestätigen",
   "webui.verifyFailed": "Bestätigung fehlgeschlagen. Prüfe den Code oder fordere einen neuen an.",

@@ -1983,6 +1983,7 @@
   "webui.logoutFailed": "A kijelentkezést nem sikerült megerősíteni. Próbálj meg újra kijelentkezni.",
   "webui.resend": "Kód újraküldése",
   "webui.resendFailed": "Nem sikerült elküldeni a kódot. Próbáld újra később.",
+  "webui.tryLater": "Próbáld újra később.",
   "webui.verified": "Az e-mail-cím megerősítve. Jelentkezz be a folytatáshoz.",
   "webui.verify": "E-mail-cím megerősítése",
   "webui.verifyFailed": "Sikertelen megerősítés. Ellenőrizd a kódot, vagy kérj újat.",

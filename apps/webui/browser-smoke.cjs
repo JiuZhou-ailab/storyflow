@@ -131,6 +131,33 @@ test('verification', async t => {
   assert.ok(resent)
 })
 
+test('resume-verification', async t => {
+  let resent
+  const page = await openPage(t, {
+    '/api/auth/neon/config': neon,
+    '/api/auth/neon/email': r => r.fulfill({
+      status: 202, json: { status: 'verification-required', email: 'reader@example.com' },
+    }),
+    '/api/auth/neon/verify': r => r.fulfill({ status: 429, json: { ok: false } }),
+    '/api/auth/neon/resend': r => {
+      resent = r.request().postDataJSON().email
+      return r.fulfill({ json: { ok: true } })
+    },
+  })
+  await register(page)
+  await page.locator('#otp').waitFor()
+  await page.reload()
+  await page.fill('#email', 'reader@example.com')
+  await page.fill('#email-password', 'test-password')
+  await page.locator('.primary-button').click()
+  await page.fill('#otp', '012345')
+  await page.locator('.primary-button').click()
+  await page.getByText('Please try again later.').waitFor()
+  await page.getByText('Resend code').click()
+  await page.locator('.verification-card .notice--success').waitFor()
+  assert.equal(resent, 'reader@example.com')
+})
+
 test('pending-registration', async t => {
   const page = await openPage(t, { '/api/auth/neon/config': neon, '/api/auth/neon/email': () => {} })
   await register(page)

@@ -1983,6 +1983,7 @@
   "webui.logoutFailed": "无法确认是否已退出，请再次点击退出登录。",
   "webui.resend": "重新发送验证码",
   "webui.resendFailed": "验证码发送失败，请稍后重试。",
+  "webui.tryLater": "请稍后再试。",
   "webui.verified": "邮箱已验证，请登录。",
   "webui.verify": "验证邮箱",
   "webui.verifyFailed": "邮箱验证失败，请检查验证码或重新获取。",

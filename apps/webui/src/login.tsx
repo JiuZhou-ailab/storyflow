@@ -152,7 +152,7 @@ export default function LoginPage() {
       }
 
       if (response.status === 202 && data.status === 'verification-required') {
-        setPendingEmail(email)
+        setPendingEmail(typeof data.email === 'string' ? data.email : email)
         setNotice(null)
         return
       }
@@ -203,6 +203,10 @@ export default function LoginPage() {
         body: JSON.stringify({ email: pendingEmail, otp }),
       })
       const result = await readJson(response)
+      if (response.status === 429 || response.status >= 500) {
+        setNotice({ kind: 'error', message: t('webui.tryLater') })
+        return
+      }
       if (!response.ok || result.ok !== true) throw new Error()
       if (action === 'verify') {
         setPendingEmail(null)
