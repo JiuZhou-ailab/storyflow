@@ -69,6 +69,30 @@ describe('buildGlobalSearchResults', () => {
     expect(results.sessions.map(result => result.session.id)).toEqual(['s2', 's1'])
   })
 
+  it('ranks exact titles first and exposes all project and conversation matches on demand', () => {
+    const workspaces = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i), slug: String(i), name: i ? `雪夜${i}` : '雪夜', lastAccessedAt: i, rootPath: '/story', createdAt: i,
+    }))
+    const options = {
+      query: ' 雪夜 ',
+      workspaces,
+      sessions: workspaces.map(({ id, name, lastAccessedAt }) => session({ id, name, lastMessageAt: lastAccessedAt })),
+      sessionContentResults: new Map([['9', { matchCount: 100, snippet: '雪夜' }]]),
+      novelFiles: [],
+      formatNovelFileTitle: (file: NovelWorkspaceFile) => file.relativePath,
+    }
+    const initial = buildGlobalSearchResults(options)
+    const first = ['0', '9', '8', '7', '6', '5', '4', '3']
+    expect(initial.workspaces.map(r => r.workspace.id)).toEqual(first)
+    expect(initial.sessions.map(r => r.session.id)).toEqual(first)
+    expect(initial.workspaceCount).toBe(10)
+    expect(initial.sessionCount).toBe(10)
+
+    const expanded = buildGlobalSearchResults({ ...options, expandWorkspaces: true, expandSessions: true })
+    expect(expanded.workspaces.map(r => r.workspace.id)).toEqual([...first, '2', '1'])
+    expect(expanded.sessions.map(r => r.session.id)).toEqual([...first, '2', '1'])
+  })
+
   it('returns only the highest ranked session matches', () => {
     const results = buildGlobalSearchResults({
       query: 'dragon',
