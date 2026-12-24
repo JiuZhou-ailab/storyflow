@@ -1,3 +1,4 @@
+import { usePendingAction } from '../app-shell/input/usePendingAction'
 import * as React from 'react'
 import { useState, useCallback } from 'react'
 import { Key, User, Lock, Eye, EyeOff, CheckCircle2, XCircle, type LucideIcon } from 'lucide-react'
@@ -142,7 +143,7 @@ function AuthCardActions({ primary, secondary, hint }: AuthCardActionsProps) {
 interface AuthRequestCardProps {
   message: Message
   /** Callback to respond to credential request */
-  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void
+  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void | Promise<void>
   /** Session ID for this auth request */
   sessionId: string
   /** Whether the card is interactive (last message, no user message after). Default true. */
@@ -167,7 +168,7 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [oauthPending, setOauthPending] = useState(false)
 
   const {
     authRequestId,
@@ -210,13 +211,16 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
     ? authHeaderNames?.every(name => headerValues[name]?.trim().length > 0) ?? false
     : value.trim().length > 0
 
+  const { run: respond, pending } = usePendingAction((response: CredentialResponse) => {
+    if (authRequestId) return onRespondToCredential?.(sessionId, authRequestId, response)
+  })
+  const isSubmitting = oauthPending || pending
+
   const handleSubmit = useCallback(() => {
     if (!isValid || !authRequestId || !onRespondToCredential) return
 
-    setIsSubmitting(true)
-
     if (isBasicAuth) {
-      onRespondToCredential(sessionId, authRequestId, {
+      respond({
         type: 'credential',
         username: username.trim(),
         password: getPasswordValue(password, passwordRequired),
@@ -228,24 +232,24 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
       for (const [key, val] of Object.entries(headerValues)) {
         trimmedHeaders[key] = val.trim()
       }
-      onRespondToCredential(sessionId, authRequestId, {
+      respond({
         type: 'credential',
         headers: trimmedHeaders,
         cancelled: false
       })
     } else {
-      onRespondToCredential(sessionId, authRequestId, {
+      respond({
         type: 'credential',
         value: value.trim(),
         cancelled: false
       })
     }
-  }, [isBasicAuth, isMultiHeader, username, password, value, headerValues, isValid, onRespondToCredential, sessionId, authRequestId, passwordRequired])
+  }, [isBasicAuth, isMultiHeader, username, password, value, headerValues, isValid, onRespondToCredential, respond, authRequestId, passwordRequired])
 
   const handleCancel = useCallback(() => {
     if (!authRequestId || !onRespondToCredential) return
-    onRespondToCredential(sessionId, authRequestId, { type: 'credential', cancelled: true })
-  }, [onRespondToCredential, sessionId, authRequestId])
+    respond({ type: 'credential', cancelled: true })
+  }, [onRespondToCredential, respond, authRequestId])
 
   const handleFormSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault()
@@ -254,8 +258,10 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && isValid) {
+      e.preventDefault()
       handleSubmit()
     } else if (e.key === 'Escape') {
+      e.preventDefault()
       handleCancel()
     }
   }, [isValid, handleSubmit, handleCancel])
@@ -270,7 +276,7 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
       })
       return
     }
-    setIsSubmitting(true)
+    setOauthPending(true)
     try {
       const result = await window.electronAPI.performOAuth({
         sourceSlug: authSourceSlug,
@@ -283,7 +289,7 @@ export function AuthRequestCard({ message, onRespondToCredential, sessionId, isI
     } catch (error) {
       console.error('[AuthRequestCard] performOAuth threw:', error)
     } finally {
-      setIsSubmitting(false)
+      setOauthPending(false)
     }
   }, [sessionId, authRequestId, authSourceSlug])
 

@@ -169,7 +169,7 @@ export function PromptTableOfContents({
         }
       }}
     >
-      <div className="max-h-[50lvh] w-6 overflow-y-auto [scrollbar-width:none]">
+      <div tabIndex={-1} className="max-h-[50lvh] w-6 overflow-y-auto [scrollbar-width:none]">
         <div className="flex flex-col items-center gap-px py-1">
           {items.map((item, index) => {
             const active = index === activeIndex
@@ -207,6 +207,7 @@ export function PromptTableOfContents({
         <div className="absolute left-6 top-1/2 w-[288px] max-w-[calc(100vw-64px)] -translate-y-1/2 pl-2">
           <div
             ref={listRef}
+            tabIndex={-1}
             data-testid="prompt-toc-preview"
             className="popover-styled relative max-h-[50lvh] overflow-y-auto overscroll-contain p-1 animate-in fade-in-0 slide-in-from-left-1 duration-150 motion-reduce:animate-none"
           >

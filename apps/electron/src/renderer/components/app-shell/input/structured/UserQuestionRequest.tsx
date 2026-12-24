@@ -166,7 +166,7 @@ export function UserQuestionRequest({
         {pending && <span role="status" className="text-xs">{t('chat.submittingResponse')}</span>}
         {failure && (
           <span role="alert" className="max-h-16 min-w-0 overflow-y-auto break-words text-xs text-destructive">
-            {t('chat.responseFailed')} {failure.reason}
+            {t('chat.responseUnknown')} {failure.reason}
           </span>
         )}
       </div>

@@ -17,6 +17,35 @@ it('keeps the diagnostic tail and removes credentials before previewing long err
   expect(safe).toEndWith('code=tail')
 })
 
+it('masks credentials in diagnostic text before rendering', () => {
+  const fake = 'FAKE_TEST_ONLY'
+  const samples = [
+    ...['accessToken', 'refresh_token', 'id_token', 'session_token', 'clientSecret', 'secret_key',
+      'aws_secret_access_key', 'FAKE_API_KEY', 'passwd', 'pwd', 'password'].map(key => key + '=' + fake),
+    ...['Authorization: Token ', 'Bearer ', 'API key: ', 'Incorrect API key provided: ',
+      'x-goog-api-key: ', 'https://example.invalid/?key=', 'sk-', 'sf-', 'ghp_', 'AIza', 'AKIA',
+      'eyJfake.fake.'].map(prefix => prefix + fake),
+    JSON.stringify({ Authorization: 'Bearer ' + fake, apiKey: fake }),
+    JSON.stringify({ error: JSON.stringify({ token: fake, api_key: fake }) }),
+    'Set-Cookie: name=' + fake + '; extra=' + fake,
+    'postgres://fake:' + fake + '@example.invalid/db',
+  ]
+  for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(fake)
+})
+
+it('preserves parser, context limit and authentication diagnostics', () => {
+  const text = [
+    'Invalid token: expected string at line 8',
+    'Unexpected token < in JSON',
+    'max_tokens: 800 exceeds limit 400',
+    'Model context is 1000 tokens. prompt_tokens: 1200',
+    'Your basic plan expired. Bearer authentication is required.',
+    'secret: missing', 'token: expired at 09:00',
+    'task-1234567890 https://example.invalid/image@2.png',
+  ].join('\n')
+  expect(redactErrorDetails(text)).toBe(text)
+})
+
 describe('getErrorMessageBody', () => {
   it('strips one exact legacy title prefix', () => {
     expect(getErrorMessageBody({

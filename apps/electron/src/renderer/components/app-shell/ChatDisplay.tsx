@@ -1791,6 +1791,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         return {
           type: 'admin_approval',
           data: {
+            requestId: pendingPermission.requestId,
             appName: pendingPermission.appName || pendingPermission.toolName || 'System action',
             reason: pendingPermission.reason || pendingPermission.description,
             impact: pendingPermission.impact,
@@ -1907,44 +1908,31 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return map
   }, [allTurns, pendingFollowUpAnnotations.length])
 
+  // Pagination mounts older turns in a later commit. Focus after refs attach,
+  // even when a background window throttles animation frames.
+  const pendingTurn = React.useRef<string | null>(null)
+  const revealTurn = useCallback((key: string) => {
+    const container = turnRefs.current.get(key)
+    if (!container) return false
+    if (container.hasAttribute('tabindex')) container.focus({ preventScroll: true })
+    scrollElementWithinViewport(scrollViewportRef.current, container, 'smooth')
+    return true
+  }, [])
+
+  React.useLayoutEffect(() => {
+    if (pendingTurn.current && revealTurn(pendingTurn.current)) pendingTurn.current = null
+  }, [turns, revealTurn])
+
   const scrollToTurnIndex = useCallback((targetTurnIndex: number) => {
-    if (targetTurnIndex < 0 || targetTurnIndex >= allTurns.length) return
+    const target = allTurns[targetTurnIndex]
+    if (!target) return
     isStickToBottomRef.current = false
-    const ensureVisibleCount = allTurns.length - targetTurnIndex
-
-    const scrollToTurn = () => {
-      const targetTurn = allTurns[targetTurnIndex]
-      if (!targetTurn) return false
-
-      const turnKey = getTurnKey(targetTurn)
-      const turnContainer = turnRefs.current.get(turnKey)
-      if (!turnContainer) return false
-
-      if (targetTurn.type === 'user') turnContainer.focus({ preventScroll: true })
-      scrollElementWithinViewport(scrollViewportRef.current, turnContainer, 'smooth')
-      return true
-    }
-
-    if (ensureVisibleCount > visibleTurnCount) {
-      setVisibleTurnCount(ensureVisibleCount)
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!scrollToTurn()) {
-            setTimeout(() => {
-              void scrollToTurn()
-            }, 80)
-          }
-        })
-      })
-      return
-    }
-
-    if (!scrollToTurn()) {
-      requestAnimationFrame(() => {
-        void scrollToTurn()
-      })
-    }
-  }, [allTurns, visibleTurnCount])
+    const key = getTurnKey(target)
+    pendingTurn.current = null
+    if (revealTurn(key)) return
+    pendingTurn.current = key
+    setVisibleTurnCount(count => Math.max(count, allTurns.length - targetTurnIndex))
+  }, [allTurns, revealTurn])
 
   const scrollToFollowUpTurn = useCallback((item: {
     messageId: string

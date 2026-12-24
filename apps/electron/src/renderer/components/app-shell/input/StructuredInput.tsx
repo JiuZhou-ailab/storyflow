@@ -42,6 +42,7 @@ export function StructuredInput({ state, onResponse, unstyled = false }: Structu
     case 'admin_approval':
       return (
         <AdminApprovalRequest
+          key={state.data.requestId}
           request={state.data as import('./structured/AdminApprovalRequest').AdminApprovalRequestData}
           onApprove={({ rememberForMinutes }) => onResponse({ type: 'admin_approval', approved: true, rememberForMinutes })}
           onCancel={() => onResponse({ type: 'admin_approval', approved: false })}

@@ -326,6 +326,8 @@ function AppContent() {
   const setSessionOptions = useSetAtom(sessionOptionsAtom)
   const setPendingPermissions = useSetAtom(pendingPermissionsAtom)
   const setPendingCredentials = useSetAtom(pendingCredentialsAtom)
+  // Completion may arrive an entire resumed turn before the RPC settles.
+  const credentialReplies = useRef(new Set<{ sessionId: string; requestId: string }>())
   const setPendingUserQuestions = useSetAtom(pendingUserQuestionsAtom)
   const store = useStore()
   const activeViewingSessionIdRef = useRef<string | null>(null)
@@ -1211,6 +1213,14 @@ function AppContent() {
       const workspaceId = windowWorkspaceId ?? ''
       if ((event.type === 'user_question_request' || event.type === 'user_question_resolved')
         && !store.set(acceptUserQuestionRevisionAtom, sessionId, event.revision)) return
+      if (event.type === 'auth_completed') {
+        for (const reply of credentialReplies.current) {
+          if (reply.sessionId === sessionId && reply.requestId === event.requestId) {
+            credentialReplies.current.delete(reply)
+          }
+        }
+        setPendingCredentials(current => removeRequestForSession(current, sessionId, event.requestId))
+      }
       if (event.type === 'user_question_resolved') {
         setPendingUserQuestions(current => removeRequestForSession(current, sessionId, event.requestId))
         return
@@ -1964,27 +1974,43 @@ function AppContent() {
   ) => {
     try {
       const accepted = await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
-      if (!accepted) throw new Error(t('chat.responseRejected'))
-    } catch (error) {
-      toast.error(t('errors.somethingWentWrong'), {
-        description: error instanceof Error ? error.message : String(error),
-      })
+      if (!accepted) toast.error(t('chat.responseExpired'))
+    } catch {
+      toast.error(t('chat.responseUnknown'))
       return
     }
     setPendingPermissions(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t])
 
   const handleRespondToCredential = useCallback(async (sessionId: string, requestId: string, response: CredentialResponse) => {
+    const reply = { sessionId, requestId }
+    credentialReplies.current.add(reply)
+    let accepted: boolean
     try {
-      const accepted = await window.electronAPI.respondToCredential(sessionId, requestId, response)
-      if (!accepted) throw new Error()
+      accepted = await window.electronAPI.respondToCredential(sessionId, requestId, response)
     } catch {
-      // Do not display RPC errors that may contain credential values.
-      toast.error(t('chat.responseRejected'))
+      // Never surface RPC errors containing submitted values.
+      if (credentialReplies.current.delete(reply)) toast.error(t('chat.responseUnknown'))
       return
     }
+    if (!credentialReplies.current.delete(reply)) return
+    if (!accepted) {
+      const expired = t('chat.responseExpired')
+      toast.error(expired)
+      updateSessionDirect(sessionId, session => {
+        const pending = session?.messages.find(message =>
+          message.role === 'auth-request' && message.authRequestId === requestId && message.authStatus === 'pending')
+        if (!session || !pending) return session
+        return {
+          ...session,
+          messages: session.messages.map(message => message === pending
+            ? { ...message, authStatus: 'failed' as const, authError: expired }
+            : message),
+        }
+      })
+    }
     setPendingCredentials(prev => removeRequestForSession(prev, sessionId, requestId))
-  }, [t])
+  }, [t, updateSessionDirect])
 
   const handleRespondToUserQuestion = useCallback(async (
     sessionId: string,
@@ -1992,7 +2018,7 @@ function AppContent() {
     response: import('../shared/types').UserQuestionResponse,
   ) => {
     const accepted = await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
-    if (!accepted) throw new Error(t('chat.responseRejected'))
+    if (!accepted) toast.error(t('chat.responseExpired'))
     setPendingUserQuestions(current => removeRequestForSession(current, sessionId, requestId))
   }, [t])
 

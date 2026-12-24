@@ -243,8 +243,8 @@ test('leaving an empty session with only whitespace requests cleanup', () => {
   expect(results['new session: whitespace']).toBe('  \n ')
 })
 
-test('only acknowledged permission IDs leave the queue, even on double click', () => {
-  expect(results['cards: permission']).toEqual({ calls: ['first', 'second'], busy: true, retained: true })
+test('an expired permission leaves the next request actionable even on double click', () => {
+  expect(results['cards: permission']).toEqual({ calls: ['first', 'second'], busy: true, expired: 1, restored: true })
 })
 
 test('Enter and repeated form submissions deliver one credential and reset the next card', () => {
@@ -272,9 +272,21 @@ test('a failed switch shows the current model and retries the requested model', 
 })
 
 test('30 prompts share one tab stop and selection focuses the message', () => {
-  expect(results['cards: toc']).toEqual({ count: 30, stops: 1, closed: true, target: 'Question 1' })
+  expect(results['cards: toc']).toEqual({ count: 30, stops: 1, skipped: true, stable: true, closed: true, target: 'Question 1' })
 })
 
 test('a partial raw error detail does not hide the full redacted diagnostic', () => {
   expect(results['cards: error']).toEqual({ collapsed: true, open: true, tail: true, secret: false })
+})
+
+test('admin approval locks while pending and resets the next request', () => {
+  expect(results['cards: admin']).toEqual({ calls: ['old', 'live'], busy: true, reset: true })
+})
+
+test('auth retries after disconnect and ignores a late timeout after completion', () => {
+  expect(results['cards: auth']).toEqual({ calls: 2, retry: true, unknown: true, lateNotice: false })
+})
+
+test('first opening a long diff puts the selected file in the viewport', () => {
+  expect(results['cards: diff']).toBe(true)
 })
