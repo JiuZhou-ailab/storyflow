@@ -389,12 +389,14 @@ describe('getValidateSteps', () => {
       async invoke(channel: string, ...args: unknown[]) {
         calls.push([channel, ...args])
         if (channel === 'workspaces:get') return [{ id: 'existing', rootPath: '/existing' }]
-        return { id: 'new' }
+        return { id: 'new', rootPath: '/server/tmp', registered: true }
       },
     }
-    await step.fn(client as never, { remote: true, serverHome: '/home/test' })
+    const ctx = {}
+    await step.fn(client as never, ctx)
+    expect(ctx).toMatchObject({ workspaceId: 'new', workspaceRootPath: '/server/tmp', registeredForValidation: true })
     expect(calls).toEqual([
-      ['workspaces:create', expect.stringMatching(/^\/home\/test\/\.craft-validate-/), 'validate-workspace'],
+      ['workspaces:beginValidation', undefined],
       ['window:switchWorkspace', 'new'],
     ])
   })
@@ -404,10 +406,12 @@ describe('getValidateSteps', () => {
       const steps = getValidateSteps()
       const config = '/project/automations.json'
       const history = '/project/automations-history.jsonl'
+      const settings: unknown[] = []
       const files = new Map<string, string>([[history, '']])
       if (original !== null) files.set(config, original)
       const client = {
-        async invoke(channel: string, path: string, content: string) {
+        async invoke(channel: string, path: string, content: string, value: unknown) {
+          if (channel === 'workspaceSettings:update') settings.push([path, content, value])
           if (channel === 'file:read') {
             if (!files.has(path)) throw new Error('Failed to read file: ENOENT: no such file or directory')
             return files.get(path)
@@ -416,13 +420,20 @@ describe('getValidateSteps', () => {
           if (channel === 'file:delete') files.delete(path)
         },
       }
-      const ctx = { createdSessionId: 'session-1', workspaceRootPath: '/project' }
+      const ctx = {
+        createdSessionId: 'session-1', workspaceRootPath: '/project',
+        workspaceId: 'project', registeredForValidation: original === null,
+      }
       await steps.find(s => s.name === 'automation:create')!.fn(client as never, ctx)
       expect(files.get(config)).toContain('CLI Validate Condition Pass')
       files.set(history, 'changed')
       await steps.find(s => s.name === 'automation:cleanup')!.fn(client as never, ctx)
       expect(files.get(config)).toBe(original ?? undefined)
       expect(files.get(history)).toBe('')
+      expect(settings).toEqual(original === null ? [
+        ['project', 'automationsEnabled', true],
+        ['project', 'automationsEnabled', false],
+      ] : [])
     })
   }
 
@@ -438,7 +449,12 @@ describe('getValidateSteps', () => {
       },
     }
 
-    await step!.fn(client as never, { workspaceId: 'workspace-1' })
+    const ctx = { workspaceId: 'workspace-1', workspaceRootPath: '/project' }
+    for (const webhook of getValidateSteps().filter(s => s.name.startsWith('webhook:'))) {
+      expect(await webhook.fn(client as never, ctx)).toContain('skipped')
+    }
+    expect(calls).toHaveLength(0)
+    await step!.fn(client as never, { ...ctx, automationBackup: { config: null, history: null } })
 
     const payload = calls[0]?.args[0] as { automationId?: unknown; actions?: Array<{ method?: string }> }
     expect(calls[0]?.channel).toBe('automations:test')

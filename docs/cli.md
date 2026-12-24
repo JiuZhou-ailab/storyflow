@@ -167,9 +167,9 @@ craft-cli --validate-server
 
 When no `--url` is provided, `--validate-server` automatically spawns a local headless server (same as the `run` command), runs the validation, and shuts it down.
 
-By default, each run creates a new workspace, even when the server already has projects. The CLI removes its local temporary directory after validation. With `--url`, it creates a unique `.craft-validate-*` directory under the server user's home. The server has no workspace removal RPC, so registrations and remote directories can remain after a run.
+By default, the server creates a temporary workspace on its own machine and enables automations for the test template. Validation leaves the host's project selection intact. On completion, failure, SIGINT or SIGTERM, it unregisters the temporary project and removes its directory. This requires a server that supports `workspaces:beginValidation` and `workspaces:endValidation`.
 
-To use a specific workspace, pass `--workspace-dir <path>`. For a remote server, use an absolute path on that server.
+To use a specific workspace, pass `--workspace-dir <path>`. For a remote server, use an absolute path on that server. The directory is kept. If validation registered it for the first time, the registration is removed afterwards. Existing registrations keep their automation settings, so choose a project with automations enabled for the full test.
 
 ```bash
 craft-cli --validate-server --workspace-dir .github/agents

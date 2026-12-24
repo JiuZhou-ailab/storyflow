@@ -1342,12 +1342,14 @@ export class SessionManager implements ISessionManager {
     name: string,
     rootPath: string,
     remoteServer?: RemoteServerConnectionInput,
+    validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace> {
     const rootKey = this.projectLifecycle.projectRootLifecycleKey(rootPath)
     this.projectLifecycle.assertProjectLifecycleAvailable(undefined, [rootKey])
     return this.projectLifecycle.withLifecycleLockKey(rootKey, async () => {
       this.projectLifecycle.assertProjectLifecycleAvailable(undefined, [rootKey])
-      const existing = loadStoredConfig()?.workspaces.find(candidate => (
+      const projects = loadStoredConfig()?.workspaces ?? []
+      const existing = projects.find(candidate => (
         this.projectLifecycle.projectRootLifecycleKey(candidate.rootPath) === rootKey
       ))
       if (remoteServer && existing) {
@@ -1356,7 +1358,12 @@ export class SessionManager implements ISessionManager {
         }
         throw new Error('An existing local Project cannot be converted into a remote Project.')
       }
+      // Capture ownership before asynchronous initialization can fail. Validation
+      // must never take over the Host selection or remove a pre-existing Project.
       let workspace = registerStoredLocalProject(name, rootPath)
+      if (validation && !projects.some(project => project.id === workspace.id)) {
+        validation.onNewProject(workspace.id)
+      }
       return this.projectLifecycle.withLifecycleLockKey(`project:${workspace.id}`, async () => {
         this.projectLifecycle.assertProjectLifecycleAvailable(workspace.id, [rootKey])
         if (!workspace.remoteServer && workspace.grantedWorkingDirectoryRoots === undefined) {
@@ -1368,7 +1375,7 @@ export class SessionManager implements ISessionManager {
         }
         await this.persistence.loadSessionsFromDisk(workspace.id)
         this.setupConfigWatcher(workspace.rootPath, workspace.id)
-        setActiveWorkspace(workspace.id)
+        if (!validation) setActiveWorkspace(workspace.id)
         return workspace
       })
     })

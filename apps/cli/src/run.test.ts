@@ -99,6 +99,9 @@ function createMockServer(opts?: MockServerOptions): MockServer {
             case 'workspaces:get':
               result = [{ id: 'ws-1', name: 'Test Workspace' }]
               break
+            case 'workspaces:beginValidation':
+              result = { id: 'ws-1', rootPath: '/server/project', registered: true }
+              break
             case 'workspaces:create':
               result = { id: 'ws-1', name: 'ci-workspace' }
               break
@@ -494,6 +497,7 @@ describe('--validate-server automation recovery', () => {
           expect(server.invokeArgs['file:write']?.[0]?.[1]).toContain('CLI Validate Condition Pass')
         }
         expect(files).toEqual(original)
+        expect(server.invokedChannels.at(-1)).toBe('workspaces:endValidation')
       } finally {
         if (proc.exitCode === null) proc.kill()
         server.close()

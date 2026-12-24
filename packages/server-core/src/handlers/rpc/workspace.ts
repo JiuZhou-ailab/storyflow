@@ -3,7 +3,8 @@
 // pos: Keeps workspace/file access available before the deferred Agent runtime is ready
 
 import { join, resolve } from 'path'
-import { homedir } from 'os'
+import { homedir, tmpdir } from 'os'
+import { mkdtemp, rm } from 'node:fs/promises'
 import type { RemoteServerConnectionInput, Workspace } from '@craft-agent/core/types'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getWorkspaceByNameOrId, getWorkspaceCatalog, setActiveWorkspace, getWorkspaces } from '@craft-agent/shared/config'
@@ -27,6 +28,8 @@ import {
 export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.workspaces.GET,
   RPC_CHANNELS.workspaces.CREATE,
+  RPC_CHANNELS.workspaces.BEGIN_VALIDATION,
+  RPC_CHANNELS.workspaces.END_VALIDATION,
   RPC_CHANNELS.workspaces.RELINK,
   RPC_CHANNELS.workspaces.OPEN_ROOT,
   RPC_CHANNELS.workspaces.CHECK_SLUG,
@@ -89,6 +92,56 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     deps.platform.logger.info(`Created workspace "${name}" at ${rootPath}${options.remoteServer ? ` (remote: ${options.remoteServer.url})` : ''}`)
     return withRootAvailability(workspace)
   })
+
+  // Only release registrations created by this connection. Never accept a
+  // caller-supplied project ID or directory for removal.
+  type Validation = { busy: boolean; newProjectId?: string; tempDir?: string }
+  const validations = new Map<string, Validation>()
+  async function endValidation(clientId: string) {
+    const run = validations.get(clientId)
+    if (!run) return
+    if (run.busy) throw new Error('Validation workspace is busy')
+    run.busy = true
+    try {
+      if (run.newProjectId) {
+        if (!await sessionManager.removeWorkspace(run.newProjectId)) {
+          throw new Error('Could not unregister validation workspace')
+        }
+        run.newProjectId = undefined
+      }
+      if (run.tempDir) await rm(run.tempDir, { recursive: true, force: true })
+      validations.delete(clientId)
+    } finally {
+      run.busy = false
+    }
+  }
+
+  server.handle(RPC_CHANNELS.workspaces.BEGIN_VALIDATION, async ({ clientId }, folderPath?: string) => {
+    if (validations.has(clientId)) throw new Error('Validation already in progress')
+    const run: Validation = { busy: true }
+    validations.set(clientId, run)
+    try {
+      await sessionManager.waitForInit()
+      let root = folderPath?.trim()
+      if (!root) {
+        root = await mkdtemp(join(tmpdir(), 'craft-validate-'))
+        run.tempDir = root
+      }
+      const validation = isValidWorkspaceRootPath(root)
+      if (!validation.valid) throw new Error(validation.reason!)
+      const workspace = await sessionManager.registerProject(
+        run.tempDir ? 'validate-workspace' : 'ci-workspace', root, undefined,
+        { onNewProject: id => { run.newProjectId = id } },
+      )
+      run.busy = false
+      return { id: workspace.id, rootPath: workspace.rootPath, registered: !!run.newProjectId }
+    } catch (error) {
+      run.busy = false
+      await endValidation(clientId)
+      throw error
+    }
+  })
+  server.handle(RPC_CHANNELS.workspaces.END_VALIDATION, ({ clientId }) => endValidation(clientId))
 
   // Explicitly move one stable Host Project identity to its new local locator.
   server.handle(RPC_CHANNELS.workspaces.RELINK, async (_ctx, projectId: string, folderPath: string) => {

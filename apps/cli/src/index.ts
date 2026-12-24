@@ -727,7 +727,6 @@ async function cmdValidate(args: CliArgs): Promise<void> {
       baseUrl: args.baseUrl,
       apiKey: args.apiKey,
       provider: args.provider,
-      remote: Boolean(args.url),
       signal: controller.signal,
     })
   } catch (e) {
@@ -815,10 +814,9 @@ export interface ValidateContext {
   provider?: string
   workspaceId?: string
   workspaceRootPath?: string
-  localTempDir?: string
-  remote?: boolean
+  validationOpen?: boolean
+  registeredForValidation?: boolean
   signal?: AbortSignal
-  serverHome?: string
   createdSessionId?: string
   createdSourceSlug?: string
   createdSkillSlug?: string
@@ -972,8 +970,18 @@ async function cleanupAutomationArtifacts(
 
   if (ctx.workspaceRootPath && ctx.automationBackup) {
     const { config, history } = ctx.automationBackup
-    await restoreValidationFile(client, `${ctx.workspaceRootPath}/automations.json`, config)
-    await restoreValidationFile(client, `${ctx.workspaceRootPath}/automations-history.jsonl`, history)
+    try {
+      if (ctx.registeredForValidation) {
+        await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', false)
+      }
+    } finally {
+      // A failed settings update must not prevent either file from being restored.
+      const results = await Promise.allSettled([
+        restoreValidationFile(client, `${ctx.workspaceRootPath}/automations.json`, config),
+        restoreValidationFile(client, `${ctx.workspaceRootPath}/automations-history.jsonl`, history),
+      ])
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    }
     ctx.automationBackup = undefined
     cleaned.push('automation config and history restored')
   }
@@ -1028,10 +1036,9 @@ export function getValidateSteps(): ValidateStep[] {
     },
     {
       name: 'system:homeDir',
-      fn: async (client, ctx) => {
+      fn: async (client) => {
         const home = await client.invoke('system:homeDir')
         if (typeof home !== 'string' || !home) throw new Error('Missing server home directory')
-        ctx.serverHome = home
         return home
       },
     },
@@ -1039,23 +1046,16 @@ export function getValidateSteps(): ValidateStep[] {
       name: 'workspaces:create',
       stopOnFailure: true,
       fn: async (client, ctx) => {
-        let root: string
-        if (ctx.workspaceDir) {
-          root = win32.isAbsolute(ctx.workspaceDir) ? ctx.workspaceDir : resolve(ctx.workspaceDir)
-        } else if (ctx.remote) {
-          if (!ctx.serverHome) throw new Error('Cannot locate server home for temporary workspace')
-          root = `${ctx.serverHome}/.craft-validate-${crypto.randomUUID()}`
-        } else {
-          const { mkdtemp } = await import('fs/promises')
-          const { tmpdir } = await import('os')
-          root = await mkdtemp(`${tmpdir()}/craft-validate-`)
-          ctx.localTempDir = root
+        const root = ctx.workspaceDir && (win32.isAbsolute(ctx.workspaceDir)
+          ? ctx.workspaceDir : resolve(ctx.workspaceDir))
+        const ws = await client.invoke('workspaces:beginValidation', root) as {
+          id: string; rootPath: string; registered: boolean
         }
-        const ws = await client.invoke('workspaces:create', root,
-          ctx.workspaceDir ? 'ci-workspace' : 'validate-workspace') as { id: string; rootPath?: string }
-        await client.invoke('window:switchWorkspace', ws.id)
+        ctx.validationOpen = true
+        ctx.registeredForValidation = ws.registered
         ctx.workspaceId = ws.id
-        ctx.workspaceRootPath = ws.rootPath ?? root
+        ctx.workspaceRootPath = ws.rootPath
+        await client.invoke('window:switchWorkspace', ws.id)
         return `registered: ${ctx.workspaceRootPath}`
       },
     },
@@ -1452,6 +1452,10 @@ Always perform both steps when this skill is invoked.
         // The write can commit even if its acknowledgement fails.
         ctx.automationBackup = { config, history }
         await client.invoke('file:write', configPath, templateConfig)
+        // Only enable a new registration once our own template is in place.
+        if (ctx.registeredForValidation) {
+          await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', true)
+        }
         // ConfigWatcher auto-detects automations.json changes (debounced)
         await delayMs(2000, undefined, { signal: ctx.signal })
         return `wrote config from template (blocked=${ctx.automationBlockedName}, pass=${ctx.automationName})`
@@ -1579,6 +1583,7 @@ Always perform both steps when this skill is invoked.
     {
       name: 'webhook:test (RPC)',
       fn: async (client, ctx) => {
+        if (!ctx.automationBackup) return 'skipped (no automation backup)'
         if (!ctx.workspaceId) return 'skipped (no workspace)'
         const r = (await client.invoke('automations:test', {
           workspaceId: ctx.workspaceId,
@@ -1598,6 +1603,7 @@ Always perform both steps when this skill is invoked.
     {
       name: 'webhook:verify failure',
       fn: async (client, ctx) => {
+        if (!ctx.automationBackup) return 'skipped (no automation backup)'
         if (!ctx.workspaceRootPath) return 'skipped (no workspace root)'
         const historyPath = `${ctx.workspaceRootPath}/automations-history.jsonl`
 
@@ -1710,14 +1716,14 @@ export async function runValidation(
   jsonMode: boolean,
   noSpinner?: boolean,
   workspaceDir?: string,
-  validateOptions?: Pick<ValidateContext, 'baseUrl' | 'apiKey' | 'provider' | 'remote' | 'signal'>,
+  validateOptions?: Pick<ValidateContext, 'baseUrl' | 'apiKey' | 'provider' | 'signal'>,
 ): Promise<number> {
   const ctx: ValidateContext = { workspaceDir, ...validateOptions }
   try {
     return await runValidationSteps(client, ctx, jsonMode, noSpinner)
   } finally {
     // Interrupted and failed runs may never reach Disconnect.
-    if (client.isConnected || ctx.automationBackup || ctx.localTempDir) await cleanupValidation(client, ctx)
+    if (client.isConnected || ctx.automationBackup || ctx.validationOpen) await cleanupValidation(client, ctx)
   }
 }
 
@@ -1858,6 +1864,17 @@ async function runValidationSteps(client: CliRpcClient, ctx: ValidateContext, js
 }
 
 async function cleanupValidation(client: CliRpcClient, ctx: ValidateContext) {
+  try {
+    await cleanupValidationArtifacts(client, ctx)
+  } finally {
+    if (ctx.validationOpen) {
+      await client.invoke('workspaces:endValidation')
+      ctx.validationOpen = false
+    }
+  }
+}
+
+async function cleanupValidationArtifacts(client: CliRpcClient, ctx: ValidateContext) {
   await cleanupAutomationArtifacts(client, ctx)
   // Cleanup: branched session
   if (ctx.branchedSessionId && client.isConnected) {
@@ -1875,12 +1892,6 @@ async function cleanupValidation(client: CliRpcClient, ctx: ValidateContext) {
     } catch {
       // best effort
     }
-  }
-
-  if (ctx.localTempDir) {
-    const { rm } = await import('fs/promises')
-    await rm(ctx.localTempDir, { recursive: true, force: true })
-    ctx.localTempDir = undefined
   }
 }
 

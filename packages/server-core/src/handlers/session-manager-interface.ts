@@ -228,11 +228,12 @@ export interface ISessionManager {
   getWorkspaces(): Workspace[]
   /** Return client-safe workspace list (no rootPath) for remote clients. */
   getWorkspacesInfo(): WorkspaceInfo[]
-  /** Register, index, observe, and activate one Project under its lifecycle lock. */
+  /** Register, index and observe under the lifecycle lock. Validation skips Host activation. */
   registerProject(
     name: string,
     rootPath: string,
     remoteServer?: RemoteServerConnectionInput,
+    validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace>
   /** Resolve and start local observers atomically with Project removal/relink. */
   activateProject(projectId: string): Promise<Workspace>
