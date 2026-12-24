@@ -62,7 +62,7 @@ import {
 import { resolvePostSetupAppState, selectStartupWorkspaceId } from './lib/startup-flow'
 
 import { isProjectShellReady } from './lib/app-readiness'
-import { appendUniqueRequestForSession, removeFirstRequestForSession, removeRequestForSession } from './lib/request-queue'
+import { appendUniqueRequestForSession, removeRequestForSession } from './lib/request-queue'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
 import { CONTENT_LINK_ACTION_REFUSED } from '@craft-agent/shared/utils/url-safety'
 import {
@@ -1963,29 +1963,38 @@ function AppContent() {
     options?: import('../shared/types').PermissionResponseOptions,
   ) => {
     try {
-      await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
+      const accepted = await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
+      if (!accepted) throw new Error(t('chat.responseRejected'))
     } catch (error) {
       toast.error(t('errors.somethingWentWrong'), {
         description: error instanceof Error ? error.message : String(error),
       })
       return
     }
-    setPendingPermissions(prev => removeFirstRequestForSession(prev, sessionId))
+    setPendingPermissions(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t])
 
   const handleRespondToCredential = useCallback(async (sessionId: string, requestId: string, response: CredentialResponse) => {
-    await window.electronAPI.respondToCredential(sessionId, requestId, response)
-    setPendingCredentials(prev => removeFirstRequestForSession(prev, sessionId))
-  }, [])
+    try {
+      const accepted = await window.electronAPI.respondToCredential(sessionId, requestId, response)
+      if (!accepted) throw new Error()
+    } catch {
+      // Do not display RPC errors that may contain credential values.
+      toast.error(t('chat.responseRejected'))
+      return
+    }
+    setPendingCredentials(prev => removeRequestForSession(prev, sessionId, requestId))
+  }, [t])
 
   const handleRespondToUserQuestion = useCallback(async (
     sessionId: string,
     requestId: string,
     response: import('../shared/types').UserQuestionResponse,
   ) => {
-    await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
+    const accepted = await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
+    if (!accepted) throw new Error(t('chat.responseRejected'))
     setPendingUserQuestions(current => removeRequestForSession(current, sessionId, requestId))
-  }, [])
+  }, [t])
 
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old

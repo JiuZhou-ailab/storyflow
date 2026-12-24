@@ -2,10 +2,20 @@ import { describe, expect, it, mock } from 'bun:test'
 import {
   findRetryTargetUserMessage,
   runRetry,
+  redactErrorDetails,
   getErrorMessageBody,
   handleErrorMessageAction,
   type ErrorMessageAction,
 } from '../error-message-actions'
+
+it('keeps the diagnostic tail and removes credentials before previewing long errors', () => {
+  const raw = 'x'.repeat(190) + ' Authorization: Bearer confidential\n{"api_key":"private key"} ?token=abc&code=tail'
+  const safe = redactErrorDetails(raw)
+  expect(safe).not.toContain('confidential')
+  expect(safe).not.toContain('private key')
+  expect(safe).not.toContain('abc')
+  expect(safe).toEndWith('code=tail')
+})
 
 describe('getErrorMessageBody', () => {
   it('strips one exact legacy title prefix', () => {

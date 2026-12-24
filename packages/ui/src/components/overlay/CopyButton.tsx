@@ -25,14 +25,18 @@ export function CopyButton({ content, title, className }: CopyButtonProps) {
   const { t } = useTranslation()
   const resolvedTitle = title ?? t('common.copy')
   const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const retryLabel = `${t('toast.copyFailed')} · ${t('common.retry')}`
 
   const handleCopy = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(content)
+      setFailed(false)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
-      console.error('Failed to copy:', err)
+    } catch {
+      setCopied(false)
+      setFailed(true)
     }
   }, [content])
 
@@ -45,11 +49,13 @@ export function CopyButton({ content, title, className }: CopyButtonProps) {
           ? 'text-success'
           : 'text-muted-foreground hover:text-foreground hover:bg-foreground/5',
         'focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-        className
+        className,
+        failed && 'w-auto gap-1 px-1 text-xs text-destructive'
       )}
-      title={copied ? t('common.copied') : resolvedTitle}
+      title={failed ? retryLabel : copied ? t('common.copied') : resolvedTitle}
     >
       {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+      {failed && <span role="alert">{retryLabel}</span>}
     </button>
   )
 }

@@ -19,6 +19,15 @@ export function findRetryTargetUserMessage(
   return undefined
 }
 
+/** Redact before truncating so a secret crossing the preview boundary stays hidden. */
+export function redactErrorDetails(text: string): string {
+  return text
+    .replace(/(\b(?:bearer|basic)\s+)[^\s"',;]+/gi, '$1[redacted]')
+    .replace(/(["']?\b(?:authorization|(?:x[-_])?api[-_]?key|(?:access[-_]|refresh[-_]|auth[-_])?token|password|(?:client[-_])?secret|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"']+)/gi, '$1[redacted]')
+    .replace(/\bsk-[\w-]{8,}/g, '[redacted]')
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
+}
+
 export function getErrorMessageBody(
   message: Pick<Message, 'content' | 'errorTitle'>,
 ): string {

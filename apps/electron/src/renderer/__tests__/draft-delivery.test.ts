@@ -242,3 +242,39 @@ test('a refused popover restores only user input and retries with its hidden con
 test('leaving an empty session with only whitespace requests cleanup', () => {
   expect(results['new session: whitespace']).toBe('  \n ')
 })
+
+test('only acknowledged permission IDs leave the queue, even on double click', () => {
+  expect(results['cards: permission']).toEqual({ calls: ['first', 'second'], busy: true, retained: true })
+})
+
+test('Enter and repeated form submissions deliver one credential and reset the next card', () => {
+  expect(results['cards: credential']).toEqual({ calls: ['first'], busy: true, labels: 1, next: '' })
+})
+
+test('focus preserves choices, click switches modes, and a rejected answer can be resubmitted', () => {
+  expect(results['cards: question']).toEqual({ kept: true, cleared: true, busy: true, failure: true, calls: ['A', 'A'] })
+})
+
+test('sends a manuscript with a follow-up example verbatim', () => {
+  expect(results['cards: manuscript']).toBe('**Follow-ups** preface [#3] illustration → note and ending')
+})
+
+test('history exposes attachment buttons and announces clipboard failures', () => {
+  expect(results['cards: history']).toEqual({ attachment: true, failure: true })
+})
+
+test('stop reports failure and retries once', () => {
+  expect(results['cards: stop']).toEqual({ calls: 2, busy: true, failure: true, recovered: true })
+})
+
+test('a failed switch shows the current model and retries the requested model', () => {
+  expect(results['cards: model']).toEqual({ calls: ['alternative', 'alternative'], busy: true, previous: true, changed: true })
+})
+
+test('30 prompts share one tab stop and selection focuses the message', () => {
+  expect(results['cards: toc']).toEqual({ count: 30, stops: 1, closed: true, target: 'Question 1' })
+})
+
+test('a partial raw error detail does not hide the full redacted diagnostic', () => {
+  expect(results['cards: error']).toEqual({ collapsed: true, open: true, tail: true, secret: false })
+})

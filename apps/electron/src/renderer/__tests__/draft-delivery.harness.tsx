@@ -75,7 +75,7 @@ const overrides: Partial<ElectronAPI> = {
   listSessionsByWorkspace: async id => sessionsIn(id),
   listLlmConnectionsWithStatus: async () => {
     const [connection] = await demo.listLlmConnectionsWithStatus()
-    return [connection!, { ...connection!, slug: 'storyflow-managed', isDefault: false }]
+    return [{ ...connection!, models: [...connection!.models!, 'alternative'] }, { ...connection!, slug: 'storyflow-managed', isDefault: false }]
   },
   getSessionMessages: async id => {
     if (sent.length > 0) await host.lookup()
@@ -319,6 +319,195 @@ async function retryFirstMessage(fromPopover = false) {
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
+  async 'cards: stop'() {
+    const ack = deferred()
+    let calls = 0
+    overrides.cancelProcessing = async () => { if (++calls === 1) await ack.promise }
+    await type('continue')
+    pressEnter()
+    const stop = await until('stop', () => button('Stop response') as HTMLButtonElement)
+    stop.click()
+    await pause(100)
+    const busy = stop.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const alert = document.querySelector('form [role=alert]')
+    alert?.querySelector('button')?.click()
+    await settle()
+    return { calls, busy, failure: alert?.textContent?.includes('Could not stop'), recovered: !document.querySelector('form [role=alert]') }
+  },
+
+  async 'cards: model'() {
+    const ack = deferred()
+    const calls: string[] = []
+    overrides.setSessionModel = async (_, __, model) => {
+      calls.push(model!)
+      if (calls.length === 1) await ack.promise
+    }
+    const trigger = all<HTMLButtonElement>('form button').find(item => item.textContent?.includes('本地演示'))!
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    const group = await until('model group', () => all('[role=menuitem][aria-haspopup=menu]').find(el => el.textContent === 'alternative'))
+    group.click()
+    const item = await until('alternative', () => all('[role=menuitem]:not([data-disabled]):not([aria-haspopup])').find(el => el.textContent?.includes('alternative')))
+    item.click()
+    await settle()
+    const busy = trigger.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const alert = document.querySelector('form [role=alert]')
+    const previous = alert?.textContent?.includes('本地演示')
+    alert?.querySelector('button')?.click()
+    await settle()
+    return { calls, busy, previous, changed: trigger.textContent?.includes('alternative') }
+  },
+
+  async 'cards: toc'() {
+    for (let index = 1; index < 30; index++) {
+      emit({ type: 'user_message', sessionId: 'chat', status: 'accepted', message: {
+        id: 'prompt-' + index, role: 'user', content: 'Question ' + index, timestamp: 2 + index,
+      } })
+    }
+    await settle()
+    const ticks = all('[data-toc-item-index]')
+    const entry = ticks.find(item => item.tabIndex === 0)!
+    entry.focus()
+    // A hidden BrowserWindow updates activeElement without sending native focus events.
+    if (!document.hasFocus()) entry.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await until('open prompt list', () => all('[data-toc-list-index]').length === 30)
+    const stops = all('[data-toc-item-index], [data-toc-list-index]').filter(item => item.tabIndex === 0).length
+    for (const key of ['Home', 'ArrowDown']) {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      await pause(50)
+    }
+    const selected = document.activeElement as HTMLButtonElement
+    selected.click()
+    await settle()
+    return { count: ticks.length, stops, closed: !document.querySelector('[data-testid=prompt-toc-preview]'),
+      target: document.activeElement?.querySelector('.user-message-bubble')?.textContent }
+  },
+
+  async 'cards: permission'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToPermission = async (_, id) => {
+      calls.push(id)
+      return calls.length === 1 ? ack.promise : false
+    }
+    for (const requestId of ['first', 'second']) {
+      emit({ type: 'permission_request', sessionId: 'chat', request: {
+        sessionId: 'chat', requestId, toolName: 'Bash', description: requestId, command: 'ls',
+      } })
+    }
+    const allow = await until('permission', () => document.querySelector<HTMLButtonElement>('.input-container [data-tutorial="permission-allow-button"]'))
+    allow.click()
+    allow.click()
+    await pause(50)
+    const busy = allow.disabled
+    ack.resolve(true)
+    await settle()
+    const next = document.querySelector<HTMLButtonElement>('.input-container [data-tutorial="permission-allow-button"]')
+    next?.click()
+    await settle()
+    return { calls, busy, retained: document.querySelector('.input-container')?.textContent?.includes('second') }
+  },
+
+  async 'cards: credential'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToCredential = async (_, id) => {
+      calls.push(id)
+      return ack.promise
+    }
+    for (const requestId of ['first', 'second']) {
+      emit({ type: 'credential_request', sessionId: 'chat', request: {
+        sessionId: 'chat', requestId, sourceName: requestId, sourceSlug: requestId, type: 'credential', mode: 'bearer',
+      } })
+    }
+    const field = () => document.querySelector<HTMLInputElement>('.input-container input[name="credential"]')
+    const input = await until('token input', field)
+    const labels = input.labels?.length
+    input.focus()
+    document.execCommand('insertText', false, 'test')
+    await pause(50)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    input.form!.requestSubmit()
+    input.form!.requestSubmit()
+    await pause(50)
+    const busy = input.form!.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled
+    ack.resolve(true)
+    await settle()
+    return { calls, busy, labels, next: field()?.value }
+  },
+
+  async 'cards: question'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToUserQuestion = async (_, __, response) => {
+      calls.push(response.cancelled ? 'cancel' : response.answers.Pick!)
+      return calls.length === 1 ? ack.promise : true
+    }
+    emit({ type: 'user_question_request', sessionId: 'chat', request: {
+      requestId: 'q', sessionId: 'chat', questions: [{ header: 'Q', question: 'Pick', multiSelect: true,
+        options: ['A', 'B'].map(label => ({ label, description: label })) }],
+    } })
+    const card = await until('question', () => document.querySelector('.input-container fieldset'))
+    const choice = card.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const other = card.querySelector<HTMLInputElement>('input[placeholder]')!
+    choice.click()
+    await pause(50)
+    choice.focus()
+    other.focus()
+    if (!document.hasFocus()) other.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await pause(50)
+    const kept = choice.checked
+    other.click()
+    await pause(50)
+    const cleared = !choice.checked
+    if (!choice.checked) choice.click()
+    await pause(50)
+    const submit = button('Submit', card.closest('.input-container')!) as HTMLButtonElement
+    submit.click()
+    await pause(50)
+    const busy = submit.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const failure = document.querySelector('.input-container [role=alert]')?.textContent
+    submit.click()
+    await settle()
+    return { kept, cleared, busy, failure: failure?.includes('offline'), calls }
+  },
+
+  async 'cards: manuscript'() {
+    const text = '**Follow-ups** preface [#3] illustration → note and ending'
+    await type(text)
+    pressEnter()
+    await until('send', () => sent.length)
+    return sent[0]?.text
+  },
+
+  async 'cards: error'() {
+    emit({ type: 'typed_error', sessionId: 'chat', error: {
+      code: 'service_error', title: 'Service Error', message: 'Test error', canRetry: true, actions: [],
+      originalError: 'x'.repeat(220) + ' Bearer confidential diagnostic-tail',
+      details: ['Raw error: truncated…'],
+    } })
+    await click('Show technical details')
+    await settle()
+    const details = document.querySelector<HTMLDetailsElement>('details:has(pre)')
+    const collapsed = details?.open === false
+    details?.querySelector('summary')?.click()
+    const raw = details?.querySelector('pre')?.textContent
+    return { collapsed, open: details?.open, tail: raw?.endsWith('diagnostic-tail'), secret: raw?.includes('confidential') }
+  },
+
+  async 'cards: history'() {
+    const attachment = document.querySelector('button[aria-label*="old.txt"]')
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('denied') } } })
+    document.querySelector<HTMLButtonElement>('button[title="Copy"]')!.click()
+    await settle()
+    return { attachment: !!attachment, failure: all('[role=alert]').some(el => el.textContent?.includes('Failed to copy')) }
+  },
+
   async 'draft: switch project and back'() {
     await type('hello')
     await openPinned('other-project')

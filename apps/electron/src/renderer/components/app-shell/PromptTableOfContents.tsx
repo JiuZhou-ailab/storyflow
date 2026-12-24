@@ -64,6 +64,8 @@ export function PromptTableOfContents({
 }) {
   const [activeIndex, setActiveIndex] = React.useState(0)
   const [open, setOpen] = React.useState(false)
+  const [focusedIndex, setFocusedIndex] = React.useState<number | null>(null)
+  const cursor = Math.min(focusedIndex ?? activeIndex, items.length - 1)
   const listRef = React.useRef<HTMLDivElement>(null)
   const activeItemRef = React.useRef<HTMLButtonElement>(null)
 
@@ -84,7 +86,7 @@ export function PromptTableOfContents({
     }
     document.addEventListener('keydown', dismiss)
     return () => document.removeEventListener('keydown', dismiss)
-  }, [open])
+  }, [open, cursor])
 
   const syncActivePrompt = React.useCallback(() => {
     const viewport = viewportRef.current
@@ -128,6 +130,13 @@ export function PromptTableOfContents({
 
   if (items.length < 2) return null
 
+  const select = (index: number) => {
+    setOpen(false)
+    setFocusedIndex(null)
+    setActiveIndex(index)
+    onSelect(items[index]!.turnIndex)
+  }
+
   return (
     <nav
       aria-label="会话提问目录"
@@ -138,8 +147,24 @@ export function PromptTableOfContents({
         if (!event.currentTarget.contains(document.activeElement)) setOpen(false)
       }}
       onFocusCapture={() => setOpen(true)}
+      onKeyDown={event => {
+        const button = (event.target as HTMLElement).closest('button')
+        if (!button) return
+        const index = Number(button.dataset.tocItemIndex ?? button.dataset.tocListIndex)
+        const next = event.key === 'ArrowUp' ? Math.max(0, index - 1)
+          : event.key === 'ArrowDown' ? Math.min(items.length - 1, index + 1)
+          : event.key === 'Home' ? 0
+          : event.key === 'End' ? items.length - 1
+          : null
+        if (next === null) return
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(true)
+        event.currentTarget.querySelector<HTMLButtonElement>(`[data-toc-item-index="${next}"]`)?.focus()
+      }}
       onBlurCapture={event => {
-        if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover')) {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setFocusedIndex(null)
           setOpen(false)
         }
       }}
@@ -152,7 +177,9 @@ export function PromptTableOfContents({
               <button
                 key={item.id}
                 type="button"
-                aria-label={`Prompt ${index + 1}`}
+                aria-label={`Prompt ${index + 1}: ${item.label}`}
+                tabIndex={index === cursor ? 0 : -1}
+                onFocus={() => setFocusedIndex(index)}
                 aria-current={active ? 'location' : undefined}
                 data-toc-item-index={index}
                 data-toc-active={active ? '' : undefined}
@@ -160,10 +187,7 @@ export function PromptTableOfContents({
                   'group/toc-tick flex h-[9px] w-6 shrink-0 items-center justify-center rounded-[3px] outline-none',
                   'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
                 )}
-                onClick={() => {
-                  setActiveIndex(index)
-                  onSelect(item.turnIndex)
-                }}
+                onClick={() => select(index)}
               >
                 <span
                   aria-hidden="true"
@@ -191,19 +215,17 @@ export function PromptTableOfContents({
               return (
                 <button
                   key={item.id}
-                  ref={active ? activeItemRef : undefined}
+                  tabIndex={-1}
+                  ref={index === cursor ? activeItemRef : undefined}
                   type="button"
                   data-toc-list-index={index}
                   aria-current={active ? 'location' : undefined}
                   title={item.label}
                   className={cn(
                     'block w-full truncate rounded-[4px] px-2 py-1.5 text-left text-[13px] leading-5 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
-                    active ? 'bg-foreground/[0.09] text-foreground' : 'text-foreground/85 hover:bg-foreground/[0.055]',
+                    index === cursor ? 'bg-foreground/[0.09] text-foreground' : 'text-foreground/85 hover:bg-foreground/[0.055]',
                   )}
-                  onClick={() => {
-                    setActiveIndex(index)
-                    onSelect(item.turnIndex)
-                  }}
+                  onClick={() => select(index)}
                 >
                   {item.label}
                 </button>
