@@ -606,13 +606,18 @@ function scrollElementWithinViewport(
 /** Scrolls the owned viewport before browser paint. */
 function ScrollOnMount({
   viewportRef,
+  onMount,
   onScroll,
   skip = false
 }: {
   viewportRef: React.RefObject<HTMLDivElement | null>
+  onMount?: () => void
   onScroll?: () => void
   skip?: boolean
 }) {
+  React.useLayoutEffect(() => {
+    onMount?.()
+  }, [])
   React.useLayoutEffect(() => {
     if (skip) return
     scrollViewportToBottom(viewportRef.current)
@@ -814,6 +819,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Reverse pagination: show last N turns initially, load more on scroll up
   const TURNS_PER_PAGE = 20
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
+  // Start each session on its last page. Resetting during render rather than in an effect keeps
+  // the previous session's count, and this reset, from overriding the search expansion below.
+  const [pagedSessionId, setPagedSessionId] = React.useState(session?.id)
+  if (pagedSessionId !== session?.id) {
+    setPagedSessionId(session?.id)
+    setVisibleTurnCount(TURNS_PER_PAGE)
+  }
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
   // Mirror isFocusedPanel into a ref so the ResizeObserver closure reads the latest value
@@ -1044,6 +1056,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
   }, [])
 
+  // On a session switch the new turns mount only after the old ones have faded out, which is
+  // later than the search effects first run. Counting mounts lets those effects run again.
+  const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
+
   // Reset match state when session or search query changes
   useEffect(() => {
     const isSessionSwitch = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
@@ -1123,19 +1139,19 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Scroll the turn into view
       const turnEl = turnRefs.current.get(turnId)
       const viewport = scrollViewportRef.current
-      if (turnEl && viewport) {
-        const rect = turnEl.getBoundingClientRect()
-        const viewportRect = viewport.getBoundingClientRect()
-        const buffer = 128
-        const isVisible = rect.top >= viewportRect.top + buffer
-          && rect.bottom <= viewportRect.bottom - buffer
-        if (!isVisible) {
-          scrollElementWithinViewport(viewport, turnEl, 'auto')
-        }
+      if (!turnEl || !viewport) return // Not mounted yet; keep the request for transcriptMounts.
+      const rect = turnEl.getBoundingClientRect()
+      const viewportRect = viewport.getBoundingClientRect()
+      const buffer = 128
+      const isVisible = rect.top >= viewportRect.top + buffer
+        && rect.bottom <= viewportRect.bottom - buffer
+      if (!isVisible) {
+        isStickToBottomRef.current = false
+        scrollElementWithinViewport(viewport, turnEl, 'auto')
       }
       shouldScrollToMatchRef.current = false
     }
-  }, [validMatches, currentMatchIndex, session?.id, visibleTurnCount])
+  }, [validMatches, currentMatchIndex, session?.id, visibleTurnCount, transcriptMounts])
 
   // ---------------------------------------------------------------------------
   // CSS Custom Highlight API — non-destructive text highlighting
@@ -1273,7 +1289,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       cssHighlights.delete('search-active')
       cssHighlights.delete('search-passive')
     }
-  }, [searchQuery, isSearchActive, matchingTurnIdSet, session?.id, visibleTurnCount])
+  }, [searchQuery, isSearchActive, matchingTurnIdSet, session?.id, visibleTurnCount, transcriptMounts])
 
   // Effect 2: Update active/passive highlight split when navigation index changes
   // Lightweight — just reshuffles existing Range objects between two Highlight instances
@@ -1491,7 +1507,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     // On session switch: reset UI state (scroll handled by ScrollOnMount)
     if (isSessionSwitch) {
       isStickToBottomRef.current = true
-      setVisibleTurnCount(TURNS_PER_PAGE)
     }
 
     // Debounced scroll for streaming - waits for layout to settle
@@ -2102,6 +2117,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   <ScrollOnMount
                     viewportRef={scrollViewportRef}
                     skip={skipScrollToBottom}
+                    onMount={isSearchActive ? noteTranscriptMount : undefined}
                     onScroll={() => {
                       skipSmoothScrollUntilRef.current = Date.now() + 500
                     }}

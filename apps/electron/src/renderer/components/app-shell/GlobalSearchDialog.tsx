@@ -17,6 +17,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import { cancelSearch } from '@/lib/cancel-search'
 import { buildGlobalSearchResults } from '@/lib/global-search'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 import { cn } from '@/lib/utils'
@@ -197,10 +198,7 @@ function GlobalSearchResults({
     return () => {
       cancelled = true
       window.clearTimeout(timer)
-      if (started) void window.electronAPI.cancelWorkspaceSearch(requestId).catch((error: unknown) => {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'CHANNEL_NOT_FOUND') return
-        console.warn('[GlobalSearch] Cancellation failed:', error)
-      })
+      if (started) cancelSearch(requestId)
     }
   }, [attempt, documentOffset, isComposing, trimmedQuery, workspaceId, clearContentResults])
 
@@ -229,7 +227,7 @@ function GlobalSearchResults({
       {/* Non-localized completion signal for the perf harness: content search is
           debounced + ripgrep-backed, so "first result rendered" does not mean done. */}
       <div hidden data-global-search-state={searchState} />
-      {!hasResults && !skippedDocuments.length && !isComposing && (!workspaceId || searchState === 'complete') ? (
+      {!hasResults && !isComposing && (!workspaceId || searchState === 'complete') ? (
         <CommandEmpty className="py-8 text-xs text-muted-foreground">
           {t('globalSearch.empty', 'No results found.')}
         </CommandEmpty>

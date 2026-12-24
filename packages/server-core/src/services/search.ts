@@ -2,10 +2,8 @@
 // output: Bounded session and document content hits via ripgrep
 // pos: Shared full-text search engine for workspace-owned RPC handlers
 
-import { execFile, spawn } from 'child_process'
+import { spawn } from 'child_process'
 import { existsSync } from 'fs'
-import { stat } from 'fs/promises'
-import { promisify } from 'util'
 import { relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 import { resolveBackendHostTooling } from '@craft-agent/shared/agent/backend'
@@ -114,7 +112,8 @@ function messageText(line: string): string {
     ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text).join('\n')
     : ''
-  return text.replace(/data:[\w.+/-]+;base64,[A-Za-z0-9+/]+=*/g, ' ')
+  // Inline images, with or without a data URI prefix, are not visible prose.
+  return text.replace(/data:[\w.+/-]+(?:;[\w.+-]+=[^;,\s]*)*;base64,[A-Za-z0-9+/]+=*|[A-Za-z0-9+/]{256,}={0,2}/g, ' ')
 }
 
 function extractTextWindow(text: string, position: number, length: number, maxLength = 150): string {
@@ -123,11 +122,17 @@ function extractTextWindow(text: string, position: number, length: number, maxLe
   return `${start > 0 ? '...' : ''}${text.slice(start, end).replace(/[\r\n]/g, ' ').trim()}${end < text.length ? '...' : ''}`
 }
 
+// rg has no structured report for --max-filesize, only this --debug line. Reading it
+// avoids walking the tree a second time. The format is not a stable interface: the
+// "reports oversized paths" test runs the bundled rg and fails if an upgrade changes it.
+const oversizedLine = /^(?:rg: )?DEBUG\|ignore::walk\|.*?: ignoring (.+): \d+ bytes$/
+
 async function runRipgrep(
   args: string[],
   timeout: number,
   onMatch: (data: RipgrepMatchData) => void,
   signal?: AbortSignal,
+  onOversized?: (path: string) => void,
 ): Promise<void> {
   signal?.throwIfAborted()
   const rgPath = getRipgrepPath()
@@ -138,10 +143,13 @@ async function runRipgrep(
   handlerLog.debug('[search] Running ripgrep', { rgPath, argumentCount: args.length })
 
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(rgPath, onOversized ? ['--debug', ...args] : args, { stdio: ['ignore', 'pipe', 'pipe'] })
     const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
     let buffer = ''
-    let stderr = ''
+    let stderrBuffer = ''
+    const errors: string[] = []
+    let scanned = false
     let settled = false
     let timedOut = false
     let killHandle: ReturnType<typeof setTimeout> | undefined
@@ -168,9 +176,20 @@ async function runRipgrep(
         try {
           const event = JSON.parse(line) as { type?: string; data?: RipgrepMatchData }
           if (event.type === 'match' && event.data) onMatch(event.data)
+          else if (event.type === 'summary') scanned = true
         } catch (error) {
           handlerLog.debug('[search] Failed to parse ripgrep output:', error)
         }
+      }
+    }
+
+    const consumeErrors = (flush = false) => {
+      const lines = stderrBuffer.split('\n')
+      stderrBuffer = flush ? '' : (lines.pop() ?? '')
+      for (const line of lines) {
+        const oversized = oversizedLine.exec(line)?.[1]
+        if (oversized) onOversized?.(oversized)
+        else if (line.trim() && !/^(?:rg: )?DEBUG\|/.test(line)) errors.push(line)
       }
     }
 
@@ -183,27 +202,39 @@ async function runRipgrep(
     if (signal?.aborted) terminate()
 
     child.stdout.on('data', (chunk: Buffer) => {
+      // Output still in the pipe after termination is discarded, not parsed.
+      if (timedOut || signal?.aborted) return
       buffer += stdoutDecoder.write(chunk)
       consumeLines()
     })
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString()
+      stderrBuffer += stderrDecoder.write(chunk)
+      consumeErrors()
     })
     child.on('error', error => {
       finish(new SearchUnavailableError(`ripgrep failed to start: ${error.message}`))
     })
     child.on('close', code => {
-      buffer += stdoutDecoder.end()
-      consumeLines(true)
       if (signal?.aborted) {
         finish(signal.reason)
-      } else if (timedOut) {
+        return
+      }
+      if (timedOut) {
         finish(new SearchUnavailableError(`Search timed out after ${timeout}ms`))
-      } else if (code === 0 || code === 1) {
+        return
+      }
+      buffer += stdoutDecoder.end()
+      consumeLines(true)
+      stderrBuffer += stderrDecoder.end()
+      consumeErrors(true)
+      // rg exits with 2 when any file could not be opened, even after a full scan. A file
+      // deleted after it was listed (autosave, sync clients) has nothing left to search.
+      const onlyMissingFiles = scanned && errors.length > 0 && errors.every(line => /\(os error [23]\)$/.test(line))
+      if (code === 0 || code === 1 || (code === 2 && onlyMissingFiles)) {
         finish()
       } else {
         finish(new SearchUnavailableError(
-          `ripgrep exited with code ${code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`,
+          `ripgrep exited with code ${code}${errors.length ? `: ${errors.slice(0, 5).join('\n')}` : ''}`,
         ))
       }
     })
@@ -228,14 +259,16 @@ export async function searchSessions(
 
   const startedAt = Date.now()
   const results = new Map<string, SessionSearchResult>()
+  // Prefilter only: the JSONL writer uses JSON.stringify, so look for the encoded literal.
+  // Without the message type, whole tool outputs and attachments travel through the pipe.
+  const literal = escapeRegex(JSON.stringify(trimmedQuery).slice(1, -1))
+  const messageType = '"type":"(user|assistant)"'
   const args = [
     '--json',
-    '--fixed-strings',
     '-g', '**/session.jsonl',
     ...(ignoreCase ? ['-i'] : []),
     '-e',
-    // The JSONL writer uses JSON.stringify. Only use the encoded literal as a prefilter.
-    JSON.stringify(trimmedQuery).slice(1, -1),
+    `${messageType}.*${literal}|${literal}.*${messageType}`,
     sessionsDir,
   ]
 
@@ -291,32 +324,6 @@ const documentGlobs = [
 ]
 const documentSizeLimit = 2 * 1024 * 1024
 
-// rg silently drops oversized files. Enumerate with the same ignore rules,
-// without opening file contents or following symlinks.
-async function oversizedDocuments(root: string, timeout: number, signal?: AbortSignal): Promise<string[]> {
-  const binary = getRipgrepPath()
-  if (!binary) throw new SearchUnavailableError('ripgrep binary not found')
-  try {
-    const { stdout } = await promisify(execFile)(binary, ['--files', '-0', ...documentGlobs, '--', root], {
-      signal, timeout, maxBuffer: 16 * 1024 * 1024,
-    })
-    const paths = stdout.split('\0').filter(Boolean)
-    const skipped: string[] = []
-    for (let i = 0; i < paths.length; i += 32) {
-      signal?.throwIfAborted()
-      await Promise.all(paths.slice(i, i + 32).map(async path => {
-        if ((await stat(path)).size > documentSizeLimit) skipped.push(relative(root, path))
-      }))
-    }
-    return skipped.sort()
-  } catch (error) {
-    signal?.throwIfAborted()
-    // Empty trees have exit code 1.
-    if ((error as { code?: number }).code === 1) return []
-    throw new SearchUnavailableError(`Could not check document sizes: ${error}`)
-  }
-}
-
 export async function searchWorkspaceDocuments(
   query: string,
   workspaceRoot: string,
@@ -336,6 +343,11 @@ export async function searchWorkspaceDocuments(
 
   const startedAt = Date.now()
   const results = new Map<string, WorkspaceDocumentSearchResult>()
+  const skipped: string[] = []
+  // Later pages reuse the list from the first one.
+  const onOversized = options.onCoverage && offset === 0
+    ? (path: string) => { skipped.push(relative(workspaceRoot, path)) }
+    : undefined
   const args = [
     '--json',
     '--fixed-strings',
@@ -369,15 +381,12 @@ export async function searchWorkspaceDocuments(
       })
     }
     results.set(path, result)
-  }, options.signal)
+  }, options.signal, onOversized)
 
   const resultArray = Array.from(results.values())
     .sort((a, b) => b.matchCount - a.matchCount || a.relativePath.localeCompare(b.relativePath))
     .slice(offset, offset + maxFiles)
-  if (options.onCoverage) {
-    const skipped = offset === 0 ? await oversizedDocuments(workspaceRoot, timeout, options.signal) : []
-    options.onCoverage(results.size, skipped)
-  }
+  options.onCoverage?.(results.size, skipped.sort())
   searchLog.info('ripgrep:complete', {
     searchId,
     scope: 'documents',

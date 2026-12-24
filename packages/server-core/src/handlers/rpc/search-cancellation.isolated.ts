@@ -1,18 +1,24 @@
 // input: Real search RPC clients and a controlled executable at the ripgrep IO boundary
 // output: Cancellation isolation and actual child-exit checks
 // pos: Spec #29 search lifecycle regression
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { WsRpcClient, WsRpcServer } from '../../transport'
 import { createHeadlessPlatform } from '../../runtime/platform-headless'
 import { setSearchPlatform, searchWorkspaceDocuments, SearchUnavailableError } from '../../services/search'
-import { registerSearchHandlers } from './search'
 import type { HandlerDeps } from '../handler-deps'
 import { getWorkspaceSessionsPath } from '@craft-agent/shared/workspaces'
 
 const root = mkdtempSync(join(tmpdir(), 'search-cancel-'))
+const configExports = await import('@craft-agent/shared/config')
+mock.module('@craft-agent/shared/config', () => ({
+  ...configExports,
+  // The session list addresses its workspace by name; cancellation only sees the client's ID.
+  getWorkspaceByNameOrId: () => ({ id: 'workspace', name: 'Project', rootPath: root }),
+}))
+const { registerSearchHandlers } = await import('./search')
 const pidFile = join(root, 'pids')
 const binaryDir = join(root, 'node_modules/@vscode/ripgrep-binary/bin')
 mkdirSync(binaryDir, { recursive: true })
@@ -21,7 +27,6 @@ writeFileSync(pidFile, '')
 writeFileSync(join(binaryDir, 'rg'), `#!${process.execPath}
 import {appendFileSync} from 'node:fs';
 appendFileSync(${JSON.stringify(pidFile)}, process.pid+'\\n');
-if (process.argv.includes('--files')) process.exit(1);
 if (process.argv.some(a => a.includes('fast'))) process.exit(1);
 if (process.argv.some(a => a.includes('half')) && process.argv.includes('**/session.jsonl')) process.exit(1);
 if (process.argv.some(a => a.includes('failure'))) {console.error('fixture failure');process.exit(2)}
@@ -87,4 +92,20 @@ test('cancels both scans, isolates windows/requests, and cleans up on workspace 
   expect((await a.invoke('search:queryWorkspace', { query: 'failure' })).status).toBe('unavailable')
   await expect(searchWorkspaceDocuments('slow', root, { timeout: 20 })).rejects.toBeInstanceOf(SearchUnavailableError)
   await until(() => pids().every(pid => !alive(pid)))
+}, 15000)
+
+test('stops superseded session-list searches without touching other clients', async () => {
+  const a = await connect(); const b = await connect()
+  const start = pids().length
+  const old = a.invoke('sessions:searchContent', 'Project', 'slow', 'typed-1')
+  const other = b.invoke('sessions:searchContent', 'Project', 'slow', 'typed-1').catch(() => null)
+  await until(() => pids().length === start + 2)
+  await a.invoke('search:cancelWorkspace', 'typed-1')
+  expect(await old).toEqual([])
+  // One of the two ignored SIGTERM and had to be killed; the other client's scan is still running.
+  expect(pids().slice(start).filter(alive)).toHaveLength(1)
+  expect(await a.invoke('sessions:searchContent', 'Project', 'fast', 'typed-1')).toEqual([])
+  await expect(a.invoke('sessions:searchContent', 'Project', 'failure', 'typed-2')).rejects.toThrow('SearchUnavailableError')
+  b.destroy(); await other
+  await until(() => pids().slice(start).every(pid => !alive(pid)))
 }, 15000)

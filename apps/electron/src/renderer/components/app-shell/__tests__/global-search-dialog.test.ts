@@ -1,5 +1,5 @@
-// input: Real global search dialog with a deferred workspace search in Chromium
-// output: Selectable results before and during a query change
+// input: Real global search dialog and session-list search hook with deferred searches in Chromium
+// output: Selectable results before and during a query change, and the scans each change stops
 // pos: Guards against opening stale body hits while the next search is pending
 import { expect, it } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -29,14 +29,26 @@ it('drops stale hits, retries failures, pages files and scopes conversation high
         ]))
         import {useSessionSearchTarget} from '@/hooks/useSessionSearchTarget'
         import {sessionSearchTargetAtom, sessionListSearchQueryAtom} from '@/atoms/session-list-search'
+        import {useSessionSearch} from '@/hooks/useSessionSearch'
         let failed = false
+        const listSearches = window.listSearches = []
         window.electronAPI = {
-          cancelWorkspaceSearch: async () => {},
+          cancelWorkspaceSearch: async id => {
+            const search = listSearches.find(item => item.id === id)
+            if (search) search.cancelled = true
+          },
+          searchSessionContent: async (_workspace, query, id) => {
+            const search = {id, query, cancelled: false}
+            listSearches.push(search)
+            if (query.startsWith('慢')) await new Promise(() => {})
+            return []
+          },
           searchWorkspace: async ({query, documentOffset}) => {
             if (query === '缺失') {
               if (!failed) { failed = true; return {status: 'unavailable', hits: []} }
               return {status: 'complete', hits: []}
             }
+            if (query === '仅跳过') return {status: 'complete', hits: [], skippedDocuments: ['cover.png']}
             if (query === '正文') {
               const hits = Array.from({length: documentOffset ? 1 : 50}, (_, i) => {
                 const path = 'chapter-' + (documentOffset + i) + '.md'
@@ -49,6 +61,12 @@ it('drops stale hits, retries failures, pages files and scopes conversation high
               {kind: 'session', sessionId: 's1', snippet: '苏白的动机', matchCount: 1},
             ]}
           },
+        }
+        function ListSearch() {
+          const [query, setQuery] = React.useState('')
+          window.searchList = setQuery
+          const {isSearchingContent} = useSessionSearch({items: [], searchActive: true, searchQuery: query, workspaceId: 'w'})
+          return <output data-list-searching={isSearchingContent} />
         }
         function Shell() {
           const [open, setOpen] = React.useState(true)
@@ -71,6 +89,7 @@ it('drops stale hits, retries failures, pages files and scopes conversation high
               onOpenNovelFile={(path, target) => { window.opened = [path, target.query, target.lineNumber] }}
               onOpenSession={window.openHit} />
             <output data-focused={focused} data-active={Boolean(active)} />
+            <ListSearch />
           </>
         }
         createRoot(document.getElementById('root')).render(<Shell />)
@@ -102,6 +121,9 @@ it('drops stale hits, retries failures, pages files and scopes conversation high
       const falseEmpty = !!document.querySelector('[cmdk-empty]')
       ;(await waitFor('[role="status"] + button')).click()
       await waitFor('[cmdk-empty]')
+      search('仅跳过')
+      const skippedOnly = (await waitFor('details li')).textContent
+      const emptyWithSkipped = !!document.querySelector('[cmdk-empty]')
       search('正文')
       await waitFor('[data-value="more:files"]')
       const skipped = document.querySelector('details li')?.textContent
@@ -128,7 +150,20 @@ it('drops stale hits, retries failures, pages files and scopes conversation high
       await waitFor('[data-focused="s2"]')
       window.focusSession('s1')
       await waitFor('[data-focused="s1"]')
-      return {stale, falseEmpty, skipped, files, query, escaped, returned:window.target(), opened:window.opened}
+      async function searchList(query) {
+        window.searchList(query)
+        for (let i = 0; i < 100 && !window.listSearches.some(item => item.query === query); i++) {
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+      }
+      await searchList('慢一')
+      await searchList('慢二')
+      await searchList('完成')
+      await waitFor('[data-list-searching="false"]')
+      window.searchList('')
+      await new Promise(resolve => setTimeout(resolve, 50))
+      const list = window.listSearches.map(item => [item.query, item.cancelled])
+      return {list, uniqueIds: new Set(window.listSearches.map(item => item.id)).size, skippedOnly, emptyWithSkipped, stale, falseEmpty, skipped, files, query, escaped, returned:window.target(), opened:window.opened}
     }`
     // Use a secure context for the dialog's crypto.randomUUID() request IDs.
     await writeFile(join(dir, 'index.html'), '<div id="root"></div>')
@@ -153,6 +188,9 @@ app.whenReady().then(async()=>{
     expect(exit, stderr).toBe(0)
     const result = JSON.parse(stdout.split('RESULT:')[1]!.trim())
     expect(result).toEqual({
+      // Only scans still running are stopped; a finished one has nothing to cancel.
+      list: [['慢一', true], ['慢二', true], ['完成', false]], uniqueIds: 3,
+      skippedOnly: 'cover.png', emptyWithSkipped: true,
       stale: 0, falseEmpty: false, skipped: 'large.md', files: 51,
       query: '苏白', escaped: null, returned: null, opened: ['chapter-50.md', '正文', 3],
     })
