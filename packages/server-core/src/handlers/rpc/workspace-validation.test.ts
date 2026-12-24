@@ -20,7 +20,7 @@ it('releases only validation-owned registrations and preserves the active second
     const result = runIsolatedJson(configDir, 'VALIDATION_RESULT', `
       import { SessionManager } from '${pathToFileURL(join(import.meta.dir, '../../sessions/SessionManager.ts')).href}'
       import { registerWorkspaceCoreHandlers } from '${pathToFileURL(join(import.meta.dir, 'workspace.ts')).href}'
-      import { existsSync, readFileSync } from 'node:fs'
+      import { existsSync, readFileSync, writeFileSync } from 'node:fs'
       import { join } from 'node:path'
       import assert from 'node:assert/strict'
       import { ensureConfigDefaults } from '${pathToFileURL(join(import.meta.dir, '../../../../shared/src/config/storage.ts')).href}'
@@ -47,6 +47,39 @@ it('releases only validation-owned registrations and preserves the active second
       await end({ clientId: 'other' })
       assert.equal(config().activeWorkspaceId, second.id)
       assert.equal(config().workspaces.length, 3)
+      // Keep a real prompt batch open at the model boundary. The CLI has
+      // not queried its ID yet, and a user's session has the exact same title.
+      const name = 'CLI Validate Condition Pass'
+      const user = await manager.createSession(temp.id, { name })
+      writeFileSync(join(temp.rootPath, 'automations.json'), JSON.stringify({
+        version: 2, automations: { SessionStatusChange: [{
+          name, id: temp.matchers.pass, matcher: '^in-progress$',
+          actions: [{ type: 'prompt', prompt: 'Run validation' }],
+        }] },
+      }))
+      await manager.updateProjectHostSetting(temp.id, 'automationsEnabled', true)
+      const started = Promise.withResolvers()
+      const reply = Promise.withResolvers()
+      manager.sendMessage = async id => { started.resolve(id); await reply.promise }
+      const system = manager.automationSystems.get(temp.rootPath)
+      const batch = system.updateSessionMetadata(user.id, { sessionStatus: 'in-progress' })
+      const id = await Promise.race([started.promise, Bun.sleep(3000).then(() => null)])
+      assert.ok(id && id !== user.id)
+      const remove = manager.deleteSession.bind(manager)
+      manager.deleteSession = async target => {
+        assert.equal(target, id)
+        await remove(target)
+        reply.resolve()
+      }
+      const stop = handlers.get('workspaces:validationAutomations')
+      await assert.rejects(stop({ clientId: 'other' }, true), /No active validation/)
+      await stop(client, true)
+      const history = readFileSync(join(temp.rootPath, 'automations-history.jsonl'), 'utf8')
+      assert.equal(JSON.parse(history.trim()).sessionId, id)
+      assert.equal(manager.sessions.has(id), false)
+      assert.equal(manager.sessions.has(user.id), true)
+      await batch
+      await manager.updateProjectHostSetting(temp.id, 'automationsEnabled', false)
       await end(client)
       assert.equal(existsSync(temp.rootPath), false)
       check()

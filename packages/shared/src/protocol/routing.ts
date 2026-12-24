@@ -36,6 +36,7 @@ export const CHANNEL_ROUTING = {
   'workspaces:openRoot': 'LOCAL_ONLY',
   'workspaces:checkSlug': 'LOCAL_ONLY',
   'workspaces:updateRemote': 'LOCAL_ONLY',
+  'workspaces:validationAutomations': 'LOCAL_ONLY',
 
   'window:getWorkspace': 'LOCAL_ONLY',
   'window:getMode': 'LOCAL_ONLY',

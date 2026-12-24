@@ -12,6 +12,7 @@ import type { SpawnedServer } from './server-spawner.ts'
 interface MockServerOptions {
   /** What LLM_Connection:list returns */
   connections?: unknown[]
+  onRequest?: (channel: string, args: unknown[]) => void
   fileRpc?: (channel: string, args: unknown[]) => unknown
 }
 
@@ -78,6 +79,7 @@ function createMockServer(opts?: MockServerOptions): MockServer {
           if (!invokeArgs[ch]) invokeArgs[ch] = []
           invokeArgs[ch].push(envelope.args ?? [])
 
+          opts?.onRequest?.(ch, envelope.args ?? [])
           let result: unknown
           switch (ch) {
             case 'system:homeDir':
@@ -100,7 +102,7 @@ function createMockServer(opts?: MockServerOptions): MockServer {
               result = [{ id: 'ws-1', name: 'Test Workspace' }]
               break
             case 'workspaces:beginValidation':
-              result = { id: 'ws-1', rootPath: '/server/project', registered: true }
+              result = { id: 'ws-1', rootPath: '/server/project', registered: true, matchers: { pass: 'abc123', blocked: 'def456' } }
               break
             case 'workspaces:create':
               result = { id: 'ws-1', name: 'ci-workspace' }
@@ -450,7 +452,7 @@ describe('run command', () => {
 describe('--validate-server automation recovery', () => {
   const scenarios = process.platform === 'win32'
     ? ['read error', 'write error']
-    : ['read error', 'write error', 'SIGINT', 'SIGTERM']
+    : ['read error', 'write error', 'early SIGINT', 'SIGINT', 'SIGTERM', 'SIGHUP']
 
   for (const scenario of scenarios) {
     it(`protects the server files on ${scenario}`, async () => {
@@ -459,7 +461,19 @@ describe('--validate-server automation recovery', () => {
       const original = { [config]: '{ "version": 2 }\r\n', [history]: 'previous\n' }
       const files: Record<string, string> = { ...original }
       let installed = false
+      let running = false
       const server = createMockServer({
+        onRequest(channel, args) {
+          if (channel === 'sessions:command' && (args[1] as { type?: string })?.type === 'setSessionStatus') {
+            // Interrupt before the CLI polls for the new session ID.
+            running = true
+            proc.kill(scenario as 'SIGINT' | 'SIGTERM' | 'SIGHUP')
+          }
+          if (channel === 'workspaces:validationAutomations' && args[0] && running) {
+            running = false
+            files[history] += 'late completion\n'
+          }
+        },
         fileRpc(channel, [path, content]) {
           const key = String(path)
           if (channel === 'file:read') {
@@ -475,7 +489,7 @@ describe('--validate-server automation recovery', () => {
             installed = true
             files[history] = 'changed'
             if (scenario === 'write error') throw new Error('lost acknowledgement')
-            proc.kill(scenario as 'SIGINT' | 'SIGTERM')
+            if (scenario === 'early SIGINT') proc.kill('SIGINT')
           }
         },
       })
@@ -486,7 +500,15 @@ describe('--validate-server automation recovery', () => {
       })
       try {
         const stderr = await new Response(proc.stderr).text()
-        expect(await proc.exited).toBe(scenario === 'SIGINT' ? 130 : scenario === 'SIGTERM' ? 143 : 1)
+        const codes: Record<string, number> = { 'early SIGINT': 130, SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }
+        expect(await proc.exited).toBe(codes[scenario] ?? 1)
+        if (scenario in codes) {
+          expect(running).toBe(false)
+          expect(server.invokeArgs['workspaces:validationAutomations']).toEqual([[true]])
+          const calls = server.invokedChannels
+          expect(calls.indexOf('workspaces:validationAutomations')).toBeLessThan(calls.lastIndexOf('workspaceSettings:update'))
+          expect(calls.lastIndexOf('workspaceSettings:update')).toBeLessThan(calls.lastIndexOf('file:write'))
+        }
         if (scenario === 'read error') {
           expect(stderr).toContain('Cannot read ' + config)
           expect(stderr).toContain('EACCES')

@@ -97,7 +97,8 @@ import { type ThinkingLevel, normalizeThinkingLevel } from '@craft-agent/shared/
 import { evaluateAutoLabels } from '@craft-agent/shared/labels/auto'
 import { listLabels } from '@craft-agent/shared/labels/storage'
 import { ensureLabelsExist } from '@craft-agent/shared/labels/crud'
-import { AutomationSystem, canonicalizeSkillReferences, createPromptHistoryEntry, appendAutomationHistoryEntry } from '@craft-agent/shared/automations'
+import { ValidationAutomations } from './validation-automations'
+import { type PendingPrompt, AutomationSystem, canonicalizeSkillReferences, createPromptHistoryEntry, appendAutomationHistoryEntry } from '@craft-agent/shared/automations'
 import { filterAttachmentsForModelInput } from './runtime-config'
 import { captureWriteOriginalContent } from './write-original-content'
 import {
@@ -947,58 +948,84 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private readonly validationAutomations = new Map<string, ValidationAutomations>()
+
+  beginValidationAutomations(workspaceId: string) {
+    if (this.validationAutomations.has(workspaceId)) throw new Error('Workspace validation already in progress')
+    const run = new ValidationAutomations(id => this.deleteSession(id))
+    this.validationAutomations.set(workspaceId, run)
+    return run
+  }
+
+  endValidationAutomations(workspaceId: string) {
+    this.validationAutomations.delete(workspaceId)
+  }
+
   private setupAutomationSystem(workspaceRootPath: string, workspaceId: string): void {
     if (this.shuttingDown) return
     if (this.automationSystems.has(workspaceRootPath)) return
+
+    const executeBatch = async (prompts: PendingPrompt[], validation?: ValidationAutomations) => {
+      const settled = await Promise.allSettled(
+        prompts.map((pending) =>
+          this.executePromptAutomation({
+            workspaceId,
+            workspaceRootPath,
+            prompt: pending.prompt,
+            sessionId: pending.sessionId,
+            labels: pending.labels,
+            permissionMode: pending.permissionMode,
+            mentions: pending.mentions,
+            llmConnection: pending.llmConnection,
+            model: pending.model,
+            thinkingLevel: pending.thinkingLevel,
+            automationName: pending.automationName,
+            telegramTopic: pending.telegramTopic,
+          }, validation?.onCreated(pending.matcherId))
+        )
+      )
+
+      for (const [idx, result] of settled.entries()) {
+        const pending = prompts[idx]
+        if (!pending.matcherId) continue
+
+        const entry = createPromptHistoryEntry({
+          matcherId: pending.matcherId,
+          ok: result.status === 'fulfilled',
+          sessionId: result.status === 'fulfilled' ? result.value.sessionId : undefined,
+          prompt: pending.prompt,
+          error: result.status === 'rejected' ? String(result.reason) : undefined,
+        })
+
+        try {
+          await appendAutomationHistoryEntry(workspaceRootPath, entry)
+        } catch (error) {
+          getSessionLog().warn('[Automations] Failed to write history:', error)
+        }
+
+        if (result.status === 'rejected') {
+          getSessionLog().error(`[Automations] Failed to execute prompt action ${idx + 1}:`, result.reason)
+        } else {
+          getSessionLog().info(`[Automations] Executed prompt action in session ${result.value.sessionId}`)
+        }
+      }
+    }
 
     const automationSystem = new AutomationSystem({
       workspaceRootPath,
       workspaceId,
       enableScheduler: true,
       onPromptsReady: async (prompts) => {
-        const settled = await Promise.allSettled(
-          prompts.map((pending) =>
-            this.executePromptAutomation({
-              workspaceId,
-              workspaceRootPath,
-              prompt: pending.prompt,
-              sessionId: pending.sessionId,
-              labels: pending.labels,
-              permissionMode: pending.permissionMode,
-              mentions: pending.mentions,
-              llmConnection: pending.llmConnection,
-              model: pending.model,
-              thinkingLevel: pending.thinkingLevel,
-              automationName: pending.automationName,
-              telegramTopic: pending.telegramTopic,
-            })
-          )
-        )
+        const run = this.validationAutomations.get(workspaceId)
+        if (!run) return executeBatch(prompts)
 
-        for (const [idx, result] of settled.entries()) {
-          const pending = prompts[idx]
-          if (!pending.matcherId) continue
-
-          const entry = createPromptHistoryEntry({
-            matcherId: pending.matcherId,
-            ok: result.status === 'fulfilled',
-            sessionId: result.status === 'fulfilled' ? result.value.sessionId : undefined,
-            prompt: pending.prompt,
-            error: result.status === 'rejected' ? String(result.reason) : undefined,
-          })
-
-          try {
-            await appendAutomationHistoryEntry(workspaceRootPath, entry)
-          } catch (error) {
-            getSessionLog().warn('[Automations] Failed to write history:', error)
-          }
-
-          if (result.status === 'rejected') {
-            getSessionLog().error(`[Automations] Failed to execute prompt action ${idx + 1}:`, result.reason)
-          } else {
-            getSessionLog().info(`[Automations] Executed prompt action in session ${result.value.sessionId}`)
-          }
-        }
+        // Do not wait for or cancel unrelated prompts matched by the same event.
+        const owned = prompts.filter(prompt => run.owns(prompt.matcherId))
+        const other = prompts.filter(prompt => !run.owns(prompt.matcherId))
+        await Promise.all([
+          owned.length && run.track(() => executeBatch(owned, run)),
+          other.length && executeBatch(other),
+        ])
       },
       onError: (event, error) => {
         getSessionLog().error(`Automation failed for ${event}:`, error.message)
@@ -5442,6 +5469,7 @@ export class SessionManager implements ISessionManager {
    */
   async executePromptAutomation(
     input: ExecutePromptAutomationInput,
+    onCreated?: (id: string) => boolean,
   ): Promise<{ sessionId: string }> {
     const {
       workspaceId,
@@ -5551,6 +5579,8 @@ export class SessionManager implements ISessionManager {
         isPinned: true,
       }, 'background')
     })
+
+    if (onCreated && !onCreated(session.id)) return { sessionId: session.id }
 
     // Populate triggeredBy metadata so title generation is explicitly skipped
     // and the session is identifiable as automation-initiated after reload

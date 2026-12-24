@@ -389,7 +389,7 @@ describe('getValidateSteps', () => {
       async invoke(channel: string, ...args: unknown[]) {
         calls.push([channel, ...args])
         if (channel === 'workspaces:get') return [{ id: 'existing', rootPath: '/existing' }]
-        return { id: 'new', rootPath: '/server/tmp', registered: true }
+        return { id: 'new', rootPath: '/server/tmp', registered: true, matchers: { pass: 'abc123', blocked: 'def456' } }
       },
     }
     const ctx = {}
@@ -422,7 +422,7 @@ describe('getValidateSteps', () => {
       }
       const ctx = {
         createdSessionId: 'session-1', workspaceRootPath: '/project',
-        workspaceId: 'project', registeredForValidation: original === null,
+        workspaceId: 'project', validationMatchers: { pass: 'abc123', blocked: 'def456' }, registeredForValidation: original === null,
       }
       await steps.find(s => s.name === 'automation:create')!.fn(client as never, ctx)
       expect(files.get(config)).toContain('CLI Validate Condition Pass')

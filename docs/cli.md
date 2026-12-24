@@ -167,7 +167,7 @@ craft-cli --validate-server
 
 When no `--url` is provided, `--validate-server` automatically spawns a local headless server (same as the `run` command), runs the validation, and shuts it down.
 
-By default, the server creates a temporary workspace on its own machine and enables automations for the test template. Validation leaves the host's project selection intact. On completion, failure, SIGINT or SIGTERM, it unregisters the temporary project and removes its directory. This requires a server that supports `workspaces:beginValidation` and `workspaces:endValidation`.
+By default, the server creates a temporary workspace on its own machine and enables automations for the test template. Validation leaves the host's project selection intact. On completion, failure, SIGINT, SIGTERM or SIGHUP, it unregisters the temporary project and removes its directory. This requires a server that supports `workspaces:beginValidation`, `workspaces:validationAutomations` and `workspaces:endValidation`.
 
 To use a specific workspace, pass `--workspace-dir <path>`. For a remote server, use an absolute path on that server. The directory is kept. If validation registered it for the first time, the registration is removed afterwards. Existing registrations keep their automation settings, so choose a project with automations enabled for the full test.
 
@@ -177,7 +177,7 @@ craft-cli --validate-server --workspace-dir .github/agents
 
 Validation exercises the handshake, credentials, sessions, streaming, tools, branching, sources, skills, automations and webhooks. It creates and deletes test resources. Use a disposable workspace and avoid concurrent edits during validation.
 
-Before installing the test template, the CLI reads `automations.json` and `automations-history.jsonl` through the same server connection. Only a file-not-found response counts as absence. Other read errors stop validation before installation. On completion, failure, SIGINT or SIGTERM, the CLI restores the original text and deletes files that were originally absent before disconnecting. Allow cleanup to finish. A forced kill or loss of server connectivity can prevent recovery.
+Before installing the test template, the CLI reads `automations.json` and `automations-history.jsonl` through the same server connection. Only a file-not-found response counts as absence. Other read errors stop validation before installation. The server assigns unique automation IDs to each run. During cleanup it stops and deletes sessions created by those automations and waits for their history writes. Sessions with matching titles are left alone. The CLI then disables automations on new registrations, restores the original text and deletes files that were originally absent. It releases the validation workspace before disconnecting. Allow cleanup to finish. A forced kill or loss of server connectivity can prevent recovery.
 
 Use `--json` for a machine-readable summary.
 

@@ -705,8 +705,10 @@ async function cmdValidate(args: CliArgs): Promise<void> {
   const controller = new AbortController()
   const interrupt = () => controller.abort(130)
   const terminate = () => controller.abort(143)
+  const hangup = () => controller.abort(129)
   process.on('SIGINT', interrupt)
   process.on('SIGTERM', terminate)
+  process.on('SIGHUP', hangup)
 
   let exitCode = 1
   try {
@@ -736,6 +738,7 @@ async function cmdValidate(args: CliArgs): Promise<void> {
     if (server) await server.stop()
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', terminate)
+    process.off('SIGHUP', hangup)
   }
   process.exit(controller.signal.reason ?? exitCode)
 }
@@ -821,10 +824,7 @@ export interface ValidateContext {
   createdSourceSlug?: string
   createdSkillSlug?: string
   automationTestSessionId?: string
-  /** Session created by automation that should be blocked by failing condition (if bug occurs) */
-  automationBlockedSessionId?: string
-  automationName?: string
-  automationBlockedName?: string
+  validationMatchers?: { pass: string; blocked: string }
   createdLabelId?: string
   /** null means the server confirmed the file was absent. */
   automationBackup?: { config: string | null; history: string | null }
@@ -969,6 +969,10 @@ async function cleanupAutomationArtifacts(
   const cleaned: string[] = []
 
   if (ctx.workspaceRootPath && ctx.automationBackup) {
+    // The server tracks sessions from creation, including before our first poll.
+    // It returns only after aborting their turns and finishing history writes.
+    await client.invoke('workspaces:validationAutomations', true)
+    ctx.automationTestSessionId = undefined
     const { config, history } = ctx.automationBackup
     try {
       if (ctx.registeredForValidation) {
@@ -984,17 +988,6 @@ async function cleanupAutomationArtifacts(
     }
     ctx.automationBackup = undefined
     cleaned.push('automation config and history restored')
-  }
-
-  // Delete automation-triggered sessions
-  for (const key of ['automationTestSessionId', 'automationBlockedSessionId'] as const) {
-    const id = ctx[key]
-    if (!id || !client.isConnected) continue
-    try {
-      await client.invoke('sessions:delete', id)
-      cleaned.push(`session ${id}`)
-      ctx[key] = undefined
-    } catch { /* best effort */ }
   }
 
   // Delete test label
@@ -1049,10 +1042,11 @@ export function getValidateSteps(): ValidateStep[] {
         const root = ctx.workspaceDir && (win32.isAbsolute(ctx.workspaceDir)
           ? ctx.workspaceDir : resolve(ctx.workspaceDir))
         const ws = await client.invoke('workspaces:beginValidation', root) as {
-          id: string; rootPath: string; registered: boolean
+          id: string; rootPath: string; registered: boolean; matchers: ValidateContext['validationMatchers']
         }
         ctx.validationOpen = true
         ctx.registeredForValidation = ws.registered
+        ctx.validationMatchers = ws.matchers
         ctx.workspaceId = ws.id
         ctx.workspaceRootPath = ws.rootPath
         await client.invoke('window:switchWorkspace', ws.id)
@@ -1430,7 +1424,7 @@ Always perform both steps when this skill is invoked.
         }
 
         const parsed = JSON.parse(templateConfig) as {
-          automations?: { SessionStatusChange?: Array<{ name?: string }> }
+          automations?: { SessionStatusChange?: Array<{ id?: string; name?: string }> }
         }
         const entries = parsed?.automations?.SessionStatusChange
         if (!Array.isArray(entries) || entries.length === 0) {
@@ -1443,22 +1437,23 @@ Always perform both steps when this skill is invoked.
           throw new Error('Automation template must define both "CLI Validate Condition Blocked" and "CLI Validate Condition Pass"')
         }
 
-        ctx.automationBlockedName = blocked.name
-        ctx.automationName = pass.name
+        if (!ctx.validationMatchers) throw new Error('Server does not support validation automation tracking')
+        blocked.id = ctx.validationMatchers.blocked
+        pass.id = ctx.validationMatchers.pass
 
         const config = await readValidationFile(client, configPath)
         const history = await readValidationFile(client, historyPath)
         ctx.signal?.throwIfAborted()
         // The write can commit even if its acknowledgement fails.
         ctx.automationBackup = { config, history }
-        await client.invoke('file:write', configPath, templateConfig)
+        await client.invoke('file:write', configPath, JSON.stringify(parsed))
         // Only enable a new registration once our own template is in place.
         if (ctx.registeredForValidation) {
           await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', true)
         }
         // ConfigWatcher auto-detects automations.json changes (debounced)
         await delayMs(2000, undefined, { signal: ctx.signal })
-        return `wrote config from template (blocked=${ctx.automationBlockedName}, pass=${ctx.automationName})`
+        return `wrote config from template (blocked=${blocked.name}, pass=${pass.name})`
       },
     },
     {
@@ -1487,34 +1482,15 @@ Always perform both steps when this skill is invoked.
         while (Date.now() < deadline) {
           await delayMs(delay, undefined, { signal: ctx.signal })
           delay = Math.min(delay * 1.5, 10_000)
-          const sessions = (await client.invoke('sessions:get', ctx.workspaceId)) as ValidateSession[]
-
-          const blockedSession = sessions?.find((s) =>
-            s.name === ctx.automationBlockedName && s.id !== ctx.createdSessionId
-          )
-          if (blockedSession) {
-            ctx.automationBlockedSessionId = blockedSession.id
-            throw new Error(`Blocked automation unexpectedly triggered (session=${blockedSession.id})`)
-          }
-
-          const passSession = sessions?.find((s) =>
-            s.name === ctx.automationName && s.id !== ctx.createdSessionId
-          )
-          if (passSession) {
-            ctx.automationTestSessionId = passSession.id
-
+          const sessions = await client.invoke('workspaces:validationAutomations') as { pass?: string; blocked?: string }
+          if (sessions.blocked) throw new Error(`Blocked automation unexpectedly triggered (session=${sessions.blocked})`)
+          if (sessions.pass) {
+            ctx.automationTestSessionId = sessions.pass
             // Guard against delayed blocked-automation session creation.
             await delayMs(2000, undefined, { signal: ctx.signal })
-            const sessionsAfter = (await client.invoke('sessions:get', ctx.workspaceId)) as ValidateSession[]
-            const blockedAfter = sessionsAfter?.find((s) =>
-              s.name === ctx.automationBlockedName && s.id !== ctx.createdSessionId
-            )
-            if (blockedAfter) {
-              ctx.automationBlockedSessionId = blockedAfter.id
-              throw new Error(`Blocked automation unexpectedly triggered after delay (session=${blockedAfter.id})`)
-            }
-
-            return `pass triggered → session ${passSession.id}; blocked automation did not trigger (status=${statusValue})`
+            const after = await client.invoke('workspaces:validationAutomations') as { blocked?: string }
+            if (after.blocked) throw new Error(`Blocked automation unexpectedly triggered after delay (session=${after.blocked})`)
+            return `pass triggered → session ${sessions.pass}; blocked automation did not trigger (status=${statusValue})`
           }
         }
         throw new Error('Passing automation-created session not found within 60s')

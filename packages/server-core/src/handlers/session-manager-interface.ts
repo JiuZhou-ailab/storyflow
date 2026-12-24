@@ -34,6 +34,7 @@ import type {
   ShareResult,
 } from '@craft-agent/shared/protocol'
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
+import type { ValidationAutomations } from '../sessions/validation-automations'
 import type { EventSink } from '../transport'
 
 export type SessionCreationOrigin = 'interactive' | 'background' | 'external'
@@ -235,6 +236,8 @@ export interface ISessionManager {
     remoteServer?: RemoteServerConnectionInput,
     validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace>
+  beginValidationAutomations(workspaceId: string): ValidationAutomations
+  endValidationAutomations(workspaceId: string): void
   /** Resolve and start local observers atomically with Project removal/relink. */
   activateProject(projectId: string): Promise<Workspace>
   /** Reconnect an existing remote Project without racing Host lifecycle commits. */

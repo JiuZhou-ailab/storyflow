@@ -30,6 +30,7 @@ export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.workspaces.CREATE,
   RPC_CHANNELS.workspaces.BEGIN_VALIDATION,
   RPC_CHANNELS.workspaces.END_VALIDATION,
+  RPC_CHANNELS.workspaces.VALIDATION_AUTOMATIONS,
   RPC_CHANNELS.workspaces.RELINK,
   RPC_CHANNELS.workspaces.OPEN_ROOT,
   RPC_CHANNELS.workspaces.CHECK_SLUG,
@@ -95,7 +96,13 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
 
   // Only release registrations created by this connection. Never accept a
   // caller-supplied project ID or directory for removal.
-  type Validation = { busy: boolean; newProjectId?: string; tempDir?: string }
+  type Validation = {
+    busy: boolean
+    newProjectId?: string
+    tempDir?: string
+    workspaceId?: string
+    automations?: ReturnType<typeof sessionManager.beginValidationAutomations>
+  }
   const validations = new Map<string, Validation>()
   async function endValidation(clientId: string) {
     const run = validations.get(clientId)
@@ -103,6 +110,11 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
     if (run.busy) throw new Error('Validation workspace is busy')
     run.busy = true
     try {
+      if (run.workspaceId && run.automations) {
+        await run.automations.stop()
+        sessionManager.endValidationAutomations(run.workspaceId)
+        run.automations = undefined
+      }
       if (run.newProjectId) {
         if (!await sessionManager.removeWorkspace(run.newProjectId)) {
           throw new Error('Could not unregister validation workspace')
@@ -133,13 +145,24 @@ export function registerWorkspaceCoreHandlers(server: RpcServer, deps: HandlerDe
         run.tempDir ? 'validate-workspace' : 'ci-workspace', root, undefined,
         { onNewProject: id => { run.newProjectId = id } },
       )
+      run.workspaceId = workspace.id
+      run.automations = sessionManager.beginValidationAutomations(workspace.id)
       run.busy = false
-      return { id: workspace.id, rootPath: workspace.rootPath, registered: !!run.newProjectId }
+      return {
+        id: workspace.id, rootPath: workspace.rootPath, registered: !!run.newProjectId,
+        matchers: run.automations.matchers,
+      }
     } catch (error) {
       run.busy = false
       await endValidation(clientId)
       throw error
     }
+  })
+  server.handle(RPC_CHANNELS.workspaces.VALIDATION_AUTOMATIONS, async ({ clientId }, stop = false) => {
+    const run = validations.get(clientId)
+    if (!run?.automations || run.busy) throw new Error('No active validation')
+    if (stop) await run.automations.stop()
+    return run.automations.sessionIds
   })
   server.handle(RPC_CHANNELS.workspaces.END_VALIDATION, ({ clientId }) => endValidation(clientId))
 

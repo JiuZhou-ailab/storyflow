@@ -342,6 +342,7 @@ const EXPECTED_CHANNELS: string[] = [
   'workspaces:openRoot',
   'workspaces:relink',
   'workspaces:updateRemote',
+  'workspaces:validationAutomations',
 ]
 
 const EXPECTED_COUNT = EXPECTED_CHANNELS.length
