@@ -308,6 +308,7 @@ export class SessionPersistence {
     }
     managed.messages = (stored.messages || []).map(storedToMessage)
     managed.tokenUsage = stored.tokenUsage
+    managed.pendingPlanExecution = stored.pendingPlanExecution
     // Deferred-load fields (intentionally undefined after startup, see
     // loadSessionsFromDisk). Populate from disk only if not already set in
     // memory — a caller may have mutated them via setSessionSources etc.
@@ -640,6 +641,7 @@ export class SessionPersistence {
   ): void {
     managed.messages = (storedSession.messages || []).map(storedToMessage)
     managed.tokenUsage = storedSession.tokenUsage
+    managed.pendingPlanExecution = storedSession.pendingPlanExecution
     managed.lastReadMessageId = storedSession.lastReadMessageId
     managed.hasUnread = storedSession.hasUnread
     managed.enabledSourceSlugs = this.restoreEnabledSourceSlugs(

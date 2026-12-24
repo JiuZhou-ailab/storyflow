@@ -651,8 +651,12 @@ export class MessagingGateway {
     const adapter = this.adapters.get(entry.platform)
     const opts = entry.threadId !== undefined ? { threadId: entry.threadId } : {}
     try {
+      // Desktop recovery observes the same event. Claim the ready plan before
+      // submitting, and ignore a completion after the user moved on.
+      const pending = this.sessionManager.getPendingPlanExecution(sessionId)
+      if (!pending || pending.planPath !== entry.planPath || pending.awaitingCompaction || pending.executionDispatched) return
+      await this.sessionManager.markPendingPlanExecutionDispatched(sessionId)
       await this.sessionManager.acceptPlan(sessionId, entry.planPath)
-      await this.sessionManager.clearPendingPlanExecution(sessionId)
       if (adapter?.isConnected()) {
         await adapter.sendText(entry.channelId, '✅ Plan executing after compaction.', opts)
       }

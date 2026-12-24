@@ -61,8 +61,6 @@ import {
   createSession as createStoredSession,
   deleteSession as deleteStoredSession,
   updateSessionMetadata,
-  markCompactionComplete as markStoredCompactionComplete,
-  clearPendingPlanExecution as clearStoredPendingPlanExecution,
   getSessionPath as getSessionStoragePath,
   sessionPersistenceQueue,
   getHeaderMetadataSignature,
@@ -2767,25 +2765,42 @@ export class SessionManager implements ISessionManager {
   // Pending Plan Execution (Accept & Compact)
   // ============================================
 
-  /** Set pending plan execution state (no-op if the session is gone). */
+  // Use the same snapshot queue as messages. A standalone header write would
+  // be overwritten by the next turn snapshot (including /compact itself).
+  private async updatePendingPlan(
+    sessionId: string,
+    update: (managed: ManagedSession) => void,
+  ): Promise<void> {
+    await this.withSessionOperation(sessionId, undefined, async managed => {
+      await this.ensureMessagesLoaded(managed)
+      const previous = managed.pendingPlanExecution
+      update(managed)
+      const next = managed.pendingPlanExecution
+      if (previous === next) return
+      this.persistSession(managed)
+      try {
+        await this.flushSession(sessionId)
+      } catch (error) {
+        if (managed.pendingPlanExecution === next) managed.pendingPlanExecution = previous
+        throw error
+      }
+    })
+  }
+
   async setPendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, managed =>
-      setPendingPlanExecution(managed, planPath, draftInputSnapshot))
+    await this.updatePendingPlan(sessionId, managed => setPendingPlanExecution(managed, planPath, draftInputSnapshot))
   }
 
-  /** Mark compaction complete for pending plan execution (no-op if the session is gone). */
   async markCompactionComplete(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, markCompactionComplete)
+    await this.updatePendingPlan(sessionId, markCompactionComplete)
   }
 
-  /** Mark pending plan execution as dispatched from the UI (no-op if the session is gone). */
   async markPendingPlanExecutionDispatched(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, markPendingPlanExecutionDispatched)
+    await this.updatePendingPlan(sessionId, markPendingPlanExecutionDispatched)
   }
 
-  /** Clear pending plan execution state (no-op if the session is gone). */
   async clearPendingPlanExecution(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, clearPendingPlanExecution)
+    await this.updatePendingPlan(sessionId, clearPendingPlanExecution)
   }
 
   /** Read pending plan execution state for a session. */
@@ -3365,12 +3380,6 @@ export class SessionManager implements ISessionManager {
       this.unsavedSessionSnapshots.delete(managed)
     }
 
-    // Clear any pending plan execution state when a new user message is sent.
-    // This acts as a safety valve - if the user moves on, we don't want to
-    // auto-execute an old plan later.
-    await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
-    acceptSpan.mark('pendingPlan.cleared')
-
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
     acceptSpan.mark('messages.loaded')
@@ -3383,6 +3392,16 @@ export class SessionManager implements ISessionManager {
 
     while ((publication = this.queuedMessagePublications.get(managed))) await publication
     if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
+
+    // Only the approval's bare command (or its retry) can resume this plan.
+    // Capture its identity so a late event cannot approve a replacement plan.
+    const compactPlan = message.trim() === '/compact' && managed.pendingPlanExecution?.awaitingCompaction
+      ? managed.pendingPlanExecution
+      : undefined
+    if (!compactPlan) {
+      clearPendingPlanExecution(managed)
+      acceptSpan.mark('pendingPlan.cleared')
+    }
 
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
@@ -3842,7 +3861,7 @@ export class SessionManager implements ISessionManager {
         }
 
         // Process the event first
-        await this.processEvent(managed, event)
+        await this.processEvent(managed, event, compactPlan)
 
         // Fallback: Capture SDK session ID if the onSdkSessionIdUpdate callback didn't fire.
         // Primary capture happens in getOrCreateAgent() via onSdkSessionIdUpdate callback,
@@ -4853,7 +4872,7 @@ export class SessionManager implements ISessionManager {
     }, managed.workspace.id)
   }
 
-  private async processEvent(managed: ManagedSession, event: AgentEvent): Promise<void> {
+  private async processEvent(managed: ManagedSession, event: AgentEvent, compactPlan?: ManagedSession['pendingPlanExecution']): Promise<void> {
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
 
@@ -5191,12 +5210,12 @@ export class SessionManager implements ISessionManager {
           }
           managed.messages.push(compactionMessage)
 
-          // Mark compaction complete in the session state.
-          // This is done here (backend) rather than in the renderer so it's
-          // not affected by CMD+R during compaction. The frontend reload
-          // recovery will see awaitingCompaction=false and trigger execution.
-          await markStoredCompactionComplete(managed.workspace.rootPath, sessionId)
-          getSessionLog().info(`Session ${sessionId}: compaction complete, marked pending plan ready`)
+          // Commit the completion and the ready plan together before notifying clients.
+          if (compactPlan) {
+            await this.updatePendingPlan(sessionId, current => {
+              if (current.pendingPlanExecution === compactPlan) markCompactionComplete(current)
+            })
+          }
         }
 
         this.sendEvent({

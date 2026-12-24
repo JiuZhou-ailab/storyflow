@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { MessagingGateway } from '../gateway'
 import type {
   ButtonPress,
@@ -321,6 +322,20 @@ describe('plan buttons are scoped to the issuing binding', () => {
     await press('accept', 7)
     expect(sessionManager.acceptPlan).toHaveBeenCalledWith('sess-A', '/plan.md')
     expect(tokens.resolve(token)).toBeNull()
+  })
+
+  it.each([true, false])('only claims a compact approval that is still pending (pending=%s)', async pending => {
+    const { gateway, press, sessionManager } = await setupPlan()
+    sessionManager.getPendingPlanExecution = () => pending
+      ? { planPath: '/plan.md', awaitingCompaction: false, executionDispatched: false }
+      : null
+    sessionManager.markPendingPlanExecutionDispatched = mock(async () => {})
+    await press('compact', 7)
+    const event = { type: 'info', sessionId: 'sess-A', statusType: 'compaction_complete', message: 'Compacted' }
+    gateway.onSessionEvent(RPC_CHANNELS.sessions.EVENT, { to: 'all' }, event)
+    await Promise.resolve()
+    expect(sessionManager.markPendingPlanExecutionDispatched).toHaveBeenCalledTimes(pending ? 1 : 0)
+    expect(sessionManager.acceptPlan).toHaveBeenCalledTimes(pending ? 1 : 0)
   })
 
   it('preserves Compact without a topic and dispatches it in the original topic', async () => {
