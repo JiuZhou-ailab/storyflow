@@ -82,7 +82,7 @@ function makeFakeAdapter(): FakeAdapter {
 function makeStubSessionManager(): ISessionManager {
   return {
     getSession: async (id: string) => ({ id, name: id } as never),
-    sendMessage: async () => {},
+    sendMessage: mock(async () => {}),
     cancelProcessing: async () => {},
     respondToPermission: mock(() => true),
     acceptPlan: mock(async () => {}),
@@ -280,5 +280,58 @@ describe('MessagingGateway button-press access gate', () => {
     expect(pending[0]!.userId).toBe('bob')
     expect(pending[0]!.reason).toBe('not-on-binding-allowlist')
     expect(pending[0]!.bindingId).toBe(binding.id)
+  })
+})
+
+describe('plan buttons are scoped to the issuing binding', () => {
+  async function setupPlan() {
+    const h = await makeHarness({ workspaceConfig: { enabled: true, platforms: {} } })
+    const store = h.gateway.getBindingStore()
+    const binding = store.bind('ws-test', 'sess-A', 'telegram', 'chat-1', undefined, { accessMode: 'open' }, 7)
+    const tokens = h.gateway['planTokens']
+    const token = tokens.issue(binding.id, binding.sessionId, '/plan.md')
+    const press = (action: 'accept' | 'compact', threadId?: number) =>
+      h.adapter.fireButton(buildPress({ buttonId: `plan:${action}:${token}`, threadId }))
+    return { ...h, store, tokens, token, press }
+  }
+
+  it('revokes the token on /unbind before any stale Accept press', async () => {
+    const { adapter, store, tokens, token, press, sessionManager } = await setupPlan()
+    await adapter.fireMessage({ ...buildPress({ threadId: 7 }), text: '/unbind', timestamp: Date.now(), raw: {} })
+    expect(store.findByChannel('telegram', 'chat-1', 7)).toBeUndefined()
+    expect(tokens.resolve(token)).toBeNull()
+    await press('accept', 7)
+    expect(sessionManager.acceptPlan).not.toHaveBeenCalled()
+  })
+
+  it('ignores both actions after the topic is rebound to another session', async () => {
+    const { store, tokens, token, press, sessionManager } = await setupPlan()
+    store.bind('ws-test', 'sess-B', 'telegram', 'chat-1', undefined, { accessMode: 'open' }, 7)
+    await press('accept', 7)
+    await press('compact', 7)
+    expect(sessionManager.acceptPlan).not.toHaveBeenCalled()
+    expect(sessionManager.setPendingPlanExecution).not.toHaveBeenCalled()
+    expect(tokens.resolve(token)).not.toBeNull()
+  })
+
+  it('ignores Accept without a topic and accepts once in the original topic', async () => {
+    const { press, sessionManager, tokens, token } = await setupPlan()
+    await press('accept')
+    expect(sessionManager.acceptPlan).not.toHaveBeenCalled()
+    await press('accept', 7)
+    expect(sessionManager.acceptPlan).toHaveBeenCalledWith('sess-A', '/plan.md')
+    expect(tokens.resolve(token)).toBeNull()
+  })
+
+  it('preserves Compact without a topic and dispatches it in the original topic', async () => {
+    const { press, sessionManager, tokens, token } = await setupPlan()
+    await press('compact')
+    expect(tokens.resolve(token)).not.toBeNull()
+    expect(sessionManager.setPendingPlanExecution).not.toHaveBeenCalled()
+    expect(sessionManager.sendMessage).not.toHaveBeenCalled()
+    await press('compact', 7)
+    expect(sessionManager.setPendingPlanExecution).toHaveBeenCalledWith('sess-A', '/plan.md')
+    expect(sessionManager.sendMessage).toHaveBeenCalledWith('sess-A', '/compact', undefined, undefined, { externalTrigger: 'messaging' })
+    expect(tokens.resolve(token)).toBeNull()
   })
 })
