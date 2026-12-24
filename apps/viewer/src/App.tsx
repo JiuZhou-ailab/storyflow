@@ -9,7 +9,7 @@
  * - /s/{id} - View shared session
  */
 
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { Component, type ReactNode, useState, useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText } from 'lucide-react'
 import type { StoredSession } from '@craft-agent/core'
@@ -49,6 +49,18 @@ function getSessionIdFromUrl(): string | null {
   }
 
   return null
+}
+
+class SessionBoundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
 }
 
 export function App() {
@@ -199,7 +211,7 @@ export function App() {
     <div className="h-full flex flex-col bg-foreground-2 text-foreground">
       <Header
         hasSession={!!session}
-        sessionTitle={session?.name}
+        sessionTitle={typeof session?.name === 'string' ? session.name : undefined}
         isDark={isDark}
         onToggleTheme={toggleTheme}
         onClear={handleClear}
@@ -224,14 +236,23 @@ export function App() {
           </div>
         </div>
       ) : session ? (
-        <SessionViewer
-          session={session}
-          mode="readonly"
-          platformActions={platformActions}
-          defaultExpanded={false}
-          className="flex-1 min-h-0"
-          onActivityClick={handleActivityClick}
-        />
+        <SessionBoundary key={session.id} fallback={
+          <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8">
+            <div role="alert" className="text-destructive">{t('errors.failedToLoadSession')}</div>
+            <button type="button" onClick={handleClear} className="underline">
+              {t('viewer.clearSession')}
+            </button>
+          </div>
+        }>
+          <SessionViewer
+            session={session}
+            mode="readonly"
+            platformActions={platformActions}
+            defaultExpanded={false}
+            className="flex-1 min-h-0"
+            onActivityClick={handleActivityClick}
+          />
+        </SessionBoundary>
       ) : (
         <div className="flex-1 flex items-center justify-center p-8">
           <SessionUpload onSessionLoad={handleSessionLoad} />
