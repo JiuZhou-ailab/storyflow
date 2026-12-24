@@ -230,22 +230,16 @@ export function MainContentPanel({
 
   // Skills uses one full-width native Hub with a dedicated detail route.
   if (isSkillsNavigation(navState)) {
-    if (navState.details?.type === 'skill') {
-      return wrapWithStoplight(
-        <Panel variant="grow" className={className}>
+    return wrapWithStoplight(
+      <Panel variant="grow" className={className}>
+        <SkillsHubPage key={activeWorkspaceId} detail={navState.details?.type === 'skill' ? (
           <SkillInfoPage
             skillSlug={navState.details.skillSlug}
             workspaceId={activeWorkspaceId || ''}
             workspaceRootPath={activeWorkspace?.rootPath ?? ''}
             canRevealLocally={!activeWorkspace?.remoteWorkspaceId}
           />
-        </Panel>
-      )
-    }
-    // The bare Skills route is the native discovery and management surface.
-    return wrapWithStoplight(
-      <Panel variant="grow" className={className}>
-        <SkillsHubPage />
+        ) : null} />
       </Panel>
     )
   }

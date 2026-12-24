@@ -657,7 +657,7 @@ export interface ElectronAPI {
   getSkillDetailFromMarket(skillSlug: string): Promise<import('@craft-agent/shared/skills/marketplace').MarketSkillDetail>
   downloadSkillFromMarket(input: Pick<import('@craft-agent/shared/skills/marketplace').MarketSkillSummary, 'slug' | 'version' | 'sha256'>): Promise<import('@craft-agent/shared/skills/marketplace').DownloadedMarketSkill>
   publishSkillToMarket(input: import('@craft-agent/shared/skills/marketplace').SkillMarketPublishInput): Promise<import('@craft-agent/shared/skills/marketplace').SkillMarketPublishResult>
-  listMcpServersFromMarket(search?: string): Promise<import('@craft-agent/shared/sources/marketplace').McpRegistryListResponse>
+  listMcpServersFromMarket(search?: string, cursor?: string): Promise<import('@craft-agent/shared/sources/marketplace').McpRegistryListResponse>
   createSkill(workspaceId: string, skillSlug: string, content: string): Promise<LoadedSkill>
   deleteSkill(workspaceId: string, skillSlug: string): Promise<void>
   openSkillInEditor(workspaceId: string, skillSlug: string): Promise<void>
