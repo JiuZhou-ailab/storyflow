@@ -72,8 +72,12 @@ it('rejects successful, stale and ambiguous rows before fetching', async () => {
   await expect(replay(null, 'ws', target(1), { ...failure, ts: 43 })).rejects.toThrow()
   const changed = { id: 'B', actions: [actions[1], { ...actions[1], url: failure.url + '?other' }] }
   save([changed])
-  await expect(replay(null, 'ws', target(1), failure)).rejects.toThrow()
-  await expect(replay(null, 'ws', { ...target(1), snapshot: JSON.stringify(changed) }, failure)).rejects.toThrow()
+  await expect(replay(null, 'ws', target(1), failure)).rejects.toThrow('AUTOMATION_TARGET_CHANGED')
+  await expect(replay(null, 'ws', { ...target(1), snapshot: JSON.stringify(changed) }, failure)).rejects.toThrow('AUTOMATION_WEBHOOK_AMBIGUOUS')
+  // Two actions may complete in the same millisecond with identical redacted addresses.
+  const row = JSON.stringify({ id: 'B', ts: failure.ts, ok: false, webhook: failure })
+  writeFileSync(join(rootPath, 'automations-history.jsonl'), [row, row].join('\n'))
+  await expect(replay(null, 'ws', { ...target(1), snapshot: JSON.stringify(changed) }, failure)).rejects.toThrow('AUTOMATION_WEBHOOK_AMBIGUOUS')
   expect(requests).toEqual([])
 })
 
@@ -81,4 +85,27 @@ it('removes the event after deleting its last matcher', async () => {
   save([tasks[0]])
   await handlers.get(channels.DELETE)!(null, 'ws', target(0))
   expect(read()).toBeUndefined()
+})
+
+it('matches ID-less batch targets by event and complete snapshot, never by position', async () => {
+  const remove = handlers.get(channels.DELETE)!
+  const [a, b, c] = ['A', 'B', 'C'].map(name => ({ name, actions }))
+  const bySnapshot = (task: unknown) => ({ event: 'Manual', snapshot: JSON.stringify(task) })
+  save([c, b, a])
+  await remove(null, 'ws', bySnapshot(a))
+  await remove(null, 'ws', bySnapshot(b))
+  expect(read()).toEqual([c])
+  for (const items of [[a, a], [{ ...a, enabled: false }], [{ ...a, id: 'new' }], [b]]) {
+    save(items)
+    await expect(remove(null, 'ws', bySnapshot(a))).rejects.toThrow()
+    expect(read()).toEqual(items)
+  }
+})
+
+it('reports duplicate IDs even across events and does not mutate either task', async () => {
+  const path = join(rootPath, 'automations.json')
+  const original = JSON.stringify({ automations: { Manual: tasks, LabelAdd: [tasks[0]] } })
+  writeFileSync(path, original)
+  await expect(handlers.get(channels.DELETE)!(null, 'ws', target(0))).rejects.toThrow('AUTOMATION_DUPLICATE_ID')
+  expect(readFileSync(path, 'utf8')).toBe(original)
 })

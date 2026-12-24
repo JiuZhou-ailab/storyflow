@@ -732,7 +732,8 @@ export type TestAutomationAction =
 /** Compare the selected matcher with the current file without persisting a revision. */
 export interface AutomationTarget {
   event: string
-  id: string
+  /** Only deletion can use an ID-less snapshot. */
+  id?: string
   snapshot: string
 }
 

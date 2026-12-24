@@ -17,6 +17,7 @@ import { useState, useCallback, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { Workspace } from '../../shared/types'
+import { automationTargetErrorKey } from '@/components/automations/utils'
 import { parseAutomationsConfig, type AutomationListItem, type TestResult, type ExecutionEntry } from '@/components/automations/types'
 
 type AutomationsLoadApi = Pick<typeof window.electronAPI, 'getAutomations' | 'getAutomationLastExecuted'>
@@ -176,8 +177,11 @@ export function useAutomationActions(
 
   const confirmDeleteAutomation = useCallback(() => {
     if (!pendingDeleteAutomation || !activeWorkspaceId) return
-    const failed = () => {
-      toast.error(t('toast.failedToDeleteAutomation'), { description: t('automations.checkTarget') })
+    const failed = (error?: unknown) => {
+      toast.error(t('toast.failedToDeleteAutomation'), {
+        className: 'automation-notice',
+        description: t(automationTargetErrorKey(error) ?? 'automations.checkTarget'),
+      })
       refresh?.()
     }
     if (pendingDeleteAutomation.target) {
@@ -229,7 +233,7 @@ export function useAutomationActions(
     if (!activeWorkspaceId) return
     try {
       const { target, webhookDetails } = entry
-      if (!target || !webhookDetails || entry.status !== 'error') {
+      if (!target?.id || !webhookDetails || entry.status !== 'error') {
         toast.error(t('automations.checkTarget'))
         refresh?.()
         return
@@ -247,9 +251,14 @@ export function useAutomationActions(
         toast.success(t('toast.webhookReplayCompleted'))
       }
     } catch (err) {
-      toast.error(t('toast.replayFailed', { error: err instanceof Error ? err.message : String(err) }), {
-        description: t('automations.checkTarget'),
-      })
+      const reason = automationTargetErrorKey(err)
+      if (reason) {
+        toast.error(t('toast.replayFailed', { error: t(reason) }), { className: 'automation-notice' })
+      } else {
+        toast.error(t('toast.replayFailed', { error: err instanceof Error ? err.message : String(err) }), {
+          description: t('automations.checkTarget'),
+        })
+      }
       refresh?.()
     } finally {
       setHistoryRevision(value => value + 1)

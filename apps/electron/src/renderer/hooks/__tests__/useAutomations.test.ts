@@ -44,6 +44,15 @@ it('keeps pending deletion and late test results owned by their original runtime
     items[0] = { ...items[0], target: { ...target, snapshot: 'edited' } };
     render('project').confirmDeleteAutomation();
     assert.deepEqual(deleted, [['project', target]]);
+    const { parseAutomationsConfig } = await import(${JSON.stringify(join(import.meta.dir, '../../components/automations/types.ts'))});
+    const raw = { cron: 'invalid cron', actions: [{ type: 'prompt', prompt: 'remove' }] };
+    const [legacy] = parseAutomationsConfig({ automations: { SchedulerTick: [raw] } });
+    items.push(legacy);
+    render('project').handleDeleteAutomation(legacy.id);
+    render('project').confirmDeleteAutomation();
+    assert.equal(deleted[1][1].id, undefined);
+    assert.equal(deleted[1][1].snapshot, JSON.stringify(raw));
+    assert.equal(deleted[1][1].event, 'SchedulerTick');
     window.electronAPI.deleteAutomation = async () => { throw new Error('Automation changed'); };
     render('project').handleDeleteAutomation('same-id');
     render('project').confirmDeleteAutomation();

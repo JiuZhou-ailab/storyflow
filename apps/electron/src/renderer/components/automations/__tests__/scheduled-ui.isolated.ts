@@ -120,3 +120,56 @@ it('70 forwards the selected failure and its exact matcher snapshot', async () =
     { ts: 42, method: 'POST', url: 'b' },
   ]])
 })
+
+it('distinguishes changed configuration from indistinguishable webhook addresses', async () => {
+  let actions!: ReturnType<typeof useAutomationActions>
+  function Probe() {
+    actions = useAutomationActions('workspace', [])
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  for (const [code, key] of [
+    ['AUTOMATION_TARGET_CHANGED', 'automations.targetChanged'],
+    ['AUTOMATION_WEBHOOK_AMBIGUOUS', 'automations.webhookAmbiguous'],
+  ]) {
+    Object.assign(globalThis, { window: { electronAPI: {
+      replayAutomation: async () => { throw new Error(code) },
+    } } })
+    await actions.handleReplayAutomation({
+      ...entry, target: { event: entry.event, id: entry.automationId, snapshot: '{}' },
+      webhookDetails: { method: 'GET', url: '/', statusCode: 500, durationMs: 1 },
+    })
+    expect(errors.at(-1)).toContain(key)
+    expect(errors.at(-1)).not.toContain('automations.checkTarget')
+  }
+})
+
+it('reports the committed batch count and duplicate ID guidance on the first rejected deletion', async () => {
+  const matchers = ['first', 'second', 'third'].map(prompt => ({ actions: [{ type: 'prompt', prompt }] }))
+  const items = parseAutomationsConfig({ automations: { SchedulerTick: matchers } })
+  let deleteSelected!: () => Promise<void>
+  mock.module('@/hooks/useEntitySelection', () => ({ automationSelection: {
+    useSelectedIds: () => new Set(items.map(item => item.id)),
+    useSelection: () => ({ clearMultiSelect() {} }),
+  } }))
+  mock.module('@/components/ui/menu-context', () => ({ useMenuComponents: () => ({
+    Separator: () => null,
+    MenuItem: ({ variant, onClick }: any) => {
+      if (variant === 'destructive') deleteSelected = onClick
+      return null
+    },
+  }) }))
+  const { BatchAutomationMenu } = await import('../BatchAutomationMenu')
+  const snapshots: string[] = []
+  Object.assign(globalThis, { window: { electronAPI: {
+    deleteAutomation: async (_workspace: string, target: { snapshot: string }) => {
+      snapshots.push(target.snapshot)
+      if (snapshots.length === 2) throw new Error('AUTOMATION_DUPLICATE_ID')
+    },
+  } } })
+  renderToStaticMarkup(createElement(BatchAutomationMenu, { automations: items, activeWorkspaceId: 'workspace' }))
+  await deleteSelected()
+  expect(snapshots).toEqual(matchers.slice(0, 2).map(m => JSON.stringify(m)))
+  expect(errors.at(-1)).toContain('automations.batchDeleted{"count":1}')
+  expect(errors.at(-1)).toContain('automations.duplicateId')
+})

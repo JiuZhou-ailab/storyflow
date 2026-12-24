@@ -36,14 +36,17 @@ function withConfigMutex<T>(workspaceRoot: string, fn: () => Promise<T>): Promis
 // Shared helper: resolve workspace, read automations.json, validate matcher, mutate, write back
 interface AutomationsConfigJson { automations?: Record<string, Record<string, unknown>[]>; [key: string]: unknown }
 function targetIndex(config: AutomationsConfigJson, target: AutomationTarget): number {
-  // The list and history identify tasks by ID across all events.
   const events = config.automations ?? {}
-  const matches = Object.values(events).flat().filter(m => m.id === target.id)
-  const index = events[target.event]?.findIndex(m => m.id === target.id) ?? -1
-  if (!target.id || index < 0 || matches.length !== 1 || JSON.stringify(matches[0]) !== target.snapshot) {
-    throw new Error('Automation changed')
+  const matchers = events[target.event] ?? []
+  if (target.id) {
+    // The list and history identify tasks by ID across all events.
+    const matches = Object.values(events).flat().filter(m => m.id === target.id)
+    if (matches.length > 1) throw new Error('AUTOMATION_DUPLICATE_ID')
   }
-  return index
+  const matches = matchers.filter(m => (target.id ? m.id === target.id : !m.id)
+    && JSON.stringify(m) === target.snapshot)
+  if (matches.length !== 1) throw new Error('AUTOMATION_TARGET_CHANGED')
+  return matchers.indexOf(matches[0]!)
 }
 
 async function withAutomationMatcher(
@@ -74,11 +77,13 @@ async function withAutomationMatcher(
 
       mutate(matchers, matcherIndex, config, generateShortId)
 
-      // Backfill missing IDs on all matchers before writing
-      for (const eventMatchers of Object.values(eventMap)) {
-        if (!Array.isArray(eventMatchers)) continue
-        for (const m of eventMatchers as Record<string, unknown>[]) {
-          if (!m.id) m.id = generateShortId()
+      // Deletion must leave sibling snapshots intact for subsequent batch targets.
+      if (typeof reference === 'number') {
+        for (const eventMatchers of Object.values(eventMap)) {
+          if (!Array.isArray(eventMatchers)) continue
+          for (const m of eventMatchers as Record<string, unknown>[]) {
+            if (!m.id) m.id = generateShortId()
+          }
         }
       }
 
@@ -310,10 +315,10 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
       requireAutomationExecutionGrant(workspace)
       const { resolveAutomationOwnedPath, resolveAutomationsConfigPath } = await import('@craft-agent/shared/automations/resolve-config-path')
       const { executeWebhookRequest, createWebhookHistoryEntry, redactUrl } = await import('@craft-agent/shared/automations/webhook-utils')
+      if (!target?.id) throw new Error('Missing automation ID')
       const history = await readHistory(workspace.rootPath, target.id)
       const matches = history.filter(e => e.ts === row.ts && e.webhook
         && e.webhook.method === row.method && e.webhook.url === row.url)
-      if (matches.length !== 1 || matches[0]!.ok !== false) throw new Error('Failed webhook record unavailable')
 
       const raw = await readFile(
         resolveAutomationOwnedPath(workspace.rootPath, resolveAutomationsConfigPath(workspace.rootPath)),
@@ -326,7 +331,9 @@ export function registerAutomationsHandlers(server: RpcServer, deps: HandlerDeps
       const candidates = actions.filter(a => a.type === 'webhook'
         && (a.method ?? DEFAULT_WEBHOOK_METHOD) === row.method && redactUrl(a.url) === row.url)
       const action = candidates[0]
-      if (candidates.length !== 1 || action?.type !== 'webhook') throw new Error('Webhook changed or ambiguous')
+      if (candidates.length > 1) throw new Error('AUTOMATION_WEBHOOK_AMBIGUOUS')
+      if (matches.length !== 1 || matches[0]!.ok !== false) throw new Error('Failed webhook record unavailable')
+      if (action?.type !== 'webhook') throw new Error('AUTOMATION_TARGET_CHANGED')
 
       const result = await executeWebhookRequest(action)
       const entry = createWebhookHistoryEntry({

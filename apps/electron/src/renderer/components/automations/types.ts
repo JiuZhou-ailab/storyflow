@@ -205,7 +205,7 @@ export interface AutomationListItem {
   event: AutomationTrigger
   /** Index of this matcher within its event array in automations.json (for write-back) */
   matcherIndex: number
-  /** Only persisted IDs can authorize a delete or replay. */
+  /** The generated display ID is never sent as a persisted ID. */
   target?: AutomationTarget
   /** Display name (user-set or auto-derived) */
   name: string
@@ -474,7 +474,7 @@ export function parseAutomationsConfig(json: unknown): AutomationListItem[] {
         id: matcher.id ?? `${eventName}-${index}`,
         event,
         matcherIndex: matcherIdx,
-        target: matcher.id ? { id: matcher.id, event, snapshot: JSON.stringify(matcher) } : undefined,
+        target: { id: matcher.id, event, snapshot: JSON.stringify(matcher) },
         sessionId: matcher.sessionId,
         name: deriveAutomationName(eventName, matcher),
         summary: deriveAutomationSummary(eventName, matcher),

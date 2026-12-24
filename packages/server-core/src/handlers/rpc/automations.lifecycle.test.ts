@@ -18,6 +18,53 @@ const AUTOMATIONS_HANDLER_PATH = pathToFileURL(join(import.meta.dir, 'automation
 const SESSION_MANAGER_PATH = pathToFileURL(join(import.meta.dir, '..', '..', 'sessions', 'SessionManager.ts')).href
 
 describe('Project Automation execution lifecycle', () => {
+  for (const { scenario, enabled, cron } of [
+    { scenario: 'project automations are disabled', enabled: false, cron: '0 9 * * *' },
+    { scenario: 'the file contains an invalid schedule', enabled: true, cron: 'invalid cron' },
+  ]) {
+    it(`deletes a unique ID-less task when ${scenario}`, () => {
+      const parent = mkdtempSync(join(tmpdir(), 'storyflow-idless-delete-'))
+      const configDir = join(parent, 'host')
+      const root = join(parent, 'project')
+      const keep = { cron: '0 8 * * *', actions: [{ type: 'prompt', prompt: 'keep' }] }
+      const remove = { cron, actions: [{ type: 'prompt', prompt: 'remove' }] }
+      try {
+        mkdirSync(configDir)
+        mkdirSync(join(root, '.craft-agent'), { recursive: true })
+        writeFileSync(join(root, '.craft-agent', 'config.json'), JSON.stringify({
+          id: 'directory-id', name: 'Project', slug: 'project', createdAt: 1, updatedAt: 1,
+        }))
+        writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+          workspaces: [{ id: 'project-1', name: 'Project', slug: 'project', rootPath: root,
+            createdAt: 1, directoryConfigId: 'directory-id', automationsEnabled: enabled }],
+          activeWorkspaceId: 'project-1', activeSessionId: null,
+        }))
+        writeFileSync(join(root, 'automations.json'), JSON.stringify({ automations: { SchedulerTick: [keep, remove] } }))
+        const result = runIsolatedJson(configDir, 'DELETE_RESULT', `
+          import { registerAutomationsHandlers } from '${AUTOMATIONS_HANDLER_PATH}';
+          import { SessionManager } from '${SESSION_MANAGER_PATH}';
+          import { RPC_CHANNELS } from '@craft-agent/shared/protocol';
+          const manager = new SessionManager();
+          const handlers = new Map();
+          try {
+            manager.setupConfigWatcher(${JSON.stringify(root)}, 'project-1');
+            registerAutomationsHandlers({ handle: (channel, handler) => handlers.set(channel, handler) }, {
+              platform: { logger: console }, sessionManager: manager,
+            });
+            const get = async () => (await handlers.get(RPC_CHANNELS.automations.GET)(null, 'project-1')).automations.SchedulerTick;
+            const before = await get();
+            const snapshot = JSON.stringify(before[1]);
+            await handlers.get(RPC_CHANNELS.automations.DELETE)(null, 'project-1', { event: 'SchedulerTick', snapshot });
+            console.log('DELETE_RESULT=' + JSON.stringify({ before, after: await get() }));
+          } finally { manager.cleanup(); }
+        `)
+        expect(result).toEqual({ before: [keep, remove], after: [keep] })
+      } finally {
+        rmSync(parent, { recursive: true, force: true })
+      }
+    })
+  }
+
   it('keeps the original config and loads its rules after an interrupted write', () => {
     const parent = mkdtempSync(join(tmpdir(), 'storyflow-automation-config-write-'))
     const configDir = join(parent, 'host')
@@ -94,7 +141,7 @@ describe('Project Automation execution lifecycle', () => {
         let reload;
         try {
           for (const [action, ...args] of [['SET_ENABLED', false], ['DUPLICATE'], ['DELETE']]) {
-            // Deletes require a persisted ID. Keep startup and reload fixtures ID-less for backfill.
+            // Exercise deletion with a persisted ID and keep startup and reload fixtures ID-less for backfill.
             const before = action === 'DELETE'
               ? Buffer.from(original.toString().replace('"name":', '"id": "abcdef", "name":'))
               : original;

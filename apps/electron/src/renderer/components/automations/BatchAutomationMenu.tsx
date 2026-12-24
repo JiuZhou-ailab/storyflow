@@ -15,6 +15,7 @@ import { Power, PowerOff, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useMenuComponents } from '@/components/ui/menu-context'
 import { automationSelection } from '@/hooks/useEntitySelection'
+import { automationTargetErrorKey } from './utils'
 import type { AutomationListItem } from './types'
 
 const {
@@ -64,14 +65,22 @@ export function BatchAutomationMenu({ automations, activeWorkspaceId, onRefresh 
   const handleBatchDelete = useCallback(async () => {
     if (!activeWorkspaceId) return
     clearMultiSelect()
+    let deleted = 0
     try {
       for (const item of selectedAutomations) {
-        if (!item.target) throw new Error('Missing automation ID')
+        if (!item.target) throw new Error('Missing automation target')
         await window.electronAPI.deleteAutomation(activeWorkspaceId, item.target)
+        deleted++
       }
-      toast(t('automations.batchDeleted', { count: selectedAutomations.length }))
-    } catch {
-      toast.error(t('toast.failedToDeleteAutomation'), { description: t('automations.checkTarget') })
+      toast(t('automations.batchDeleted', { count: deleted }))
+    } catch (error) {
+      toast.error(t('toast.failedToDeleteAutomation'), {
+        className: 'automation-notice',
+        description: [
+          t('automations.batchDeleted', { count: deleted }),
+          t(automationTargetErrorKey(error) ?? 'automations.checkTarget'),
+        ].join(' · '),
+      })
       onRefresh?.()
     }
   }, [activeWorkspaceId, selectedAutomations, clearMultiSelect, onRefresh, t])
