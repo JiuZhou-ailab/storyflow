@@ -222,3 +222,10 @@ test('an unknown execution keeps its claim and never retries on remount', () => 
     failed: { dispatched: true, note: 'shorter please', text: 'shorter please' }, attempts: 1, text: 'shorter please',
   })
 })
+
+test('a refused first message keeps the session, error and draft for retry', () => {
+  const draft = { text: 'hello', files: ['mine.txt'] }
+  expect(results['new session: refused first message']).toEqual({
+    cleanup: false, reason: true, failed: draft, draft, attempts: [draft, draft], after: empty,
+  })
+})

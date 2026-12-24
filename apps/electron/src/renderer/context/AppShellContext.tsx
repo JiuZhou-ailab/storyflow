@@ -94,7 +94,7 @@ export interface AppShellContextType {
 
   // Session callbacks
   onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
-  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean }) => SessionSendResult | Promise<SessionSendResult>
+  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean; restoreDraftOnRejection?: boolean }) => SessionSendResult | Promise<SessionSendResult>
   onRenameSession: (sessionId: string, name: string, workspaceId?: string) => void
   onFlagSession: (sessionId: string) => void
   onUnflagSession: (sessionId: string) => void

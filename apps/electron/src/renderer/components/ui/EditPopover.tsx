@@ -1054,7 +1054,7 @@ function EditPopoverContent({
 
   // UI actions stay inside the renderer. External protocol links deliberately
   // cannot create/send conversations and may resolve to a different app instance.
-  const handleLegacySendMessage = useCallback<ChatDisplaySend>(async (message) => {
+  const handleLegacySendMessage = useCallback<ChatDisplaySend>(async (message, attachments) => {
     if (submitInFlight.current) return 'rejected'
     submitInFlight.current = true
     const { prompt, badges } = buildEditPrompt(context, message, displayLabel)
@@ -1069,7 +1069,7 @@ function EditPopoverContent({
         systemPrompt: systemPromptPreset,
         pinned: pinSession ? 'true' : undefined,
         badges: JSON.stringify(badges),
-      }))
+      }), { attachments })
       setOpen(false)
       return 'accepted'
     } catch (error) {

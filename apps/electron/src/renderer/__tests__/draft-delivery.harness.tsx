@@ -40,6 +40,7 @@ const sessions = new Map([
   { ...session('other-project'), isPinned: true, workspaceId: 'other', workspaceName: 'other project' },
 ].map(item => [item.id, item]))
 const sent: SentMessage[] = []
+const cleanupRequests: string[] = []
 const saved = new Map<string, { text: string; attachments?: { name: string }[] }>()
 const listeners = new Set<(event: SessionEvent) => void>()
 const reconnectListeners = new Set<(stale: boolean) => void>()
@@ -80,7 +81,7 @@ const overrides: Partial<ElectronAPI> = {
     return structuredClone(sessions.get(id) ?? null)
   },
   createSession: async (_workspaceId, options) => {
-    const created = { ...session(`created-${sessions.size}`), hidden: options?.hidden }
+    const created = { ...initialSession, id: `created-${sessions.size}`, name: undefined, messages: [], hidden: options?.hidden }
     sessions.set(created.id, created)
     return structuredClone(created)
   },
@@ -102,6 +103,7 @@ const overrides: Partial<ElectronAPI> = {
   },
   rewindSession: () => host.rewind(),
   sessionCommand: (async (_id: string, command: { type: string; planPath?: string; draftInputSnapshot?: string }) => {
+    if (command.type === 'deleteIfEmpty') cleanupRequests.push(_id)
     if (command.type === 'setPendingPlanExecution') {
       pendingPlan = {
         planPath: command.planPath!, draftInputSnapshot: command.draftInputSnapshot,
@@ -387,6 +389,26 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await settle()
     await settle()
     return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'new session: refused first message'() {
+    host.send = async () => ({ accepted: false, error: 'disk full' })
+    navigate(routes.action.newSession({ input: 'hello', send: true }), {
+      attachments: [{ name: 'mine.txt', path: 'mine.txt', type: 'text', mimeType: 'text/plain', size: 4, text: 'mine' }],
+    })
+    await until('first send', () => sent.length)
+    const { sessionId } = sent[0]!
+    await settle()
+    const failed = composer()
+    const reason = document.body.innerText.includes('disk full')
+    const draft = await savedDraft(sessionId)
+    host.send = async () => {}
+    pressEnter()
+    await settle()
+    return {
+      cleanup: cleanupRequests.includes(sessionId), reason, failed, draft,
+      attempts: sent.map(({ text, files }) => ({ text, files })), after: composer(),
+    }
   },
 
   async 'send: rejected before it leaves'() {

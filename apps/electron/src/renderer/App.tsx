@@ -1479,6 +1479,8 @@ function AppContent() {
 
   // Auto-delete handler for empty sessions (fire-and-forget, no confirmation)
   const handleAutoDeleteEmptySession = useCallback(async (sessionId: string, focusReplacement = false) => {
+    // The host cannot see a rejected first message or its still-debounced draft.
+    if (sessionDrafts.getText(sessionId) || sessionDrafts.getAttachmentRefs(sessionId).length) return
     const deletedMeta = store.get(sessionMetaMapAtom).get(sessionId)
     try {
       const result = await window.electronAPI.sessionCommand(sessionId, { type: 'deleteIfEmpty' })
@@ -1491,7 +1493,7 @@ function AppContent() {
     } catch (error) {
       console.error('[App] Failed to auto-delete empty session:', error)
     }
-  }, [maintainBaseSessionAfterRemoval, store])
+  }, [maintainBaseSessionAfterRemoval, sessionDrafts, store])
 
   const handleFlagSession = useCallback((sessionId: string) => {
     updateSessionById(sessionId, { isFlagged: true })
@@ -1616,7 +1618,7 @@ function AppContent() {
     }
   }, [updateSessionById, store])
 
-  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean }) => {
+  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean; restoreDraftOnRejection?: boolean }) => {
     const receipt: SendReceipt = { draft: sendOptions?.draft, onAccepted: sendOptions?.onAccepted }
     let optimisticMessageId: string | undefined
     let wasProcessing = false
@@ -1845,6 +1847,14 @@ function AppContent() {
       if (outcome === 'accepted' && optimisticMessageId) sessionDrafts.confirm(optimisticMessageId)
       if (outcome === 'unknown' && (!previewStarted || rejected)) {
         if (optimisticMessageId) sessionDrafts.reject(optimisticMessageId)
+        if (sendOptions?.restoreDraftOnRejection) {
+          // A create-and-send action bypassed the composer. Preserve any edits made while waiting.
+          const current = sessionDrafts.snapshot(sessionId)
+          sessionDrafts.replace(sessionId, {
+            text: [message, current.text].filter(Boolean).join('\n\n'),
+            attachments: [...(attachments ?? []), ...current.attachments],
+          })
+        }
         return 'rejected' as const
       }
       return outcome
