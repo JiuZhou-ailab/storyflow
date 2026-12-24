@@ -17,6 +17,7 @@ import { getSessionFilePath, getSessionPlansPath, loadSession as loadStoredSessi
 import { clearMetrics, configurePerfTracking } from '@craft-agent/shared/utils'
 import type { HandlerFn, RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handlers/handler-deps'
+import { registerLabelsHandlers } from '../handlers/rpc/labels'
 import { registerSessionsHandlers } from '../handlers/rpc/sessions'
 import { runIsolatedJson } from './isolated-test-runner'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
@@ -171,11 +172,13 @@ describe('sendMessage durability', () => {
       push() {},
       async invokeClient() { return undefined },
     }
-    registerSessionsHandlers(server, {
+    const deps = {
       sessionManager: sm,
       oauthFlowStore: {} as HandlerDeps['oauthFlowStore'],
       platform: { logger: { error() {} } } as HandlerDeps['platform'],
-    })
+    }
+    registerSessionsHandlers(server, deps)
+    registerLabelsHandlers(server, deps)
     return handlers
   }
 
@@ -651,6 +654,59 @@ describe('sendMessage durability', () => {
     await remove()
     expect(removedEvents).toEqual(['keep-me'])
     expect(readPersistedMessageIds(managed.id)).toEqual([])
+  })
+
+  it('persists model changes from live and cold transcripts, including clearing the override', async () => {
+    const managed = buildSession('model-metadata')
+    managed.messages.push({ id: 'live', role: 'user', content: 'live message', timestamp: 1 })
+    await sm.updateSessionModel(managed.id, managed.workspace.id, 'test-model')
+    expect(readPersistedMessageIds(managed.id)).toEqual(['live'])
+    expect(loadStoredSession(tmpRoot, managed.id)?.model).toBe('test-model')
+
+    managed.messages = []
+    managed.messagesLoaded = false
+    await sm.updateSessionModel(managed.id, managed.workspace.id, null)
+    expect(managed.messages.map(message => message.id)).toEqual(['live'])
+    expect(readPersistedMessageIds(managed.id)).toEqual(['live'])
+    expect(loadStoredSession(tmpRoot, managed.id)?.model).toBeUndefined()
+  })
+
+  it('removes a deleted label from live state before a later save can restore it', async () => {
+    const managed = buildSession('live-labels')
+    managed.labels = ['bug::1', 'keep']
+    managed.messages.push({ id: 'new', role: 'user', content: 'new message', timestamp: 1 })
+    sm.withProjectLifecycle = async (_id, work) => work(managed.workspace)
+    const remove = rpcHandlers().get(RPC_CHANNELS.labels.DELETE)!
+    expect(await remove(rpcContext, managed.workspace.id, 'bug')).toEqual({ stripped: 1 })
+    expect(managed.labels).toEqual(['keep'])
+    expect(readPersistedMessageIds(managed.id)).toEqual(['new'])
+    await sm.pinSession(managed.id)
+    expect(loadStoredSession(tmpRoot, managed.id)?.labels).toEqual(['keep'])
+  })
+
+  it('commits a queued send before a concurrent pin waits for its deferred snapshot', async () => {
+    const managed = buildSession('queue-pin')
+    managed.isProcessing = true
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const writer = injectDiskFull(async () => {
+      started.resolve()
+      await resume.promise
+      return false
+    })
+    try {
+      const sending = sendViaRpc(managed.id, 'queued', { optimisticMessageId: 'queued' })
+      await started.promise
+      const pinning = sm.pinSession(managed.id)
+      resume.resolve()
+      await Promise.all([sending, pinning])
+      expect(readPersistedMessageIds(managed.id)).toEqual(['queued'])
+      expect(loadStoredSession(tmpRoot, managed.id)?.isPinned).toBe(true)
+      expect(sessionPersistenceQueue.hasPending(managed.id)).toBe(false)
+    } finally {
+      resume.resolve()
+      writer.mockRestore()
+    }
   })
 
   it('discards a failed queued send even if the active turn completes while that write is pending', async () => {

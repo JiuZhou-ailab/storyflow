@@ -11,7 +11,7 @@ import {
 } from '@craft-agent/shared/agent'
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
-import { updateSessionMetadata, type SessionStatus } from '@craft-agent/shared/sessions'
+import type { SessionStatus } from '@craft-agent/shared/sessions'
 import {
   grantWorkspaceWorkingDirectory,
   isFreeConversationWorkspaceId,
@@ -429,11 +429,8 @@ export class SessionCrudMetadata {
       if (shouldUpdateConnection) {
         managed.llmConnection = targetConnection
       }
-      const updates: { model?: string; llmConnection?: string } = { model: model ?? undefined }
-      if (shouldUpdateConnection) {
-        updates.llmConnection = targetConnection
-      }
-      await updateSessionMetadata(managed.workspace.rootPath, sessionId, updates)
+      this.deps.persistSession(managed)
+      await this.deps.flushSession(managed.id)
       // A connection change is refreshed by getOrCreateAgent after auth is
       // reinitialized. Do not transiently apply the new model to the old runtime.
       if (managed.agent && !connectionChanged) {
