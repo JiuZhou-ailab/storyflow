@@ -45,7 +45,6 @@ const playgroundValue: AppShellContextType = {
   refreshLlmConnections: async () => {},
   getDraft: () => '',
   getDraftAttachmentRefs: () => [],
-  hydrateDraftAttachments: async () => [],
   onCreateSession: (async () => {
     throw new Error('[Playground] onCreateSession is not available')
   }) as AppShellContextType['onCreateSession'],

@@ -52,6 +52,8 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type QueuedInputMessage, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
+import { flushSync } from 'react-dom'
+import { canRestoreWithoutPrompt, type ComposerSnapshot } from '@/lib/drafts'
 import { readQueuedAttachments } from "@/lib/queued-attachments"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
@@ -255,8 +257,6 @@ interface ChatDisplayProps {
   workspaceRootPath?: string | null
   /** Create a child session for branch/rewind actions. */
   onCreateSession?: (workspaceId: string, options?: CreateSessionOptions) => Promise<Session>
-  /** Seed draft input for a newly-created session. */
-  onDraftInputChange?: (sessionId: string, value: string) => void
   /** Empty-chat opening prompt, resolved by the parent context boundary. */
   chatOpening?: ChatOpeningPrompt
   /** Execute an explicit project action from the empty-chat opening. */
@@ -797,7 +797,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   refreshLlmConnections,
   workspaceRootPath,
   onCreateSession,
-  onDraftInputChange,
   chatOpening = resolveChatOpeningPrompt({}),
   onChatOpeningCommand,
   isFocusedPanel = true,
@@ -1579,7 +1578,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
       forceQueuePreview: session?.isProcessing === true,
     })
-    if (outcome === 'rejected') return outcome
+    if (outcome !== 'accepted') return outcome
 
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
@@ -1805,52 +1804,83 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   tRef.current = t
 
   const rewindPendingRef = React.useRef(false)
+  const composer = React.useRef<ComposerSnapshot>({ text: '', attachments: [] })
+  composer.current = { text: inputValue ?? '', attachments: attachmentsValue ?? [] }
   const handleRewindUserMessage = useCallback(async (message: Message) => {
-    if (!session) return
-    if (message.role !== 'user') return
-    if (rewindPendingRef.current) return
-
-    if (!onDraftInputChange) {
+    const scope = queuedEditScopeRef.current
+    if (!session || !scope || message.role !== 'user' || rewindPendingRef.current) return
+    if (!onInputChange || !onAttachmentsChange) {
       toast.error(t('chat.rewindUnavailable'))
       return
     }
 
-    const content = typeof message.content === 'string' ? message.content : undefined
-    const restoreDraft = (draftText: string) => {
-      onDraftInputChange(session.id, draftText)
-      window.dispatchEvent(new CustomEvent('craft:restore-input', {
-        detail: { sessionId: session.id, text: draftText },
-      }))
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('craft:focus-input', {
-          detail: { sessionId: session.id },
-        }))
-      }, 80)
+    const snapshot = () => {
+      flushSync(() => {
+        window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId: session.id } }))
+      })
+      return composer.current
     }
-
+    const before = snapshot()
+    const content = message.content
     rewindPendingRef.current = true
     try {
+      // Validate original bytes before the Host can truncate the transcript.
+      const attachments = await readQueuedAttachments(message.attachments ?? [])
+      if (queuedEditScopeRef.current !== scope) return
+      const restoreDraft = (draftText: string) => {
+        const apply = (target: ComposerSnapshot, confirmed?: ComposerSnapshot) => {
+          if (queuedEditScopeRef.current !== scope) {
+            toast.error(t('chat.rewindUnavailable'))
+            return
+          }
+          const current = snapshot()
+          const unchanged = confirmed && confirmed.text === current.text &&
+            confirmed.attachments === current.attachments
+          if (!unchanged && !canRestoreWithoutPrompt(before, current)) {
+            toast.info(t('chat.replaceDraftTitle'), {
+              duration: Infinity,
+              cancel: { label: t('chat.keepDraft'), onClick: () => {} },
+              action: { label: t('chat.replaceDraft'), onClick: () => apply(target, current) },
+            })
+            return
+          }
+          onInputChange(target.text)
+          onAttachmentsChange(target.attachments)
+          requestAnimationFrame(() => {
+            if (queuedEditScopeRef.current === scope) textareaRef.current?.focus()
+          })
+          if (current.text || current.attachments.length) {
+            toast.info(t('chat.replaceDraft'), {
+              duration: Infinity,
+              action: { label: t('toast.undo'), onClick: () => apply(current, target) },
+            })
+          }
+        }
+        apply({ text: draftText, attachments })
+      }
+
       const result = await window.electronAPI.rewindSession(session.id, message.id)
       if (!result.success) {
         toast.warning(t('chat.rewindLegacyUnavailable'), {
           description: t('chat.rewindLegacyDescription'),
-          action: content === undefined ? undefined : {
+          action: {
             label: t('chat.restoreToInput'),
             onClick: () => restoreDraft(content),
           },
         })
         return
       }
-      const draftText = result.draftText ?? content ?? ''
-      restoreDraft(draftText)
       toast.success(t('chat.rewindReady'))
+      restoreDraft(result.draftText ?? content ?? '')
     } catch (error) {
       console.error('[ChatDisplay] Failed to rewind conversation:', error)
-      toast.error(t('chat.rewindFailed'))
+      toast.error(t('chat.rewindFailed'), {
+        description: error instanceof Error ? error.message : undefined,
+      })
     } finally {
       rewindPendingRef.current = false
     }
-  }, [onDraftInputChange, session, t])
+  }, [onInputChange, onAttachmentsChange, session, t, textareaRef])
   const handleRewindUserMessageRef = React.useRef(handleRewindUserMessage)
   handleRewindUserMessageRef.current = handleRewindUserMessage
 
@@ -2183,23 +2213,22 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             onOpenFile={onOpenFile}
                             onOpenUrl={onOpenUrl}
                             sessionId={session?.id}
-                            onRetry={turn.message.role === 'error' ? () => {
+                            onRetry={turn.message.role === 'error' ? async () => {
                               const msgs = sessionMessagesRef.current
                               if (!msgs) return
                               const lastUserMsg = findRetryTargetUserMessage(msgs, turn.message.id)
                               if (!lastUserMsg) return
-                              if (!lastUserMsg.attachments?.length) {
-                                void onSendMessageRef.current(lastUserMsg.content)
-                                return
-                              }
-                              void readQueuedAttachments(lastUserMsg.attachments)
-                                .then(attachments => onSendMessageRef.current(lastUserMsg.content, attachments))
-                                .catch(error => {
-                                  console.error('[ChatDisplay] Failed to restore attachments for retry:', error)
-                                  toast.error(tRef.current('toast.failedToOpenFile'), {
-                                    description: error instanceof Error ? error.message : undefined,
-                                  })
+                              const send = onSendMessageRef.current
+                              try {
+                                const files = lastUserMsg.attachments?.length
+                                  ? await readQueuedAttachments(lastUserMsg.attachments)
+                                  : undefined
+                                await send(lastUserMsg.content, files)
+                              } catch (error) {
+                                toast.error(tRef.current('toast.failedToOpenFile'), {
+                                  description: error instanceof Error ? error.message : undefined,
                                 })
+                              }
                             } : undefined}
                           />
                         </div>
@@ -2594,7 +2623,7 @@ interface MessageBubbleProps {
   /** Compact mode - reduces padding for popover embedding */
   compactMode?: boolean
   /** Callback to resend the user message that preceded an error */
-  onRetry?: () => void
+  onRetry?: () => void | Promise<void>
   /** Callback to edit this user message in a rewind branch */
   onEdit?: () => void
 }

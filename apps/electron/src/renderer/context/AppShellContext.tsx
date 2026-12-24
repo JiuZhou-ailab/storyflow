@@ -68,8 +68,6 @@ export interface AppShellContextType {
   getDraft: (sessionId: string) => string
   /** Get persisted attachment refs (path + name) for a session's draft - no file IO */
   getDraftAttachmentRefs: (sessionId: string) => import('@craft-agent/shared/config').DraftAttachmentRef[]
-  /** Hydrate persisted attachment refs into full FileAttachment objects (async, reads files) */
-  hydrateDraftAttachments: (sessionId: string) => Promise<FileAttachment[]>
   /** All enabled sources for this workspace - provided by AppShell component */
   enabledSources?: LoadedSource[]
   /** All skills for this workspace - provided by AppShell component (for @mentions) */
@@ -237,7 +235,7 @@ const SessionReadActionsContext = createContext<SessionReadActionsContextType | 
 
 interface SessionDraftActionsContextType {
   getDraft: AppShellContextType['getDraft']
-  hydrateDraftAttachments: AppShellContextType['hydrateDraftAttachments']
+  getDraftAttachmentRefs: AppShellContextType['getDraftAttachmentRefs']
   onInputChange: AppShellContextType['onInputChange']
   onAttachmentsChange: AppShellContextType['onAttachmentsChange']
 }
@@ -364,12 +362,12 @@ export function AppShellProvider({
 
   const sessionDraftActions = React.useMemo<SessionDraftActionsContextType>(() => ({
     getDraft: value.getDraft,
-    hydrateDraftAttachments: value.hydrateDraftAttachments,
+    getDraftAttachmentRefs: value.getDraftAttachmentRefs,
     onInputChange: value.onInputChange,
     onAttachmentsChange: value.onAttachmentsChange,
   }), [
     value.getDraft,
-    value.hydrateDraftAttachments,
+    value.getDraftAttachmentRefs,
     value.onInputChange,
     value.onAttachmentsChange,
   ])

@@ -166,12 +166,14 @@ describe('ChatDisplay search performance contract', () => {
     expect(chatDisplaySource).not.toContain('prev.onEdit === next.onEdit')
   })
 
-  test('rewinds restore draft text into the composer via craft:restore-input', () => {
-    // onDraftInputChange only updates App's draft ref; ChatPage owns local input state
-    // and only re-syncs when craft:restore-input fires (same path as abort restore).
-    expect(chatDisplaySource).toContain('window.electronAPI.rewindSession(session.id, message.id)')
-    expect(chatDisplaySource).toContain("new CustomEvent('craft:restore-input'")
-    expect(chatDisplaySource).toContain('detail: { sessionId: session.id, text: draftText }')
+  test('rewinds validate originals before truncation and restore both draft fields', () => {
+    const rewind = chatDisplaySource.slice(chatDisplaySource.indexOf('const handleRewindUserMessage ='))
+    const read = rewind.indexOf('await readQueuedAttachments(message.attachments')
+    expect(read).toBeGreaterThan(0)
+    expect(rewind.indexOf('window.electronAPI.rewindSession(session.id, message.id)')).toBeGreaterThan(read)
+    expect(rewind).toContain('onInputChange(target.text)')
+    expect(rewind).toContain('onAttachmentsChange(target.attachments)')
+    expect(rewind).toContain('canRestoreWithoutPrompt(before, current)')
   })
 
   test('legacy rewinds offer a localized draft-only recovery', () => {

@@ -78,3 +78,21 @@ export function handleErrorMessageAction(
     }
   }
 }
+
+const retryingMessages = new Set<string>()
+
+export async function runRetry(
+  messageId: string,
+  retry: () => void | Promise<void>,
+  setBusy: (busy: boolean) => void,
+) {
+  if (retryingMessages.has(messageId)) return
+  retryingMessages.add(messageId)
+  setBusy(true)
+  try {
+    await retry()
+  } finally {
+    retryingMessages.delete(messageId)
+    setBusy(false)
+  }
+}

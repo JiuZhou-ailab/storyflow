@@ -321,3 +321,22 @@ describe('interaction perf contracts (ADR-0001 CI proxy)', () => {
     expect(tabStripSource).toContain('registerRightWorkspaceTabCloser(')
   })
 })
+
+describe('draft lifetime across workspace switches and submissions', () => {
+  it('keeps saved session drafts on switch and captures the value before scheduling disk IO', () => {
+    expect(appSource).not.toContain('sessionDraftsRef.current.clear()')
+    const save = appSource.slice(appSource.indexOf('const schedulePersistDraft ='), appSource.indexOf('const handleInputChange ='))
+    expect(save).toMatch(/const draft = sessionDraftsRef\.current\.get\(sessionId\)[\s\S]*setTimeout\([\s\S]*setDraft\(sessionId, draft\)/)
+  })
+
+  it('keeps text and files on unknown or rejected sends', () => {
+    const submit = freeFormInputSource.slice(freeFormInputSource.indexOf('const submitMessage ='))
+    expect(submit).toMatch(/await onSubmit\([\s\S]*?if \(outcome !== 'accepted'\) return[\s\S]*?clearInputDraft\(\)[\s\S]*?setAttachments\(\[\]\)/)
+  })
+
+  it('takes a read-only plan snapshot and checks acceptance and intervening edits before clearing', () => {
+    const approve = freeFormInputSource.slice(freeFormInputSource.indexOf('const handleApprovePlan ='), freeFormInputSource.indexOf('const handleApprovePlanWithCompact ='))
+    expect(approve).not.toContain('consumeInputDraftSnapshot')
+    expect(approve).toMatch(/await onSubmitRef\.current\(text, undefined\)[\s\S]*?outcome === 'accepted'.*inputRef\.current === snapshot.*clearInputDraft\(\)/)
+  })
+})

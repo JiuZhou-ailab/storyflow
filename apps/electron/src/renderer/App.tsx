@@ -44,7 +44,8 @@ import { NavigationProvider } from '@/contexts/NavigationContext'
 import { GLOBAL_SETTINGS_SUBPAGES, SettingsDialog } from '@/pages/settings/SettingsNavigator'
 import { navigate, routes, type NavigateOptions, type Route } from './lib/navigate'
 import { WINDOW_STARTUP_SOURCE_PARAM } from '../shared/routes'
-import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
+import { reconcileFailedSend } from './lib/send-recovery'
+import { toDraftRef } from './lib/drafts'
 import { readQueuedAttachments } from './lib/queued-attachments'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
@@ -1595,6 +1596,9 @@ function AppContent() {
   }, [updateSessionById, store])
 
   const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & { forceQueuedUserMessage?: boolean }) => {
+    let optimisticMessageId: string | undefined
+    let wasProcessing = false
+    let previewStarted = false
     try {
       const session = store.get(sessionAtomFamily(sessionId))
       const connectionSlug = resolveEffectiveConnectionSlug(
@@ -1749,7 +1753,9 @@ function AppContent() {
       // event. Flag mid-stream sends as queued so the composer queue preview
       // appears immediately. The backend now treats ordinary mid-stream sends
       // as queue-only; explicit interruption is a separate queued-item action.
-      const optimisticMessageId = hideUserMessage ? undefined : generateMessageId()
+      wasProcessing = store.get(sessionAtomFamily(sessionId))?.isProcessing === true
+      previewStarted = true
+      optimisticMessageId = hideUserMessage ? undefined : generateMessageId()
 
       if (!hideUserMessage) {
         const userMessage: Message = {
@@ -1787,18 +1793,33 @@ function AppContent() {
       return 'accepted' as const
     } catch (error) {
       console.error('Failed to send message:', error)
-      updateSessionById(sessionId, (s) => ({
-        isProcessing: false,
-        messages: [
-          ...s.messages,
-          {
+      // GET_MESSAGES includes Host memory before the durability flush. Only an
+      // accepted user_message event can substitute for a lost RPC acknowledgement.
+      const beforeLookup = store.get(sessionAtomFamily(sessionId))
+      const host = previewStarted
+        ? await withTimeout(window.electronAPI.getSessionMessages(sessionId), SESSION_RPC_TIMEOUT_MS, 'getSessionMessages')
+          .catch(() => null)
+        : null
+      const current = store.get(sessionAtomFamily(sessionId))
+      if (optimisticMessageId && current?.messages.some(m =>
+        m.id === optimisticMessageId && m.role === 'user' && m.isPending === false
+      )) return 'accepted' as const
+
+      updateSessionById(sessionId, (s) => {
+        const recovery = previewStarted
+          ? reconcileFailedSend(s, host, optimisticMessageId, wasProcessing)
+          : s
+        return {
+          // A newer event may have completed or started a turn during the lookup.
+          isProcessing: s !== beforeLookup ? s.isProcessing : recovery.isProcessing,
+          messages: [...recovery.messages, {
             id: generateMessageId(),
             role: 'error' as const,
             content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
-            timestamp: Date.now()
-          }
-        ]
-      }))
+            timestamp: Date.now(),
+          }],
+        }
+      })
       return 'unknown' as const
     }
   }, [
@@ -1857,40 +1878,9 @@ function AppContent() {
   }, [])
 
   // Getter for persisted attachment refs (path + name only — not hydrated files).
-  // Consumers that need FileAttachment objects should call hydrateDraftAttachments.
   const getDraftAttachmentRefs = useCallback((sessionId: string): DraftAttachmentRef[] => {
     const attachments = sessionDraftsRef.current.get(sessionId)?.attachments
     return Array.isArray(attachments) ? attachments : []
-  }, [])
-
-  // Hydrate persisted attachment refs into full FileAttachment objects.
-  //  - Track C (ref.content set): reconstruct directly from the inlined bytes.
-  //  - Track P (path-only): re-read from disk via the readUserAttachment RPC.
-  // Missing/moved files on Track P are silently dropped with a console warn — same
-  // UX as any other editor draft restore when the backing file is gone.
-  const hydrateDraftAttachments = useCallback(async (sessionId: string): Promise<FileAttachment[]> => {
-    const attachments = sessionDraftsRef.current.get(sessionId)?.attachments
-    const refs = Array.isArray(attachments) ? attachments : []
-    if (refs.length === 0) return []
-    const results = await Promise.all(
-      refs.map(async (ref) => {
-        if (ref.content) {
-          return attachmentFromContentRef(ref)
-        }
-        try {
-          const attachment = await window.electronAPI.readUserAttachment(ref.path)
-          if (!attachment) {
-            console.warn('[drafts] Attachment missing on restore, dropping:', ref.path)
-            return null
-          }
-          return { ...attachment, name: ref.name }
-        } catch (err) {
-          console.warn('[drafts] Failed to restore attachment, dropping:', ref.path, err)
-          return null
-        }
-      })
-    )
-    return results.filter((a): a is FileAttachment => a !== null)
   }, [])
 
   // Write a debounced snapshot of the current ref entry to disk.
@@ -1899,8 +1889,8 @@ function AppContent() {
     if (existingTimeout) {
       clearTimeout(existingTimeout)
     }
+    const draft = sessionDraftsRef.current.get(sessionId) ?? { text: '' }
     const timeout = setTimeout(() => {
-      const draft = sessionDraftsRef.current.get(sessionId) ?? { text: '' }
       window.electronAPI.setDraft(sessionId, draft)
       draftSaveTimeoutRef.current.delete(sessionId)
     }, DRAFT_SAVE_DEBOUNCE_MS)
@@ -2146,7 +2136,7 @@ function AppContent() {
       setPendingCredentials(new Map())
       setPendingUserQuestions(new Map())
       setSessionOptions(new Map())
-      sessionDraftsRef.current.clear()
+      // Drafts and pending saves are keyed by session across workspace switches.
       store.set(sourcesAtom, [])
       store.set(skillsAtom, [])
       store.set(sessionMetadataReadyAtom, false)
@@ -2622,7 +2612,6 @@ function AppContent() {
     refreshLlmConnections,
     getDraft,
     getDraftAttachmentRefs,
-    hydrateDraftAttachments,
     // Session callbacks
     onCreateSession: handleCreateSession,
     onSendMessage: handleSendMessage,
@@ -2674,7 +2663,6 @@ function AppContent() {
     refreshLlmConnections,
     getDraft,
     getDraftAttachmentRefs,
-    hydrateDraftAttachments,
     handleCreateSession,
     handleSendMessage,
     handleRenameSession,

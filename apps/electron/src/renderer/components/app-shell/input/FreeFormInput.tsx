@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import type { ModelPricing } from '@craft-agent/shared/billing'
+import type { DraftFile } from '@/lib/drafts'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 
 import * as storage from '@/lib/local-storage'
@@ -559,7 +560,9 @@ export function FreeFormInput({
   // Sync FROM parent on mount/change (for restoring drafts)
   // Sync TO parent on blur/submit (debounced persistence)
   const [input, setInput] = React.useState(() => coerceInputText(inputValue))
-  const [attachments, setAttachments] = React.useState<FileAttachment[]>(attachmentsValue ?? [])
+  const [localAttachments, setLocalAttachments] = React.useState<FileAttachment[]>([])
+  const attachments: DraftFile[] = attachmentsValue ?? localAttachments
+  const unresolvedFiles = attachments.some(file => file.draftStatus)
   const submitInFlight = React.useRef(false)
   const [dismissedSuggestionReplyId, setDismissedSuggestionReplyId] = React.useState<string>()
 
@@ -567,36 +570,14 @@ export function FreeFormInput({
   const attachmentsRef = React.useRef(attachments)
   attachmentsRef.current = attachments
 
-  // Seed from parent when `attachmentsValue` changes (e.g., switching sessions).
-  // `skipPersistRef` tells the save effect below that the next `attachments` change
-  // is a prop-driven seed, not user intent — otherwise we'd echo the seed back to
-  // the parent and risk persisting A's attachments under B's sessionId.
-  const attachmentsRefsKey = React.useMemo(() => {
-    if (!attachmentsValue) return ''
-    return attachmentsValue.map(a => a.path).join('|')
-  }, [attachmentsValue])
-  const prevAttachmentsRefsKey = React.useRef(attachmentsRefsKey)
-  const skipPersistRef = React.useRef(true) // treat initial mount as a prop-seed
-  React.useEffect(() => {
-    if (attachmentsValue === undefined) return
-    if (attachmentsRefsKey === prevAttachmentsRefsKey.current) return
-    prevAttachmentsRefsKey.current = attachmentsRefsKey
-    skipPersistRef.current = true
-    setAttachments(attachmentsValue)
-  }, [attachmentsValue, attachmentsRefsKey])
-
-  // Persist user-initiated attachment changes back to the parent. The parent stores
-  // refs (path + name) and debounces the disk write, so we fire eagerly on every
-  // change — add/remove/send-clear.
-  const onAttachmentsChangeRef = React.useRef(onAttachmentsChange)
-  onAttachmentsChangeRef.current = onAttachmentsChange
-  React.useEffect(() => {
-    if (skipPersistRef.current) {
-      skipPersistRef.current = false
-      return
-    }
-    onAttachmentsChangeRef.current?.(attachments)
-  }, [attachments])
+  // Publish edits immediately so an asynchronous restore can merge against the latest list.
+  const controlledAttachments = attachmentsValue !== undefined
+  const setAttachments = React.useCallback((update: React.SetStateAction<FileAttachment[]>) => {
+    const next = typeof update === 'function' ? update(attachmentsRef.current) : update
+    attachmentsRef.current = next
+    if (!controlledAttachments) setLocalAttachments(next)
+    onAttachmentsChange?.(next)
+  }, [controlledAttachments, onAttachmentsChange])
 
   // Optimistic state for source selection - updates UI immediately before IPC round-trip completes
   const [optimisticSourceSlugs, setOptimisticSourceSlugs] = React.useState(enabledSourceSlugs)
@@ -786,7 +767,9 @@ export function FreeFormInput({
 
   const clearInputDraft = React.useCallback(() => {
     setInput('')
+    inputRef.current = ''
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current)
+    syncTimeoutRef.current = null
     onInputChange?.('')
     prevInputValueRef.current = ''
   }, [onInputChange])
@@ -817,11 +800,13 @@ export function FreeFormInput({
     }
   }, [llmConnections, refreshLlmConnections, t])
 
-  const consumeInputDraftSnapshot = React.useCallback((): string => {
-    const snapshot = inputRef.current.trim()
-    clearInputDraft()
-    return snapshot
-  }, [clearInputDraft])
+  const clearInputDraftRef = React.useRef(clearInputDraft)
+  clearInputDraftRef.current = clearInputDraft
+  const mounted = React.useRef(false)
+  React.useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   type PlanApprovalEventDetail = {
     sessionId?: string
@@ -858,21 +843,22 @@ export function FreeFormInput({
       if (detail?.sessionId && detail.sessionId !== sessionId) {
         return
       }
-      if (!await enablePlanExecution()) return
+      const snapshot = detail?.includeDraftInput !== false ? inputRef.current : undefined
+      if (!await enablePlanExecution() || !mounted.current) return
 
-      const shouldIncludeDraft = detail?.includeDraftInput !== false
-      const draftInput = shouldIncludeDraft ? consumeInputDraftSnapshot() : ''
+      const draftInput = snapshot?.trim() ?? ''
       const text = buildPlanApprovalMessage({
         planPath: detail?.planPath,
         draftInput,
       })
 
-      onSubmitRef.current(text, undefined)
+      const outcome = await onSubmitRef.current(text, undefined)
+      if (outcome === 'accepted' && mounted.current && inputRef.current === snapshot) clearInputDraft()
     }
 
     window.addEventListener('craft:approve-plan', handleApprovePlan)
     return () => window.removeEventListener('craft:approve-plan', handleApprovePlan)
-  }, [sessionId, enablePlanExecution, consumeInputDraftSnapshot])
+  }, [sessionId, enablePlanExecution, clearInputDraft])
 
   // Listen for craft:approve-plan-with-compact events (Accept & Compact option)
   // This compacts the conversation first, then executes the plan.
@@ -884,11 +870,11 @@ export function FreeFormInput({
       if (detail?.sessionId && detail.sessionId !== sessionId) {
         return
       }
-      if (!await enablePlanExecution()) return
+      const snapshot = detail?.includeDraftInput !== false ? inputRef.current : undefined
+      if (!await enablePlanExecution() || !mounted.current) return
 
       const planPath = detail?.planPath
-      const shouldIncludeDraft = detail?.includeDraftInput !== false
-      const draftInputSnapshot = shouldIncludeDraft ? consumeInputDraftSnapshot() : ''
+      const draftInputSnapshot = snapshot?.trim() ?? ''
 
       // Persist the pending plan execution state BEFORE sending /compact.
       // This allows reload recovery if CMD+R happens during compaction.
@@ -901,12 +887,15 @@ export function FreeFormInput({
       }
 
       // Send /compact to trigger compaction
-      onSubmitRef.current('/compact', undefined)
+      const outcome = await onSubmitRef.current('/compact', undefined)
+      if (sessionId && outcome !== 'accepted') {
+        await window.electronAPI.sessionCommand(sessionId, { type: 'clearPendingPlanExecution' })
+      }
     }
 
     window.addEventListener('craft:approve-plan-with-compact', handleApprovePlanWithCompact)
     return () => window.removeEventListener('craft:approve-plan-with-compact', handleApprovePlanWithCompact)
-  }, [sessionId, enablePlanExecution, consumeInputDraftSnapshot])
+  }, [sessionId, enablePlanExecution])
 
   // Reload recovery: Check for pending plan execution on mount.
   // If the page reloaded after compaction completed (awaitingCompaction = false),
@@ -945,7 +934,12 @@ export function FreeFormInput({
           planPath: pending.planPath,
           draftInput: pending.draftInputSnapshot,
         })
-        onSubmitRef.current(executionMessage, undefined)
+        const snapshot = inputRef.current
+        const outcome = await onSubmitRef.current(executionMessage, undefined)
+        if (outcome === 'accepted' && mounted.current && pending.draftInputSnapshot &&
+            snapshot.trim() === pending.draftInputSnapshot && inputRef.current === snapshot) {
+          clearInputDraftRef.current()
+        }
 
         await window.electronAPI.sessionCommand(sessionId, {
           type: 'clearPendingPlanExecution',
@@ -1296,7 +1290,7 @@ export function FreeFormInput({
           return null
         }
       })
-      if (loadedAttachments.length > 0) {
+      if (mounted.current && loadedAttachments.length > 0) {
         setAttachments(prev => draftVersion === attachmentDraftVersion.current ? [...prev, ...loadedAttachments] : prev)
       }
     } finally {
@@ -1388,7 +1382,7 @@ export function FreeFormInput({
     setAttachments(prev => [...prev, attachment])
     // Focus input after adding attachment
     richInputRef.current?.focus()
-  }, []) // No deps needed - uses ref
+  }, [setAttachments])
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
@@ -1428,7 +1422,7 @@ export function FreeFormInput({
   // Submit message - backend handles queueing and interruption
   const submitMessage = React.useCallback(async () => {
     const hasContent = input.trim() || attachments.length > 0 || followUpItems.length > 0
-    if (!hasContent || disabled || attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current) return
+    if (!hasContent || disabled || unresolvedFiles || attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current) return
 
     // Tutorial may disable sending to guide user through specific steps
     if (disableSend) return
@@ -1454,7 +1448,7 @@ export function FreeFormInput({
         attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
         mentions.skills.length > 0 ? mentions.skills : undefined,
       )
-      if (outcome === 'rejected') return
+      if (outcome !== 'accepted') return
     } catch (error) {
       console.error('[FreeFormInput] Could not submit message:', error)
       return
@@ -1463,20 +1457,15 @@ export function FreeFormInput({
     }
 
     // A submission result must not clear text or attachments edited while it was pending.
-    if (inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
-    setInput('')
+    if (!mounted.current || inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
+    clearInputDraft()
     setAttachments([])
-    // Clear draft immediately (cancel any pending debounced sync)
-    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current)
-    onInputChange?.('')
-    onAttachmentsChange?.([])
-    prevInputValueRef.current = ''
 
     // Restore focus after state updates
     requestAnimationFrame(() => {
       richInputRef.current?.focus()
     })
-  }, [input, attachments, followUpItems, disabled, disableSend, attachmentsBusy, onInputChange, onAttachmentsChange, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
+  }, [input, attachments, followUpItems, disabled, disableSend, attachmentsBusy, unresolvedFiles, clearInputDraft, setAttachments, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {
@@ -2582,7 +2571,7 @@ export function FreeFormInput({
               size="icon"
               aria-label={t('shortcuts.sendMessage')}
               className="send-btn h-7 w-7 rounded-full shrink-0 ml-2"
-              disabled={!hasContent || disabled || disableSend || attachmentsBusy}
+              disabled={!hasContent || disabled || disableSend || attachmentsBusy || unresolvedFiles}
               data-tutorial="send-button"
             >
               <ArrowUp className="h-4 w-4" />

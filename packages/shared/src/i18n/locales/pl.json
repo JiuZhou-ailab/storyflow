@@ -341,6 +341,7 @@
   "chatInput.emptyDirectories": "Puste foldery: {{paths}}",
   "chatInput.failedPaths": "Nie udało się odczytać: {{paths}}",
   "chatInput.label": "Pole wiadomości",
+  "chatInput.missingAttachment": "Brak pliku. Usuń go, aby kontynuować.",
   "chatInput.placeholder.cycleModes": "Użyj Shift + Tab, aby przełączać się między trybami {{modes}}",
   "chatInput.placeholder.labels": "Wpisz #, aby dodać etykiety do tej rozmowy",
   "chatInput.placeholder.mention": "Wpisz @, aby wskazać pliki, foldery lub umiejętności",

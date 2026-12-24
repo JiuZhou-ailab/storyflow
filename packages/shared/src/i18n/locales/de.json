@@ -341,6 +341,7 @@
   "chatInput.emptyDirectories": "Leere Ordner: {{paths}}",
   "chatInput.failedPaths": "Lesefehler: {{paths}}",
   "chatInput.label": "Chat-Eingabe",
+  "chatInput.missingAttachment": "Datei fehlt. Zum Fortfahren entfernen.",
   "chatInput.placeholder.cycleModes": "Mit Shift + Tab zwischen {{modes}} wechseln",
   "chatInput.placeholder.labels": "# eingeben, um Labels auf diese Unterhaltung anzuwenden",
   "chatInput.placeholder.mention": "@ eingeben, um Dateien, Ordner oder Skills zu erwähnen",

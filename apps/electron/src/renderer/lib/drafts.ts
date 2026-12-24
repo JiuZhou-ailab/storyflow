@@ -84,3 +84,38 @@ export function attachmentFromContentRef(ref: DraftAttachmentRef): FileAttachmen
     thumbnailBase64: ref.content.thumbnailBase64,
   }
 }
+
+// Renderer-only placeholders keep the original reference removable while disk IO runs.
+// Object identity distinguishes two entries even when they point at the same path.
+export type DraftFile = FileAttachment & { draftStatus?: 'loading' | 'missing' }
+
+export function seedDraftFiles(refs: DraftAttachmentRef[]): DraftFile[] {
+  return refs.map(ref => attachmentFromContentRef(ref) ?? {
+    path: ref.path, name: ref.name, type: 'unknown', mimeType: '', size: 0, draftStatus: 'loading',
+  })
+}
+
+export async function loadDraftFiles(
+  seed: DraftFile[],
+  read: (path: string) => Promise<FileAttachment | null>,
+) {
+  const replacements = new Map<DraftFile, DraftFile>()
+  await Promise.all(seed.map(async file => {
+    if (!file.draftStatus) return
+    const loaded = await read(file.path).catch(() => null)
+    replacements.set(file, loaded
+      ? { ...loaded, path: file.path, name: file.name }
+      : { ...file, draftStatus: 'missing' })
+  }))
+  return (current: DraftFile[]) => current.map(file => replacements.get(file) ?? file)
+}
+
+export interface ComposerSnapshot {
+  text: string
+  attachments: DraftFile[]
+}
+
+export function canRestoreWithoutPrompt(before: ComposerSnapshot, current: ComposerSnapshot) {
+  return !current.text && !current.attachments.length &&
+    before.text === current.text && before.attachments === current.attachments
+}
