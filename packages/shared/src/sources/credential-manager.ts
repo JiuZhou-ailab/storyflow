@@ -1257,6 +1257,7 @@ export class SourceCredentialManager {
       await this.save(source, {
         ...cred,
         value: result.accessToken,
+        refreshToken: result.refreshToken || cred.refreshToken,
         expiresAt: result.expiresAt,
       });
 
