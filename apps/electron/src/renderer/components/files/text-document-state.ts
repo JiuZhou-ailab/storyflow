@@ -4,6 +4,7 @@
 import type { TextDocumentTarget, TextDocumentSnapshot } from '@craft-agent/shared/protocol'
 
 export interface DocumentState {
+  page?: TextDocumentSnapshot['page']
   content: string
   baseline: string
   version: string
@@ -102,18 +103,18 @@ export function updateDocument(model: DocumentModel, change: Partial<DocumentSta
   for (const listener of model.listeners) listener()
   notifyDocumentListeners()
 }
-export async function reloadDocument(model: DocumentModel, { discardConflict = false } = {}) {
+export async function reloadDocument(model: DocumentModel, { discardConflict = false, page = model.state.page?.index } = {}) {
   if (model.state.saving || (model.state.conflict && !discardConflict) || !flushDocument(model)) return
   const generation = ++model.generation
   try {
-    const result: TextDocumentSnapshot = await window.electronAPI.readTextDocument(model.target)
+    const result: TextDocumentSnapshot = await window.electronAPI.readTextDocument(page === undefined ? model.target : { ...model.target, page })
     if (generation !== model.generation) return
     if (model.state.content !== model.state.baseline) {
       if (result.version !== model.state.version) updateDocument(model, { conflict: true, error: 'conflict' })
       return
     }
     model.format = result.format
-    updateDocument(model, { content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, saveFailure: undefined, conflict: false })
+    updateDocument(model, { page: result.page, content: result.content, baseline: result.content, version: result.version, readOnly: result.readOnly, loading: false, error: result.reason ?? null, saveFailure: undefined, conflict: false })
   } catch (error) {
     if (generation === model.generation) updateDocument(model, { loading: false, readOnly: dirtyDocument(model) ? model.state.readOnly : true, error: String(error).includes('ENOENT') ? 'missing' : String(error) })
   }

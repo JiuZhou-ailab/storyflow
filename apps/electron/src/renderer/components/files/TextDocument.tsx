@@ -32,7 +32,21 @@ export function useDocumentAutosave(state: DocumentState | null, save: () => Pro
 
 const barButton = 'inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
 
-export type TextDocumentStatusKey = 'saving' | 'readOnly' | 'unsaved' | 'saved'
+export function documentErrorKey(error: string, dirty = false) {
+  if (error === 'conflict' || error === 'readOnly') return error
+  if (error === 'missing' || /ENOENT/.test(error)) return dirty ? 'missing' : 'notFound'
+  if (/EACCES|EPERM|EROFS|permission denied/i.test(error)) return 'permission'
+  if (/ENOSPC|EDQUOT/.test(error)) return 'diskFull'
+  if (/EBUSY|ETXTBSY/.test(error)) return 'busy'
+  if (/Unsupported text encoding/.test(error)) return 'encoding'
+  if (/Mixed or unsupported line endings/.test(error)) return 'lineEndings'
+  if (/Binary content/.test(error)) return 'binary'
+  if (/Attachment originals are immutable/.test(error)) return 'attachment'
+  if (/text editing limit|too large to read as text/.test(error)) return 'limit'
+  return 'failed'
+}
+
+export type TextDocumentStatusKey = 'loading' | 'saving' | 'readOnly' | 'unsaved' | 'saved'
 
 export function getTextDocumentStatus(model: DocumentModel, state: DocumentState): {
   status: TextDocumentStatusKey
@@ -40,9 +54,9 @@ export function getTextDocumentStatus(model: DocumentModel, state: DocumentState
   errorKey: string | null
 } {
   const documentError = state.error ?? state.saveFailure?.message
-  const errorKey = state.snapshotError ?? documentError ?? null
   const dirty = !!state.snapshotError || dirtyDocument(model)
-  const status: TextDocumentStatusKey = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
+  const errorKey = documentError ? documentErrorKey(documentError, dirty) : null
+  const status: TextDocumentStatusKey = state.loading ? 'loading' : state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
   return { status, dirty, errorKey }
 }
 
@@ -52,13 +66,14 @@ export function TextDocumentAlertBanner({ model, state, save }: {
 }) {
   const { t } = useTranslation()
   const { dirty, errorKey } = getTextDocumentStatus(model, state)
-  if (!errorKey) return null
-  const error = errorKey === 'conflict' || errorKey === 'missing' || errorKey === 'readOnly'
-    ? t(`textDocument.${errorKey}`)
-    : errorKey
+  const error = state.snapshotError ?? (errorKey && t(`textDocument.${errorKey}`))
+  if (!error) return null
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
       <span role="alert" className="mr-auto">{error}</span>
+      {!dirty && state.readOnly && !state.loading && (
+        <button type="button" className={barButton} onClick={() => { void reloadDocument(model) }}>{t('common.retry')}</button>
+      )}
       {state.conflict && <>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => {
@@ -93,6 +108,16 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
 /** Original-text view of a document; the bar is supplied by the host when it owns one. */
 export function TextDocumentSource({ model, state, searchTarget }: { model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchTarget }) {
   const { t } = useTranslation()
+  const page = state.page
+  if (page) return <>
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+      <span className="mr-auto">{t('textDocument.preview')}</span>
+      <button type="button" className={barButton} disabled={!page.index} onClick={() => void reloadDocument(model, { page: page.index - 1 })}>{t('table.previousPage')}</button>
+      <span role="status">{page.index + 1} / {page.count}</span>
+      <button type="button" className={barButton} disabled={page.index + 1 >= page.count} onClick={() => void reloadDocument(model, { page: page.index + 1 })}>{t('table.nextPage')}</button>
+    </div>
+    <pre key={page.index} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-sm leading-6">{state.content}</pre>
+  </>
   return state.loading
     ? <div role="status">{t('fileViewer.loadingContent')}</div>
     : <TextSource label={model.target.path} wrap={classifyFile(model.target.path).type === 'markdown'} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />

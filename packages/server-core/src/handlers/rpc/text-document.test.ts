@@ -42,10 +42,24 @@ test('editing rejects unsupported characters and reopens saved UTF-8 with BOM an
     expect(await readFile(path, 'utf8')).toBe('\uFEFF{\t已编辑\r\n')
     expect((await save(ctx, { path, version: saved.version, content })).status).toBe('saved')
     await writeFile(path, 'mixed\r\nlines\n')
-    expect((await read(ctx, { path })).readOnly).toBe(true)
-    await writeFile(path, Buffer.from([0xff, 0xfe]))
-    expect((await read(ctx, { path })).readOnly).toBe(true)
+    expect(await read(ctx, { path })).toMatchObject({ readOnly: true, content: 'mixed\nlines\n', reason: 'Mixed or unsupported line endings' })
+    await writeFile(path, Buffer.from([0xb4, 0xba, 0xb7, 0xe7])) // 春风 in GBK
+    expect(await read(ctx, { path })).toMatchObject({ readOnly: true, reason: 'Unsupported text encoding' })
 
+    const large = 'a'.repeat(65535) + '春风' + 'b'.repeat(65530) + '\r\n' + '章'.repeat(1750000)
+    await writeFile(path, large)
+    let preview = ''
+    for (let page = 0; ; page++) {
+      const result = await read(ctx, { path, page })
+      expect(result.readOnly).toBe(true)
+      expect(result.page.index).toBe(page)
+      expect(result.content.length).toBeLessThan(65540)
+      preview += result.content
+      if (page + 1 === result.page.count) break
+    }
+    expect(preview === large.replace('\r\n', '\n')).toBe(true)
+    await expect(save(ctx, { path, version: '', content: 'replacement' })).rejects.toThrow('5 MB')
+    await expect(read(ctx, { path, page: -1 })).rejects.toThrow()
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

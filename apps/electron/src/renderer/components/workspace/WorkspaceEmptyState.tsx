@@ -12,6 +12,7 @@ import {
 interface WorkspaceEmptyStateProps {
   workspaceName: string
   rootPath: string
+  hasUserContent?: boolean
   onCreateFile: () => void
   onImportFiles: () => void
   onOpenSkills: () => void
@@ -20,6 +21,7 @@ interface WorkspaceEmptyStateProps {
 export function WorkspaceEmptyState({
   workspaceName,
   rootPath,
+  hasUserContent = false,
   onCreateFile,
   onImportFiles,
   onOpenSkills,
@@ -28,7 +30,7 @@ export function WorkspaceEmptyState({
   const opening = resolveChatOpeningPrompt({
     workspaceName,
     isProject: true,
-    hasUserContent: false,
+    hasUserContent,
   })
 
   const runCommand = (command: ChatOpeningCommand) => {

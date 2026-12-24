@@ -1,13 +1,15 @@
 // input: A runtime-owned file identity and text editing commands
 // output: Versioned text snapshots and save outcomes
 // pos: Interactive text editing contract; independent of legacy file writes
-export interface TextDocumentTarget { path: string; sessionId?: string }
+export interface TextDocumentTarget { path: string; sessionId?: string; page?: number }
 export interface TextDocumentSnapshot {
   content: string
   version: string
   format: { bom: boolean; crlf: boolean }
   readOnly: boolean
   reason?: string
+  /** Present only for a bounded, read-only preview of an oversized file. */
+  page?: { index: number; count: number }
 }
 export interface TextDocumentSave extends TextDocumentTarget {
   /** Expected disk version; '' expects the file to be absent and recreates it. */

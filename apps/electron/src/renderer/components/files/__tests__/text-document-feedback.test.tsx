@@ -1,0 +1,58 @@
+import { beforeAll, expect, it, mock } from 'bun:test'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
+import { documentModel, releaseDocument, updateDocument, type DocumentState } from '../text-document-state'
+
+mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
+mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
+const i18n = setupI18n([initReactI18next]).cloneInstance({ lng: 'zh-Hans' })
+let TextDocumentBar: typeof import('../TextDocument').TextDocumentBar
+beforeAll(async () => {
+  TextDocumentBar = (await import('../TextDocument')).TextDocumentBar
+})
+
+function bar(state: Partial<DocumentState>) {
+  const model = documentModel('test', { path: '/feedback.txt' })
+  updateDocument(model, { loading: false, ...state })
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <TextDocumentBar model={model} state={model.state} save={async () => false} />
+    </I18nextProvider>,
+  )
+  updateDocument(model, { content: '', conflict: false })
+  releaseDocument(model)
+  return html
+}
+
+it('waits for permissions before reporting read-only', () => {
+  const html = bar({ loading: true })
+  expect(html).not.toContain('只读')
+  expect(html).toContain('正在加载…')
+})
+
+it('only promises a retained draft when there are local changes', () => {
+  const first = bar({ error: 'missing' })
+  expect(first).not.toContain(i18n.t('textDocument.missing'))
+  expect(first).toContain(i18n.t('common.retry'))
+  expect(bar({ error: 'missing', content: 'draft', readOnly: false })).toContain(i18n.t('textDocument.missing'))
+})
+
+for (const [error, key] of [
+  ['Unsupported text encoding', 'encoding'], ['Mixed or unsupported line endings', 'lineEndings'],
+  ['Error: EACCES: permission denied', 'permission'], ['ENOSPC', 'diskFull'], ['EBUSY', 'busy'],
+  ['File is too large to read as text', 'limit'],
+]) {
+  it(`explains ${error} in the active locale`, () => {
+    const html = bar({ error })
+    expect(html).not.toContain(`>${error}<`)
+    expect(html).toContain(i18n.t(`textDocument.${key}`))
+  })
+}
+
+it('offers retry with the permission fix after a rejected save', () => {
+  const html = bar({ readOnly: false, content: 'draft', saveFailure: { content: 'draft', message: 'Error: EACCES: permission denied' } })
+  expect(html).toContain(i18n.t('textDocument.permission'))
+  expect(html).toContain(i18n.t('common.retry'))
+  expect(html).not.toContain('EACCES')
+})

@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorKey, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -214,6 +214,7 @@ import {
   detectNovelProjectFromSearchResults,
   getLatestNovelFileChangesFromMessages,
   getNovelFileChangeActivityKey,
+  getNovelFileChangeSignature,
   getNovelWorkspaceRelativePath,
   getNovelWorkspaceCandidateRoots,
   normalizeRootPath,
@@ -221,6 +222,7 @@ import {
   closeNovelDocumentTab,
   isNovelWorkspaceFilePathInRoot,
   mapNativeWorkspaceCatalog,
+  mergeNewWorkspacePaths,
   mapSearchResultsToNovelWorkspaceFiles,
   NOVEL_WORKSPACE_DETECTION_QUERIES,
   shouldUseEmptyProjectStarterLayout,
@@ -1741,10 +1743,8 @@ function AppShellContent({
     })
   }, [activeSessionWorkingDirectory, effectiveSessionAtom, effectiveSessionFolderPath, novelFileChangeActivityKey, store])
   const latestNovelFileChangesSignature = React.useMemo(
-    () => latestNovelFileChanges
-      .map(change => `${change.id}:${change.filePath}:${change.changeKind}:${change.error ?? ''}`)
-      .join('\n'),
-    [latestNovelFileChanges]
+    () => getNovelFileChangeSignature(effectiveSessionId, latestNovelFileChanges),
+    [effectiveSessionId, latestNovelFileChanges]
   )
 
   const novelWorkspaceCandidateRoots = React.useMemo(
@@ -1782,7 +1782,7 @@ function AppShellContent({
   const novelWorkspaceLastRefreshKeyRef = React.useRef<string | null>(null)
   const ensureNovelDocumentSavedRef = React.useRef<() => Promise<boolean>>(async () => true)
   const latestNovelFileChangesSignatureRef = React.useRef('')
-  latestNovelFileChangesSignatureRef.current = latestNovelFileChangesSignature
+  latestNovelFileChangesSignatureRef.current = effectiveSessionIsProcessing ? '' : latestNovelFileChangesSignature
   const [novelProjectRenameOpen, setNovelProjectRenameOpen] = React.useState(false)
   const [novelProjectRenameValue, setNovelProjectRenameValue] = React.useState('')
 
@@ -2127,21 +2127,34 @@ function AppShellContent({
   }, [catalogRetry, activeWritingWorkspaceRoot, loadNovelWorkspaceFiles, markNovelWorkspaceFileChangesCovered, novelWorkspaceCandidateKey, novelWorkspaceCandidateRoots, rightWorkspaceVisible, refreshNovelWorkspaceFiles, setNovelWorkspaceCatalogIfChanged])
 
   React.useEffect(() => {
-    if (!novelWorkspaceRoot || !latestNovelFileChangesSignature) return
-    if (effectiveSessionIsProcessing) return
+    if (!novelWorkspaceRoot || !latestNovelFileChangesSignature || !novelWorkspaceCandidateRootsRef.current.includes(novelWorkspaceRoot)) return
+    if (effectiveSessionIsProcessing) {
+      // Never publish a partial turn as the final snapshot. Only admit paths
+      // confirmed by the scoped directory read, not paths from tool arguments.
+      const root = novelWorkspaceRoot
+      const revision = readWorkspaceCatalogRevision(novelWorkspaceCatalogRevisionRef.current, root)
+      let cancelled = false
+      const timer = window.setTimeout(async () => {
+        try {
+          const next = await loadNovelWorkspaceFileTree(root)
+          if (cancelled || novelWorkspaceRootRef.current !== root ||
+              readWorkspaceCatalogRevision(novelWorkspaceCatalogRevisionRef.current, root) !== revision) return
+          const current = novelWorkspaceCatalogCacheRef.current.get(root)
+          if (!current) return
+          const catalog = { ...mergeNewWorkspacePaths(current, next), truncated: current.truncated || next.truncated }
+          novelWorkspaceCatalogCacheRef.current.set(root, catalog)
+          setNovelWorkspaceCatalogIfChanged(catalog)
+        } catch (error) {
+          console.warn('[AppShell] Failed to check for new files:', error)
+        }
+      }, 250)
+      return () => { cancelled = true; window.clearTimeout(timer) }
+    }
 
     const refreshKey = `${novelWorkspaceRoot}\n${latestNovelFileChangesSignature}`
     if (novelWorkspaceLastRefreshKeyRef.current === refreshKey) return
     if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
     if (novelFileChangeRefreshTracker.isPending(refreshKey)) return
-
-    const sessionWasProcessing = effectiveSessionId
-      ? novelSessionProcessingRef.current[effectiveSessionId] === true
-      : false
-    if (!sessionWasProcessing && novelWorkspaceCatalogCacheRef.current.has(novelWorkspaceRoot)) {
-      markNovelWorkspaceFileChangesCovered(novelWorkspaceRoot, latestNovelFileChangesSignature)
-      return
-    }
 
     const timeoutId = window.setTimeout(() => {
       if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
@@ -2160,7 +2173,8 @@ function AppShellContent({
     }
   }, [
     effectiveSessionIsProcessing,
-    effectiveSessionId,
+    novelFileChangeActivityKey,
+    setNovelWorkspaceCatalogIfChanged,
     latestNovelFileChangesSignature,
     markNovelWorkspaceFileChangesCovered,
     novelWorkspaceRoot,
@@ -2259,6 +2273,18 @@ function AppShellContent({
   const selectedNovelFilePath = novelDocumentTabs.activePath
 
   React.useEffect(() => {
+    if (!projectScopeKey || !novelWorkspaceRoot || !showNovelWorkspaceSidebar) return
+    if (rightWorkspaceTabsByScope[projectScopeKey]) {
+      storage.set(storage.KEYS.lastProjectDocument, selectedNovelFilePath, projectScopeKey)
+      return
+    }
+    const path = storage.get<string | null>(storage.KEYS.lastProjectDocument, null, projectScopeKey)
+    if (!path || !novelWorkspaceFileByPath.has(path) || !isTextDocumentPath(path)) return
+    setRightWorkspaceTabsByScope(current => current[projectScopeKey] ? current : openScopedTab(current, projectScopeKey, novelWorkspaceRoot, path))
+  }, [projectScopeKey, novelWorkspaceRoot, showNovelWorkspaceSidebar, rightWorkspaceTabsByScope,
+    selectedNovelFilePath, novelWorkspaceFileByPath, setRightWorkspaceTabsByScope])
+
+  React.useEffect(() => {
     setNarrowProjectDirectoryOverride(null)
   }, [isWideRightWorkspace, novelWorkspaceRoot])
 
@@ -2331,8 +2357,6 @@ function AppShellContent({
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
-  // Read by the file-tree refresh: a turn that just ended may have changed files.
-  const novelSessionProcessingRef = React.useRef<Record<string, boolean>>({})
 
   React.useEffect(() => {
     latestNovelDocumentPathRef.current = selectedNovelDocumentPath
@@ -2406,17 +2430,19 @@ function AppShellContent({
     invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
   })
 
-  const ensureNovelDocumentSaved = React.useCallback(async (): Promise<boolean> => {
+  const ensureNovelDocumentSaved = React.useCallback(async (sending = false): Promise<boolean> => {
     // The Project draft saves silently; other open documents go through the shared leave gate.
     if (!await saveSelectedNovelDocument()) {
       const state = selectedNovelDocumentModel?.state
-      const error = state?.snapshotError ?? state?.error ?? state?.saveFailure?.message
-      toast.error(t('writing.autoSaveFailed', 'Failed to save document'), {
-        description: error === 'conflict' || error === 'missing' ? t(`textDocument.${error}`) : error ?? undefined,
+      const error = state?.error ?? state?.saveFailure?.message
+      toast.error(sending ? t('textDocument.notSent') : t('writing.autoSaveFailed', 'Failed to save document'), {
+        description: state?.snapshotError ?? (error ? t(`textDocument.${documentErrorKey(error, true)}`) : undefined),
       })
       return false
     }
-    return requestDocumentLeave()
+    const ready = await requestDocumentLeave()
+    if (!ready && sending) toast.error(t('textDocument.notSent'))
+    return ready
   }, [saveSelectedNovelDocument, selectedNovelDocumentModel, t])
   ensureNovelDocumentSavedRef.current = ensureNovelDocumentSaved
 
@@ -2566,11 +2592,6 @@ function AppShellContent({
   }, [ensureNovelDocumentSaved, novelDocumentTabs, selectedNovelFilePath, setNovelDocumentTabs])
 
   React.useEffect(() => {
-    if (!effectiveSessionId || !novelWorkspaceRoot) return
-    novelSessionProcessingRef.current[effectiveSessionId] = effectiveSessionIsProcessing
-  }, [effectiveSessionIsProcessing, effectiveSessionId, novelWorkspaceRoot])
-
-  React.useEffect(() => {
     if (!selectedNovelDocumentPath || novelDocumentDirty || latestNovelFileChanges.length === 0) return
 
     const hasSelectedFileChange = reviewableNovelFileChanges.some(change =>
@@ -2655,7 +2676,7 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return
+    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved(true)) return 'rejected'
     return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 
@@ -3553,7 +3574,7 @@ function AppShellContent({
                     state={selectedNovelDocumentState}
                     save={saveSelectedNovelDocument}
                   />
-                  {selectedNovelDocumentView === 'writing' ? (
+                  {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
                       className="h-auto min-h-0 flex-1"
@@ -3573,7 +3594,7 @@ function AppShellContent({
                     />
                   ) : (
                     <>
-                      {writingDocumentViewToggle ? (
+                      {writingDocumentViewToggle && !selectedNovelDocumentState.page ? (
                         <div
                           data-testid="source-view-bar"
                           className="flex h-[36px] shrink-0 items-center justify-end border-b border-foreground/[0.06] bg-background px-2"
@@ -3604,6 +3625,7 @@ function AppShellContent({
                 <WorkspaceEmptyState
                   workspaceName={activeWorkspace?.name ?? t('writing.workspace')}
                   rootPath={novelWorkspaceRoot}
+                  hasUserContent={novelWorkspaceFiles.length > 0 || novelWorkspaceDirectories.length > 0}
                   onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
                   onImportFiles={() => handleWorkspaceOpeningCommand('import-files')}
                   onOpenSkills={() => handleWorkspaceOpeningCommand('open-skills')}
