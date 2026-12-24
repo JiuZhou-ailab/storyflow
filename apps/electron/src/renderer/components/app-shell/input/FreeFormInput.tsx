@@ -20,6 +20,7 @@ import { Spinner } from '@craft-agent/ui'
 import type { ModelPricing } from '@craft-agent/shared/billing'
 import type { DraftFile } from '@/lib/drafts'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
+import type { DraftClaim, SendReceipt, SessionDrafts } from '@/lib/session-drafts'
 
 import * as storage from '@/lib/local-storage'
 import { Badge } from '@/components/ui/badge'
@@ -195,7 +196,7 @@ export interface FreeFormInputProps {
   /** Whether the session is currently processing */
   isProcessing?: boolean
   /** Callback when message is submitted (skillSlugs from slash-selected skill tokens) */
-  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => SessionSendResult | void | Promise<SessionSendResult | void>
+  onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => SessionSendResult | Promise<SessionSendResult>
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
   onStop?: (silent?: boolean) => void
   /** External ref for the input */
@@ -223,6 +224,8 @@ export interface FreeFormInputProps {
   attachmentsValue?: FileAttachment[]
   /** Callback when attachment list changes (add, remove, clear on send) */
   onAttachmentsChange?: (attachments: FileAttachment[]) => void
+  /** Owns this draft across mounts. Without it the composer clears its own text (popovers). */
+  sessionDrafts?: SessionDrafts
   attachmentDraftRef?: React.Ref<ComposerAttachmentDraft>
   /** When true, removes container styling (shadow, bg, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
@@ -334,6 +337,7 @@ export function FreeFormInput({
   onInputChange,
   attachmentsValue,
   onAttachmentsChange,
+  sessionDrafts,
   attachmentDraftRef,
   unstyled = false,
   onHeightChange,
@@ -802,6 +806,10 @@ export function FreeFormInput({
 
   const clearInputDraftRef = React.useRef(clearInputDraft)
   clearInputDraftRef.current = clearInputDraft
+  // A saved draft is cleared by its store, which also reaches composers mounted later.
+  const clearLocalText = React.useCallback((sent: string) => {
+    if (!sessionDrafts && mounted.current && inputRef.current === sent) clearInputDraftRef.current()
+  }, [sessionDrafts])
   const mounted = React.useRef(false)
   React.useLayoutEffect(() => {
     mounted.current = true
@@ -833,6 +841,19 @@ export function FreeFormInput({
     return true
   }, [sessionId, permissionMode, t])
 
+  // The note typed beside a plan leaves with the approval, so Enter or a second approval must
+  // not send it again meanwhile. Returns null when something from this draft is already on its way.
+  const claimPlanNote = React.useCallback((include: boolean) => {
+    if (sessionId && sessionDrafts?.isClaimed(sessionId)) {
+      toast.info(t('toast.cannotSendRightNow'))
+      return null
+    }
+    return {
+      note: include ? inputRef.current : '',
+      claim: include && sessionId ? sessionDrafts?.claim(sessionId, 'text') : undefined,
+    }
+  }, [sessionDrafts, sessionId, t])
+
   // Listen for craft:approve-plan events (used by ResponseCard's Accept Plan button)
   // This disables safe mode AND submits the message in one action
   // Only process events for this session (sessionId must match)
@@ -843,22 +864,24 @@ export function FreeFormInput({
       if (detail?.sessionId && detail.sessionId !== sessionId) {
         return
       }
-      const snapshot = detail?.includeDraftInput !== false ? inputRef.current : undefined
-      if (!await enablePlanExecution() || !mounted.current) return
-
-      const draftInput = snapshot?.trim() ?? ''
-      const text = buildPlanApprovalMessage({
-        planPath: detail?.planPath,
-        draftInput,
-      })
-
-      const outcome = await onSubmitRef.current(text, undefined)
-      if (outcome === 'accepted' && mounted.current && inputRef.current === snapshot) clearInputDraft()
+      // The user may switch conversations meanwhile; the approval still belongs to this one.
+      const submit = onSubmitRef.current
+      const plan = claimPlanNote(detail?.includeDraftInput !== false)
+      if (!plan) return
+      const { note, claim } = plan
+      try {
+        if (!await enablePlanExecution()) return
+        const text = buildPlanApprovalMessage({ planPath: detail?.planPath, draftInput: note.trim() })
+        const outcome = await submit(text, undefined, undefined, { draft: claim })
+        if (outcome === 'accepted' && note) clearLocalText(note)
+      } finally {
+        if (claim) sessionDrafts?.release(claim)
+      }
     }
 
     window.addEventListener('craft:approve-plan', handleApprovePlan)
     return () => window.removeEventListener('craft:approve-plan', handleApprovePlan)
-  }, [sessionId, enablePlanExecution, clearInputDraft])
+  }, [sessionId, enablePlanExecution, claimPlanNote, clearLocalText, sessionDrafts])
 
   // Listen for craft:approve-plan-with-compact events (Accept & Compact option)
   // This compacts the conversation first, then executes the plan.
@@ -870,32 +893,38 @@ export function FreeFormInput({
       if (detail?.sessionId && detail.sessionId !== sessionId) {
         return
       }
-      const snapshot = detail?.includeDraftInput !== false ? inputRef.current : undefined
-      if (!await enablePlanExecution() || !mounted.current) return
+      const submit = onSubmitRef.current
+      const plan = claimPlanNote(detail?.includeDraftInput !== false)
+      if (!plan) return
+      const { note, claim } = plan
+      let compacting = false
+      try {
+        if (!await enablePlanExecution()) return
 
-      const planPath = detail?.planPath
-      const draftInputSnapshot = snapshot?.trim() ?? ''
+        // Persist the pending plan execution state BEFORE sending /compact.
+        // This allows reload recovery if CMD+R happens during compaction.
+        if (sessionId) {
+          await window.electronAPI.sessionCommand(sessionId, {
+            type: 'setPendingPlanExecution',
+            planPath: detail?.planPath ?? '',
+            draftInputSnapshot: note.trim(),
+          })
+        }
 
-      // Persist the pending plan execution state BEFORE sending /compact.
-      // This allows reload recovery if CMD+R happens during compaction.
-      if (sessionId) {
-        await window.electronAPI.sessionCommand(sessionId, {
-          type: 'setPendingPlanExecution',
-          planPath: planPath ?? '',
-          draftInputSnapshot,
-        })
-      }
-
-      // Send /compact to trigger compaction
-      const outcome = await onSubmitRef.current('/compact', undefined)
-      if (sessionId && outcome !== 'accepted') {
-        await window.electronAPI.sessionCommand(sessionId, { type: 'clearPendingPlanExecution' })
+        // Send /compact to trigger compaction. The note is not in this message, so it stays put.
+        compacting = await submit('/compact', undefined) === 'accepted'
+        if (sessionId && !compacting) {
+          await window.electronAPI.sessionCommand(sessionId, { type: 'clearPendingPlanExecution' })
+        }
+      } finally {
+        if (claim && compacting) sessionDrafts?.holdForCompaction(claim)
+        else if (claim) sessionDrafts?.release(claim)
       }
     }
 
     window.addEventListener('craft:approve-plan-with-compact', handleApprovePlanWithCompact)
     return () => window.removeEventListener('craft:approve-plan-with-compact', handleApprovePlanWithCompact)
-  }, [sessionId, enablePlanExecution])
+  }, [sessionId, enablePlanExecution, claimPlanNote, sessionDrafts])
 
   // Reload recovery: Check for pending plan execution on mount.
   // If the page reloaded after compaction completed (awaitingCompaction = false),
@@ -914,10 +943,10 @@ export function FreeFormInput({
         || message.includes('socket')
     }
 
-    const executePendingPlan = async () => {
-      if (hasExecuted) return
-
+    const executePendingPlan = async (held?: DraftClaim) => {
+      let claim = held
       try {
+        if (hasExecuted) return
         const pending = await window.electronAPI.getPendingPlanExecution(sessionId)
         if (!pending || pending.awaitingCompaction || pending.executionDispatched) return
 
@@ -934,12 +963,13 @@ export function FreeFormInput({
           planPath: pending.planPath,
           draftInput: pending.draftInputSnapshot,
         })
-        const snapshot = inputRef.current
-        const outcome = await onSubmitRef.current(executionMessage, undefined)
-        if (outcome === 'accepted' && mounted.current && pending.draftInputSnapshot &&
-            snapshot.trim() === pending.draftInputSnapshot && inputRef.current === snapshot) {
-          clearInputDraftRef.current()
-        }
+        // After a reload or a switch away, recognise the saved note by its text. Ask the store:
+        // on a conversation switch this composer first renders before it is given its own draft.
+        const note = sessionDrafts?.snapshot(sessionId).text ?? inputRef.current
+        const isSavedNote = Boolean(pending.draftInputSnapshot) && note.trim() === pending.draftInputSnapshot
+        if (isSavedNote) claim ??= sessionDrafts?.claim(sessionId, 'text')
+        const outcome = await onSubmitRef.current(executionMessage, undefined, undefined, { draft: claim })
+        if (outcome === 'accepted' && isSavedNote) clearLocalText(note)
 
         await window.electronAPI.sessionCommand(sessionId, {
           type: 'clearPendingPlanExecution',
@@ -948,6 +978,8 @@ export function FreeFormInput({
         if (!isExpectedReconnectError(error)) {
           console.error('[FreeFormInput] Failed to resume pending plan execution:', error)
         }
+      } finally {
+        if (claim) sessionDrafts?.release(claim)
       }
     }
 
@@ -958,14 +990,14 @@ export function FreeFormInput({
     // When compaction finishes after reload, this listener will trigger execution.
     const handleCompactionComplete = async (e: CustomEvent<{ sessionId: string }>) => {
       if (e.detail?.sessionId !== sessionId) return
-      await executePendingPlan()
+      await executePendingPlan(sessionDrafts?.endCompaction(sessionId))
     }
 
     window.addEventListener('craft:compaction-complete', handleCompactionComplete as unknown as EventListener)
     return () => {
       window.removeEventListener('craft:compaction-complete', handleCompactionComplete as unknown as EventListener)
     }
-  }, [sessionId])
+  }, [sessionId, sessionDrafts, clearLocalText])
 
   // Listen for craft:focus-input events (restore focus after popover/dropdown closes)
   React.useEffect(() => {
@@ -1427,6 +1459,13 @@ export function FreeFormInput({
     // Tutorial may disable sending to guide user through specific steps
     if (disableSend) return
 
+    // An earlier mount of this composer, or a plan approval, may already be sending this draft.
+    const inFlight = sessionId ? sessionDrafts?.inFlight(sessionId) : undefined
+    if (inFlight) {
+      if (inFlight.scope === 'text') toast.info(t('toast.cannotSendRightNow'))
+      return
+    }
+
     // Parse all bracket mentions (skills from /, sources and files from @)
     const mentions = parseMentions(input, skillSlugs, sourceSlugs)
 
@@ -1440,6 +1479,13 @@ export function FreeFormInput({
     }
 
     const attachmentSnapshot = attachments
+    const draft = sessionId ? sessionDrafts?.claim(sessionId, 'composer') : undefined
+    // A submission result must not clear text or attachments edited while it was pending.
+    const clearLocalDraft = () => {
+      if (!mounted.current || inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
+      clearInputDraft()
+      setAttachments([])
+    }
 
     submitInFlight.current = true
     try {
@@ -1447,6 +1493,7 @@ export function FreeFormInput({
         input.trim(),
         attachmentSnapshot.length > 0 ? attachmentSnapshot : undefined,
         mentions.skills.length > 0 ? mentions.skills : undefined,
+        draft ? { draft } : { onAccepted: clearLocalDraft },
       )
       if (outcome !== 'accepted') return
     } catch (error) {
@@ -1454,18 +1501,15 @@ export function FreeFormInput({
       return
     } finally {
       submitInFlight.current = false
+      if (draft) sessionDrafts?.release(draft)
     }
-
-    // A submission result must not clear text or attachments edited while it was pending.
-    if (!mounted.current || inputRef.current !== input || attachmentsRef.current !== attachmentSnapshot) return
-    clearInputDraft()
-    setAttachments([])
+    if (!draft) clearLocalDraft()
 
     // Restore focus after state updates
     requestAnimationFrame(() => {
-      richInputRef.current?.focus()
+      if (mounted.current && !inputRef.current) richInputRef.current?.focus()
     })
-  }, [input, attachments, followUpItems, disabled, disableSend, attachmentsBusy, unresolvedFiles, clearInputDraft, setAttachments, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange])
+  }, [input, attachments, followUpItems, disabled, disableSend, attachmentsBusy, unresolvedFiles, clearInputDraft, setAttachments, onSubmit, skillSlugs, sourceSlugs, optimisticSourceSlugs, onSourcesChange, sessionId, sessionDrafts, t])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {

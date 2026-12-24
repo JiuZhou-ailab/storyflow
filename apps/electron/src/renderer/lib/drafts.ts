@@ -114,8 +114,3 @@ export interface ComposerSnapshot {
   text: string
   attachments: DraftFile[]
 }
-
-export function canRestoreWithoutPrompt(before: ComposerSnapshot, current: ComposerSnapshot) {
-  return !current.text && !current.attachments.length &&
-    before.text === current.text && before.attachments === current.attachments
-}

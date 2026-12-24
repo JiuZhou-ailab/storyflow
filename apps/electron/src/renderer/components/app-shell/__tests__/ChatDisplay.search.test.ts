@@ -166,25 +166,6 @@ describe('ChatDisplay search performance contract', () => {
     expect(chatDisplaySource).not.toContain('prev.onEdit === next.onEdit')
   })
 
-  test('rewinds validate originals before truncation and restore both draft fields', () => {
-    const rewind = chatDisplaySource.slice(chatDisplaySource.indexOf('const handleRewindUserMessage ='))
-    const read = rewind.indexOf('await readQueuedAttachments(message.attachments')
-    expect(read).toBeGreaterThan(0)
-    expect(rewind.indexOf('window.electronAPI.rewindSession(session.id, message.id)')).toBeGreaterThan(read)
-    expect(rewind).toContain('onInputChange(target.text)')
-    expect(rewind).toContain('onAttachmentsChange(target.attachments)')
-    expect(rewind).toContain('canRestoreWithoutPrompt(before, current)')
-  })
-
-  test('legacy rewinds offer a localized draft-only recovery', () => {
-    expect(chatDisplaySource).toContain('if (!result.success)')
-    expect(chatDisplaySource).toContain("toast.warning(t('chat.rewindLegacyUnavailable')")
-    expect(chatDisplaySource).toContain("description: t('chat.rewindLegacyDescription')")
-    expect(chatDisplaySource).toContain("label: t('chat.restoreToInput')")
-    expect(chatDisplaySource).toContain('onClick: () => restoreDraft(content)')
-    expect(chatDisplaySource).not.toContain('{ description: messageText }')
-  })
-
   test('skips assistant turn indexing when no follow-ups are pending', () => {
     const indexStart = chatDisplaySource.indexOf('const assistantTurnIndexByMessageId = useMemo(() => {')
     const indexEnd = chatDisplaySource.indexOf('const scrollToFollowUpTurn = useCallback', indexStart)

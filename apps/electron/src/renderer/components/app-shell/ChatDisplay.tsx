@@ -52,8 +52,11 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type QueuedInputMessage, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
-import { flushSync } from 'react-dom'
-import { canRestoreWithoutPrompt, type ComposerSnapshot } from '@/lib/drafts'
+import { rewindIntoDraft } from '@/lib/rewind-draft'
+import type { SendReceipt, SessionDrafts } from '@/lib/session-drafts'
+import { sessionAtomFamily } from '@/atoms/sessions'
+import { useStore } from 'jotai'
+import { getSessionTitle } from '@/utils/session'
 import { readQueuedAttachments } from "@/lib/queued-attachments"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
@@ -128,16 +131,18 @@ function getTurnKey(turn: Turn): string {
   return `turn-${turn.turnId}-${turn.timestamp}`
 }
 
+export type ChatDisplaySend = (
+  message: string,
+  attachments?: FileAttachment[],
+  skillSlugs?: string[],
+  runtimeOptions?: SendReceipt & { forceQueuePreview?: boolean },
+) => SessionSendResult | Promise<SessionSendResult>
+
 interface ChatDisplayProps {
   session: Session | null
   /** Includes list metadata while the transcript is loading. */
   conversationStarted?: boolean
-  onSendMessage: (
-    message: string,
-    attachments?: FileAttachment[],
-    skillSlugs?: string[],
-    runtimeOptions?: { forceQueuePreview?: boolean },
-  ) => SessionSendResult | void | Promise<SessionSendResult | void>
+  onSendMessage: ChatDisplaySend
   onOpenFile: (path: string) => void
   onOpenUrl: (url: string) => void
   /** Presents this conversation's file changes in the host workspace instead of the fullscreen overlay. */
@@ -191,6 +196,8 @@ interface ChatDisplayProps {
   attachmentsValue?: FileAttachment[]
   /** Callback when attachment draft changes (add, remove, clear on send) */
   onAttachmentsChange?: (attachments: FileAttachment[]) => void
+  /** Draft owner when this conversation's draft is saved; popovers keep theirs in the composer */
+  sessionDrafts?: SessionDrafts
   // Source selection
   /** Available sources (enabled only) */
   sources?: LoadedSource[]
@@ -759,6 +766,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   onInputChange,
   attachmentsValue,
   onAttachmentsChange,
+  sessionDrafts,
   // Sources
   sources,
   onSourcesChange,
@@ -1561,9 +1569,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }, [session?.id, messageCount, lastMessageId, lastMessageRole])
 
+  const store = useStore()
+
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
-  const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
+  const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => {
     const hasBaseMessage = message.trim().length > 0
     const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
@@ -1573,19 +1583,21 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       : message
     const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
 
-    // Force stick-to-bottom when user sends a message
-    isStickToBottomRef.current = true
-    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
-      forceQueuePreview: session?.isProcessing === true,
-    })
-    if (outcome !== 'accepted') return outcome
-
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
     // clears these markers and the annotation becomes pending again.
-    if (session && pendingFollowUpAnnotations.length > 0) {
+    let followUpsMarked = false
+    const markFollowUpsSent = () => {
+      if (followUpsMarked || !session || pendingFollowUpAnnotations.length === 0) return
+      followUpsMarked = true
       const sentAt = Date.now()
+      const messages = store.get(sessionAtomFamily(session.id))?.messages
       void Promise.all(pendingFollowUpAnnotations.map((followUp) => {
+        // The confirmation can arrive late; a note edited since then is still pending.
+        const latest = messages?.find(m => m.id === followUp.messageId)
+          ?.annotations?.find(annotation => annotation.id === followUp.annotationId)
+        if (latest && getAnnotationNoteText(latest) !== followUp.note) return
+
         const currentMeta = followUp.meta ?? {}
         const currentFollowUpMeta = asRecord(currentMeta.followUp) ?? {}
 
@@ -1609,6 +1621,19 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         console.error('[ChatDisplay] Failed to mark follow-up annotations as sent:', error)
       })
     }
+
+    // Force stick-to-bottom when user sends a message
+    isStickToBottomRef.current = true
+    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
+      forceQueuePreview: session?.isProcessing === true,
+      draft: receipt?.draft,
+      onAccepted: () => {
+        receipt?.onAccepted?.()
+        markFollowUpsSent()
+      },
+    })
+    if (outcome !== 'accepted') return outcome
+    markFollowUpsSent()
 
     // Immediately scroll to bottom after sending - use requestAnimationFrame
     // to ensure the DOM has updated with the new message
@@ -1803,84 +1828,29 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const tRef = React.useRef(t)
   tRef.current = t
 
-  const rewindPendingRef = React.useRef(false)
-  const composer = React.useRef<ComposerSnapshot>({ text: '', attachments: [] })
-  composer.current = { text: inputValue ?? '', attachments: attachmentsValue ?? [] }
   const handleRewindUserMessage = useCallback(async (message: Message) => {
     const scope = queuedEditScopeRef.current
-    if (!session || !scope || message.role !== 'user' || rewindPendingRef.current) return
-    if (!onInputChange || !onAttachmentsChange) {
+    if (!session || !scope || message.role !== 'user') return
+    if (!sessionDrafts) {
       toast.error(t('chat.rewindUnavailable'))
       return
     }
-
-    const snapshot = () => {
-      flushSync(() => {
-        window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId: session.id } }))
-      })
-      return composer.current
-    }
-    const before = snapshot()
-    const content = message.content
-    rewindPendingRef.current = true
-    try {
-      // Validate original bytes before the Host can truncate the transcript.
-      const attachments = await readQueuedAttachments(message.attachments ?? [])
-      if (queuedEditScopeRef.current !== scope) return
-      const restoreDraft = (draftText: string) => {
-        const apply = (target: ComposerSnapshot, confirmed?: ComposerSnapshot) => {
-          if (queuedEditScopeRef.current !== scope) {
-            toast.error(t('chat.rewindUnavailable'))
-            return
-          }
-          const current = snapshot()
-          const unchanged = confirmed && confirmed.text === current.text &&
-            confirmed.attachments === current.attachments
-          if (!unchanged && !canRestoreWithoutPrompt(before, current)) {
-            toast.info(t('chat.replaceDraftTitle'), {
-              duration: Infinity,
-              cancel: { label: t('chat.keepDraft'), onClick: () => {} },
-              action: { label: t('chat.replaceDraft'), onClick: () => apply(target, current) },
-            })
-            return
-          }
-          onInputChange(target.text)
-          onAttachmentsChange(target.attachments)
-          requestAnimationFrame(() => {
-            if (queuedEditScopeRef.current === scope) textareaRef.current?.focus()
-          })
-          if (current.text || current.attachments.length) {
-            toast.info(t('chat.replaceDraft'), {
-              duration: Infinity,
-              action: { label: t('toast.undo'), onClick: () => apply(current, target) },
-            })
-          }
-        }
-        apply({ text: draftText, attachments })
-      }
-
-      const result = await window.electronAPI.rewindSession(session.id, message.id)
-      if (!result.success) {
-        toast.warning(t('chat.rewindLegacyUnavailable'), {
-          description: t('chat.rewindLegacyDescription'),
-          action: {
-            label: t('chat.restoreToInput'),
-            onClick: () => restoreDraft(content),
-          },
-        })
-        return
-      }
-      toast.success(t('chat.rewindReady'))
-      restoreDraft(result.draftText ?? content ?? '')
-    } catch (error) {
-      console.error('[ChatDisplay] Failed to rewind conversation:', error)
-      toast.error(t('chat.rewindFailed'), {
-        description: error instanceof Error ? error.message : undefined,
-      })
-    } finally {
-      rewindPendingRef.current = false
-    }
-  }, [onInputChange, onAttachmentsChange, session, t, textareaRef])
+    const isOnScreen = () => queuedEditScopeRef.current === scope
+    await rewindIntoDraft({
+      drafts: sessionDrafts,
+      sessionId: session.id,
+      sessionTitle: getSessionTitle(session),
+      message,
+      isOnScreen,
+      readAttachments: readQueuedAttachments,
+      rewind: () => window.electronAPI.rewindSession(session.id, message.id),
+      focus: () => requestAnimationFrame(() => {
+        if (isOnScreen()) textareaRef.current?.focus()
+      }),
+      toast,
+      t,
+    })
+  }, [session, sessionDrafts, t, textareaRef])
   const handleRewindUserMessageRef = React.useRef(handleRewindUserMessage)
   handleRewindUserMessageRef.current = handleRewindUserMessage
 
@@ -2522,6 +2492,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               onInputChange,
               attachmentsValue,
               onAttachmentsChange,
+              sessionDrafts,
               sources,
               enabledSourceSlugs: session.enabledSourceSlugs,
               onSourcesChange,

@@ -1,4 +1,5 @@
-import type { Session } from '../../shared/types'
+import type { Message, Session } from '../../shared/types'
+import type { SessionSendResult } from '../contexts/session-creation-transaction'
 
 export function reconcileFailedSend(
   current: Session,
@@ -16,4 +17,62 @@ export function reconcileFailedSend(
     messages,
     isProcessing: otherPending || (host?.isProcessing ?? (wasProcessing && current.isProcessing)),
   }
+}
+
+/**
+ * Work out what happened to a send whose RPC failed. GET_MESSAGES includes Host memory before the
+ * durability flush, so only an accepted user_message event can stand in for the lost result.
+ */
+export async function recoverFailedSend({
+  getSession,
+  updateSession,
+  subscribe,
+  loadHost,
+  optimisticMessageId,
+  wasProcessing,
+  errorMessage,
+}: {
+  getSession: () => Session | null | undefined
+  updateSession: (update: (session: Session) => Partial<Session>) => void
+  /** Called after every change to the session; returns the unsubscribe function. */
+  subscribe: (listener: () => void) => () => void
+  /** Omitted when the send failed before its preview was shown. */
+  loadHost?: () => Promise<Session | null>
+  optimisticMessageId: string | undefined
+  wasProcessing: boolean
+  errorMessage: Message
+}): Promise<SessionSendResult> {
+  const isConfirmed = () => Boolean(optimisticMessageId && getSession()?.messages.some(message =>
+    message.id === optimisticMessageId && message.role === 'user' && message.isPending === false))
+  if (isConfirmed()) return 'accepted'
+
+  let host: Session | null = null
+  let runStateChanged = false
+  if (loadHost) {
+    // Take back the preview's busy flag first. What changes it from here on is a real run event;
+    // a title update also replaces the session object but says nothing about the run.
+    updateSession(session => ({
+      isProcessing: session.isProcessing && (wasProcessing || session.messages.some(message =>
+        message.id !== optimisticMessageId && message.role === 'user' && message.isPending)),
+    }))
+    let isProcessing = getSession()?.isProcessing
+    const unsubscribe = subscribe(() => {
+      const next = getSession()?.isProcessing
+      if (next !== isProcessing) runStateChanged = true
+      isProcessing = next
+    })
+    host = await loadHost().catch(() => null).finally(unsubscribe)
+    if (isConfirmed()) return 'accepted'
+  }
+
+  updateSession(session => {
+    const recovery = loadHost
+      ? reconcileFailedSend(session, host, optimisticMessageId, wasProcessing)
+      : session
+    return {
+      isProcessing: runStateChanged ? session.isProcessing : recovery.isProcessing,
+      messages: [...recovery.messages, errorMessage],
+    }
+  })
+  return 'unknown'
 }

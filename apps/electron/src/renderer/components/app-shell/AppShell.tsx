@@ -2655,7 +2655,7 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return
+    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return 'rejected'
     return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 

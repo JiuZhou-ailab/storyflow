@@ -28,7 +28,7 @@ import { usePlatform } from '@craft-agent/ui'
 import type { ContentBadge, Session, CreateSessionOptions } from '../../../shared/types'
 import { useSessionInteractionActions, useSession, usePendingPermission, usePendingCredential } from '@/context/AppShellContext'
 import { useEscapeInterruptActions } from '@/context/EscapeInterruptContext'
-import { ChatDisplay } from '../app-shell/ChatDisplay'
+import { ChatDisplay, type ChatDisplaySend } from '../app-shell/ChatDisplay'
 import { windowWorkspaceIdAtom, workspacePanelFieldsAtomFamily } from '@/atoms/sessions'
 
 /** Rotating placeholder keys for compact mode input - short, action-oriented */
@@ -1027,7 +1027,7 @@ function EditPopoverContent({
 
   // Handle sending message from ChatDisplay (inline mode)
   // Creates hidden session on first message, then uses App context for sending
-  const handleInlineSendMessage = useCallback(async (message: string) => {
+  const handleInlineSendMessage = useCallback<ChatDisplaySend>(async (message, _attachments, _skillSlugs, options) => {
     const { prompt, badges } = buildEditPrompt(context, message, displayLabel)
 
     // Create session on first message
@@ -1048,15 +1048,14 @@ function EditPopoverContent({
 
     // Send message via App context (includes optimistic user message update)
     // Pass badges to hide the <edit_request> XML metadata in the user message bubble
-    if (sessionId) {
-      onSendMessage(sessionId, prompt, undefined, undefined, badges)
-    }
+    if (!sessionId) return 'rejected'
+    return onSendMessage(sessionId, prompt, undefined, undefined, badges, { onAccepted: options?.onAccepted })
   }, [context, conversationWorkspaceId, displayLabel, inlineSessionId, workspaceId, model, systemPromptPreset, permissionMode, workingDirectory, onCreateSession, onSendMessage])
 
   // UI actions stay inside the renderer. External protocol links deliberately
   // cannot create/send conversations and may resolve to a different app instance.
-  const handleLegacySendMessage = useCallback(async (message: string) => {
-    if (submitInFlight.current) return
+  const handleLegacySendMessage = useCallback<ChatDisplaySend>(async (message) => {
+    if (submitInFlight.current) return 'rejected'
     submitInFlight.current = true
     const { prompt, badges } = buildEditPrompt(context, message, displayLabel)
     try {
@@ -1072,11 +1071,13 @@ function EditPopoverContent({
         badges: JSON.stringify(badges),
       }))
       setOpen(false)
+      return 'accepted'
     } catch (error) {
       setDraft(message)
       toast.error(t('editPopover.submitFailed'), {
         description: error instanceof Error ? error.message : String(error),
       })
+      return 'rejected'
     } finally {
       submitInFlight.current = false
     }

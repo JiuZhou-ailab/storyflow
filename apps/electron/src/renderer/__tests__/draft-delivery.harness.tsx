@@ -1,0 +1,477 @@
+// input: A hidden Electron page with an empty #root and a scenario name
+// output: What the composer showed and what the Host received while the real App ran the scenario
+// pos: Page half of draft-delivery.test.ts; only the Host is scripted
+
+import { createRoot } from 'react-dom/client'
+import { Provider } from 'jotai'
+import LanguageDetector from 'i18next-browser-languagedetector'
+import { initReactI18next } from 'react-i18next'
+import { setupI18n } from '@craft-agent/shared/i18n'
+import type { SessionRewindResult } from '@craft-agent/shared/protocol'
+import App from '@/App'
+import { Toaster } from '@/components/ui/sonner'
+import { ThemeProvider } from '@/context/ThemeContext'
+import { UpdateCheckerProvider } from '@/hooks/useUpdateChecker'
+import { navigate, routes } from '@/lib/navigate'
+import type { ElectronAPI, Message, Session, SessionEvent } from '../../shared/types'
+import { createDemoAdapter } from '../../../../webui/src/demo/adapter'
+import { initialSession, workspace } from '../../../../webui/src/demo/fixture'
+
+// --- Host ---------------------------------------------------------------------
+
+interface SentMessage { sessionId: string; text: string; files: string[]; id: string }
+
+const session = (id: string, messages: Message[] = []): Session => ({
+  ...initialSession, id, name: id, messages: [
+    { id: `${id}-welcome`, role: 'assistant', content: `welcome to ${id}`, timestamp: 1 },
+    ...messages,
+  ],
+})
+const pastMessage: Message = {
+  id: 'past', role: 'user', content: 'old question', timestamp: 2,
+  attachments: [{ id: 'a1', type: 'text', name: 'old.txt', mimeType: 'text/plain', size: 7, storedPath: '/stored/old.txt' }],
+}
+
+const otherWorkspace = { ...workspace, id: 'other', slug: 'other', name: 'other project' }
+const sessions = new Map([
+  { ...session('chat', [pastMessage]), isPinned: true },
+  session('elsewhere'),
+  { ...session('signed-out'), llmConnection: 'storyflow-managed' },
+  { ...session('other-project'), isPinned: true, workspaceId: 'other', workspaceName: 'other project' },
+].map(item => [item.id, item]))
+const sent: SentMessage[] = []
+const saved = new Map<string, { text: string; attachments?: { name: string }[] }>()
+const listeners = new Set<(event: SessionEvent) => void>()
+let activeWorkspace = workspace.id
+let pendingPlan: Awaited<ReturnType<ElectronAPI['getPendingPlanExecution']>> = null
+
+const emit = (event: SessionEvent) => { for (const listener of listeners) listener(structuredClone(event)) }
+/** Reports a message the way the Host does once it is stored. */
+const confirm = ({ sessionId, id, text }: SentMessage) => emit({
+  type: 'user_message', sessionId, status: 'accepted', optimisticMessageId: id,
+  message: { id, role: 'user', content: text, timestamp: Date.now() },
+})
+const deferred = <T = void>() => Promise.withResolvers<T>()
+
+const host = {
+  /** Resolves when the Host acknowledges the send. */
+  send: async (_message: SentMessage): Promise<void> => {},
+  store: async () => {},
+  rewind: async (): Promise<SessionRewindResult> => { throw new Error('no rewind scripted') },
+  lookup: async () => {},
+}
+
+const demo = createDemoAdapter(() => {}).api
+const sessionsIn = (workspaceId: string) => structuredClone([...sessions.values()].filter(item => item.workspaceId === workspaceId))
+const overrides: Partial<ElectronAPI> = {
+  getWorkspaces: async () => [workspace, otherWorkspace],
+  resolveRuntimeWorkspace: async id => [workspace, otherWorkspace].find(item => item.id === id) ?? null,
+  getWindowWorkspace: async () => activeWorkspace,
+  switchWorkspace: async id => { activeWorkspace = id },
+  getSessions: async () => sessionsIn(activeWorkspace),
+  listSessionsByWorkspace: async id => sessionsIn(id),
+  listLlmConnectionsWithStatus: async () => {
+    const [connection] = await demo.listLlmConnectionsWithStatus()
+    return [connection!, { ...connection!, slug: 'storyflow-managed', isDefault: false }]
+  },
+  getSessionMessages: async id => {
+    if (sent.length > 0) await host.lookup()
+    return structuredClone(sessions.get(id) ?? null)
+  },
+  createSession: async (_workspaceId, options) => {
+    const created = { ...session(`created-${sessions.size}`), hidden: options?.hidden }
+    sessions.set(created.id, created)
+    return structuredClone(created)
+  },
+  onSessionEvent: callback => { listeners.add(callback); return () => { listeners.delete(callback) } },
+  setDraft: async (id, draft) => { saved.set(id, structuredClone(draft)) },
+  storeAttachment: async (_id, attachment) => {
+    await host.store()
+    const { name, type, mimeType, size } = attachment
+    return { attachment: { id: name, name, type, mimeType, size, storedPath: `/stored/${name}` } }
+  },
+  readFileBinary: async path => new TextEncoder().encode(path.split('/').at(-1)),
+  sendMessage: async (sessionId, text, attachments, _stored, options) => {
+    const message = { sessionId, text, files: (attachments ?? []).map(item => item.name), id: options!.optimisticMessageId! }
+    sent.push(message)
+    await host.send(message)
+  },
+  rewindSession: () => host.rewind(),
+  sessionCommand: (async (_id: string, command: { type: string; planPath?: string; draftInputSnapshot?: string }) => {
+    if (command.type === 'setPendingPlanExecution') {
+      pendingPlan = {
+        planPath: command.planPath!, draftInputSnapshot: command.draftInputSnapshot,
+        awaitingCompaction: true, executionDispatched: false,
+      }
+    }
+    if (command.type === 'markPendingPlanExecutionDispatched') pendingPlan!.executionDispatched = true
+    if (command.type === 'clearPendingPlanExecution') pendingPlan = null
+  }) as ElectronAPI['sessionCommand'],
+  getPendingPlanExecution: async () => pendingPlan,
+  getHomeDir: async () => '/home/me',
+  getToolIconMappings: async () => [],
+}
+window.electronAPI = new Proxy(demo, {
+  get: (target, name) => Reflect.get(overrides, name)
+    ?? (/^on[A-Z]/.test(String(name)) ? () => () => {} : Reflect.get(target, name)),
+})
+
+// --- User ---------------------------------------------------------------------
+
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+// Longer than the 300 ms typing debounce and the 250 ms panel transition.
+const settle = () => pause(450)
+async function until<T>(what: string, find: () => T | null | undefined | false): Promise<T> {
+  for (let i = 0; i < 200; i++) {
+    const found = find()
+    if (found) return found
+    await pause(25)
+  }
+  throw new Error(`Timed out waiting for ${what}. Page: ${document.body.innerText.slice(-600)}`)
+}
+
+const all = <T extends Element = HTMLElement>(selector: string, scope: ParentNode = document) =>
+  Array.from(scope.querySelectorAll<T>(selector))
+const textboxes = (scope?: ParentNode) => all('form [role="textbox"]', scope)
+const popover = () => document.querySelector('[data-radix-popper-content-wrapper]')
+const textbox = () => popover() ? textboxes(popover()!)[0]! : textboxes()[0]!
+
+async function open(id: string) {
+  navigate(routes.view.allSessions(id))
+  await shown(id)
+}
+async function shown(id: string) {
+  await until(`conversation ${id}`, () => document.body.innerText.includes(`welcome to ${id}`)
+    && [...sessions.keys()].every(other => other === id || !document.body.innerText.includes(`welcome to ${other}`))
+    && textboxes().length === 1)
+}
+/** Leaves the text inside the typing debounce, as a fast typist would. */
+async function type(text: string) {
+  textbox().focus()
+  document.execCommand('selectAll')
+  document.execCommand(text ? 'insertText' : 'delete', false, text)
+  await pause(50)
+}
+const attach = async (name: string) => {
+  window.dispatchEvent(new CustomEvent('craft:paste-files', {
+    detail: { sessionId: 'chat', files: [new File([name], name, { type: 'text/plain' })] },
+  }))
+  await until(`attachment ${name}`, () => composer().files.includes(name))
+}
+const pressEnter = () => textbox().dispatchEvent(
+  new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }))
+const button = (label: string, scope?: ParentNode) => all('button', scope).find(item =>
+  item.getAttribute('aria-label') === label || item.innerText.trim() === label)
+const click = async (label: string) => (await until(`button ${label}`, () => button(label))).click()
+const clickToast = async (label: string) => (await until(`toast button ${label}`, () =>
+  all('[data-sonner-toast]').map(toast => button(label, toast)).find(Boolean))).click()
+const composer = () => ({
+  text: textbox().innerText.replace(/\u200b/g, '').trim(),
+  files: all('button[aria-label^="Remove "]', textbox().closest('form')!)
+    .map(item => item.getAttribute('aria-label')!.replace('Remove ', '')),
+})
+const toasts = () => all('[data-sonner-toast] [data-title]').map(item => item.innerText)
+/** What a restart would bring back; saves are debounced by 500 ms. */
+const savedDraft = async (id: string) => {
+  await pause(600)
+  const draft = saved.get(id)
+  return { text: draft?.text ?? '', files: (draft?.attachments ?? []).map(item => item.name) }
+}
+
+/** Pinned conversations of every project are listed in the sidebar. */
+async function openPinned(id: string) {
+  const label = await until(`pinned ${id}`, () => all('span').find(item => item.textContent === id))
+  label.click()
+  await shown(id)
+}
+
+/**
+ * The Host cuts the transcript and reports it before answering the request.
+ * Conversations without a Pi record only get the old text in the answer.
+ */
+function rewindEventFirst(eventText: { draftText?: string } = { draftText: 'old question' }) {
+  const answer = deferred()
+  host.rewind = async () => {
+    const kept = sessions.get('chat')!.messages.slice(0, 1)
+    sessions.set('chat', { ...sessions.get('chat')!, messages: kept })
+    emit({ type: 'messages_rewound', sessionId: 'chat', messages: kept, ...eventText })
+    await answer.promise
+    return { success: true, draftText: 'old question' }
+  }
+  return answer
+}
+const approvePlan = (event: string) => window.dispatchEvent(new CustomEvent(event, {
+  detail: { sessionId: 'chat', planPath: '/plan.md', includeDraftInput: true },
+}))
+
+// --- Scenarios ------------------------------------------------------------------
+
+const scenarios: Record<string, () => Promise<unknown>> = {
+  async 'draft: switch project and back'() {
+    await type('hello')
+    await openPinned('other-project')
+    const other = composer()
+    const kept = await savedDraft('chat')
+    await openPinned('chat')
+    await settle()
+    return { other, kept, composer: composer() }
+  },
+
+  async 'edit: event before result'() {
+    const answer = rewindEventFirst()
+    await click('Edit and regenerate')
+    await settle()
+    answer.resolve()
+    await until('restored text', () => composer().text)
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'edit: replace, then undo'() {
+    await type('my draft')
+    await attach('mine.txt')
+    const answer = rewindEventFirst()
+    await click('Edit and regenerate')
+    await settle()
+    answer.resolve()
+    await until('replace prompt', () => toasts().includes('Replace current draft?'))
+    await settle()
+    const asked = composer()
+    await clickToast('Replace draft')
+    await settle()
+    const replaced = composer()
+    await clickToast('Undo')
+    await settle()
+    return { asked, replaced, undone: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'edit: keep the draft'() {
+    await type('my draft')
+    const answer = rewindEventFirst()
+    await click('Edit and regenerate')
+    answer.resolve()
+    await clickToast('Keep draft')
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'edit: switch away and back'() {
+    const answer = rewindEventFirst({})
+    const rewind = host.rewind
+    const requested = deferred()
+    const left = deferred()
+    host.rewind = async () => { requested.resolve(); await left.promise; return rewind() }
+    await click('Edit and regenerate')
+    await requested.promise
+    await open('elsewhere')
+    left.resolve()
+    await settle()
+    answer.resolve()
+    await settle()
+    const other = composer()
+    await open('chat')
+    await settle()
+    return { other, composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: switch away, then confirmed'() {
+    const stored = deferred()
+    host.store = () => stored.promise
+    await type('hello')
+    await attach('mine.txt')
+    pressEnter()
+    await pause(50)
+    await open('elsewhere')
+    stored.resolve()
+    await until('send', () => sent.length)
+    await settle()
+    await open('chat')
+    await settle()
+    return { sent: sent.map(item => [item.text, item.files]), composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: come back before it is confirmed'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await open('elsewhere')
+    await open('chat')
+    pressEnter()
+    await settle()
+    const waiting = { sent: sent.length, composer: composer() }
+    answer.resolve()
+    await settle()
+    return { waiting, sent: sent.length, composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: draft edited after coming back'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await open('elsewhere')
+    await open('chat')
+    await type('hello, and more')
+    answer.resolve()
+    await settle()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: rejected before it leaves'() {
+    await open('signed-out')
+    await type('hello')
+    pressEnter()
+    await until('sign-in page', () => document.body.innerText.includes('Managed model sign-in'))
+    await settle()
+    return { sent: sent.length, composer: composer(), saved: await savedDraft('signed-out') }
+  },
+
+  async 'send: receipt lost, confirmed late'() {
+    host.send = async () => { throw new Error('connection lost') }
+    await type('hello')
+    await attach('mine.txt')
+    pressEnter()
+    await until('send', () => sent.length)
+    await settle()
+    const failed = composer()
+    confirm(sent[0]!)
+    await settle()
+    pressEnter()
+    await settle()
+    return { failed, composer: composer(), saved: await savedDraft('chat'), sent: sent.length }
+  },
+
+  async 'send: receipt lost, draft edited'() {
+    host.send = async () => { throw new Error('connection lost') }
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await settle()
+    await type('something else')
+    confirm(sent[0]!)
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: title arrives while a failure is checked'() {
+    const checked = deferred()
+    host.lookup = () => checked.promise
+    host.send = async () => { throw new Error('connection lost') }
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await pause(50)
+    emit({ type: 'title_generated', sessionId: 'chat', title: 'new title' })
+    await pause(50)
+    checked.resolve()
+    await settle()
+    await type('')
+    await settle()
+    return { stop: Boolean(button('Stop response')), composer: composer() }
+  },
+
+  async 'plan: note sent once'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('shorter please')
+    approvePlan('craft:approve-plan')
+    await until('send', () => sent.length)
+    pressEnter()
+    approvePlan('craft:approve-plan')
+    await open('elsewhere')
+    await open('chat')
+    pressEnter()
+    await settle()
+    const waiting = { sent: sent.length, composer: composer() }
+    answer.resolve()
+    await settle()
+    return { waiting, notes: sent.map(item => item.text.includes('shorter please')), composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'plan: note sent once after compaction'() {
+    await type('shorter please')
+    approvePlan('craft:approve-plan-with-compact')
+    await until('compact', () => sent.length)
+    await settle()
+    pressEnter()
+    await settle()
+    const waiting = { sent: sent.map(item => item.text), composer: composer() }
+    pendingPlan!.awaitingCompaction = false
+    emit({ type: 'info', sessionId: 'chat', message: 'Compacted', statusType: 'compaction_complete' })
+    await settle()
+    return { waiting, notes: sent.map(item => item.text.includes('shorter please')), composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'plan: compaction ends off screen'() {
+    await type('shorter please')
+    approvePlan('craft:approve-plan-with-compact')
+    await until('compact', () => sent.length)
+    await open('elsewhere')
+    pendingPlan!.awaitingCompaction = false
+    emit({ type: 'info', sessionId: 'chat', message: 'Compacted', statusType: 'compaction_complete' })
+    emit({ type: 'complete', sessionId: 'chat' })
+    await settle()
+    await open('chat')
+    await settle()
+    return { notes: sent.map(item => item.text.includes('shorter please')), composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'plan: failed approval keeps the note'() {
+    host.send = async () => { throw new Error('connection lost') }
+    await type('shorter please')
+    approvePlan('craft:approve-plan')
+    await until('send', () => sent.length)
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'popover: every message leaves the box'() {
+    navigate(routes.view.settings('appearance'))
+    const heading = await until('tool icons', () => all('h1,h2,h3,h4')
+      .find(item => item.textContent === 'Tool Icons'))
+    const edit = await until('edit button', () => {
+      for (let node = heading.parentElement; node; node = node.parentElement) {
+        const found = button('Edit', node)
+        if (found) return found
+      }
+    })
+    edit.click()
+    const left: string[] = []
+    for (const text of ['first', 'second', 'third']) {
+      await until('popover composer', () => popover() && textboxes(popover()!).length === 1)
+      await settle()
+      await type(text)
+      pressEnter()
+      await until(text, () => sent.at(-1)?.text.includes(text))
+      const { sessionId } = sent.at(-1)!
+      confirm(sent.at(-1)!)
+      emit({ type: 'complete', sessionId })
+      await settle()
+      left.push(composer().text)
+    }
+    return { sent: sent.length, left }
+  },
+}
+
+// --- App --------------------------------------------------------------------------
+
+localStorage.setItem('i18nextLng', 'en')
+localStorage.setItem('craft-first-run-tour-completed', 'true')
+localStorage.setItem(`craft-last-selected-session-id:${workspace.id}`, JSON.stringify('chat'))
+setupI18n([LanguageDetector, initReactI18next])
+
+Object.assign(window, {
+  scenarioNames: Object.keys(scenarios),
+  async runScenario(name: string) {
+    createRoot(document.getElementById('root')!).render(
+      <Provider><ThemeProvider activeWorkspaceId={workspace.id}><UpdateCheckerProvider><App /><Toaster /></UpdateCheckerProvider></ThemeProvider></Provider>,
+    )
+    await open('chat')
+    await settle()
+    return scenarios[name]!()
+  },
+})

@@ -16,6 +16,7 @@ import { useAtomValue } from 'jotai'
 import type { ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
 import type { ChatOpeningCommand } from '@/components/app-shell/chat-opening'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
+import type { SendReceipt, SessionDrafts } from '@/lib/session-drafts'
 import type { MentionFileReference } from '@/components/ui/mention-menu'
 import type {
   Session,
@@ -93,7 +94,7 @@ export interface AppShellContextType {
 
   // Session callbacks
   onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
-  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & { forceQueuedUserMessage?: boolean }) => SessionSendResult | void | Promise<SessionSendResult | void>
+  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean }) => SessionSendResult | Promise<SessionSendResult>
   onRenameSession: (sessionId: string, name: string, workspaceId?: string) => void
   onFlagSession: (sessionId: string) => void
   onUnflagSession: (sessionId: string) => void
@@ -170,6 +171,9 @@ export interface AppShellContextType {
   // Attachment draft callback — persists attachment refs per session
   onAttachmentsChange: (sessionId: string, attachments: FileAttachment[]) => void
 
+  // Draft owner shared by every panel; settles sends and rewinds after a panel is gone
+  sessionDrafts: SessionDrafts
+
   // Source selection callback (per-session) - provided by AppShell component
   onSessionSourcesChange?: (sessionId: string, sourceSlugs: string[]) => void
 
@@ -238,6 +242,7 @@ interface SessionDraftActionsContextType {
   getDraftAttachmentRefs: AppShellContextType['getDraftAttachmentRefs']
   onInputChange: AppShellContextType['onInputChange']
   onAttachmentsChange: AppShellContextType['onAttachmentsChange']
+  sessionDrafts: AppShellContextType['sessionDrafts']
 }
 
 const SessionDraftActionsContext = createContext<SessionDraftActionsContextType | null>(null)
@@ -365,11 +370,13 @@ export function AppShellProvider({
     getDraftAttachmentRefs: value.getDraftAttachmentRefs,
     onInputChange: value.onInputChange,
     onAttachmentsChange: value.onAttachmentsChange,
+    sessionDrafts: value.sessionDrafts,
   }), [
     value.getDraft,
     value.getDraftAttachmentRefs,
     value.onInputChange,
     value.onAttachmentsChange,
+    value.sessionDrafts,
   ])
 
   const sessionChatResources = React.useMemo<SessionChatResourcesContextType>(() => ({

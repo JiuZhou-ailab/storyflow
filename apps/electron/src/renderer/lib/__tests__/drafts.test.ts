@@ -2,7 +2,6 @@ import { describe, expect, it } from 'bun:test'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
 import {
   CONTENT_PERSIST_CAP,
-  canRestoreWithoutPrompt,
   loadDraftFiles,
   seedDraftFiles,
   attachmentFromContentRef,
@@ -135,16 +134,6 @@ describe('attachmentFromContentRef', () => {
 })
 
 describe('composer recovery', () => {
-  it('requires consent for existing drafts and edits during rewind', () => {
-    const empty = { text: '', attachments: [] }
-    expect(canRestoreWithoutPrompt(empty, empty)).toBe(true)
-    const existing = { ...empty, text: 'next chapter' }
-    expect(canRestoreWithoutPrompt(existing, existing)).toBe(false)
-    expect(canRestoreWithoutPrompt(empty, existing)).toBe(false)
-    expect(canRestoreWithoutPrompt(empty, { ...empty, attachments: [makeAttachment()] })).toBe(false)
-    expect(canRestoreWithoutPrompt(existing, empty)).toBe(false)
-  })
-
   it('merges delayed reads without resurrecting removals or dropping a new same-path file', async () => {
     const original = makeAttachment()
     const removed = makeAttachment({ path: '/old', name: 'old' })

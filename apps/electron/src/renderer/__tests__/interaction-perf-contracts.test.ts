@@ -98,16 +98,6 @@ describe('interaction perf contracts (ADR-0001 CI proxy)', () => {
     expect(appSource).not.toContain('setTimeout(() => handleInputChange(session.id, params.input!), 100)')
   })
 
-  it('scopes pending plan recovery to the session lifecycle', () => {
-    expect(freeFormInputSource).toContain('const onSubmitRef = React.useRef(onSubmit)')
-    expect(freeFormInputSource).toContain('onSubmitRef.current(executionMessage, undefined)')
-    expect(freeFormInputSource).toMatch(
-      /Reload recovery:[\s\S]*?React\.useEffect\([\s\S]*?\}, \[sessionId\]\)/,
-    )
-    expect(freeFormInputSource.match(/'craft:compaction-complete'/g)).toHaveLength(2)
-    expect(freeFormInputSource).not.toContain('await new Promise(resolve => setTimeout(resolve, 100))')
-  })
-
   it('does not refetch the global model catalog after a session model mutation', () => {
     const modelChangeHandler = chatPageSource.slice(
       chatPageSource.indexOf('const handleModelChange'),
@@ -319,24 +309,5 @@ describe('interaction perf contracts (ADR-0001 CI proxy)', () => {
     expect(tabStripSource).toContain('tabNodeRefs.current.delete(key)')
     expect(tabStripSource).toContain('return () => observer.disconnect()')
     expect(tabStripSource).toContain('registerRightWorkspaceTabCloser(')
-  })
-})
-
-describe('draft lifetime across workspace switches and submissions', () => {
-  it('keeps saved session drafts on switch and captures the value before scheduling disk IO', () => {
-    expect(appSource).not.toContain('sessionDraftsRef.current.clear()')
-    const save = appSource.slice(appSource.indexOf('const schedulePersistDraft ='), appSource.indexOf('const handleInputChange ='))
-    expect(save).toMatch(/const draft = sessionDraftsRef\.current\.get\(sessionId\)[\s\S]*setTimeout\([\s\S]*setDraft\(sessionId, draft\)/)
-  })
-
-  it('keeps text and files on unknown or rejected sends', () => {
-    const submit = freeFormInputSource.slice(freeFormInputSource.indexOf('const submitMessage ='))
-    expect(submit).toMatch(/await onSubmit\([\s\S]*?if \(outcome !== 'accepted'\) return[\s\S]*?clearInputDraft\(\)[\s\S]*?setAttachments\(\[\]\)/)
-  })
-
-  it('takes a read-only plan snapshot and checks acceptance and intervening edits before clearing', () => {
-    const approve = freeFormInputSource.slice(freeFormInputSource.indexOf('const handleApprovePlan ='), freeFormInputSource.indexOf('const handleApprovePlanWithCompact ='))
-    expect(approve).not.toContain('consumeInputDraftSnapshot')
-    expect(approve).toMatch(/await onSubmitRef\.current\(text, undefined\)[\s\S]*?outcome === 'accepted'.*inputRef\.current === snapshot.*clearInputDraft\(\)/)
   })
 })
