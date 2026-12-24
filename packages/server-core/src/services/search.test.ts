@@ -103,3 +103,52 @@ describe('workspace search service', () => {
     })
   })
 })
+
+describe('literal visible message search', () => {
+  const dir = join(sessionsDir, 'dialogue')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'session.jsonl'), [
+    { type: 'header' },
+    { type: 'user', content: '他说"晚安"就离开，夏  夜' },
+    ...Array.from({ length: 10 }, () => ({ type: 'assistant', isIntermediate: true, content: '林深' })),
+    { type: 'assistant', content: '林深' },
+    { type: 'user', content: '序'.repeat(220) + '苏白月亮月亮月亮' },
+    { type: 'user', content: [{ type: 'text', text: '正文' }], metadata: '隐藏字段' },
+  ].map(message => JSON.stringify(message)).join('\n'))
+
+  for (const query of ['"晚安"', '夏  夜', '林深', '苏白', '正文']) {
+    it(`returns the actual context for ${query}`, async () => {
+      const [result] = await searchSessions(query, sessionsDir)
+      expect(result?.matchCount).toBe(1)
+      expect(result?.matches[0]?.snippet).toContain(query)
+    })
+  }
+
+  it('counts occurrences only in message bodies', async () => {
+    expect(await searchSessions('隐藏字段', sessionsDir)).toEqual([])
+    expect((await searchSessions('月亮', sessionsDir))[0]?.matchCount).toBe(3)
+  })
+})
+
+it('counts beyond the document snippet limit', async () => {
+  writeFileSync(join(workspaceRoot, 'clouds.md'), '云朵\n'.repeat(7))
+  const [result] = await searchWorkspaceDocuments('云朵', workspaceRoot)
+  expect(result?.matchCount).toBe(7)
+  expect(result?.matches).toHaveLength(3)
+})
+
+it('reports oversized paths and pages past 50 files in stable order', async () => {
+  for (let i = 0; i < 51; i++) writeFileSync(join(workspaceRoot, `chapter-${i}.md`), '翻页')
+  writeFileSync(join(workspaceRoot, 'large.md'), '翻页' + 'x'.repeat(2 ** 21))
+  const skipped: string[] = []
+  let total = 0
+  const first = await searchWorkspaceDocuments('翻页', workspaceRoot, {
+    onCoverage: (count, paths) => { total = count; skipped.push(...paths) },
+  })
+  expect(total).toBe(51)
+  expect(skipped).toEqual(['large.md'])
+  expect(first).toHaveLength(50)
+  const last = await searchWorkspaceDocuments('翻页', workspaceRoot, { offset: 50 })
+  expect(last).toHaveLength(1)
+  expect(new Set([...first, ...last].map(hit => hit.path)).size).toBe(51)
+})

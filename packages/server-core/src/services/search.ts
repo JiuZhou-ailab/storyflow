@@ -2,8 +2,10 @@
 // output: Bounded session and document content hits via ripgrep
 // pos: Shared full-text search engine for workspace-owned RPC handlers
 
-import { spawn } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { existsSync } from 'fs'
+import { stat } from 'fs/promises'
+import { promisify } from 'util'
 import { relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 import { resolveBackendHostTooling } from '@craft-agent/shared/agent/backend'
@@ -64,6 +66,8 @@ export interface DocumentSearchOptions {
   timeout?: number
   maxMatchesPerFile?: number
   maxFiles?: number
+  offset?: number
+  onCoverage?: (total: number, skipped: string[]) => void
   ignoreCase?: boolean
   signal?: AbortSignal
   searchId?: string
@@ -77,7 +81,7 @@ interface RipgrepMatchData {
 }
 
 function normalizeSearchQuery(query: string): string {
-  const normalized = query.trim().replace(/\s+/g, ' ')
+  const normalized = query.trim()
   if (normalized.length > 256) throw new Error('Search query must be 256 characters or fewer')
   return normalized
 }
@@ -97,40 +101,26 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function extractSnippetFast(rawLine: string, matchText: string, maxLength = 150): string {
+function messageText(line: string): string {
+  let message
   try {
-    const contentMatch = rawLine.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)"/)
-    if (contentMatch) {
-      const content = contentMatch[1]
-        .replace(/\\n/g, ' ')
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, '\\')
-      return extractTextWindow(content, matchText, maxLength)
-    }
-
-    const textBlockMatch = rawLine.match(/"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"/)
-    if (textBlockMatch) {
-      return extractTextWindow(
-        textBlockMatch[1]
-          .replace(/\\n/g, ' ')
-          .replace(/\\"/g, '"')
-          .replace(/\\\\/g, '\\'),
-        matchText,
-        maxLength,
-      )
-    }
-
-    return extractTextWindow(rawLine.replace(/\\n/g, ' '), matchText, maxLength)
+    message = JSON.parse(line)
   } catch {
     return ''
   }
+  if ((message?.type !== 'user' && message?.type !== 'assistant') || message.isIntermediate) return ''
+  const content = message.content
+  const text: string = typeof content === 'string' ? content : Array.isArray(content)
+    ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text).join('\n')
+    : ''
+  return text.replace(/data:[\w.+/-]+;base64,[A-Za-z0-9+/]+=*/g, ' ')
 }
 
-function extractTextWindow(text: string, matchText: string, maxLength: number): string {
-  const matchPosition = text.toLowerCase().indexOf(matchText.toLowerCase())
-  const start = Math.max(0, matchPosition < 0 ? 0 : matchPosition - Math.floor(maxLength / 2))
-  const end = Math.min(text.length, start + maxLength)
-  return `${start > 0 ? '...' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '...' : ''}`
+function extractTextWindow(text: string, position: number, length: number, maxLength = 150): string {
+  const start = Math.max(0, position - Math.min(14, Math.floor(Math.max(0, maxLength - length) / 2)))
+  const end = Math.min(text.length, start + Math.max(length, maxLength))
+  return `${start > 0 ? '...' : ''}${text.slice(start, end).replace(/[\r\n]/g, ' ').trim()}${end < text.length ? '...' : ''}`
 }
 
 async function runRipgrep(
@@ -240,15 +230,16 @@ export async function searchSessions(
   const results = new Map<string, SessionSearchResult>()
   const args = [
     '--json',
-    '--max-count', '10',
+    '--fixed-strings',
     '-g', '**/session.jsonl',
     ...(ignoreCase ? ['-i'] : []),
     '-e',
-    `"type":"(user|assistant)".*${escapeRegex(trimmedQuery)}|${escapeRegex(trimmedQuery)}.*"type":"(user|assistant)"`,
+    // The JSONL writer uses JSON.stringify. Only use the encoded literal as a prefilter.
+    JSON.stringify(trimmedQuery).slice(1, -1),
     sessionsDir,
   ]
 
-  const queryPattern = new RegExp(escapeRegex(trimmedQuery), ignoreCase ? 'iu' : 'u')
+  const queryPattern = new RegExp(escapeRegex(trimmedQuery), ignoreCase ? 'giu' : 'gu')
   searchLog.info('ripgrep:start', { searchId, queryLength: trimmedQuery.length, scope: 'sessions' })
   await runRipgrep(args, timeout, data => {
     const filePath = data.path?.text
@@ -258,23 +249,22 @@ export async function searchSessions(
     const pathParts = filePath.split(/[/\\]/)
     const jsonlIndex = pathParts.findIndex(part => part === 'session.jsonl')
     const sessionId = jsonlIndex > 0 ? pathParts[jsonlIndex - 1] : undefined
-    const rawLine = data.lines?.text ?? ''
-    if (!sessionId || rawLine.includes('"isIntermediate":true')) return
-
-    // The ripgrep match spans the message type and query, possibly including an
-    // entire thumbnail. Recheck the literal query after masking long base64 runs.
-    const searchableLine = rawLine.replace(/(?:data:[\w.+/-]+;base64,)?[A-Za-z0-9+/]{256,}={0,2}/g, ' ')
-    const matchText = queryPattern.exec(searchableLine)?.[0]
-    if (!matchText) return
+    if (!sessionId) return
+    const text = messageText(data.lines?.text ?? '')
+    queryPattern.lastIndex = 0
+    const first = queryPattern.exec(text)
+    if (!first) return
 
     const result = results.get(sessionId) ?? { sessionId, matchCount: 0, matches: [] }
-    result.matchCount += data.submatches?.length ?? 1
-    if (results.size < maxSessions && result.matches.length < maxMatchesPerSession) {
+    do {
+      result.matchCount++
+    } while (queryPattern.exec(text))
+    if (result.matches.length < maxMatchesPerSession) {
       result.matches.push({
         sessionId,
         lineNumber,
-        snippet: extractSnippetFast(searchableLine, matchText),
-        matchText,
+        snippet: extractTextWindow(text, first.index, first[0].length),
+        matchText: first[0],
       })
     }
     results.set(sessionId, result)
@@ -292,6 +282,41 @@ export async function searchSessions(
   return resultArray
 }
 
+const documentGlobs = [
+  '-g', '!node_modules/**',
+  '-g', '!.git/**',
+  '-g', '!dist/**',
+  '-g', '!build/**',
+  '-g', '!coverage/**',
+]
+const documentSizeLimit = 2 * 1024 * 1024
+
+// rg silently drops oversized files. Enumerate with the same ignore rules,
+// without opening file contents or following symlinks.
+async function oversizedDocuments(root: string, timeout: number, signal?: AbortSignal): Promise<string[]> {
+  const binary = getRipgrepPath()
+  if (!binary) throw new SearchUnavailableError('ripgrep binary not found')
+  try {
+    const { stdout } = await promisify(execFile)(binary, ['--files', '-0', ...documentGlobs, '--', root], {
+      signal, timeout, maxBuffer: 16 * 1024 * 1024,
+    })
+    const paths = stdout.split('\0').filter(Boolean)
+    const skipped: string[] = []
+    for (let i = 0; i < paths.length; i += 32) {
+      signal?.throwIfAborted()
+      await Promise.all(paths.slice(i, i + 32).map(async path => {
+        if ((await stat(path)).size > documentSizeLimit) skipped.push(relative(root, path))
+      }))
+    }
+    return skipped.sort()
+  } catch (error) {
+    signal?.throwIfAborted()
+    // Empty trees have exit code 1.
+    if ((error as { code?: number }).code === 1) return []
+    throw new SearchUnavailableError(`Could not check document sizes: ${error}`)
+  }
+}
+
 export async function searchWorkspaceDocuments(
   query: string,
   workspaceRoot: string,
@@ -304,6 +329,7 @@ export async function searchWorkspaceDocuments(
     timeout = 5000,
     maxMatchesPerFile = 3,
     maxFiles = 50,
+    offset = 0,
     ignoreCase = true,
     searchId = Date.now().toString(36),
   } = options
@@ -313,13 +339,8 @@ export async function searchWorkspaceDocuments(
   const args = [
     '--json',
     '--fixed-strings',
-    '--max-count', String(maxMatchesPerFile),
-    '--max-filesize', '2M',
-    '-g', '!node_modules/**',
-    '-g', '!.git/**',
-    '-g', '!dist/**',
-    '-g', '!build/**',
-    '-g', '!coverage/**',
+    '--max-filesize', String(documentSizeLimit),
+    ...documentGlobs,
     ...(ignoreCase ? ['-i'] : []),
     '--',
     trimmedQuery,
@@ -330,7 +351,7 @@ export async function searchWorkspaceDocuments(
   await runRipgrep(args, timeout, data => {
     const path = data.path?.text
     const lineNumber = data.line_number
-    if (!path || !lineNumber || results.size >= maxFiles && !results.has(path)) return
+    if (!path || !lineNumber) return
 
     const matchText = data.submatches?.[0]?.match?.text ?? trimmedQuery
     const result = results.get(path) ?? {
@@ -340,16 +361,23 @@ export async function searchWorkspaceDocuments(
       matches: [],
     }
     result.matchCount += data.submatches?.length ?? 1
-    result.matches.push({
-      lineNumber,
-      snippet: extractTextWindow(data.lines?.text ?? '', matchText, 180),
-    })
+    if (result.matches.length < maxMatchesPerFile) {
+      const line = data.lines?.text ?? ''
+      result.matches.push({
+        lineNumber,
+        snippet: extractTextWindow(line, line.indexOf(matchText), matchText.length, 180),
+      })
+    }
     results.set(path, result)
   }, options.signal)
 
   const resultArray = Array.from(results.values())
     .sort((a, b) => b.matchCount - a.matchCount || a.relativePath.localeCompare(b.relativePath))
-    .slice(0, maxFiles)
+    .slice(offset, offset + maxFiles)
+  if (options.onCoverage) {
+    const skipped = offset === 0 ? await oversizedDocuments(workspaceRoot, timeout, options.signal) : []
+    options.onCoverage(results.size, skipped)
+  }
   searchLog.info('ripgrep:complete', {
     searchId,
     scope: 'documents',

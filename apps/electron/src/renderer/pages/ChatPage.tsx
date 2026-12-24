@@ -12,8 +12,8 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { useAtomValue, useSetAtom } from 'jotai'
-import { AlertCircle, Folder, Info } from 'lucide-react'
+import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { AlertCircle, Folder, Info, X } from 'lucide-react'
 import { PlatformProvider, usePlatform } from '@craft-agent/ui'
 import { ChatDisplay } from '@/components/app-shell/ChatDisplay'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
@@ -27,7 +27,7 @@ import { resolveFileLinkTarget } from '@/lib/platform'
 import { coerceInputText } from '@/lib/input-text'
 import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
 import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, sessionMessagesLoadedAtomFamily, sessionMetaAtomFamily, updateSessionAtom } from '@/atoms/sessions'
-import { activeSessionListSearchQueryAtom, sessionListSearchActiveAtom } from '@/atoms/session-list-search'
+import { activeSessionListSearchQueryAtom, sessionListSearchActiveAtom, sessionSearchTargetAtom } from '@/atoms/session-list-search'
 import { llmConnectionsAtom, refreshLlmConnectionsAtom, workspaceDefaultLlmConnectionAtom } from '@/atoms/llm-connections'
 import { getSessionTitle } from '@/utils/session'
 // Model resolution: connection.defaultModel (no hardcoded defaults)
@@ -117,7 +117,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   const refreshLlmConnections = useSetAtom(refreshLlmConnectionsAtom)
   const updateSession = useSetAtom(updateSessionAtom)
   const sessionListSearchQuery = useAtomValue(activeSessionListSearchQueryAtom)
-  const isSearchModeActive = useAtomValue(sessionListSearchActiveAtom)
+  const [searchTarget, setSearchTarget] = useAtom(sessionSearchTargetAtom)
+  const targetQuery = searchTarget?.workspaceId === activeWorkspaceId && searchTarget?.sessionId === sessionId
+    ? searchTarget.query : undefined
+  const isSearchModeActive = useAtomValue(sessionListSearchActiveAtom) || Boolean(targetQuery)
 
   // Track if messages are loaded for this session (for lazy loading)
   const messagesLoaded = useAtomValue(sessionMessagesLoadedAtomFamily(sessionId))
@@ -494,7 +497,23 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   }, [activeWorkspaceId, conversationFileRequest, handleOpenFile, isCompactMode, onConsumeConversationFileRequest, onRenameSession, sessionId, session?.sessionFolderPath, sessionMeta, t])
 
   const headerLeadingAction = React.useMemo(() => leadingAction, [leadingAction])
-  const headerActions = isCompactMode ? compactInfoButton : undefined
+  const headerActions = (
+    <>
+      {targetQuery && (
+        <button
+          type="button"
+          className="flex max-w-36 items-center gap-1 rounded-md bg-foreground/5 px-2 py-1 text-xs hover:bg-foreground/10"
+          title={targetQuery}
+          aria-label={`${t('common.closeEsc')} · ${targetQuery}`}
+          onClick={() => setSearchTarget(null)}
+        >
+          <span className="truncate whitespace-pre">{targetQuery}</span>
+          <X className="size-3.5 shrink-0" />
+        </button>
+      )}
+      {isCompactMode && compactInfoButton}
+    </>
+  )
   const projectBadge = chatWorkspace && chatWorkspace.id !== FREE_CONVERSATION_WORKSPACE_ID ? (
     <span
       data-testid="chat-project-badge"
@@ -595,7 +614,8 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
                 messagesLoadError={messageLoadState.error}
                 messagesRetrying={messagesRetrying}
                 onRetryMessagesLoad={handleRetryMessagesLoad}
-                searchQuery={sessionListSearchQuery}
+                locateSearchHit={Boolean(targetQuery)}
+                searchQuery={targetQuery ?? sessionListSearchQuery}
                 isSearchModeActive={isSearchModeActive}
                 onMatchInfoChange={onChatMatchInfoChange}
                 connectionUnavailable={connectionUnavailable}
@@ -697,7 +717,8 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             messagesLoadError={messageLoadState.error}
             messagesRetrying={messagesRetrying}
             onRetryMessagesLoad={handleRetryMessagesLoad}
-            searchQuery={sessionListSearchQuery}
+            locateSearchHit={Boolean(targetQuery)}
+            searchQuery={targetQuery ?? sessionListSearchQuery}
             isSearchModeActive={isSearchModeActive}
             onMatchInfoChange={onChatMatchInfoChange}
             connectionUnavailable={connectionUnavailable}

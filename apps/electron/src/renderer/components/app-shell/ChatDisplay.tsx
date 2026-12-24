@@ -230,9 +230,10 @@ interface ChatDisplayProps {
   // Tutorial
   /** Disable send action (for tutorial guidance) */
   disableSend?: boolean
-  // Search highlighting (from session list search)
-  /** Search query for highlighting matches - passed from session list */
+  // Search highlighting from session list or global navigation
   searchQuery?: string
+  /** Global results should locate the first match even on a fresh mount. */
+  locateSearchHit?: boolean
   /** Whether search mode is active (prevents focus stealing to chat input) */
   isSearchModeActive?: boolean
   /** Callback when match info changes - for immediate UI updates */
@@ -785,6 +786,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   disableSend = false,
   // Search highlighting
   searchQuery: externalSearchQuery,
+  locateSearchHit = false,
   isSearchModeActive = false,
   onMatchInfoChange,
   // Compact mode (for EditPopover embedding)
@@ -1047,13 +1049,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const isSessionSwitch = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
     prevSessionIdForScrollRef.current = session?.id ?? null
 
-    // If session switched with search active, trigger scroll to first match
-    if (isSessionSwitch && isSearchActive) {
-      shouldScrollToMatchRef.current = true
-    }
+    shouldScrollToMatchRef.current = isSearchActive && (isSessionSwitch || locateSearchHit)
 
     setCurrentMatchIndex(0)
-  }, [session?.id, searchQuery, isSearchActive])
+  }, [session?.id, searchQuery, isSearchActive, locateSearchHit])
 
   // Find ALL individual match occurrences (not just turns)
   // Returns array with unique matchId for each occurrence
@@ -1269,7 +1268,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       }
     })
 
-    return () => cancelAnimationFrame(rafId)
+    return () => {
+      cancelAnimationFrame(rafId)
+      cssHighlights.delete('search-active')
+      cssHighlights.delete('search-passive')
+    }
   }, [searchQuery, isSearchActive, matchingTurnIdSet, session?.id, visibleTurnCount])
 
   // Effect 2: Update active/passive highlight split when navigation index changes

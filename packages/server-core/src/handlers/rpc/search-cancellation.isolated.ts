@@ -21,6 +21,7 @@ writeFileSync(pidFile, '')
 writeFileSync(join(binaryDir, 'rg'), `#!${process.execPath}
 import {appendFileSync} from 'node:fs';
 appendFileSync(${JSON.stringify(pidFile)}, process.pid+'\\n');
+if (process.argv.includes('--files')) process.exit(1);
 if (process.argv.some(a => a.includes('fast'))) process.exit(1);
 if (process.argv.some(a => a.includes('half')) && process.argv.includes('**/session.jsonl')) process.exit(1);
 if (process.argv.some(a => a.includes('failure'))) {console.error('fixture failure');process.exit(2)}

@@ -39,6 +39,8 @@ export function registerSearchHandlers(server: RpcServer, deps: HandlerDeps): vo
     async (ctx, request: WorkspaceSearchRequest): Promise<WorkspaceSearchResponse> => {
       if (!request || typeof request.query !== 'string') throw new Error('Search query must be a string')
       if (request.requestId !== undefined && !validateRequestId(request.requestId)) throw new Error('Invalid search request ID')
+      const offset = request.documentOffset ?? 0
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid document offset')
       const query = request.query.trim()
       if (query.length < 2) return { status: 'complete', hits: [] }
 
@@ -56,10 +58,18 @@ export function registerSearchHandlers(server: RpcServer, deps: HandlerDeps): vo
         ? AbortSignal.any([controller.signal, ctx.workspaceSignal])
         : controller.signal
       searches.set(key, controller)
+      let total = 0
+      let skipped: string[] = []
       const work = [
-        searchSessions(query, getWorkspaceSessionsPath(workspace.rootPath), { searchId, signal }),
-        searchWorkspaceDocuments(query, workspace.rootPath, { searchId, signal }),
-        Promise.resolve().then(() => deps.sessionManager.getSessions(workspace.id)),
+        offset ? Promise.resolve([]) : searchSessions(query, getWorkspaceSessionsPath(workspace.rootPath), { searchId, signal }),
+        searchWorkspaceDocuments(query, workspace.rootPath, {
+          searchId, signal, offset,
+          onCoverage(count, paths) {
+            total = count
+            skipped = paths
+          },
+        }),
+        offset ? Promise.resolve([]) : Promise.resolve().then(() => deps.sessionManager.getSessions(workspace.id)),
       ] as const
       try {
         const [sessionResults, documentResults, sessions] = await Promise.all(work)
@@ -68,6 +78,8 @@ export function registerSearchHandlers(server: RpcServer, deps: HandlerDeps): vo
 
         return {
           status: 'complete',
+          ...(skipped.length && { skippedDocuments: skipped }),
+          ...(total > offset + documentResults.length && { remainingDocuments: total - offset - documentResults.length }),
           hits: [
             ...sessionResults
               .filter(result => !hiddenSessionIds.has(result.sessionId))
