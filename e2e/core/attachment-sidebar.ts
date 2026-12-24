@@ -34,19 +34,14 @@ try {
   const draft = `${editor}?.textContent.includes('unsent draft')`
   await waitFor(live, draft, 5000)
 
-  const attached: string[] = []
-  for (const { names, cancel } of [
-    { names: ['a.txt', 'b.txt'], cancel: false },
-    { names: ['c.txt'], cancel: false },
-    { names: ['cancel.txt'], cancel: true },
-  ]) {
+  async function dropFiles(target: string, names: string[], cancel = false) {
     const files = names.map(name => {
       const path = join(fixture, name)
       writeFileSync(path, name)
       return path
     })
     const point = await evalOn<{ x: number; y: number }>(live, `(() => {
-      const r = ${editor}.getBoundingClientRect()
+      const r = ${target}.getBoundingClientRect()
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
     })()`)
     const data = { items: [], files, dragOperationsMask: 1 }
@@ -60,8 +55,17 @@ try {
       await drag('dragCancel')
     } else {
       await drag('drop')
-      attached.push(...names)
     }
+  }
+
+  const attached: string[] = []
+  for (const { names, cancel } of [
+    { names: ['a.txt', 'b.txt'], cancel: false },
+    { names: ['c.txt'], cancel: false },
+    { names: ['cancel.txt'], cancel: true },
+  ]) {
+    await dropFiles(editor, names, cancel)
+    if (!cancel) attached.push(...names)
     for (const name of attached) await waitFor(live, `document.querySelector('[title="${name}"]')`, 5000)
     await evalOn(live, `${collapse}.click()`)
     await waitFor(live, `${expand} && !${tree}`, 5000)
@@ -71,6 +75,31 @@ try {
     for (const name of attached) assert.ok(await evalOn(live, `!!document.querySelector('[title="${name}"]')`))
     assert.equal(await evalOn(live, `!!document.querySelector('[title="cancel.txt"]')`), false)
   }
+
+  const dialogEditor = `document.querySelector('[role="dialog"] [contenteditable="true"]')`
+  async function dropInDialog(name: string) {
+    await waitFor(live, dialogEditor, 5000)
+    await dropFiles(dialogEditor, [name])
+    await waitFor(live, `document.querySelector('[role="dialog"] [title="${name}"]')`, 5000)
+  }
+
+  await evalOn(live, `${editor}.focus()`)
+  await live.cdp.send('Input.insertText', { text: ' #probezzz' }, live.sid)
+  await waitFor(live, `document.body.innerText.includes('Add New Label')`, 5000)
+  for (const type of ['keyDown', 'keyUp']) {
+    await live.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, live.sid)
+  }
+  await dropInDialog('label.txt')
+  const labelCopies = await evalOn(live, `document.querySelectorAll('[title="label.txt"]').length`)
+
+  await evalOn(live, `location.search = new URLSearchParams({ workspaceId: ${id}, ws: ${id}, route: 'sources' })`)
+  const addSource = `document.querySelector('[data-tutorial="add-source-button"]')`
+  await waitFor(live, `${addSource} && !document.querySelector('.z-splash')`)
+  const sources = `window.electronAPI.getSources(${id}).then(items => items.map(item => item.config.slug))`
+  const before = await evalOn(live, sources)
+  await evalOn(live, `${addSource}.click()`)
+  await dropInDialog('source.txt')
+  assert.deepEqual({ labelCopies, sources: await evalOn(live, sources) }, { labelCopies: 1, sources: before })
 } finally {
   await app?.close()
   rmSync(fixture, { recursive: true, force: true })

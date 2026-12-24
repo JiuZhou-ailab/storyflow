@@ -156,6 +156,7 @@ export function SourcesListPanel({
   }, [])
 
   const handleDrop = React.useCallback(async (event: React.DragEvent) => {
+    if (!event.currentTarget.contains(event.target as Node)) return
     if (!event.dataTransfer.types.includes('Files')) return
     event.preventDefault()
     event.stopPropagation()
