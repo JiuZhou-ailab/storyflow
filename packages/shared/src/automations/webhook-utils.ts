@@ -76,6 +76,18 @@ export function createPromptHistoryEntry(opts: {
   };
 }
 
+/** Expand JSON keys and string values before serialization escapes them. */
+function expandWebhookBody(value: unknown, env: Record<string, string>): unknown {
+  if (typeof value === 'string') return expandEnvVars(value, env);
+  if (Array.isArray(value)) return value.map(item => expandWebhookBody(item, env));
+  if (value === null || typeof value !== 'object') return value;
+
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    expandEnvVars(key, env),
+    expandWebhookBody(item, env),
+  ]));
+}
+
 /**
  * Return a copy of a WebhookAction with all env-expandable string fields resolved.
  * Used before enqueueing for deferred retry so the retry scheduler doesn't need
@@ -94,10 +106,8 @@ export function expandWebhookAction(action: WebhookAction, env: Record<string, s
     }
   }
 
-  if (typeof action.body === 'string') {
-    expanded.body = expandEnvVars(action.body, env);
-  } else if (action.body !== undefined && typeof action.body === 'object' && action.body !== null) {
-    expanded.body = JSON.parse(expandEnvVars(JSON.stringify(action.body), env));
+  if (action.body !== undefined) {
+    expanded.body = expandWebhookBody(action.body, env);
   }
 
   if (action.auth) {
@@ -213,12 +223,8 @@ export async function executeWebhookRequest(
         if (!headers['Content-Type'] && !headers['content-type']) {
           headers['Content-Type'] = 'application/json';
         }
-        if (typeof action.body === 'string') {
-          requestBody = env ? expandEnvVars(action.body, env) : action.body;
-        } else {
-          const raw = JSON.stringify(action.body);
-          requestBody = env ? expandEnvVars(raw, env) : raw;
-        }
+        const body = env ? expandWebhookBody(action.body, env) : action.body;
+        requestBody = typeof body === 'string' ? body : JSON.stringify(body);
       } else if (bodyFormat === 'form') {
         if (!headers['Content-Type'] && !headers['content-type']) {
           headers['Content-Type'] = 'application/x-www-form-urlencoded';
