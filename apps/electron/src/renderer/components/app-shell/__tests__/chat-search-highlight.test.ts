@@ -8,6 +8,9 @@ import { join } from 'node:path'
 
 // Linux CI runners lack a SUID chrome-sandbox; this test covers renderer boundaries, not the OS sandbox.
 const LINUX_CI_SANDBOX_ARGS = process.platform === 'linux' ? ['--no-sandbox'] : []
+// Chromium on Linux finishes animations over a second late in a hidden window, so the session exit
+// fade would outlast the checks. Linux CI has a virtual display to show the window on.
+const SHOW_WINDOW = process.platform === 'linux'
 
 const entry = `
   import React from 'react'
@@ -127,7 +130,7 @@ it('highlights and shows the first match for every way into a loaded session', a
 app.dock?.hide();
 app.setPath('userData',${JSON.stringify(join(dir, 'profile'))});
 app.whenReady().then(async()=>{
- const win=new BrowserWindow({show:false,width:800,height:600,webPreferences:{sandbox:true,backgroundThrottling:false}});
+ const win=new BrowserWindow({show:${SHOW_WINDOW},width:800,height:600,webPreferences:{sandbox:true,backgroundThrottling:false}});
  win.webContents.on('console-message',event=>console.log(event.message));
  await win.loadFile(${JSON.stringify(join(dir, 'index.html'))});
  console.log('RESULT:'+JSON.stringify(await win.webContents.executeJavaScript(${JSON.stringify(`(${checks})()`)})));
