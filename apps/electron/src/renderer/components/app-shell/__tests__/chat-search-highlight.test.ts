@@ -38,12 +38,16 @@ const entry = `
 
   // Mirrors ChatPage: one ChatDisplay instance, absent on non-chat pages.
   function Shell() {
+    const [sessionsById, setSessions] = React.useState(sessions)
     const [id, setId] = React.useState(null)
     const [listQuery, setListQuery] = React.useState('')
     const [loaded, setLoaded] = React.useState(false)
     const {active, setTarget} = useSessionSearchTarget('w', id)
     window.finishLoading = () => setLoaded(true)
     const messagesLoading = id === 'lazy' && !loaded
+    window.appendMessage = message => setSessions(prev => ({
+      ...prev, [id]: {...prev[id], messages: [...prev[id].messages, message]},
+    }))
     window.leave = () => setId(null)
     window.filterList = setListQuery
     window.focusSession = setId
@@ -52,7 +56,7 @@ const entry = `
       setTimeout(() => setId(next), 10)
     }
     return id && <ChatDisplay messagesLoading={messagesLoading}
-      session={messagesLoading ? {...sessions[id], messages: []} : sessions[id]} onSendMessage={noop} onOpenFile={noop} onOpenUrl={noop}
+      session={messagesLoading ? {...sessionsById[id], messages: []} : sessionsById[id]} onSendMessage={noop} onOpenFile={noop} onOpenUrl={noop}
       currentModel="m" onModelChange={noop} workspaceId="w"
       locateSearchHit={active} searchQuery={active ? '苏白' : listQuery} isSearchModeActive={active || !!listQuery} />
   }
@@ -123,14 +127,25 @@ const checks = `async () => {
   document.querySelector('[data-radix-scroll-area-viewport]').firstElementChild.append(extra)
   result.whileStreaming = await settle()
   window.leave(); await wait(50)
-  window.focusSession('c'); await wait(300)
+  window.focusSession('c'); await wait(1200)
+  // Adding a turn evicts the oldest rendered turn, which can trigger a scroll event.
+  const chat = document.querySelector('[data-radix-scroll-area-viewport]')
+  const atBottom = () => chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
+  window.appendMessage({id: 'c-u40', role: 'user', content: '继续', timestamp: 80})
+  await wait(1200)
+  chat.scrollTop = chat.scrollHeight
+  await wait(500)
+  result.beforeReply = chat.scrollHeight > chat.clientHeight && atBottom()
+  window.appendMessage({id: 'c-a40', role: 'assistant', turnId: 'c-t40', content: '新增整段回复'.repeat(100), timestamp: 81})
+  await wait(1200)
+  result.afterReply = chat.textContent.includes('新增整段回复') && atBottom()
   window.filterList('苏白'); await wait(300)
   window.focusSession('a'); result.listFilter = await settle()
   window.filterList(''); await wait(100); result.cleared = CSS.highlights.size
   return result
 }`
 
-it('highlights and shows the first match for every way into a loaded session', async () => {
+it('keeps the first search match visible and follows new replies in a long session', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-search-highlight-'))
   try {
     // A separate process avoids esbuild's shared Node subprocess pipes under Bun.
@@ -166,6 +181,7 @@ app.whenReady().then(async()=>{
     expect(exit, stdout + stderr).toBe(0)
     const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
     expect(JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!), stdout).toEqual({
+      beforeReply: true, afterReply: true,
       fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
       fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
     })

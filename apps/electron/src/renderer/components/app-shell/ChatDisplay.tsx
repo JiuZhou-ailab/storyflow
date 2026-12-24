@@ -828,6 +828,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   }
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
+  const bottomScrollTimerRef = React.useRef<number | undefined>(undefined)
   // Mirror isFocusedPanel into a ref so the ResizeObserver closure reads the latest value
   const isFocusedPanelRef = React.useRef(isFocusedPanel)
   isFocusedPanelRef.current = isFocusedPanel
@@ -1146,6 +1147,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       const isVisible = rect.top >= viewportRect.top + buffer
         && rect.bottom <= viewportRect.bottom - buffer
       isStickToBottomRef.current = false
+      window.clearTimeout(bottomScrollTimerRef.current)
       if (!isVisible) {
         scrollElementWithinViewport(viewport, turnEl, 'auto')
       }
@@ -1509,9 +1511,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       isStickToBottomRef.current = true
     }
 
-    // Debounced scroll for streaming - waits for layout to settle
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null
-
     const resizeObserver = new ResizeObserver(() => {
       // Unfocused panels: always scroll to bottom instantly (user isn't reading them)
       if (!isFocusedPanelRef.current) {
@@ -1523,9 +1522,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       if (!isStickToBottomRef.current) return
 
       // Clear pending scroll and wait for layout to settle
-      if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(() => {
-        if (!isStickToBottomRef.current) return
+      window.clearTimeout(bottomScrollTimerRef.current)
+      // Evicting an old turn can fire a scroll event before this runs. Search
+      // cancels the timer explicitly so that layout shifts don't cancel following.
+      bottomScrollTimerRef.current = window.setTimeout(() => {
         // Skip smooth scroll if we just did an instant scroll (session switch/lazy load)
         if (Date.now() < skipSmoothScrollUntilRef.current) return
         scrollViewportToBottom(viewport, 'smooth')
@@ -1540,7 +1540,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     return () => {
       resizeObserver.disconnect()
-      if (debounceTimer) clearTimeout(debounceTimer)
+      window.clearTimeout(bottomScrollTimerRef.current)
     }
   }, [session?.id])
 
