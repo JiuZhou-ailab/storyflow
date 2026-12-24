@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
-import { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, symlinkSync } from 'fs'
-import { join } from 'path'
+import { describe, it, expect, spyOn, beforeEach, afterEach } from 'bun:test'
+import fs, { chmodSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, symlinkSync } from 'fs'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { exportResources, importResources, validateResourceBundle } from '../resource-bundle'
 import type { ResourceBundle, AutomationBundleEntry } from '../types'
-import type { FolderSourceConfig } from '../../sources/types'
+import { loadSource } from '../../sources/storage'
+import type { FolderSourceConfig, LoadedSource } from '../../sources/types'
 import type { AutomationMatcher } from '../../automations/types'
 
 // ============================================================
@@ -884,6 +885,40 @@ describe('resource-bundle', () => {
       expect(readFileSync(join(sourcePath(wsDir, 'existing'), 'guide.md'), 'utf-8')).toContain('Usage guide')
     })
 
+    it('restores both source locations and the skill without clearing credentials when promotion fails', async () => {
+      const wsDir = createTestWorkspace(tmpDir)
+      createTestSource(wsDir, 'target')
+      createTestSkill(wsDir, 'example')
+      const { bundle } = exportResources(wsDir, { sources: 'all', skills: 'all' })
+      const legacy = join(wsDir, 'sources', 'target')
+      mkdirSync(legacy, { recursive: true })
+      const dirs = [sourcePath(wsDir, 'target'), legacy, skillPath(wsDir, 'example')]
+      for (const dir of dirs) writeFileSync(join(dir, 'original.txt'), dir)
+
+      const cleared: string[] = []
+      const rename = fs.renameSync
+      const spy = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (basename(String(from)).startsWith('.tmp-') && dirs.includes(String(to))) {
+          throw new Error('EPERM: promotion blocked')
+        }
+        rename(from, to)
+      })
+      try {
+        const result = await importResources(wsDir, bundle, 'overwrite', {
+          clearSourceCredentials: async source => { cleared.push(source.config.slug) },
+        })
+        expect(result.sources.failed).toEqual([{ id: 'target', error: 'EPERM: promotion blocked' }])
+        expect(result.skills.failed).toEqual([{ id: 'example', error: 'EPERM: promotion blocked' }])
+        expect(cleared).toEqual([])
+        for (const dir of dirs) expect(readFileSync(join(dir, 'original.txt'), 'utf8')).toBe(dir)
+        expect(readdirSync(sourceRoot(wsDir))).toEqual(['target'])
+        expect(readdirSync(join(wsDir, 'sources'))).toEqual(['target'])
+        expect(readdirSync(skillRoot(wsDir))).toEqual(['example'])
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
     it('replaces existing resources in overwrite mode', async () => {
       const wsDir = createTestWorkspace(tmpDir)
       createTestSource(wsDir, 'target')
@@ -922,14 +957,20 @@ describe('resource-bundle', () => {
       expect(existsSync(join(sourcePath(wsDir, 'target'), 'old-file.txt'))).toBe(false)
     })
 
-    it('calls clearSourceCredentials on source overwrite', async () => {
+    it('clears the previous definition only after installing the new source', async () => {
       const wsDir = createTestWorkspace(tmpDir)
       createTestSource(wsDir, 'creds-test')
 
-      const cleared: string[] = []
+      const legacy = join(wsDir, 'sources', 'creds-test')
+      mkdirSync(legacy, { recursive: true })
+      const workspaceId = 'project-482'
+      const previous = loadSource(wsDir, 'creds-test', workspaceId)!
+      const cleared: LoadedSource[] = []
       const deps = {
-        clearSourceCredentials: async (_wsId: string, slug: string) => {
-          cleared.push(slug)
+        workspaceId,
+        clearSourceCredentials: async (source: LoadedSource) => {
+          expect(loadSource(wsDir, 'creds-test', workspaceId)?.config.id).toBe('creds-test_x')
+          cleared.push(source)
         },
       }
 
@@ -955,8 +996,14 @@ describe('resource-bundle', () => {
         },
       }
 
-      await importResources(wsDir, bundle, 'overwrite', deps)
-      expect(cleared).toEqual(['creds-test'])
+      const result = await importResources(wsDir, bundle, 'overwrite', deps)
+      expect(result.sources.warnings).toEqual([])
+      expect(cleared).toHaveLength(1)
+      expect(cleared[0]?.workspaceId).toBe(workspaceId)
+      expect(cleared[0]?.config.id).toBe('creds-test_abc123')
+      expect(cleared[0]?.definitionIdentity).toBe(previous.definitionIdentity)
+      expect(readdirSync(sourceRoot(wsDir))).toEqual(['creds-test'])
+      expect(readdirSync(join(wsDir, 'sources'))).toEqual([])
     })
 
     it('imports automations into workspace with no existing file', async () => {

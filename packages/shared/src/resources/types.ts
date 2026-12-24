@@ -12,7 +12,7 @@
  */
 
 import type { BundleFile } from '../utils/bundle-files.ts'
-import type { FolderSourceConfig } from '../sources/types.ts'
+import type { FolderSourceConfig, LoadedSource } from '../sources/types.ts'
 import type { AutomationMatcher } from '../automations/types.ts'
 
 // ============================================================
@@ -189,9 +189,7 @@ export interface ResourceImportResult {
  * This avoids the resource module depending on the credential store directly.
  */
 export interface ResourceImportDeps {
-  /**
-   * Clear all stored credentials for a source slug in a workspace.
-   * Called on source overwrite to prevent stale credential leakage.
-   */
-  clearSourceCredentials: (workspaceId: string, sourceSlug: string) => Promise<void>
+  workspaceId?: string
+  /** Clear credentials for the pre-overwrite definition after successful installation. */
+  clearSourceCredentials: (source: LoadedSource) => Promise<void>
 }
