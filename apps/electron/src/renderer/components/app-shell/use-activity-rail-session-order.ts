@@ -81,7 +81,6 @@ export function useActivityRailSessionOrder(actions?: {
       onDragEnd: () => setDraggedSession(null),
       onDropOnSession: (event, target) => {
         event.preventDefault()
-        event.stopPropagation()
         if (!draggedSession || draggedSession.workspaceId !== workspaceId) return
         const draggedId = draggedSession.id
         const bounds = event.currentTarget.getBoundingClientRect()
@@ -99,7 +98,8 @@ export function useActivityRailSessionOrder(actions?: {
       },
       onDropOnGroup: (event, fixed) => {
         event.preventDefault()
-        event.stopPropagation()
+        // Row drops must bubble to React DnD on window without also moving to the group start.
+        if ((event.target as Element).closest('[data-session-id]')) return
         if (!draggedSession || draggedSession.workspaceId !== workspaceId) return
         const draggedId = draggedSession.id
         void (async () => {
