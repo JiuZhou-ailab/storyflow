@@ -5,6 +5,7 @@
 import { spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { relative } from 'path'
+import { StringDecoder } from 'string_decoder'
 import { resolveBackendHostTooling } from '@craft-agent/shared/agent/backend'
 import { createScopedLogger, CONSOLE_LOGGER, type PlatformServices, type Logger } from '../runtime/platform'
 
@@ -148,6 +149,7 @@ async function runRipgrep(
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const stdoutDecoder = new StringDecoder('utf8')
     let buffer = ''
     let stderr = ''
     let settled = false
@@ -191,7 +193,7 @@ async function runRipgrep(
     if (signal?.aborted) terminate()
 
     child.stdout.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString()
+      buffer += stdoutDecoder.write(chunk)
       consumeLines()
     })
     child.stderr.on('data', (chunk: Buffer) => {
@@ -201,6 +203,7 @@ async function runRipgrep(
       finish(new SearchUnavailableError(`ripgrep failed to start: ${error.message}`))
     })
     child.on('close', code => {
+      buffer += stdoutDecoder.end()
       consumeLines(true)
       if (signal?.aborted) {
         finish(signal.reason)
