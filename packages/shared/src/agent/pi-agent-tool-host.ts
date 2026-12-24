@@ -7,6 +7,10 @@ import type {
   ConversationRewindRequest,
   ConversationRewindResult,
 } from './backend/types.ts';
+import { getBackendRuntime } from './backend/internal/driver-types.ts';
+import type { PiToolExecuteResult } from './backend/pi/protocol.ts';
+import { isCompatProvider } from '../config/llm-connections.ts';
+import { prepareInlineToolImages } from './tool-result-images.ts';
 
 // Session-scoped tool callbacks (for SubmitPlan, source auth, etc.)
 import {
@@ -286,11 +290,58 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
   }
 
   /**
+   * Resolve whether the currently configured model accepts inline images on the Host side.
+   * For non-compat providers, conservatively returns true and lets Pi enforce the resolved
+   * model's native `model.input.includes('image')` inside the subprocess.
+   */
+  protected currentModelSupportsImages(): boolean {
+    const providerType = this.config.providerType;
+    if (!providerType || !isCompatProvider(providerType)) return true;
+    const runtime = getBackendRuntime(this.config);
+    const stripPi = (id: string) => id.startsWith('pi/') ? id.slice(3) : id;
+    const targetId = stripPi(this._model);
+    const entry = runtime.customModels?.find((model) => {
+      const id = typeof model === 'string' ? model : model.id;
+      return id === this._model || stripPi(id) === targetId;
+    });
+    if (entry && typeof entry !== 'string' && typeof entry.supportsImages === 'boolean') {
+      return entry.supportsImages;
+    }
+    return runtime.customEndpoint?.supportsImages ?? false;
+  }
+
+  /**
+   * Gate, cap, and compress inline tool-result images before sending tool_execute_response.
+   * Text-only models receive the exact text-only disk-path fallback with no base64 IPC overhead.
+   */
+  protected async finalizeToolExecuteResult(result: PiToolExecuteResult): Promise<PiToolExecuteResult> {
+    if (result.isError || !result.images?.length) {
+      return { content: result.content, isError: result.isError };
+    }
+    if (!this.currentModelSupportsImages()) {
+      return { content: result.content, isError: false };
+    }
+
+    const prepared = await prepareInlineToolImages(result.images, {
+      compressImage: this.config.compressToolImage,
+    });
+    const content = prepared.notes.length > 0
+      ? [result.content, ...prepared.notes].filter(Boolean).join('\n\n')
+      : result.content;
+
+    return {
+      content,
+      isError: false,
+      ...(prepared.images.length > 0 ? { images: prepared.images } : {}),
+    };
+  }
+
+  /**
    * Handle a tool_execute_request from the subprocess.
    * Routes proxy tool calls (MCP, API, session) to the appropriate handler.
    *
    * The subprocess expects responses in the format:
-   *   { content: string; isError: boolean }
+   *   { content: string; isError: boolean; images?: PiImageContent[] }
    */
   protected async handleToolExecuteRequest(request: {
     requestId: string;
@@ -309,7 +360,8 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
     }
 
     try {
-      const result = await this.routeToolCall(request.toolName, request.args);
+      const rawResult = await this.routeToolCall(request.toolName, request.args);
+      const result = await this.finalizeToolExecuteResult(rawResult);
       this.send({
         type: 'tool_execute_response',
         requestId: request.requestId,
@@ -332,15 +384,15 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
    *
    * - Session tools (SubmitPlan, config_validate, etc.) -> session-tools-core handlers
    * - call_llm -> preExecuteCallLlm (PiAgentHost)
-   * - mcp__* tools -> MCP server proxy (TODO)
-   * - api_* tools -> API source proxy (TODO)
+   * - mcp__* tools -> MCP server proxy
+   * - api_* tools -> API source proxy
    *
-   * Returns { content: string; isError: boolean } matching subprocess protocol.
+   * Returns { content: string; isError: boolean; images?: PiImageContent[] } matching subprocess protocol.
    */
   protected async routeToolCall(
     toolName: string,
     args: Record<string, unknown>
-  ): Promise<{ content: string; isError: boolean }> {
+  ): Promise<PiToolExecuteResult> {
     // Session-scoped tools — strip mcp__session__ prefix added by the Pi SDK
     // registration (tools are registered as mcp__session__SubmitPlan, etc.)
     const strippedName = toolName.startsWith('mcp__session__')
@@ -423,7 +475,7 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
   protected async executeSessionTool(
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ content: string; isError: boolean }> {
+  ): Promise<PiToolExecuteResult> {
     try {
       // call_llm uses the product-host pre-execution pipeline
       if (toolName === 'call_llm') {
@@ -488,7 +540,17 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
             }
           }
 
-          return { content, isError: false };
+          return {
+            content,
+            isError: false,
+            ...(result.image ? {
+              images: [{
+                type: 'image' as const,
+                data: result.image.data,
+                mimeType: result.image.mimeType,
+              }],
+            } : {}),
+          };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           return { content: msg, isError: true };

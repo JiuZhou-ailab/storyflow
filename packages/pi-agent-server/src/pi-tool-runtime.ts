@@ -26,7 +26,12 @@ import type {
   PiInitMessage,
   PiOutboundMessage,
   PiProxyToolDefinition,
+  PiToolExecuteResult,
 } from '../../shared/src/agent/backend/pi/protocol.ts';
+import {
+  enforceToolResultImageBudget,
+  pruneContextToolImages,
+} from '../../shared/src/agent/tool-result-images.ts';
 import {
   PRODUCT_TREE_HEAD_TYPE,
   executeProductRewind,
@@ -40,7 +45,7 @@ interface PiToolRuntimeContext {
     resolve(response: { action: string; input?: Record<string, unknown>; reason?: string }): void;
   }>;
   pendingToolExecutions: Map<string, {
-    resolve(result: { content: string; isError: boolean }): void;
+    resolve(result: PiToolExecuteResult): void;
   }>;
   pendingConversationRewinds: Map<string, {
     resolve(result: ConversationRewindResult): void;
@@ -70,13 +75,24 @@ interface SessionToolHookState {
   getUserRequest(): string;
   intentByCallId: Map<string, string>;
   toolResultTokens: number;
+  turnImageCount?: number;
 }
 
 function createSessionToolHooks(state: SessionToolHookState) {
+  state.turnImageCount ??= 0;
   return createToolHooks({
-    onTurnStart: () => { state.toolResultTokens = 0; },
+    onTurnStart: () => {
+      state.toolResultTokens = 0;
+      state.turnImageCount = 0;
+    },
     beforeToolCall: event => prepareToolInput(event, state.intentByCallId),
     afterToolCall: event => postprocessToolResult(event, state),
+    onContext: (event, ctx) => {
+      const model = ctx.model ?? state.getSession()?.agent.state.model;
+      const supportsImages = model ? model.input.includes('image') : true;
+      const pruned = pruneContextToolImages(event.messages, { supportsImages });
+      return pruned ? { messages: pruned } : undefined;
+    },
   });
 }
 
@@ -147,17 +163,29 @@ async function postprocessToolResult(
   state.intentByCallId.delete(event.toolCallId);
   if (event.isError) return;
 
-  const resultText = event.content
+  const sessionModel = state.getSession()?.agent.state.model;
+  const supportsImages = sessionModel ? sessionModel.input.includes('image') : true;
+  const imageBudget = enforceToolResultImageBudget(event.content, {
+    supportsImages,
+    usedImagesInTurn: state.turnImageCount ?? 0,
+  });
+  state.turnImageCount = (state.turnImageCount ?? 0) + imageBudget.addedImages;
+  const effectiveContent = imageBudget.content;
+  const keptImages = effectiveContent.filter(
+    (content): content is PiImageContent => content.type === 'image',
+  );
+
+  const resultText = effectiveContent
     .filter((content): content is PiTextContent => content.type === 'text')
     .map(content => content.text)
     .join('');
-  const modelContextWindow = state.getSession()?.agent.state.model?.contextWindow;
+  const modelContextWindow = sessionModel?.contextWindow;
   const resultTokens = estimateTokens(resultText);
   const remainingTokens = Math.max(0, tokenLimitFor(modelContextWindow) - state.toolResultTokens);
   const config = getConfig();
   if (resultTokens <= remainingTokens || !config) {
     state.toolResultTokens += resultTokens;
-    return;
+    return imageBudget.changed ? { content: effectiveContent } : undefined;
   }
 
   try {
@@ -180,7 +208,7 @@ async function postprocessToolResult(
     if (largeResult) {
       state.toolResultTokens += estimateTokens(largeResult.message);
       return {
-        content: [{ type: 'text', text: largeResult.message }],
+        content: [{ type: 'text', text: largeResult.message }, ...keptImages],
         details: { ...(event.details as object ?? {}), representation: largeResult.wasSummarized ? 'summary' : 'preview', fullContentPath: largeResult.filePath },
         isError: !largeResult.filePath || event.isError,
       };
@@ -191,6 +219,7 @@ async function postprocessToolResult(
     );
   }
   state.toolResultTokens += resultTokens;
+  return imageBudget.changed ? { content: effectiveContent } : undefined;
 }
 
 function buildProxyTools(): ToolDefinition<any, any>[] {
@@ -213,6 +242,9 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
     execute: async (
       _toolCallId: string,
       params: any,
+      _signal?: AbortSignal,
+      _onUpdate?: unknown,
+      ctx?: { model?: { input?: readonly string[] } },
     ): Promise<AgentToolResult<any>> => {
       if (def.name === 'mcp__session__call_llm' && params.outputPath === undefined) {
         try {
@@ -232,8 +264,14 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
       const result = await requestHostTool(def.name, params as Record<string, unknown>);
       if (result.isError) throw new Error(result.content);
 
+      const supportsImages = ctx?.model?.input ? ctx.model.input.includes('image') : true;
+      const inlineImages = supportsImages && result.images?.length ? result.images : [];
+
       return {
-        content: [{ type: 'text', text: result.content }],
+        content: [
+          { type: 'text', text: result.content },
+          ...inlineImages,
+        ],
         details: result.isError ? { isError: true } : undefined,
       };
     },
@@ -243,9 +281,9 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
 function requestHostTool(
   toolName: string,
   args: Record<string, unknown>,
-): Promise<{ content: string; isError: boolean }> {
+): Promise<PiToolExecuteResult> {
   const requestId = `proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const result = new Promise<{ content: string; isError: boolean }>((resolve) => {
+  const result = new Promise<PiToolExecuteResult>((resolve) => {
     pendingToolExecutions.set(requestId, { resolve });
   });
   send({ type: 'tool_execute_request', requestId, toolName, args });
