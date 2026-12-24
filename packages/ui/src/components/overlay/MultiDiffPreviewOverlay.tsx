@@ -19,6 +19,7 @@
 
 import * as React from 'react'
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import { PencilLine, FilePlus, X } from 'lucide-react'
 import { parseDiffFromFile, type FileContents } from '@pierre/diffs'
 import { ShikiDiffViewer, getDiffStats } from '../code-viewer/ShikiDiffViewer'
@@ -158,6 +159,7 @@ export function MultiDiffPreviewOverlay({
   diffViewerSettings,
   onDiffViewerSettingsChange,
 }: MultiDiffPreviewOverlayProps) {
+  const { t } = useTranslation()
   const { onOpenFileExternal } = usePlatform()
   const shikiTheme = useShikiTheme() ?? undefined
 
@@ -262,39 +264,40 @@ export function MultiDiffPreviewOverlay({
   const isMultiFile = fileSections.length > 1
   const totalChangeCount = fileSections.reduce((acc, s) => acc + s.changes.length, 0)
 
-  // Type badge: for single file, show Edit/Write; for multi-file, show edit count
+  // Type badge: for single file, show Edit/Write; for multi-file, the title includes the count
   const typeBadge = useMemo((): { icon: typeof PencilLine; label: string; variant: BadgeVariant } => {
     const hasWrite = changes.some(c => c.toolType === 'Write' && !c.error)
     if (isMultiFile) {
       return {
         icon: hasWrite ? FilePlus : PencilLine,
-        label: `${totalChangeCount} edit${totalChangeCount !== 1 ? 's' : ''}`,
+        label: t('diff.changes'),
         variant: hasWrite ? 'green' : 'orange',
       }
     }
     // Single file — show tool type and count if multiple changes
     const firstSection = fileSections[0]
-    if (!firstSection) return { icon: PencilLine, label: 'Edit', variant: 'orange' }
+    if (!firstSection) return { icon: PencilLine, label: t('common.edit'), variant: 'orange' }
     const sectionHasWrite = firstSection.changes.some(c => c.toolType === 'Write')
     const count = firstSection.changes.length
+    const label = sectionHasWrite ? t('diff.write') : t('common.edit')
     return {
       icon: sectionHasWrite ? FilePlus : PencilLine,
-      label: count > 1
-        ? `${count} ${sectionHasWrite ? 'Write' : 'Edit'}s`
-        : (sectionHasWrite ? 'Write' : 'Edit'),
+      label: count > 1 ? `${label} × ${count}` : label,
       variant: sectionHasWrite ? 'green' : 'orange',
     }
-  }, [changes, isMultiFile, totalChangeCount, fileSections])
+  }, [changes, isMultiFile, fileSections, t])
 
   // Header file path (single file) or summary title (multi-file)
   const headerFilePath = !isMultiFile ? fileSections[0]?.filePath : undefined
   const headerTitle = isMultiFile
-    ? `${totalChangeCount} edit${totalChangeCount !== 1 ? 's' : ''} across ${fileSections.length} file${fileSections.length !== 1 ? 's' : ''}`
+    ? t('diff.summary', { edits: totalChangeCount, files: fileSections.length })
     : undefined
 
   // Header actions: total diff stats + viewer controls
   const headerActions = (
+    // Reserve the actions row's full width so the adjacent title truncates before the stats.
     <DiffViewerControls
+      className="[div:has(>&)]:min-w-max"
       additions={totalStats.additions}
       deletions={totalStats.deletions}
       diffStyle={diffStyle}
