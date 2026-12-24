@@ -1145,8 +1145,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       const buffer = 128
       const isVisible = rect.top >= viewportRect.top + buffer
         && rect.bottom <= viewportRect.bottom - buffer
+      isStickToBottomRef.current = false
       if (!isVisible) {
-        isStickToBottomRef.current = false
         scrollElementWithinViewport(viewport, turnEl, 'auto')
       }
       shouldScrollToMatchRef.current = false
@@ -1525,6 +1525,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Clear pending scroll and wait for layout to settle
       if (debounceTimer) clearTimeout(debounceTimer)
       debounceTimer = setTimeout(() => {
+        if (!isStickToBottomRef.current) return
         // Skip smooth scroll if we just did an instant scroll (session switch/lazy load)
         if (Date.now() < skipSmoothScrollUntilRef.current) return
         scrollViewportToBottom(viewport, 'smooth')

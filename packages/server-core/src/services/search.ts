@@ -187,7 +187,7 @@ async function runRipgrep(
       const lines = stderrBuffer.split('\n')
       stderrBuffer = flush ? '' : (lines.pop() ?? '')
       for (const line of lines) {
-        const oversized = oversizedLine.exec(line)?.[1]
+        const oversized = line.endsWith(' bytes') ? oversizedLine.exec(line)?.[1] : undefined
         if (oversized) onOversized?.(oversized)
         else if (line.trim() && !/^(?:rg: )?DEBUG\|/.test(line)) errors.push(line)
       }

@@ -33,6 +33,7 @@ const entry = `
     }).flat(),
   })
   const sessions = {a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy')}
+  sessions.streaming = {...session('streaming'), isProcessing: true}
   const noop = () => {}
 
   // Mirrors ChatPage: one ChatDisplay instance, absent on non-chat pages.
@@ -98,11 +99,29 @@ const checks = `async () => {
   const settle = async () => { await wait(1200); return located() }
   const result = {}
   window.openHit('a'); result.fromOtherPage = await settle()
+  // Simulate late layout growth in the transcript observed by ChatDisplay.
+  const viewport = document.querySelector('[data-radix-scroll-area-viewport]')
+  const extra = document.createElement('div')
+  viewport.firstElementChild.append(extra)
+  const beforeGrowth = viewport.scrollHeight
+  extra.style.height = '300px'
+  result.afterGrowth = await settle()
+  result.grew = viewport.scrollHeight > beforeGrowth
+  viewport.scrollTop = viewport.scrollHeight
+  await wait(100)
+  extra.style.height = '600px'
+  await wait(1200)
+  result.followingAgain = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 20
+  extra.remove()
   window.openHit('b'); result.fromLoadedSession = await settle()
   window.openHit('a'); await wait(40)
   window.openHit('b'); result.returnedDuringExit = await settle()
   window.openHit('lazy'); await wait(300)
   window.finishLoading(); result.loadedLater = await settle()
+  window.leave(); await wait(50)
+  window.openHit('streaming'); await wait(800)
+  document.querySelector('[data-radix-scroll-area-viewport]').firstElementChild.append(extra)
+  result.whileStreaming = await settle()
   window.leave(); await wait(50)
   window.focusSession('c'); await wait(300)
   window.filterList('苏白'); await wait(300)
@@ -147,7 +166,8 @@ app.whenReady().then(async()=>{
     expect(exit, stdout + stderr).toBe(0)
     const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
     expect(JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!), stdout).toEqual({
-      fromOtherPage: first, fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
+      fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
+      fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
     })
   } finally { await rm(dir, { recursive: true, force: true }) }
 }, 60_000)
