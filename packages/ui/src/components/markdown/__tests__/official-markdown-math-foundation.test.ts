@@ -57,7 +57,47 @@ describe('official markdown + mathematics foundation', () => {
     editor.destroy()
   })
 
+  it('preserves prose and code in order across mixed formula paragraphs (seed 547)', () => {
+    const fragments = [
+      '前 $$x$$ 后', '$$u$$ 又 $$v$$', '引出 $$\ny\n$$ 结论', '$$\nz\n$$',
+      '前 $$x$$ 后 $$\ny\n$$ 尾', '代码 `$$` 之后 $$\na\n$$',
+      '共\n$$100，走了', '$$50 整', '```txt\n$$\n代码 $$k$$\n```', '`$$x$$` 文',
+      '> 引用 $$\n> a\n> $$ 结束', '- 列表 $$\n  b\n  $$ 结束', '> 金额 $$100', '- 单价 $$50',
+    ]
+    const editor = new Editor({
+      content: '正文', contentType: 'markdown',
+      extensions: [StarterKit.configure({ paragraph: false }), ProseParagraph, ManuscriptBlockMath, InlineMath, Currency, Markdown],
+    })
+    Object.defineProperty(editor, 'isDestroyed', { value: false })
+    const load = (content: string) => editor.commands.setContent(content, { contentType: 'markdown' })
+    // Parse each fragment in isolation so a later delimiter can never
+    // influence the expected nodes or Markdown of an earlier fragment.
+    let seed = 547
+    for (let i = 0; i < 100; i++) {
+      const parts = Array.from({ length: 8 }, (_, j) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        const fragment = fragments[Math.floor(seed / 2 ** 32 * fragments.length)]!
+        const source = fragment + '\n\n正文' + j
+        load(source)
+        return { source, nodes: editor.getJSON().content!, saved: getOfficialMarkdown(editor) }
+      })
+      load(parts.map(part => part.source).join('\n\n'))
+      expect(editor.getJSON().content).toEqual(parts.flatMap(part => part.nodes))
+      editor.view.dispatch(editor.state.tr.insertText('改', editor.state.doc.content.size - 1))
+      expect(getOfficialMarkdown(editor)).toBe(parts.map(part => part.saved).join('\n\n') + '改')
+    }
+    editor.destroy()
+  })
+
   it.each([
+    ['共 $$100 和 `$$`', '共 $$100 和 `$$`'],
+    ['$$100\n~~~txt\n$$\n~~~', '$$100\n\n```txt\n$$\n```'],
+    ['$$x$$ 文 $$\ny\n$$', '$x$ 文 \n\n$$\ny\n$$'],
+    ['文 $$\ny\n$$ 后\n\n中间正文。\n\n再 $$b$$ 尾', '文 \n\n$$\ny\n$$\n\n 后\n\n中间正文。\n\n再 $b$ 尾'],
+    ['由此得 $$\nE=mc^2\n$$\n因此正文。\n\n$$\nz\n$$', '由此得 \n\n$$\nE=mc^2\n$$\n\n因此正文。\n\n$$\nz\n$$'],
+    ['共\n$$100\n\n中间正文。\n\n式 $$a$$ 尾', '共\n$$100\n\n中间正文。\n\n式 $a$ 尾'],
+    ['花了\n$$100，走了\n\n中间正文。\n\n又花$$50 整', '花了\n$$100，走了\n\n中间正文。\n\n又花$$50 整'],
+    ['文 $$\ny\n$$ 后\n\n```txt\n$$\n```', '文 \n\n$$\ny\n$$\n\n 后\n\n```txt\n$$\n```'],
     ['式 $$a$$ 后\n\n中间正文。\n\n再 $$b$$ 尾', '式 $a$ 后\n\n中间正文。\n\n再 $b$ 尾'],
     ['$$x$$\n\n$$y$$', '$x$\n\n$y$'],
     ['式 $$a$$ 后\n\n```\n$$\n```\n\n再写一段', '式 $a$ 后\n\n```\n$$\n```\n\n再写一段'],

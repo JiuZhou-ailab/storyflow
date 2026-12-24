@@ -373,28 +373,39 @@ export const Currency = Extension.create({
     level: 'inline',
     start: source => source.indexOf('$'),
     tokenize(source) {
-      const formula = source.match(/^\$\$([^$\n]+)\$\$/)
+      const formula = source.match(/^\$\$([^$`\n]+)\$\$/)
       if (formula) return { type: 'inlineMath', raw: formula[0], latex: formula[1]!.trim() }
+      if (source.startsWith('$$')) return { type: 'text', raw: '$$', text: '$$' }
       return isLiteralDollar(source) ? { type: 'text', raw: '$', text: '$' } : undefined
     },
   },
 })
 
-// Leave same-line $$...$$ to the inline tokenizer. Rewriting the raw source
-// would also change code, escaped dollars and link targets.
+// Pair delimiters left to right within one paragraph. A code span or fence
+// cannot supply a closing delimiter. Leave same-line pairs to Currency.
+function firstBlockFormula(source: string, clipped: boolean) {
+  const end = source.search(/\n[ \t]*(?:\n|`{3}|~{3})/)
+  const paragraph = end < 0 ? source : source.slice(0, end)
+  const pairs = /(`+)[\s\S]*?\1|\\\$|\$\$([^$`]+)\$\$/g
+  // Marked passes start() the paragraph minus its first character. Skip
+  // the remainder of a leading $$x$$ so its closer cannot open a block.
+  if (clipped) pairs.lastIndex = paragraph.match(/^\$[^$`\n]+\$\$/)?.[0].length ?? 0
+  for (const pair of paragraph.matchAll(pairs)) {
+    if (pair[2]?.includes('\n')) return pair
+  }
+}
+
 export const ManuscriptBlockMath = BlockMath.extend({
   markdownTokenizer: {
     name: 'blockMath',
     level: 'block',
-    // Only interrupt a paragraph at a new line. A closing inline $$ must
-    // never start a block that runs up to the next formula or code fence.
     start(source) {
-      const index = source.search(/\n\$\$[^$\n]*\n[^$]*\$\$/)
-      return index < 0 ? -1 : index + 1
+      return firstBlockFormula(source, true)?.index ?? -1
     },
     tokenize(source) {
-      const match = source.match(/^\$\$([^$\n]*\n[^$]*)\$\$/)
-      if (match) return { type: 'blockMath', raw: match[0], latex: match[1]!.trim() }
+      if (!source.startsWith('$$')) return
+      const match = firstBlockFormula(source, false)
+      if (match?.index === 0) return { type: 'blockMath', raw: match[0], latex: match[2]!.trim() }
     },
   },
 })
