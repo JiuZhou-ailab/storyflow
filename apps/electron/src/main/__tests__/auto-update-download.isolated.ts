@@ -95,6 +95,15 @@ test.each(['apple', 'rosetta'] as const)('%s selects arm64 and handles rejection
 test('native error event after ready changes ready to error', async () => {
   const pending = Promise.withResolvers<void>()
   const { updates, updater, nativeUpdater } = await setup('apple', () => pending.promise)
+  Object.assign(updater, {
+    checkForUpdates: async () => {
+      updater.emit('update-available', {
+        version: '2.0.0', path: 'a-arm64.zip', sha512: 'hash',
+        releaseDate: '2026-05-29', files: [],
+      })
+      return { updateInfo: { version: '2.0.0' }, downloadPromise: pending.promise }
+    },
+  })
   expect((await updates.checkForUpdatesOnLaunch()).action).toBe('downloading')
 
   updater.emit('update-downloaded', {
@@ -102,7 +111,7 @@ test('native error event after ready changes ready to error', async () => {
     path: 'cached.zip', sha512: 'hash', releaseDate: '2026-05-29',
   })
   pending.resolve()
-  await pending.promise
+  await new Promise(resolve => setImmediate(resolve))
   nativeUpdater.emit('error', new Error('Code signature did not pass validation'))
 
   expect(updates.getUpdateInfo()).toMatchObject({
