@@ -110,10 +110,10 @@ export class PiEventAdapter {
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
-  // Pi clears `_overflowRecoveryAttempted` at the next user message_start.
-  // Therefore an exhausted-recovery event before that boundary belongs to the
-  // previous turn, while the same event after it is a real failure this turn.
-  private userMessageStarted = false;
+  // Pi's preflight recovery check runs before agent_start. An exhausted-
+  // recovery event before that boundary belongs to the previous turn, while
+  // the same event after agent_start is a real failure this turn.
+  private agentStarted = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
@@ -288,7 +288,7 @@ export class PiEventAdapter {
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
     this.pendingOverflowError = null;
-    this.userMessageStarted = false;
+    this.agentStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
   }
 
@@ -302,7 +302,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'agent_start':
-        // Internal — agent run has started
+        // Pi performs its preflight overflow check before this event.
+        this.agentStarted = true;
         break;
 
       case 'agent_end':
@@ -353,12 +354,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'message_start':
-        // Pi SDK emits message_start for user messages too. This boundary is
-        // where Pi resets its native overflow-recovery attempt state.
-        if ((event as { message?: { role?: string } }).message?.role === 'user') {
-          this.userMessageStarted = true;
-        }
-        // Skip non-assistant messages in the renderer projection.
+        // Pi SDK emits message_start for user messages too. They are not the
+        // lifecycle boundary for overflow recovery, so skip them here.
         break;
 
       case 'message_update': {
@@ -635,10 +632,9 @@ export class PiEventAdapter {
       // Session-level events (AgentSessionEvent extensions)
       // ============================================================
 
-      case 'compaction_start': {
+      case 'compaction_start':
         yield { type: 'status', message: 'Compacting context...', statusType: 'compacting' };
         break;
-      }
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
@@ -668,7 +664,7 @@ export class PiEventAdapter {
           }
         } else if (compactionEvent.errorMessage) {
           if (
-            !this.userMessageStarted &&
+            !this.agentStarted &&
             compactionEvent.reason === 'overflow' &&
             compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.'
           ) {

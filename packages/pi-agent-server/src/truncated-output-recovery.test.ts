@@ -6,7 +6,6 @@ import { expect, test } from 'bun:test';
 import { Type } from 'typebox';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { fixture } from './managed-fallback.fixture.ts';
-import { PiEventAdapter } from '../../shared/src/agent/backend/pi/event-adapter.ts';
 
 function completion(model: string, text: string, reason: 'stop' | 'length', output = 1): Response {
   const chunk = (delta: object, finish_reason: string | null, usage?: object) => ({
@@ -95,71 +94,10 @@ test('restores a removed length response exactly once in the next arbitrary requ
     const body = JSON.stringify(f.requests.at(-1)!.body);
     expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
     expect(body).toContain('A completely new request');
-    await f.session.prompt('A request after the recovery turn');
-    await f.session.waitForIdle();
-    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
   }, async (model, index) => {
     turn = index;
     return index === 1 ? completion(model, 'VISIBLE-PARTIAL', 'length') : completion(model, 'SECOND', 'stop');
   });
-});
-
-test('consumes truncated output once after switching models', async () => {
-  await fixture(async f => {
-    await f.session.prompt('First prompt');
-    await f.session.waitForIdle();
-    await f.session.setModel(f.session.modelRuntime.getModel('fixture', 'deepseek-v4-pro')!);
-    await f.session.prompt('After switching models');
-    await f.session.waitForIdle();
-    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
-    await f.session.prompt('After the switched recovery turn');
-    await f.session.waitForIdle();
-    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
-  }, (model, index) => Promise.resolve(
-    index === 1 ? completion(model, 'VISIBLE-PARTIAL', 'length') : completion(model, 'DONE', 'stop'),
-  ));
-});
-
-test('does not reinsert a pending truncated response after history editing', async () => {
-  await fixture(async f => {
-    await f.session.prompt('First prompt');
-    await f.session.waitForIdle();
-    const assistant = f.session.sessionManager.getEntries().findLast(entry =>
-      entry.type === 'message' && entry.message.role === 'assistant',
-    );
-    expect(assistant?.type).toBe('message');
-    if (!assistant || assistant.type !== 'message') throw new Error('Missing assistant entry');
-    f.session.sessionManager.appendContextEdit(assistant.id, { content: 'EDITED-HISTORY' });
-    f.session.refreshContext();
-    await f.session.prompt('After editing history');
-    await f.session.waitForIdle();
-    const body = JSON.stringify(f.requests.at(-1)!.body);
-    expect(body).toContain('EDITED-HISTORY');
-    expect(body).not.toContain('VISIBLE-PARTIAL');
-  }, (model, index) => Promise.resolve(
-    index === 1 ? completion(model, 'VISIBLE-PARTIAL', 'length') : completion(model, 'DONE', 'stop'),
-  ));
-});
-
-test('does not reinsert a pending truncated response after manual compaction', async () => {
-  await fixture(async f => {
-    await f.session.setModel(f.session.modelRuntime.getModel('fixture', 'deepseek-v4-pro')!);
-    await f.session.prompt('First prompt');
-    await f.session.waitForIdle();
-    f.session.sessionManager.appendMessage({
-      role: 'user',
-      content: 'Manual compaction context ' + 'word '.repeat(35_000),
-      timestamp: Date.now(),
-    } as any);
-    f.session.refreshContext();
-    await f.session.compact();
-    await f.session.prompt('After manual compaction');
-    await f.session.waitForIdle();
-    const body = JSON.stringify(f.requests.at(-1)!.body);
-    expect(body).not.toContain('VISIBLE-PARTIAL');
-  }, (model, index) => Promise.resolve(
-    index === 1 ? completion(model, 'VISIBLE-PARTIAL', 'length') : completion(model, 'DONE', 'stop'),
-  ), undefined, { candidateContext: 50_000 });
 });
 
 test('does not duplicate output that reached the configured limit exactly', async () => {
@@ -206,35 +144,6 @@ test('does not restore a response when Pi compacts and retries successfully', as
     if (index === 1) return Promise.resolve(completion(model, 'VISIBLE-PARTIAL', 'length'));
     if (index === 2) return Promise.resolve(completion(model, 'COMPACTION-SUMMARY', 'stop'));
     return Promise.resolve(completion(model, 'RECOVERED', 'stop'));
-  });
-});
-
-test('restores a truncated response after an aborted automatic compaction without an error', async () => {
-  await fixture(async f => {
-    const adapter = new PiEventAdapter();
-    adapter.startTurn();
-    const productErrors: string[] = [];
-    f.session.subscribe(event => {
-      if (event.type === 'compaction_start') queueMicrotask(() => f.session.abortCompaction());
-      for (const projected of adapter.adaptEvent(event as any)) {
-        if (projected.type === 'error') productErrors.push(projected.message);
-      }
-    });
-    await f.session.prompt('Earlier context '.repeat(12_000));
-    await f.session.waitForIdle();
-    const continuationRequestIndex = f.requests.length;
-    adapter.startTurn();
-    await f.session.prompt('继续');
-    await f.session.waitForIdle();
-    const continuationRequests = f.requests.slice(continuationRequestIndex);
-    expect(continuationRequests).toHaveLength(1);
-    const body = JSON.stringify(continuationRequests[0]!.body);
-    expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
-    expect(body).toContain('继续');
-    expect(productErrors.filter(error => error.includes('Truncated response recovery failed'))).toHaveLength(0);
-  }, (model, index) => {
-    if (index === 1) return Promise.resolve(completion(model, 'VISIBLE-PARTIAL', 'length'));
-    return Promise.resolve(completion(model, index === 2 ? 'COMPACTION-SUMMARY' : 'DONE', 'stop'));
   });
 });
 

@@ -1489,7 +1489,7 @@ describe('PiEventAdapter', () => {
       expect(events).toHaveLength(0);
     });
 
-    it('should hide an exhausted-recovery failure before the next user message starts', () => {
+    it('should hide an exhausted-recovery failure before agent_start', () => {
       expect(collect(adapter.adaptEvent({
         type: 'compaction_end',
         result: null,
@@ -1505,12 +1505,9 @@ describe('PiEventAdapter', () => {
       } as any))).toEqual([]);
     });
 
-    it('should keep an exhausted-recovery failure after this user message starts', () => {
+    it('should keep an exhausted-recovery failure after agent_start', () => {
       adapter.startTurn();
-      expect(collect(adapter.adaptEvent({
-        type: 'message_start',
-        message: { role: 'user', content: 'continue', timestamp: Date.now() },
-      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
       expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
       // A successful compact-and-retry must not make the next exhausted
       // recovery failure look stale.
@@ -1520,6 +1517,22 @@ describe('PiEventAdapter', () => {
         aborted: false,
         reason: 'overflow',
       } as any))).toHaveLength(2);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
+    });
+
+    it('should keep a custom-only turn recovery failure after agent_start', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({ type: 'message_start', message: { role: 'custom', content: 'extension' } } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
       expect(collect(adapter.adaptEvent({
         type: 'compaction_end',
         result: null,
