@@ -17,41 +17,8 @@ export interface DocumentSearchLocation {
   status: 'located' | 'relocated' | 'missing' | 'not-visible'
   from?: number
   to?: number
-  /** Context captured at the time the search result was selected. */
-  anchor?: DocumentSearchAnchor
-}
-
-export interface DocumentSearchAnchor {
-  match: string
-  before: string
-  after: string
-}
-
-const SEARCH_ANCHOR_CONTEXT = 96
-
-function makeAnchor(source: string, from: number, to: number): DocumentSearchAnchor {
-  return {
-    match: source.slice(from, to),
-    before: source.slice(Math.max(0, from - SEARCH_ANCHOR_CONTEXT), from),
-    after: source.slice(to, to + SEARCH_ANCHOR_CONTEXT),
-  }
-}
-
-/** Whether the selected occurrence still exists after edits to the source. */
-export function hasSearchAnchor(source: string, anchor?: DocumentSearchAnchor): boolean {
-  if (!anchor) return false
-  if (!anchor.match) return false
-  const pattern = new RegExp(anchor.match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
-  for (const match of source.matchAll(pattern)) {
-    const from = match.index!
-    const to = from + match[0].length
-    const beforeWindow = source.slice(Math.max(0, from - anchor.before.length - SEARCH_ANCHOR_CONTEXT), from)
-    const afterWindow = source.slice(to, to + anchor.after.length + SEARCH_ANCHOR_CONTEXT)
-    const beforeMatches = !anchor.before || beforeWindow.includes(anchor.before)
-    const afterMatches = !anchor.after || afterWindow.includes(anchor.after)
-    if (beforeMatches && afterMatches) return true
-  }
-  return false
+  /** The exact selected text, retained while the occurrence is temporarily missing. */
+  match?: string
 }
 
 /** Carry a selected source range through one content change. */
@@ -64,8 +31,15 @@ export function mapSearchLocation(
   // A missed search has no tracked occurrence and must never be revived by
   // later typing. A previously selected occurrence keeps its range while it is
   // missing so an undo that restores that exact range can restore the status.
-  if (location.status === 'missing' && (!location.anchor?.match || location.from === undefined || location.to === undefined)) return location
+  if (location.status === 'missing' && (!location.match || location.from === undefined || location.to === undefined)) return location
   if (location.from === undefined || location.to === undefined || previous === next) return location
+  // A late duplicate callback can carry an older previous snapshot. Mapping a
+  // range that no longer contains its selected text would move it a second
+  // time, so leave the tracked state unchanged when the source is stale.
+  if (location.status !== 'missing' && location.match !== undefined
+    && previous.slice(location.from, location.to) !== location.match) return location
+  if (location.status !== 'missing' && location.match !== undefined
+    && next.slice(location.from, location.to) === location.match) return location
 
   let prefix = 0
   const commonLength = Math.min(previous.length, next.length)
@@ -85,19 +59,21 @@ export function mapSearchLocation(
 
   // An insertion at either edge is outside the hit. Any replacement or
   // deletion touching a matched character invalidates this exact occurrence.
-  const restoreAt = prefix
-  if (location.status === 'missing' && location.anchor?.match
-    && next.slice(restoreAt, restoreAt + location.anchor.match.length) === location.anchor.match) {
-    return { ...location, status: 'located', from: restoreAt, to: restoreAt + location.anchor.match.length }
+  // A missing selected hit is represented by a zero-width marker at its last
+  // mapped position. Restore only when the exact text is inserted at that
+  // marker. Text inserted elsewhere must not revive the old search.
+  if (location.status === 'missing' && location.match && from === to
+    && prefix === from && next.slice(prefix, prefix + location.match.length) === location.match) {
+    return { ...location, status: 'located', to: prefix + location.match.length }
   }
   if (oldChangedLength === 0) {
     if (prefix <= from) return { ...location, from: from + delta, to: to + delta }
     if (prefix >= to) return location
-    return { ...location, status: 'missing', from: undefined, to: undefined }
+    return { ...location, status: 'missing', from: prefix, to: prefix }
   }
   if (oldEnd <= from) return { ...location, from: from + delta, to: to + delta }
   if (prefix >= to) return location
-  return { ...location, status: 'missing' }
+  return { ...location, status: 'missing', from: prefix, to: prefix }
 }
 
 export function locateSourceSearch(source: string, target: DocumentSearchTarget): DocumentSearchLocation {
@@ -120,7 +96,7 @@ export function locateSourceSearch(source: string, target: DocumentSearchTarget)
     status: original ? 'located' : 'relocated',
     from: match.index!,
     to: match.index! + match[0].length,
-    anchor: makeAnchor(source, match.index!, match.index! + match[0].length),
+    match: source.slice(match.index!, match.index! + match[0].length),
   }
 
 }

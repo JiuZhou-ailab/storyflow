@@ -3,7 +3,7 @@ import { Editor } from '@tiptap/core'
 import { Fragment } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
-import { hasSearchAnchor, locateDocumentSearch, locateSourceSearch, mapSearchLocation } from '../document-search'
+import { locateDocumentSearch, locateSourceSearch, mapSearchLocation } from '../document-search'
 
 describe('source search navigation', () => {
   it('reveals the source occurrence through Markdown structure, not visual lines', () => {
@@ -46,17 +46,15 @@ describe('source search navigation', () => {
     const original = '开头\n这里有春风吹过\n结尾'
     const selected = locateSourceSearch(original, target)
     expect(selected.status).toBe('located')
-    expect(hasSearchAnchor(original, selected.anchor)).toBe(true)
-    expect(hasSearchAnchor('开头\n这里有一阵春风吹过\n结尾', selected.anchor)).toBe(true)
-    expect(hasSearchAnchor('新行\n开头\n这里有春风吹过\n结尾', selected.anchor)).toBe(true)
-    expect(hasSearchAnchor('开头\n这里没有了\n别处有春风', selected.anchor)).toBe(false)
+    expect(mapSearchLocation(original, '开头\n这里有一阵春风吹过\n结尾', selected)?.status).toBe('located')
+    expect(mapSearchLocation(original, '新行\n开头\n这里有春风吹过\n结尾', selected)?.status).toBe('located')
   })
 
   it('does not revive a missed search when the query appears later', () => {
     const target = { lineNumber: 1, query: '春风', snippet: '没有命中', requestId: 'test' }
     const selected = locateSourceSearch('没有命中', target)
     expect(selected.status).toBe('missing')
-    expect(hasSearchAnchor('没有命中\n后来出现春风', selected.anchor)).toBe(false)
+    expect(mapSearchLocation('没有命中', '没有命中\n后来出现春风', selected)?.status).toBe('missing')
   })
 
   it('maps an exact hit through edits outside its range and invalidates edits inside it', () => {
@@ -68,6 +66,7 @@ describe('source search navigation', () => {
     const before = mapSearchLocation(original, '新行\n' + original, selected)!
     expect(before.status).toBe('located')
     expect(('新行\n' + original).slice(before.from!, before.to!)).toBe('春风')
+    expect(mapSearchLocation(original, '新行\n' + original, before)).toEqual(before)
 
     const after = mapSearchLocation('新行\n' + original, '新行\n' + original.replace('吹过', '吹走'), before)!
     expect(after.status).toBe('located')
@@ -78,12 +77,29 @@ describe('source search navigation', () => {
     expect(mapSearchLocation(original, original.replace('结尾', '结尾改字'), selected)?.status).toBe('located')
     const removed = mapSearchLocation(original, original.replace('春风', '微风'), selected)!
     expect(removed.status).toBe('missing')
+    expect(removed.from).toBe(removed.to)
+    expect(mapSearchLocation(original.replace('春风', '微风'), '春风' + original.replace('春风', '微风'), removed)?.status).toBe('missing')
     const otherOccurrence = mapSearchLocation(original, '开头\n这里没有了\n别处有春风', selected)!
     expect(otherOccurrence.status).toBe('missing')
+    const replacedWithOtherOccurrence = locateSourceSearch('前缀甲乙丙春风后缀', { lineNumber: 1, query: '春风', snippet: '前缀甲乙丙春风后缀', requestId: 'other-occurrence' })
+    expect(mapSearchLocation('前缀甲乙丙春风后缀', '前缀甲乙丙微风后缀春风', replacedWithOtherOccurrence)?.status).toBe('missing')
     const restored = mapSearchLocation(original.replace('春风', '微风'), original, removed)!
     expect(restored.status).toBe('located')
     expect(restored.from).toBe(selected.from)
     expect(restored.to).toBe(selected.to)
+
+    const missingAfterDelete = mapSearchLocation(original, original.replace('春风', ''), selected)!
+    expect(missingAfterDelete.status).toBe('missing')
+    const insertedElsewhere = mapSearchLocation(original.replace('春风', ''), '春风\n' + original.replace('春风', ''), missingAfterDelete)!
+    expect(insertedElsewhere.status).toBe('missing')
+    const shiftedMissing = mapSearchLocation('春风\n' + original.replace('春风', ''), '春风\n' + original.replace('春风', '') + '\n前', insertedElsewhere)!
+    expect(shiftedMissing.status).toBe('missing')
+    const restoredAfterShift = mapSearchLocation(
+      '春风\n' + original.replace('春风', '') + '\n前',
+      '春风\n' + original + '\n前',
+      shiftedMissing,
+    )!
+    expect(restoredAfterShift.status).toBe('located')
   })
 
   it('keeps a missed result missing when the query is later added', () => {

@@ -18,11 +18,14 @@ export function useSourceSearch(content: string, target?: DocumentSearchRequest)
   return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
 }
 
-export function searchNotice(_content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
   if (!result) return location?.status
   // The owning document state advances this result through every content
   // change. Its status is the source of truth across remounts.
-  return result.status
+  if (result.status === 'missing' || result.status === 'not-visible') return result.status
+  if (result.match !== undefined && result.from !== undefined && result.to !== undefined
+    && content.slice(result.from, result.to) !== result.match) return 'missing'
+  return 'located'
 }
 
 export type SourcePositions = Map<string, {

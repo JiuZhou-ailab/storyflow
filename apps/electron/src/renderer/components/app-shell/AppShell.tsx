@@ -2592,18 +2592,30 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? {
-      ...target,
-      path: filePath,
-      // Completion belongs to this search across editor remounts and view changes.
-      onResult: result => setNovelSearchTarget(current =>
-        current?.requestId === target.requestId ? { ...current, result } : current),
-      onContentChange: (previous, next) => setNovelSearchTarget(current => {
-        if (current?.requestId !== target.requestId || !current.result) return current
-        const result = mapSearchLocation(previous, next, current.result)
-        return result === current.result ? current : { ...current, result }
-      }),
-    } : null)
+    if (selected) {
+      let lastMappedPrevious: string | undefined
+      let lastMappedNext: string | undefined
+      setNovelSearchTarget(target ? {
+        ...target,
+        path: filePath,
+        // Completion belongs to this search across editor remounts and view changes.
+        onResult: result => setNovelSearchTarget(current => {
+          if (current?.requestId !== target.requestId) return current
+          return { ...current, result }
+        }),
+        onContentChange: (previous, next) => {
+          if (lastMappedNext !== undefined && previous !== lastMappedNext) return
+          if (previous === lastMappedPrevious && next === lastMappedNext) return
+          lastMappedPrevious = previous
+          lastMappedNext = next
+          setNovelSearchTarget(current => {
+            if (current?.requestId !== target.requestId || !current.result) return current
+            const result = mapSearchLocation(previous, next, current.result)
+            return result === current.result ? current : { ...current, result }
+          })
+        },
+      } : null)
+    }
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
     }
