@@ -59,7 +59,7 @@ export class SessionDrafts {
   constructor(private readonly io: {
     save: (sessionId: string, draft: SessionDraft) => unknown
     /** Pull text still inside a mounted composer's typing debounce into this store. */
-    flush: (sessionId: string) => void
+    flush: (sessionId: string, mode?: 'store-only') => void
   }) {}
 
   load(drafts: Record<string, SessionDraft>) {
@@ -90,7 +90,8 @@ export class SessionDrafts {
 
   setAttachments(sessionId: string, files: FileAttachment[]) {
     // An attachment can be the last edit before quit. Include any typing still in the composer.
-    this.io.flush(sessionId)
+    // A synchronous render here would reset the composer's pending file list between reads.
+    this.io.flush(sessionId, 'store-only')
     this.putAttachments(sessionId, files)
     this.cancelSave(sessionId)
     this.io.save(sessionId, this.drafts.get(sessionId) ?? { text: '' })

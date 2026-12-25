@@ -154,11 +154,14 @@ const WORKSPACE_SWITCH_RPC_TIMEOUT_MS = 5000
 const WALLET_PREFLIGHT_TIMEOUT_MS = 1_000
 const SHELL_INTERACTIVE_FALLBACK_MS = 300
 
-/** Commits the flushed text before returning, so a panel told to replace it next sees a change. */
-function flushComposerDraft(sessionId: string) {
-  flushSync(() => {
-    window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
-  })
+function pullComposerText(sessionId: string) {
+  window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+}
+
+/** Commit the text before a panel replaces it, unless only the draft store needs it. */
+function flushComposerDraft(sessionId: string, mode?: 'store-only') {
+  if (mode === 'store-only') return pullComposerText(sessionId)
+  flushSync(() => pullComposerText(sessionId))
 }
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
