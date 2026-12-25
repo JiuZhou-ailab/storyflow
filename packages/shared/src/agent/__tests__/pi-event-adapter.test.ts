@@ -1533,6 +1533,21 @@ describe('settled output integrity', () => {
       { type: 'complete', status: 'incomplete' },
     ]);
     adapter.startTurn();
+    collect(adapter.adaptEvent(message('length', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-2', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-2', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-2', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Previous steps are preserved. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
     collect(adapter.adaptEvent(message('stop', [{ type: 'text', text: 'normal reply' }])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toEqual([
       { type: 'complete', status: 'completed', stopReason: 'stop', model: 'fixture' },

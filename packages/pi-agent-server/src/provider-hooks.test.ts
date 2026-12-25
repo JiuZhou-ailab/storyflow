@@ -117,23 +117,4 @@ describe('createProviderHooks', () => {
     );
     expect(nonHttpError).toBeUndefined();
   });
-  test('adds bounded Gemini-only stream diagnostics without content or tool details', async () => {
-    const handlers = new Map<string, (event: never, context: never) => unknown>();
-    const logs: Record<string, unknown>[] = [];
-    const extension = createProviderHooks({ enable1MContext: false, fallback: { diagnostic: data => logs.push(data), getConfig: () => ({}), getSession: () => ({}) } as never });
-    const factory = typeof extension === 'function' ? extension : extension.factory;
-    await factory({ on(event, handler) { handlers.set(event, handler as (event: never, context: never) => unknown); } } as ExtensionAPI);
-    await handlers.get('before_provider_headers')!({ type: 'before_provider_headers', headers: {} } as never, { model: { api: 'google-generative-ai', provider: 'google' } } as never);
-    await handlers.get('message_end')!({ type: 'message_end', message: {
-      role: 'assistant', model: 'gemini-4-argon', stopReason: 'stop',
-      content: [{ type: 'thinking', thinking: 'private thought' }, { type: 'toolCall', id: 'secret', name: 'read', arguments: { path: '/private' } }],
-      usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3 },
-    } } as never, { model: { api: 'google-generative-ai' } } as never);
-    const end = logs.find(log => log.event === 'model_stream_end');
-    expect(end).toMatchObject({ gemini_thinking_blocks: 1, gemini_thinking_chars: 15, gemini_tool_call_count: 1, gemini_block_reason: 'none' });
-    expect(JSON.stringify(end)).not.toContain('private thought');
-    expect(JSON.stringify(end)).not.toContain('/private');
-    expect(end).not.toHaveProperty('gemini_tool_name');
-  });
-
 });

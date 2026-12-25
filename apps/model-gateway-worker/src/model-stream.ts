@@ -23,6 +23,43 @@ const STOPS = new Set([
   'SPII', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'UNEXPECTED_TOOL_CALL', 'NO_IMAGE',
 ])
 const MAX_EVENTS = 64
+const MAX_GEMINI_THOUGHT_BLOCKS = 100
+const MAX_GEMINI_THOUGHT_CHARS = 1_000_000
+const MAX_GEMINI_TOOL_CALLS = 100
+
+type GeminiInterceptionReason = 'none' | 'safety' | 'recitation' | 'malformed_function_call' | 'unexpected_tool_call' | 'other' | 'unknown'
+
+function geminiInterceptionReason(value: unknown): GeminiInterceptionReason {
+  if (typeof value !== 'string') return 'unknown'
+  switch (value) {
+    case 'STOP':
+    case 'MAX_TOKENS':
+    case 'CONTINUATION':
+      return 'none'
+    case 'SAFETY':
+    case 'BLOCKLIST':
+    case 'PROHIBITED_CONTENT':
+    case 'SPII':
+    case 'IMAGE_SAFETY':
+    case 'IMAGE_PROHIBITED_CONTENT':
+    case 'MODEL_ARMOR':
+      return 'safety'
+    case 'RECITATION':
+    case 'IMAGE_RECITATION':
+      return 'recitation'
+    case 'MALFORMED_FUNCTION_CALL':
+      return 'malformed_function_call'
+    case 'UNEXPECTED_TOOL_CALL':
+    case 'TOO_MANY_TOOL_CALLS':
+      return 'unexpected_tool_call'
+    case 'LANGUAGE':
+    case 'OTHER':
+    case 'NO_IMAGE':
+      return 'other'
+    default:
+      return 'unknown'
+  }
+}
 
 type StreamOutcome = 'eof' | 'upstream_interrupted' | 'client_disconnected'
 
@@ -35,6 +72,10 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
   let stopReason: string | null = null
   let firstTextMs: number | null = null
   let textLength = 0
+  let geminiThoughtBlocks = 0
+  let geminiThoughtChars = 0
+  let geminiToolCalls = 0
+  let geminiInterception: GeminiInterceptionReason = 'none'
   const tokens: { input_tokens?: number; output_tokens?: number } = {}
 
   function elapsed() {
@@ -127,17 +168,27 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
           for (const candidate of event.candidates) {
             const parts = candidate?.content?.parts
             if (Array.isArray(parts)) {
-              for (const part of parts) if (!part?.thought) text(part?.text)
+              for (const part of parts) {
+                if (part?.thought === true) {
+                  geminiThoughtBlocks = Math.min(MAX_GEMINI_THOUGHT_BLOCKS, geminiThoughtBlocks + 1)
+                  if (typeof part?.text === 'string') geminiThoughtChars = Math.min(MAX_GEMINI_THOUGHT_CHARS, geminiThoughtChars + part.text.length)
+                } else text(part?.text)
+                if (part?.functionCall && typeof part.functionCall === 'object') geminiToolCalls = Math.min(MAX_GEMINI_TOOL_CALLS, geminiToolCalls + 1)
+              }
             }
             if (candidate?.finishReason != null) {
               terminal = true
               stop(candidate.finishReason)
+              const reason = geminiInterceptionReason(candidate.finishReason)
+              if (reason !== 'none') geminiInterception = reason
             }
           }
         }
         if (event?.promptFeedback?.blockReason != null) {
           terminal = true
           stop(event.promptFeedback.blockReason)
+          const reason = geminiInterceptionReason(event.promptFeedback.blockReason)
+          if (reason !== 'none') geminiInterception = reason
         }
         const counts = event?.usageMetadata
         if (counts) usage(counts.promptTokenCount, counts.candidatesTokenCount)
@@ -152,6 +203,12 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
       end_reason: outcome === 'eof' ? (complete && terminal && !failed ? 'completed' : 'upstream_interrupted') : outcome,
       duration_ms: elapsed(), first_text_ms: firstTextMs, text_length: textLength, stop_reason: stopReason,
       ...tokens,
+      ...(api === 'google-generative-ai' && {
+        gemini_thought_blocks: geminiThoughtBlocks,
+        gemini_thought_chars: geminiThoughtChars,
+        gemini_tool_call_count: geminiToolCalls,
+        gemini_interception_reason: geminiInterception,
+      }),
       ...(api === 'anthropic-messages' && { events, omitted }),
     })
   }

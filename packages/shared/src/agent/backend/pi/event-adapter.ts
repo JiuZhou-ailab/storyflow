@@ -79,6 +79,7 @@ export class PiEventAdapter {
   // A completed tool step means an empty final reply can accurately say that
   // earlier work was retained. Thinking blocks and tool-call starts do not count.
   private completedStepCount = 0;
+  private lastOutputHadText = false;
 
   // Isolate each ordered assistant content block for renderer correlation.
   private subTurnCounter: number = 0;
@@ -283,6 +284,7 @@ export class PiEventAdapter {
     this.toolNames.clear();
     this.hasEmittedFinalText = false;
     this.completedStepCount = 0;
+    this.lastOutputHadText = false;
     this.subTurnCounter = 0;
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
@@ -311,7 +313,11 @@ export class PiEventAdapter {
       case 'agent_settled':
         if (this.outcome.status === 'incomplete') {
           const key = this.outcome.stopReason === 'length'
-            ? 'chat.modelOutputLength'
+            ? this.lastOutputHadText
+              ? 'chat.modelOutputLength'
+              : this.completedStepCount > 0
+                ? 'chat.modelOutputLengthNoContentWithSteps'
+                : 'chat.modelOutputLengthNoContent'
             : this.completedStepCount > 0
               ? 'chat.modelOutputEmpty'
               : 'chat.modelOutputEmptyNoSteps';
@@ -403,6 +409,7 @@ export class PiEventAdapter {
         const sdkTurnAnchor = eventMetadata.sdkTurnAnchor;
         if (msg?.role !== 'assistant') break;
         const hasText = !!this.extractTextFromMessage(event.message)?.trim();
+        this.lastOutputHadText = hasText;
         this.outcome = { stopReason: msg.stopReason, model: msg.model, status:
           msg.stopReason === 'aborted' ? 'cancelled' : msg.stopReason === 'error' ? 'failed'
           : msg.stopReason === 'length' || (!hasText && msg.stopReason !== 'toolUse') ? 'incomplete' : 'completed' };
