@@ -52,6 +52,9 @@ it('preserves parser, context limit and authentication diagnostics', () => {
   const text = [
     'Invalid token: expected string at line 8',
     'Unexpected token < in JSON',
+    'Unexpected key: temperature in request body',
+    'Unrecognized key: "max_tokens"',
+    '{"key":"model","message":"unsupported"}',
     'max_tokens: 800 exceeds limit 400',
     'Model context is 1000 tokens. prompt_tokens: 1200',
     'Your basic plan expired. Bearer authentication is required.',

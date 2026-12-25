@@ -23,7 +23,7 @@ export function findRetryTargetUserMessage(
 // Match a stable credential core instead of an unbounded, backtracking prefix.
 // The one-character lookbehind still covers names such as MY_API_KEY and
 // 2nd_api_key while leaving ordinary prose readable.
-const credentialField = /(?<![A-Za-z])(?:authorization|api[-_ ]?key(?: provided)?|(?:access|refresh|id|session|auth)[-_]?token|token|(?:client[-_]?)?secret(?:[-_](?:access[-_])?key)?|passw(?:or)?d|pwd|cookie|key)\\?["']?\s*[:=]\s*/gi
+const credentialField = /(?:(?<![A-Za-z])(?:authorization|api[-_ ]?key(?: provided)?|(?:access|refresh|id|session|auth)[-_]?token|token|(?:client[-_]?)?secret(?:[-_](?:access[-_])?key)?|passw(?:or)?d|pwd|cookie)|[?&]key)\\?["']?\s*[:=]\s*/gi
 const credentialValue = /\\"(?:[^"\\]|\\(?!"))*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"']+/y
 
 function redactUrlCredentials(text: string): string {
