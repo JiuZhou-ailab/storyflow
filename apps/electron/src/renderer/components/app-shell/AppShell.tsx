@@ -2535,13 +2535,14 @@ function AppShellContent({
   const handleSelectNovelFile = React.useCallback(async (
     file: NovelWorkspaceFile,
     openMode: NovelDocumentOpenMode = 'append',
+    origin: 'open' | 'tab' = 'open',
   ): Promise<boolean> => {
     const liveShellWidth = syncShellWidth()
     const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
     if (liveCompact) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
     const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (file.path === selectedNovelFilePath) {
-      setNovelSearchTarget(null)
+      if (origin === 'open') setNovelSearchTarget(null)
       setNarrowProjectDirectoryOverride(null)
       if (root) {
         const scopeKey = getProjectScopeKey(root)
@@ -2562,7 +2563,7 @@ function AppShellContent({
       durationMs: performance.now() - saveStartedAt,
     })
     if (!saved) return false
-    setNovelSearchTarget(null)
+    if (origin === 'open') setNovelSearchTarget(null)
     setNarrowProjectDirectoryOverride(null)
 
     novelDocumentSwitchStartRef.current = {
@@ -3730,7 +3731,7 @@ function AppShellContent({
     <NovelDocumentTabStrip
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
-      onActivate={(file) => { void handleSelectNovelFile(file) }}
+      onActivate={(file) => { void handleSelectNovelFile(file, 'append', 'tab') }}
       onClose={handleCloseNovelFileTab}
       onReorder={(nextPaths) => {
         const root = novelWorkspaceRootRef.current
