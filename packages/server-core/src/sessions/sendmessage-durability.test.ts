@@ -225,9 +225,18 @@ describe('sendMessage durability', () => {
       managed.agent = { getCurrentTurnUsage() {}, interruptForHandoff() {}, dispose() {} }
       await sm.sendMessage(id, 'additional context')
       expect(sm.getPendingPlanExecution(id)).toBeNull()
-      await (sm as any).handlePlanSubmitted(managed, path)
+      const host = sm as unknown as {
+        handlePlanSubmitted(managed: unknown, planPath: string): Promise<void>
+        processEvent(managed: unknown, event: unknown): Promise<void>
+        onProcessingStopped(id: string, reason: string, generation: number): Promise<void>
+      }
+      await host.handlePlanSubmitted(managed, path)
       expect(managed.messages.at(-1).role).toBe('plan')
       expect(managed.messageQueue).toHaveLength(1)
+      // Plan submission only interrupts Pi. Let the chat loop's completion
+      // event perform the normal cleanup before replaying the queued message.
+      await host.processEvent(managed, { type: 'complete' })
+      await host.onProcessingStopped(id, 'complete', managed.processingGeneration)
       managed.agent = undefined
       const chats = installAgent()
       await sm.setPendingPlanExecution(id, path, note)
