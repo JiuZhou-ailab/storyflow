@@ -20,13 +20,20 @@ const LINE_REST = /[^\r\n]*/y
 const PLAIN_VALUE = /[^\s,;&"']+/y
 const AUTH_VALUE = /[^\s,;"']+/y
 
+export function getErrorMessageParts(
+  message: { content: string, errorTitle?: string },
+): { title?: string, body: string } {
+  const prefix = message.errorTitle ? `${message.errorTitle}: ` : ''
+  if (prefix && message.content.startsWith(prefix)) {
+    return { title: message.errorTitle, body: message.content.slice(prefix.length) }
+  }
+  return { body: message.content }
+}
+
 export function getErrorMessageBody(
   message: { content: string, errorTitle?: string },
 ): string {
-  const prefix = message.errorTitle ? `${message.errorTitle}: ` : ''
-  return prefix && message.content.startsWith(prefix)
-    ? message.content.slice(prefix.length)
-    : message.content
+  return getErrorMessageParts(message).body
 }
 
 function matchEnd(pattern: RegExp, text: string, start: number): number {
@@ -55,19 +62,19 @@ const SCHEME_DESCRIPTION = /(?:authentication|plan)[.!?。！？]?(?=$|[\s"'),;}
 const REQUIRED_FLAG = /is[ \t]+required[.!?。！？]?(?=$|[\s"'),;}\]])/iy
 
 function isSecretLikeDiagnosticValue(text: string, start: number): boolean {
-  const value = text.slice(start).match(/^[\[\{"']*([^\s,;&"'}\]]+)/)?.[1] ?? ''
-  if (!value || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(value)) return false
-  return (value.length >= 8 && /^[A-Za-z0-9]+$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value))
+  const value = text.slice(start).match(/^[\[\{"']*([^\s,;&"'}\])]+)/)?.[1] ?? ''
+  const date = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ][0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.\d+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?[.!?。！？]?$/.test(value)
+  if (!value || date) return false
+  return (value.length >= 8 && /[A-Za-z]/.test(value) && /\d/.test(value))
     || (value.length >= 20 && /^[^\s,;&"']+$/.test(value))
 }
 
 function diagnosticPhraseEnd(pattern: RegExp, text: string, start: number): number {
-  const end = matchEnd(pattern, text, start)
-  const closer = text[end]
-  if (closer === ')' || closer === '}' || closer === ']') {
-    const after = text[end + 1]
-    if (after !== undefined && !/[\s,;.!?。！？"')\]}]/.test(after)) return start
-  }
+  let end = matchEnd(pattern, text, start)
+  while (/[)\]}]/.test(text[end] ?? '')) end++
+  while (/[.!?。！？]/.test(text[end] ?? '')) end++
+  const after = text[end]
+  if (after !== undefined && !/[\s,;"')\]}]/.test(after)) return start
   return end
 }
 

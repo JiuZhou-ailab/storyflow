@@ -104,7 +104,7 @@ describe('redactErrorDetails', () => {
     'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
     'token: expected ', 'Unexpected token: [\n', 'Bearer plan ',
     'cookie: a\n', 'sk-', 'authorization: ', 'token="a\nb" ', 'secret=\\"a\n',
-    'secret=\\\\"unfinished\n', '{{{{{{{{{{',
+    'api_key: {{{{{{{{{{{',
   ]
 
   it.each(shapes)('scans repeated %j in linear time through 320 KiB', shape => {
@@ -114,6 +114,31 @@ describe('redactErrorDetails', () => {
     })
     // Interleave sizes and compare CPU time to keep scheduling pauses out of
     // both the growth ratio and the 320 KiB latency budget.
+    const cpu = inputs.map(() => [] as number[])
+    for (const input of inputs) redactErrorDetails(input)
+    for (let run = 0; run < 5; run++) {
+      inputs.forEach((input, i) => {
+        const before = process.cpuUsage()
+        redactErrorDetails(input)
+        const { user, system } = process.cpuUsage(before)
+        cpu[i].push((user + system) / 1000)
+      })
+    }
+    const median = (samples: number[]) => samples.sort((a, b) => a - b)[2]
+    const [small, medium, large] = cpu.map(median)
+    expect(medium).toBeLessThan(small * 3.25 + 1)
+    expect(large).toBeLessThan(medium * 3.25 + 1)
+    expect(large).toBeLessThan(200)
+  })
+
+  it('scans unmatched quoted values with varying escape depths in linear time', () => {
+    const fragment = Array.from({ length: 8 }, (_, depth) =>
+      'secret=' + '\\'.repeat(depth) + '"unfinished\n',
+    ).join('')
+    const inputs = [80, 160, 320].map(kib => {
+      const size = kib * 1024
+      return fragment.repeat(Math.ceil(size / fragment.length)).slice(0, size)
+    })
     const cpu = inputs.map(() => [] as number[])
     for (const input of inputs) redactErrorDetails(input)
     for (let run = 0; run < 5; run++) {

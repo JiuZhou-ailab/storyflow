@@ -23,15 +23,16 @@ it('masks error content before Markdown rendering and leaves info messages alone
   expect(html).toContain('apiKey=ExampleSetting')
 })
 
-it('strips a legacy error title before masking the historical body', () => {
+it('keeps a legacy error title while masking title and body separately', () => {
   const html = render([{
     id: 'legacy-error',
     type: 'error',
-    errorTitle: 'Access failed',
-    content: 'Access failed: Your API key was rejected',
+    errorTitle: 'Invalid API Key',
+    content: 'Invalid API Key: Your request was rejected',
   }])
-  expect(html).toContain('Your API key was rejected')
-  expect(html).not.toContain('Access failed: Your API key')
+  expect(html).toContain('Invalid API Key: Your request was rejected')
+  expect(html).toContain('Invalid API Key')
+  expect(html).toContain('Your request was rejected')
 })
 
 it('renders an empty transcript', () => {

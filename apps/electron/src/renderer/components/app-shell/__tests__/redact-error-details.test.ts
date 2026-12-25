@@ -214,6 +214,25 @@ describe('credential boundaries in error messages', () => {
     }
   })
 
+  it('recognizes secret-like diagnostic values with punctuation and dates', () => {
+    for (const value of ['ab12-cd34', 'ab12-cd34.', 'ab12-cd34)', 'abcdefghijklmnopqrst']) {
+      const result = redactErrorDetails('token: expired ' + value)
+      expect(result).not.toContain(value.replace(/[.)]$/, ''))
+    }
+    for (const date of ['2026-12-26', '2026-12-26T07:19:06Z', '2026/12/26 07:19:06+08:00']) {
+      const message = 'token: expired ' + date
+      expect(redactErrorDetails(message)).toBe(message)
+    }
+  })
+
+  it('keeps masking after repeated closing punctuation', () => {
+    for (const suffix of ['))', ').']) {
+      const value = '{{SECRET_ab12cd34}}'
+      const message = 'token: expired' + suffix + value
+      expect(redactErrorDetails(message)).not.toContain(value)
+    }
+  })
+
   it('tracks multiline quoted values through nested escaping and trailing backslashes', () => {
     for (const depth of [0, 1, 2, 3]) {
       const slash = '\\'.repeat(2 ** depth - 1)
