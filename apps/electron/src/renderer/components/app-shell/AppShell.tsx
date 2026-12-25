@@ -79,7 +79,7 @@ import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type Nov
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
 import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
-import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -3655,7 +3655,9 @@ function AppShellContent({
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
                         />
                         {writingDocumentStatusNode ? (
-                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
+                          <div className="tiptap-editor-status-badge">
+                            <SourceDocumentStatus model={selectedNovelDocumentModel} state={selectedNovelDocumentState} status={writingDocumentStatusNode} />
+                          </div>
                         ) : null}
                       </div>
                     </>
