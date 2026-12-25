@@ -165,10 +165,13 @@ async function type(text: string) {
   document.execCommand(text ? 'insertText' : 'delete', false, text)
   await pause(50)
 }
-const attach = async (name: string) => {
+const pasteFile = (name: string) => {
   window.dispatchEvent(new CustomEvent('craft:paste-files', {
     detail: { sessionId: 'chat', files: [new File([name], name, { type: 'text/plain' })] },
   }))
+}
+const attach = async (name: string) => {
+  pasteFile(name)
   await until(`attachment ${name}`, () => composer().files.includes(name))
 }
 const pressEnter = () => textbox().dispatchEvent(
@@ -581,6 +584,21 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     document.querySelector<HTMLButtonElement>('button[title="Copy"]')!.click()
     await settle()
     return { attachment: !!attachment, failure: all('[role=alert]').some(el => el.textContent?.includes('Failed to copy')) }
+  },
+
+  async 'draft: consecutive attachments while typing'() {
+    // Resolve separate reads in the same turn, before React commits the first attachment.
+    overrides.getFilePath = file => `/files/${file.name}`
+    overrides.readUserAttachment = (async (path: string) => ({
+      path, name: path.split('/').at(-1)!, type: 'text', mimeType: 'text/plain', text: 'x', size: 1,
+    })) as ElectronAPI['readUserAttachment']
+    await type('hello')
+    pasteFile('first.txt')
+    pasteFile('second.txt')
+    pasteFile('third.txt')
+    await until('last attachment', () => composer().files.includes('third.txt'))
+    const draft = saved.get('chat')
+    return { composer: composer(), saved: { text: draft?.text, files: draft?.attachments?.map(file => file.name) } }
   },
 
   async 'draft: switch project and back'() {
