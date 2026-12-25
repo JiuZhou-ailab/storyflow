@@ -464,18 +464,35 @@ export class Renderer {
     let start = 1
     let uncertainEdit = false
     for (let attempt = 0; ; attempt++) {
+      // A binding can be removed while the first edit is waiting for a
+      // receipt. Do not issue the one allowed retry after that cancellation.
+      if (this.states.get(binding.id) !== state) return
       try {
         await adapter.editMessage(binding.channelId, message.id, chunks[0]!, opts)
+        message.confirmedText = chunks[0]!
         break
       } catch (err) {
         const outcome = classifyError(err)
-        if (outcome.kind === 'unchanged') break
+        if (outcome.kind === 'unchanged') {
+          message.confirmedText = chunks[0]!
+          break
+        }
         if (this.states.get(binding.id) !== state) return
         if (outcome.kind === 'forbidden') throw err
         if (outcome.kind === 'rejected') {
-          // A rejected retry cannot rule out that the first edit committed.
-          if (uncertainEdit) throw err
-          if (message.confirmedText !== chunks[0]) start = 0
+          // A rejected edit can still follow a successful earlier preview.
+          // Compare the displayed text after trimming, since text_complete
+          // normalises the answer while the first delta may include padding.
+          // This check must happen before the uncertain-edit guard so a
+          // rejected retry cannot duplicate an already visible first chunk.
+          if (uncertainEdit) {
+            // After an unknown edit, a later explicit rejection still cannot
+            // establish delivery for a single-chunk answer. With a confirmed
+            // first chunk, however, its independent tail remains safe to send.
+            if (message.confirmedText.trim() !== chunks[0]!.trim() || chunks.length === 1) throw err
+          } else if (message.confirmedText.trim() !== chunks[0]!.trim()) {
+            start = 0
+          }
           break
         }
         if (attempt > 0) throw err

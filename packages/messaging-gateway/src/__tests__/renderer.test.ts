@@ -1133,6 +1133,14 @@ describe('Renderer send backoff and confirmed previews', () => {
     expect(adapter.calls.map(c => c.text)).toEqual(['head', 'tail'])
   })
 
+  it('compares confirmed first chunks after trimming surrounding whitespace', async () => {
+    const adapter = makeAdapter({ maxMessageLength: 4 })
+    adapter.editMessage = async () => { throw rejected }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming' }), adapter,
+      [ev.delta('head '), ev.final('head TAIL'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['head ', ' TAI', 'L'])
+  })
+
   it('keeps the previous confirmed text when a preview edit times out', async () => {
     const adapter = makeAdapter()
     let attempts = 0
