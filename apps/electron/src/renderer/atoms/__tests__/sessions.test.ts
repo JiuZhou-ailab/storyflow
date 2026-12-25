@@ -19,6 +19,7 @@ import {
   forceSessionMessagesReloadAtom,
   refreshSessionFromServerAtom,
   requestSessionMessages,
+  applyCreatedSessionAtom,
   unloadSessionTranscriptAtom,
   reconcileCurrentSessionTranscriptWorkingSetAtom,
   reconcileSessionTranscriptWorkingSetAtom,
@@ -637,6 +638,29 @@ describe('session message loading atoms', () => {
     expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
     expect(store.get(loadedSessionsAtom)).toBe(loaded)
   })
+
+  for (const hasLiveMessages of [true, false]) {
+    it(`finishes a joined load when the created snapshot trails metadata (live messages: ${hasLiveMessages})`, async () => {
+      const { store, id, requests } = setupLoads()
+      const live = [msg('first'), msg('live', 'assistant')]
+      const current = makeSession({ id, messageCount: 2, messages: hasLiveMessages ? live : [] })
+      store.set(sessionAtomFamily(id), current)
+      const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+      const created = requestSessionMessages(id, snapshot => snapshot && store.set(applyCreatedSessionAtom, snapshot, () => {
+        throw new Error('Rejected snapshots must not sync session options')
+      }))
+      const history = [msg('first')]
+      requests[1].resolve(makeSession({ id, messageCount: 1, messages: history, sessionFolderPath: '/session' }))
+      const result = await initial
+      expect(await created).toBe(result)
+      expect(await sessionMessagesLoadError(initial, 'unavailable')).toBeNull()
+      expect(store.get(loadedSessionsAtom).has(id)).toBe(true)
+      expect(result?.sessionFolderPath).toBe('/session')
+      expect(result?.messages).toBe(hasLiveMessages ? live : history)
+      expect(store.get(sessionAtomFamily(id))).toBe(result)
+      requests[0].resolve(null)
+    })
+  }
 
   it('skips stale reconnect and session_created side effects after a force reload', async () => {
     const { store, id, requests } = setupLoads()

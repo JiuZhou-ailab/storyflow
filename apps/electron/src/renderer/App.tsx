@@ -52,7 +52,6 @@ import { getSessionsToRefreshAfterStaleReconnect } from './lib/reconnect-recover
 import {
   formatSessionLoadFailure,
   resolveProjectHubSessionLoadError,
-  shouldApplyCreatedSessionSnapshot,
   shouldAutoCreateBaseSession,
   shouldTreatSessionLoadFailureAsTransportFallback,
 } from './lib/session-load'
@@ -72,7 +71,7 @@ import {
   addSessionAtom,
   removeSessionAtom,
   updateSessionAtom,
-  replaceLoadedSessionAtom,
+  applyCreatedSessionAtom,
   refreshSessionFromServerAtom,
   requestSessionMessages,
   refreshSessionsMetadataAtom,
@@ -313,7 +312,6 @@ function AppContent() {
   const addSession = useSetAtom(addSessionAtom)
   const removeSession = useSetAtom(removeSessionAtom)
   const updateSessionDirect = useSetAtom(updateSessionAtom)
-  const replaceLoadedSession = useSetAtom(replaceLoadedSessionAtom)
   const setSessionOptions = useSetAtom(sessionOptionsAtom)
   const setPendingPermissions = useSetAtom(pendingPermissionsAtom)
   const setPendingCredentials = useSetAtom(pendingCredentialsAtom)
@@ -1214,17 +1212,7 @@ function AppContent() {
             void refreshSessionListMetadataFromServer({ removeMissing: false, reason: 'session_created' })
             return null
           }
-          const currentSession = store.get(sessionAtomFamily(sessionId))
-          if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) {
-            return currentSession?.messages.length ? currentSession : null
-          }
-          if (store.get(sessionMetaMapAtom).has(sessionId)) {
-            replaceLoadedSession(createdSession)
-          } else {
-            addSession(createdSession)
-          }
-          syncSessionOptionsFromSession(createdSession)
-          return createdSession
+          return store.set(applyCreatedSessionAtom, createdSession, syncSessionOptionsFromSession)
         }).catch(error => console.error('Failed to handle session_created event:', error))
         return
       }
@@ -1298,10 +1286,8 @@ function AppContent() {
     windowWorkspaceId,
     store,
     updateSessionDirect,
-    replaceLoadedSession,
     showSessionNotification,
     refreshSessionListMetadataFromServer,
-    addSession,
     maintainBaseSessionAfterRemoval,
     syncSessionOptionsFromSession,
     applyPermissionModeState,

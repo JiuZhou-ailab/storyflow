@@ -17,6 +17,7 @@ import { selectAtom } from 'jotai/utils'
 import type { Getter, Setter } from 'jotai/vanilla'
 import { atomFamily } from 'jotai-family'
 import type { Session, Message, Workspace } from '../../shared/types'
+import { shouldApplyCreatedSessionSnapshot } from '../lib/session-load'
 import { restoreUserQuestionsAtom } from './pending-requests'
 
 /**
@@ -564,6 +565,28 @@ export function requestSessionMessages(
   return request.promise
 }
 
+export const applyCreatedSessionAtom = atom(
+  null,
+  (get, set, createdSession: Session, syncSessionOptionsFromSession: (session: Session) => void) => {
+    const sessionId = createdSession.id
+    const currentSession = get(sessionAtomFamily(sessionId))
+    if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) {
+      // Finish any joined load without replacing live messages or their final ID.
+      const snapshot = currentSession?.messages.length
+        ? { ...createdSession, messages: currentSession.messages, lastFinalMessageId: currentSession.lastFinalMessageId }
+        : createdSession
+      return set(mergeLoadedSessionAtom, snapshot)
+    }
+    if (get(sessionMetaMapAtom).has(sessionId)) {
+      set(replaceLoadedSessionAtom, createdSession)
+    } else {
+      set(addSessionAtom, createdSession)
+    }
+    syncSessionOptionsFromSession(createdSession)
+    return createdSession
+  },
+)
+
 /** Reconnect replaces the full session, including server-side processing state. */
 export const refreshSessionFromServerAtom = atom(
   null,
@@ -618,8 +641,13 @@ async function loadSessionMessages(
     }
   }
 
-  return requestSessionMessages(sessionId, loadedSession => {
-    if (!loadedSession) return null
+  return requestSessionMessages(sessionId, snapshot => snapshot && set(mergeLoadedSessionAtom, snapshot))
+}
+
+const mergeLoadedSessionAtom = atom(
+  null,
+  (get, set, loadedSession: Session) => {
+    const sessionId = loadedSession.id
     set(restoreUserQuestionsAtom, loadedSession)
 
     // Merge messages and disk-only fields into existing session, preserving in-memory UI state.
@@ -680,8 +708,8 @@ async function loadSessionMessages(
     }
 
     return mergedSession
-  })
-}
+  },
+)
 
 export const ensureSessionMessagesLoadedAtom = atom(
   null,
