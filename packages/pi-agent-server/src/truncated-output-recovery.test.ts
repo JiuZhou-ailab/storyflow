@@ -6,6 +6,7 @@ import { expect, test } from 'bun:test';
 import { Type } from 'typebox';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { fixture } from './managed-fallback.fixture.ts';
+import { PiEventAdapter } from '../../shared/src/agent/backend/pi/event-adapter.ts';
 
 function completion(model: string, text: string, reason: 'stop' | 'length', output = 1): Response {
   const chunk = (delta: object, finish_reason: string | null, usage?: object) => ({
@@ -210,14 +211,19 @@ test('does not restore a response when Pi compacts and retries successfully', as
 
 test('restores a truncated response after an aborted automatic compaction without an error', async () => {
   await fixture(async f => {
-    const events: Array<{ type: string; errorMessage?: string; aborted?: boolean }> = [];
+    const adapter = new PiEventAdapter();
+    adapter.startTurn();
+    const productErrors: string[] = [];
     f.session.subscribe(event => {
-      events.push(event as typeof events[number]);
       if (event.type === 'compaction_start') queueMicrotask(() => f.session.abortCompaction());
+      for (const projected of adapter.adaptEvent(event as any)) {
+        if (projected.type === 'error') productErrors.push(projected.message);
+      }
     });
     await f.session.prompt('Earlier context '.repeat(12_000));
     await f.session.waitForIdle();
     const continuationRequestIndex = f.requests.length;
+    adapter.startTurn();
     await f.session.prompt('继续');
     await f.session.waitForIdle();
     const continuationRequests = f.requests.slice(continuationRequestIndex);
@@ -225,8 +231,7 @@ test('restores a truncated response after an aborted automatic compaction withou
     const body = JSON.stringify(continuationRequests[0]!.body);
     expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
     expect(body).toContain('继续');
-    // The raw Pi session still reports its stale recovery event. The shared
-    // event adapter filters that paired event for the user-facing stream.
+    expect(productErrors.filter(error => error.includes('Truncated response recovery failed'))).toHaveLength(0);
   }, (model, index) => {
     if (index === 1) return Promise.resolve(completion(model, 'VISIBLE-PARTIAL', 'length'));
     return Promise.resolve(completion(model, index === 2 ? 'COMPACTION-SUMMARY' : 'DONE', 'stop'));

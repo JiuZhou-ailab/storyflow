@@ -1327,7 +1327,7 @@ describe('PiEventAdapter', () => {
       expect(events).toHaveLength(0);
     });
 
-    it('should hide only the stale overflow failure following an aborted compaction', () => {
+    it('should hide an exhausted-recovery failure before the next user message starts', () => {
       expect(collect(adapter.adaptEvent({
         type: 'compaction_end',
         result: null,
@@ -1341,29 +1341,23 @@ describe('PiEventAdapter', () => {
         reason: 'overflow',
         errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
       } as any))).toEqual([]);
-      expect(collect(adapter.adaptEvent({
-        type: 'compaction_end',
-        result: null,
-        aborted: false,
-        reason: 'overflow',
-        errorMessage: 'Context overflow recovery failed: summary provider rejected the request',
-      } as any))).toEqual([{
-        type: 'error',
-        message: 'Context compaction failed: Context overflow recovery failed: summary provider rejected the request',
-      }]);
     });
 
-    it('should hide a preflight stale failure but keep a failure from this turn', () => {
+    it('should keep an exhausted-recovery failure after this user message starts', () => {
       adapter.startTurn();
       expect(collect(adapter.adaptEvent({
+        type: 'message_start',
+        message: { role: 'user', content: 'continue', timestamp: Date.now() },
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      // A successful compact-and-retry must not make the next exhausted
+      // recovery failure look stale.
+      expect(collect(adapter.adaptEvent({
         type: 'compaction_end',
-        result: null,
+        result: { summary: 'summary', estimatedTokensAfter: 10 },
         aborted: false,
         reason: 'overflow',
-        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
-      } as any))).toEqual([]);
-
-      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      } as any))).toHaveLength(2);
       expect(collect(adapter.adaptEvent({
         type: 'compaction_end',
         result: null,
@@ -1374,31 +1368,6 @@ describe('PiEventAdapter', () => {
         type: 'error',
         message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
       }]);
-    });
-
-    it('should expire an aborted-compaction suppression at settlement', () => {
-      expect(collect(adapter.adaptEvent({
-        type: 'compaction_end',
-        result: null,
-        aborted: true,
-        reason: 'overflow',
-      } as any))).toEqual([]);
-      collect(adapter.adaptEvent({ type: 'agent_settled' } as any));
-      expect(collect(adapter.adaptEvent({
-        type: 'compaction_end',
-        result: null,
-        aborted: false,
-        reason: 'overflow',
-        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
-      } as any))).toEqual([]);
-      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
-      expect(collect(adapter.adaptEvent({
-        type: 'compaction_end',
-        result: null,
-        aborted: false,
-        reason: 'overflow',
-        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
-      } as any))).toHaveLength(1);
     });
 
     it('should emit status for auto_retry_start', () => {

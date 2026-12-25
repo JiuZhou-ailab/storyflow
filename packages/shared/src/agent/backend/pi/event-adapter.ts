@@ -111,15 +111,10 @@ export class PiEventAdapter {
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
-  // Pi emits a stale exhausted-recovery event after an overflow compaction is
-  // aborted. Suppress only that paired event. Real compaction failures remain
-  // visible through the normal error path.
-  private abortedOverflowCompaction = false;
-  // A recovery failure is stale when Pi reports it before this turn has
-  // started an overflow compaction. The SDK performs this preflight check
-  // before the next user message_start, while its one-attempt flag still
-  // belongs to the previous turn.
-  private overflowCompactionStarted = false;
+  // Pi clears `_overflowRecoveryAttempted` at the next user message_start.
+  // Therefore an exhausted-recovery event before that boundary belongs to the
+  // previous turn, while the same event after it is a real failure this turn.
+  private userMessageStarted = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
@@ -296,8 +291,7 @@ export class PiEventAdapter {
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
     this.pendingOverflowError = null;
-    this.abortedOverflowCompaction = false;
-    this.overflowCompactionStarted = false;
+    this.userMessageStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
   }
 
@@ -336,10 +330,6 @@ export class PiEventAdapter {
           yield { type: 'error', message: this.pendingOverflowError };
           this.pendingOverflowError = null;
         }
-        // An aborted automatic compaction can be followed by no paired stale
-        // failure at all. Do not carry that expectation into a later turn.
-        this.abortedOverflowCompaction = false;
-        this.overflowCompactionStarted = false;
         yield this.completeEvent();
         break;
 
@@ -366,7 +356,12 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'message_start':
-        // Pi SDK emits message_start for user messages too — skip non-assistant
+        // Pi SDK emits message_start for user messages too. This boundary is
+        // where Pi resets its native overflow-recovery attempt state.
+        if ((event as { message?: { role?: string } }).message?.role === 'user') {
+          this.userMessageStarted = true;
+        }
+        // Skip non-assistant messages in the renderer projection.
         break;
 
       case 'message_update': {
@@ -644,19 +639,13 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'compaction_start': {
-        const reason = (event as Extract<AgentSessionEvent, { type: 'compaction_start' }>).reason;
-        if (reason === 'overflow') this.overflowCompactionStarted = true;
         yield { type: 'status', message: 'Compacting context...', statusType: 'compacting' };
         break;
       }
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
-        if (compactionEvent.aborted && compactionEvent.reason === 'overflow') {
-          this.abortedOverflowCompaction = true;
-          this.overflowCompactionStarted = false;
-          break;
-        }
+        if (compactionEvent.aborted) break;
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',
@@ -682,13 +671,11 @@ export class PiEventAdapter {
           }
         } else if (compactionEvent.errorMessage) {
           if (
-            (this.abortedOverflowCompaction || !this.overflowCompactionStarted) &&
+            !this.userMessageStarted &&
             compactionEvent.reason === 'overflow' &&
             compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.'
           ) {
             this.pendingOverflowError = null;
-            this.abortedOverflowCompaction = false;
-            this.overflowCompactionStarted = false;
             break;
           }
           // Defensive handler for the Pi SDK auto-compaction race (cause A
@@ -711,10 +698,6 @@ export class PiEventAdapter {
             };
           }
           this.pendingOverflowError = null;
-        }
-        if (compactionEvent.reason === 'overflow') {
-          this.overflowCompactionStarted = false;
-          this.abortedOverflowCompaction = false;
         }
         break;
       }
