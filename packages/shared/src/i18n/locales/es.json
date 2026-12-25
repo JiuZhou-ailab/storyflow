@@ -353,6 +353,7 @@
   "chatInput.emptyDirectories": "Carpetas vacías: {{paths}}",
   "chatInput.failedPaths": "No se pudo leer: {{paths}}",
   "chatInput.label": "Entrada de chat",
+  "chatInput.missingAttachment": "Falta el archivo. Quítalo para continuar.",
   "chatInput.placeholder.cycleModes": "Usa Shift + Tab para alternar entre {{modes}}",
   "chatInput.placeholder.labels": "Escribe # para aplicar etiquetas a esta conversación",
   "chatInput.placeholder.mention": "Escribe @ para mencionar archivos, carpetas o skills",

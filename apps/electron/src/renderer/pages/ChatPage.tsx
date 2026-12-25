@@ -21,6 +21,7 @@ import { SessionMenu } from '@/components/app-shell/SessionMenu'
 import { SessionInfoPopover } from '@/components/app-shell/SessionInfoPopover'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton'
+import { loadDraftFiles, seedDraftFiles, type DraftFile } from '@/lib/drafts'
 import { usePendingPermission, usePendingCredential, usePendingUserQuestion, useSessionBatchActions, useSessionChatResources, useSessionDraftActions, useSessionInteractionActions, useSessionPanelChrome, useSessionReadActions, useSessionOptionsFor, useSession as useSessionData } from '@/context/AppShellContext'
 import { rendererPerf } from '@/lib/perf'
 import { resolveFileLinkTarget } from '@/lib/platform'
@@ -70,9 +71,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   } = useSessionChatResources()
   const {
     getDraft,
-    hydrateDraftAttachments,
+    getDraftAttachmentRefs,
     onInputChange,
     onAttachmentsChange,
+    sessionDrafts,
   } = useSessionDraftActions()
   const { onSetActiveViewingSession } = useSessionReadActions()
   const platform = usePlatform()
@@ -261,13 +263,34 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     setInputValue(coerceInputText(getDraft(sessionId)))
   }, [getDraft, sessionId])
 
-  // Attachments draft state — hydrated async from persisted refs on session switch.
-  // `[]` is the safe default while hydration is in flight; FreeFormInput seeds its
-  // local state from this prop and swaps in the restored list when ready.
-  const [attachmentsValue, setAttachmentsValue] = React.useState<import('../../shared/types').FileAttachment[]>([])
-  const attachmentDraftRevision = React.useRef(0)
+  const [attachmentsValue, setAttachmentsValue] = React.useState<DraftFile[]>([])
+  const attachmentsValueRef = React.useRef(attachmentsValue)
+  attachmentsValueRef.current = attachmentsValue
+  const showAttachments = React.useCallback((files: DraftFile[]) => {
+    attachmentsValueRef.current = files
+    setAttachmentsValue(files)
+    if (files.some(file => file.draftStatus)) {
+      // The merge only touches these placeholders, so it is a no-op once they are off screen.
+      void loadDraftFiles(files, path => window.electronAPI.readUserAttachment(path)).then(setAttachmentsValue)
+    }
+  }, [])
+  React.useLayoutEffect(() => {
+    showAttachments(seedDraftFiles(getDraftAttachmentRefs(sessionId)))
+  }, [sessionId, getDraftAttachmentRefs, showAttachments])
 
-  // Explicit draft injections (rewind, deep link, queued-message restore).
+  // A confirmed send clears the draft and a rewind replaces it, even if either began in an earlier mount.
+  React.useLayoutEffect(() => sessionDrafts.attachView(sessionId, {
+    getAttachments: () => attachmentsValueRef.current,
+    show: ({ text, attachments }) => {
+      if (text !== undefined) {
+        setInputValue(text)
+        inputValueRef.current = text
+      }
+      if (attachments) showAttachments(attachments)
+    },
+  }), [sessionDrafts, sessionId, showAttachments])
+
+  // Explicit draft injections (deep link, queued-message restore).
   React.useEffect(() => {
     const handler = (e: Event) => {
       const { sessionId: targetId, text, attachments } = (e as CustomEvent<{
@@ -295,24 +318,9 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     onInputChange(sessionId, nextText)
   }, [sessionId, onInputChange])
 
-  React.useEffect(() => {
-    let cancelled = false
-    const revision = attachmentDraftRevision.current
-    setAttachmentsValue([])
-    hydrateDraftAttachments(sessionId).then((atts) => {
-      if (!cancelled && attachmentDraftRevision.current === revision) {
-        setAttachmentsValue(current => {
-          const paths = new Set(atts.map(attachment => attachment.path))
-          return [...atts, ...current.filter(attachment => !paths.has(attachment.path))]
-        })
-      }
-    })
-    return () => { cancelled = true }
-  }, [sessionId, hydrateDraftAttachments])
-
   const handleAttachmentsChange = React.useCallback((attachments: import('../../shared/types').FileAttachment[]) => {
     if (draftSessionIdRef.current === sessionId) {
-      attachmentDraftRevision.current++
+      attachmentsValueRef.current = attachments
       setAttachmentsValue(attachments)
     }
     onAttachmentsChange(sessionId, attachments)
@@ -575,7 +583,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
                 ref={chatDisplayRef}
                 session={skeletonSession}
                 conversationStarted={conversationStarted}
-                onSendMessage={() => {}}
+                onSendMessage={() => 'rejected'}
                 onOpenFile={handleOpenFile}
                 onOpenUrl={handleOpenUrl}
                 currentModel={effectiveModel}
@@ -585,7 +593,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
                 refreshLlmConnections={refreshLlmConnections}
                 workspaceRootPath={chatWorkspace?.rootPath ?? null}
                 onCreateSession={onCreateSession}
-                onDraftInputChange={onInputChange}
                 onConnectionChange={handleConnectionChange}
                 pendingPermission={undefined}
                 onRespondToPermission={onRespondToPermission}
@@ -601,6 +608,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
                 onInputChange={handleInputChange}
                 attachmentsValue={attachmentsValue}
                 onAttachmentsChange={handleAttachmentsChange}
+                sessionDrafts={sessionDrafts}
                 sources={enabledSources}
                 skills={skills}
                 mentionFiles={mentionFiles}
@@ -661,16 +669,16 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             session={session}
             conversationStarted={conversationStarted}
             onSendMessage={(message, attachments, skillSlugs, runtimeOptions) => {
-              if (session) {
-                return onSendMessage(
-                  session.id,
-                  message,
-                  attachments,
-                  skillSlugs,
-                  undefined,
-                  runtimeOptions?.forceQueuePreview ? { forceQueuedUserMessage: true } : undefined,
-                )
-              }
+              if (!session) return 'rejected'
+              const { forceQueuePreview, ...receipt } = runtimeOptions ?? {}
+              return onSendMessage(
+                session.id,
+                message,
+                attachments,
+                skillSlugs,
+                undefined,
+                { ...receipt, ...(forceQueuePreview ? { forceQueuedUserMessage: true } : {}) },
+              )
             }}
             onOpenFile={handleOpenFile}
             onOpenUrl={handleOpenUrl}
@@ -684,7 +692,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             refreshLlmConnections={refreshLlmConnections}
             workspaceRootPath={chatWorkspace?.rootPath ?? null}
             onCreateSession={onCreateSession}
-            onDraftInputChange={onInputChange}
             onConnectionChange={handleConnectionChange}
             pendingPermission={pendingPermission}
             onRespondToPermission={onRespondToPermission}
@@ -701,6 +708,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             onInputChange={handleInputChange}
             attachmentsValue={attachmentsValue}
             onAttachmentsChange={handleAttachmentsChange}
+            sessionDrafts={sessionDrafts}
             sources={enabledSources}
             skills={skills}
             mentionFiles={mentionFiles}

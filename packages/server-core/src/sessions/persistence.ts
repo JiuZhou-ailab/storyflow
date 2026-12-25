@@ -9,6 +9,7 @@ import {
   sessionPersistenceQueue,
   pickSessionFields,
   type StoredSession,
+  type StoredMessage,
 } from '@craft-agent/shared/sessions'
 import { storedToMessage, messageToStored, type Message } from '@craft-agent/core/types'
 import {
@@ -62,6 +63,13 @@ export interface PersistenceDeps {
   setInitialAutomationMetadata: (workspaceRootPath: string, sessionId: string, metadata: InitialAutomationMetadata) => void
   onWorkspaceSessionsReady?: (workspaceId: string) => void
   onInitReady?: () => void
+}
+
+// Only explicitly confirmed user messages can settle a lost send receipt on reconnect.
+function restoreMessage(stored: StoredMessage): Message {
+  const message = storedToMessage(stored)
+  if (message.role === 'user') message.isPending = false
+  return message
 }
 
 export class SessionPersistence {
@@ -280,16 +288,16 @@ export class SessionPersistence {
    * `loadStoredSession` is synchronous (sync fs reads), so the entire path
    * stays sync — no microtask race window between the load and the enqueue.
    */
-  persistSession(managed: ManagedSession): void {
-    if (this.deps.getSession(managed.id) !== managed) return
+  persistSession(managed: ManagedSession): boolean {
+    if (this.deps.getSession(managed.id) !== managed) return false
     if (managed.runtimeState) {
       if (managed.runtimeState === 'invalidating') this.deferredInvalidationWrites.add(managed)
-      return
+      return false
     }
     if (!managed.messagesLoaded) {
       this.hydrateMessagesForColdPersist(managed)
     }
-    this.enqueuePersist(managed)
+    return this.enqueuePersist(managed)
   }
 
   // Cold-persist hydration. Mirrors the messages/queue-recovery half of
@@ -306,7 +314,7 @@ export class SessionPersistence {
     if (!stored) {
       throw new Error(`Cannot persist cold Session ${managed.id}: its durable transcript is unavailable.`)
     }
-    managed.messages = (stored.messages || []).map(storedToMessage)
+    managed.messages = (stored.messages || []).map(restoreMessage)
     managed.tokenUsage = stored.tokenUsage
     managed.pendingPlanExecution = stored.pendingPlanExecution
     // Deferred-load fields (intentionally undefined after startup, see
@@ -378,11 +386,13 @@ export class SessionPersistence {
 
   // Build the StoredSession snapshot and hand it to the persistence queue.
   // Caller must ensure `managed.messagesLoaded` is true.
-  private enqueuePersist(managed: ManagedSession): void {
+  private enqueuePersist(managed: ManagedSession): boolean {
     try {
       this.enqueuePersistStrict(managed)
+      return true
     } catch (error) {
       getSessionLog().error(`Failed to queue session ${managed.id} for persistence:`, error)
+      return false
     }
   }
 
@@ -416,7 +426,10 @@ export class SessionPersistence {
     await this.commitQueuedMessageWrite(managed, messages => {
       if (storedMessage) messages.push(storedMessage)
     }, () => {
-      if (userMessage) managed.messages.push(userMessage)
+      if (userMessage) {
+        userMessage.isPending = false
+        managed.messages.push(userMessage)
+      }
       managed.messageQueue.push(entry)
       if (managed.pendingPlanExecution === cancelPlan) managed.pendingPlanExecution = undefined
     }, { cancelPlan })
@@ -649,7 +662,7 @@ export class SessionPersistence {
     projectRootOverride?: string,
     recoverQueuedMessages = true,
   ): void {
-    managed.messages = (storedSession.messages || []).map(storedToMessage)
+    managed.messages = (storedSession.messages || []).map(restoreMessage)
     managed.tokenUsage = storedSession.tokenUsage
     managed.pendingPlanExecution = storedSession.pendingPlanExecution
     managed.lastReadMessageId = storedSession.lastReadMessageId

@@ -249,6 +249,8 @@ export type SessionEvent =
   | { type: 'messages_rewound'; sessionId: string; messages: Message[]; draftText?: string }
 
 export interface SendMessageOptions {
+  /** RPC only. Return a pre-ack rejection as data so it survives Electron's context bridge. */
+  reportRejection?: boolean
   skillSlugs?: string[]
   badges?: ContentBadge[]
   optimisticMessageId?: string
@@ -331,6 +333,7 @@ export type SessionCommand =
   | { type: 'setPendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
   | { type: 'markCompactionComplete' }
   | { type: 'markPendingPlanExecutionDispatched' }
+  | { type: 'releasePendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
   | { type: 'clearPendingPlanExecution' }
   | { type: 'sendQueuedMessageNow'; messageId: string }
   | { type: 'removeQueuedMessage'; messageId: string; activeOnly?: true }

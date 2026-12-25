@@ -13,7 +13,7 @@
  */
 
 import { routes, type Route } from '../../shared/routes'
-import type { SessionCreationSource } from '../../shared/types'
+import type { FileAttachment, SessionCreationSource } from '../../shared/types'
 
 // Re-export routes for convenience
 export { routes }
@@ -23,6 +23,8 @@ export type { Route }
 export const NAVIGATE_EVENT = 'craft-agent-navigate'
 
 export interface NavigateOptions {
+  /** Initial message files stay in memory, outside the route URL. */
+  attachments?: FileAttachment[]
   /** Creation source for navigation that originated outside the desktop UI. */
   sessionCreationSource?: SessionCreationSource
   /** Open the target in a new panel instead of navigating the current one */

@@ -353,6 +353,7 @@
   "chatInput.emptyDirectories": "空目录：{{paths}}",
   "chatInput.failedPaths": "读取失败：{{paths}}",
   "chatInput.label": "对话输入",
+  "chatInput.missingAttachment": "文件不可用，请移除后继续",
   "chatInput.placeholder.cycleModes": "使用 Shift + Tab 切换{{modes}}",
   "chatInput.placeholder.labels": "输入 # 为此对话添加标签",
   "chatInput.placeholder.mention": "输入 @ 提及文件、文件夹或技能",

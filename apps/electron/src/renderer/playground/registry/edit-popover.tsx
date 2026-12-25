@@ -186,6 +186,7 @@ function CompactChatPreview({
 
   const handleSendMessage = (message: string) => {
     console.log('[Playground] Send message:', message)
+    return 'accepted' as const
   }
 
   const handleOpenFile = (path: string) => {
@@ -280,6 +281,7 @@ const mockAppShellContext = {
   }),
   onSendMessage: (sessionId: string, message: string) => {
     console.log('[Playground] Send message to session:', sessionId, message)
+    return 'accepted'
   },
   onRenameSession: () => {},
   onFlagSession: () => {},

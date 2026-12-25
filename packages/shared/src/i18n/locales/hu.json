@@ -353,6 +353,7 @@
   "chatInput.emptyDirectories": "Üres mappák: {{paths}}",
   "chatInput.failedPaths": "Sikertelen olvasás: {{paths}}",
   "chatInput.label": "Csevegési beviteli mező",
+  "chatInput.missingAttachment": "Hiányzó fájl. A folytatáshoz távolítsa el.",
   "chatInput.placeholder.cycleModes": "A Shift + Tab billentyűkkel válthatsz a következő módok között: {{modes}}",
   "chatInput.placeholder.labels": "Írj # karaktert, hogy címkéket adj ehhez a beszélgetéshez",
   "chatInput.placeholder.mention": "Írj @ karaktert fájlok, mappák vagy skillek megemlítéséhez",

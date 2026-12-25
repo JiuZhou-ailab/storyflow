@@ -52,6 +52,11 @@ import {
 } from "@craft-agent/ui"
 import { MemoizedAuthRequestCard } from "@/components/chat/AuthRequestCard"
 import { ChatInputZone, type QueuedInputMessage, type StructuredInputState, type StructuredResponse, type PermissionResponse, type AdminApprovalResponse } from "./input"
+import { rewindIntoDraft } from '@/lib/rewind-draft'
+import type { SendReceipt, SessionDrafts } from '@/lib/session-drafts'
+import { sessionAtomFamily } from '@/atoms/sessions'
+import { useStore } from 'jotai'
+import { getSessionTitle } from '@/utils/session'
 import { readQueuedAttachments } from "@/lib/queued-attachments"
 import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
@@ -126,16 +131,18 @@ function getTurnKey(turn: Turn): string {
   return `turn-${turn.turnId}-${turn.timestamp}`
 }
 
+export type ChatDisplaySend = (
+  message: string,
+  attachments?: FileAttachment[],
+  skillSlugs?: string[],
+  runtimeOptions?: SendReceipt & { forceQueuePreview?: boolean },
+) => SessionSendResult | Promise<SessionSendResult>
+
 interface ChatDisplayProps {
   session: Session | null
   /** Includes list metadata while the transcript is loading. */
   conversationStarted?: boolean
-  onSendMessage: (
-    message: string,
-    attachments?: FileAttachment[],
-    skillSlugs?: string[],
-    runtimeOptions?: { forceQueuePreview?: boolean },
-  ) => SessionSendResult | void | Promise<SessionSendResult | void>
+  onSendMessage: ChatDisplaySend
   onOpenFile: (path: string) => void
   onOpenUrl: (url: string) => void
   /** Presents this conversation's file changes in the host workspace instead of the fullscreen overlay. */
@@ -189,6 +196,8 @@ interface ChatDisplayProps {
   attachmentsValue?: FileAttachment[]
   /** Callback when attachment draft changes (add, remove, clear on send) */
   onAttachmentsChange?: (attachments: FileAttachment[]) => void
+  /** Draft owner when this conversation's draft is saved; popovers keep theirs in the composer */
+  sessionDrafts?: SessionDrafts
   // Source selection
   /** Available sources (enabled only) */
   sources?: LoadedSource[]
@@ -256,8 +265,6 @@ interface ChatDisplayProps {
   workspaceRootPath?: string | null
   /** Create a child session for branch/rewind actions. */
   onCreateSession?: (workspaceId: string, options?: CreateSessionOptions) => Promise<Session>
-  /** Seed draft input for a newly-created session. */
-  onDraftInputChange?: (sessionId: string, value: string) => void
   /** Empty-chat opening prompt, resolved by the parent context boundary. */
   chatOpening?: ChatOpeningPrompt
   /** Execute an explicit project action from the empty-chat opening. */
@@ -765,6 +772,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   onInputChange,
   attachmentsValue,
   onAttachmentsChange,
+  sessionDrafts,
   // Sources
   sources,
   onSourcesChange,
@@ -804,7 +812,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   refreshLlmConnections,
   workspaceRootPath,
   onCreateSession,
-  onDraftInputChange,
   chatOpening = resolveChatOpeningPrompt({}),
   onChatOpeningCommand,
   isFocusedPanel = true,
@@ -1561,9 +1568,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     })
   }, [session?.id, messageCount, lastMessageId, lastMessageRole])
 
+  const store = useStore()
+
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
-  const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[]) => {
+  const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => {
     const hasBaseMessage = message.trim().length > 0
     const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
@@ -1573,19 +1582,21 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       : message
     const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
 
-    // Force stick-to-bottom when user sends a message
-    isStickToBottomRef.current = true
-    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
-      forceQueuePreview: session?.isProcessing === true,
-    })
-    if (outcome === 'rejected') return outcome
-
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
     // clears these markers and the annotation becomes pending again.
-    if (session && pendingFollowUpAnnotations.length > 0) {
+    let followUpsMarked = false
+    const markFollowUpsSent = () => {
+      if (followUpsMarked || !session || pendingFollowUpAnnotations.length === 0) return
+      followUpsMarked = true
       const sentAt = Date.now()
+      const messages = store.get(sessionAtomFamily(session.id))?.messages
       void Promise.all(pendingFollowUpAnnotations.map((followUp) => {
+        // The confirmation can arrive late; a note edited since then is still pending.
+        const latest = messages?.find(m => m.id === followUp.messageId)
+          ?.annotations?.find(annotation => annotation.id === followUp.annotationId)
+        if (latest && getAnnotationNoteText(latest) !== followUp.note) return
+
         const currentMeta = followUp.meta ?? {}
         const currentFollowUpMeta = asRecord(currentMeta.followUp) ?? {}
 
@@ -1609,6 +1620,19 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         console.error('[ChatDisplay] Failed to mark follow-up annotations as sent:', error)
       })
     }
+
+    // Force stick-to-bottom when user sends a message
+    isStickToBottomRef.current = true
+    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
+      forceQueuePreview: session?.isProcessing === true,
+      draft: receipt?.draft,
+      onAccepted: () => {
+        receipt?.onAccepted?.()
+        markFollowUpsSent()
+      },
+    })
+    if (outcome !== 'accepted') return outcome
+    markFollowUpsSent()
 
     // Immediately scroll to bottom after sending - use requestAnimationFrame
     // to ensure the DOM has updated with the new message
@@ -1803,53 +1827,29 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const tRef = React.useRef(t)
   tRef.current = t
 
-  const rewindPendingRef = React.useRef(false)
   const handleRewindUserMessage = useCallback(async (message: Message) => {
-    if (!session) return
-    if (message.role !== 'user') return
-    if (rewindPendingRef.current) return
-
-    if (!onDraftInputChange) {
+    const scope = queuedEditScopeRef.current
+    if (!session || !scope || message.role !== 'user') return
+    if (!sessionDrafts) {
       toast.error(t('chat.rewindUnavailable'))
       return
     }
-
-    const content = typeof message.content === 'string' ? message.content : undefined
-    const restoreDraft = (draftText: string) => {
-      onDraftInputChange(session.id, draftText)
-      window.dispatchEvent(new CustomEvent('craft:restore-input', {
-        detail: { sessionId: session.id, text: draftText },
-      }))
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('craft:focus-input', {
-          detail: { sessionId: session.id },
-        }))
-      }, 80)
-    }
-
-    rewindPendingRef.current = true
-    try {
-      const result = await window.electronAPI.rewindSession(session.id, message.id)
-      if (!result.success) {
-        toast.warning(t('chat.rewindLegacyUnavailable'), {
-          description: t('chat.rewindLegacyDescription'),
-          action: content === undefined ? undefined : {
-            label: t('chat.restoreToInput'),
-            onClick: () => restoreDraft(content),
-          },
-        })
-        return
-      }
-      const draftText = result.draftText ?? content ?? ''
-      restoreDraft(draftText)
-      toast.success(t('chat.rewindReady'))
-    } catch (error) {
-      console.error('[ChatDisplay] Failed to rewind conversation:', error)
-      toast.error(t('chat.rewindFailed'))
-    } finally {
-      rewindPendingRef.current = false
-    }
-  }, [onDraftInputChange, session, t])
+    const isOnScreen = () => queuedEditScopeRef.current === scope
+    await rewindIntoDraft({
+      drafts: sessionDrafts,
+      sessionId: session.id,
+      sessionTitle: getSessionTitle(session),
+      message,
+      isOnScreen,
+      readAttachments: readQueuedAttachments,
+      rewind: () => window.electronAPI.rewindSession(session.id, message.id),
+      focus: () => requestAnimationFrame(() => {
+        if (isOnScreen()) textareaRef.current?.focus()
+      }),
+      toast,
+      t,
+    })
+  }, [session, sessionDrafts, t, textareaRef])
   const handleRewindUserMessageRef = React.useRef(handleRewindUserMessage)
   handleRewindUserMessageRef.current = handleRewindUserMessage
 
@@ -2183,23 +2183,22 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             onOpenFile={onOpenFile}
                             onOpenUrl={onOpenUrl}
                             sessionId={session?.id}
-                            onRetry={turn.message.role === 'error' ? () => {
+                            onRetry={turn.message.role === 'error' ? async () => {
                               const msgs = sessionMessagesRef.current
                               if (!msgs) return
                               const lastUserMsg = findRetryTargetUserMessage(msgs, turn.message.id)
                               if (!lastUserMsg) return
-                              if (!lastUserMsg.attachments?.length) {
-                                void onSendMessageRef.current(lastUserMsg.content)
-                                return
-                              }
-                              void readQueuedAttachments(lastUserMsg.attachments)
-                                .then(attachments => onSendMessageRef.current(lastUserMsg.content, attachments))
-                                .catch(error => {
-                                  console.error('[ChatDisplay] Failed to restore attachments for retry:', error)
-                                  toast.error(tRef.current('toast.failedToOpenFile'), {
-                                    description: error instanceof Error ? error.message : undefined,
-                                  })
+                              const send = onSendMessageRef.current
+                              try {
+                                const files = lastUserMsg.attachments?.length
+                                  ? await readQueuedAttachments(lastUserMsg.attachments)
+                                  : undefined
+                                await send(lastUserMsg.content, files)
+                              } catch (error) {
+                                toast.error(tRef.current('toast.failedToOpenFile'), {
+                                  description: error instanceof Error ? error.message : undefined,
                                 })
+                              }
                             } : undefined}
                           />
                         </div>
@@ -2493,6 +2492,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               onInputChange,
               attachmentsValue,
               onAttachmentsChange,
+              sessionDrafts,
               sources,
               enabledSourceSlugs: session.enabledSourceSlugs,
               onSourcesChange,
@@ -2594,7 +2594,7 @@ interface MessageBubbleProps {
   /** Compact mode - reduces padding for popover embedding */
   compactMode?: boolean
   /** Callback to resend the user message that preceded an error */
-  onRetry?: () => void
+  onRetry?: () => void | Promise<void>
   /** Callback to edit this user message in a rewind branch */
   onEdit?: () => void
 }

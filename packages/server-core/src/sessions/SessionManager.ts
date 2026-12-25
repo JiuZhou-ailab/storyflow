@@ -2835,6 +2835,15 @@ export class SessionManager implements ISessionManager {
     await this.updatePendingPlan(sessionId, markPendingPlanExecutionDispatched)
   }
 
+  async releasePendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void> {
+    await this.updatePendingPlan(sessionId, managed => {
+      const claim = managed.pendingPlanExecution
+      if (claim?.executionDispatched && claim.planPath === planPath && claim.draftInputSnapshot === draftInputSnapshot) {
+        managed.pendingPlanExecution = { ...claim, executionDispatched: false }
+      }
+    })
+  }
+
   async clearPendingPlanExecution(sessionId: string, expectedWaitingPath?: string): Promise<void> {
     const expected = this.getMutableSession(sessionId)?.pendingPlanExecution
     await this.updatePendingPlan(sessionId, managed => {
@@ -3592,8 +3601,10 @@ export class SessionManager implements ISessionManager {
       // `persistSession` is debounced (500ms). #616.
       if (cancelPlan) clearPendingPlanExecution(managed)
       try {
-        this.persistSession(managed)
+        // A failed enqueue must not let an empty flush certify an in-memory message.
+        const enqueued = this.persistence.persistSession(managed)
         await this.flushSession(managed.id)
+        if (enqueued) userMessage.isPending = false
       } catch (error) {
         // A rejected approval must not leak into a later claim rollback snapshot.
         managed.messages = managed.messages.filter(m => m !== userMessage)

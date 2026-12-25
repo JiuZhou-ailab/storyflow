@@ -353,6 +353,7 @@
   "chatInput.emptyDirectories": "Empty folders: {{paths}}",
   "chatInput.failedPaths": "Could not read: {{paths}}",
   "chatInput.label": "Chat input",
+  "chatInput.missingAttachment": "File missing. Remove to continue.",
   "chatInput.placeholder.cycleModes": "Use Shift + Tab to switch between {{modes}}",
   "chatInput.placeholder.labels": "Type # to apply labels to this conversation",
   "chatInput.placeholder.mention": "Type @ to mention files, folders, or skills",

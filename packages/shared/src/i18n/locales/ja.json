@@ -353,6 +353,7 @@
   "chatInput.emptyDirectories": "空のフォルダー：{{paths}}",
   "chatInput.failedPaths": "読み取り失敗：{{paths}}",
   "chatInput.label": "チャット入力",
+  "chatInput.missingAttachment": "ファイルが見つかりません。削除して続行してください。",
   "chatInput.placeholder.cycleModes": "Shift + Tab でモードを切り替え（{{modes}}）",
   "chatInput.placeholder.labels": "# を入力してこの会話にラベルを適用",
   "chatInput.placeholder.mention": "@ を入力してファイル、フォルダー、またはスキルをメンション",
