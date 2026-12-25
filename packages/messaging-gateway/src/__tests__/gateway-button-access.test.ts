@@ -16,6 +16,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
 import { MessagingGateway } from '../gateway'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import { outboundSignal } from '../outbound-request'
 import type {
   ButtonPress,
   IncomingMessage,
@@ -334,4 +336,47 @@ describe('plan buttons are scoped to the issuing binding', () => {
     expect(sessionManager.sendMessage).toHaveBeenCalledWith('sess-A', '/compact', undefined, undefined, { externalTrigger: 'messaging' })
     expect(tokens.resolve(token)).toBeNull()
   })
+})
+
+describe('MessagingGateway renderer lifecycle', () => {
+  for (const action of ['unbind', 'unbindById', 'unbindSession', 'rebind', 'stop']) {
+    it(`cancels in-flight delivery and drops queued events on ${action}`, async () => {
+      const { gateway, adapter } = await makeHarness({ workspaceConfig: { enabled: true, platforms: {} } })
+      const store = gateway.getBindingStore()
+      const old = store.bind('ws-test', 'A', 'telegram', 'chat', undefined, { responseMode: 'final_only' })
+      const emit = (sessionId: string, type: string, text?: string) =>
+        gateway.onSessionEvent(RPC_CHANNELS.sessions.EVENT, { to: 'all' }, { sessionId, type, text })
+      const send = adapter.sendText
+      let signal: AbortSignal | undefined
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      adapter.sendText = async (...args) => {
+        adapter.sendText = send
+        signal = outboundSignal()
+        const receipt = await send(...args)
+        await gate
+        return receipt
+      }
+      emit('A', 'text_complete', 'x'.repeat(4097))
+      emit('A', 'complete')
+      emit('A', 'text_complete', 'stale')
+      emit('A', 'complete')
+      await Bun.sleep(0)
+      expect(signal?.aborted).toBe(false)
+      if (action === 'stop') await gateway.stop()
+      if (action === 'unbind') store.unbind('telegram', 'chat')
+      if (action === 'unbindById') store.unbindById(old.id)
+      if (action === 'unbindSession') store.unbindSession('A')
+      if (action === 'rebind') {
+        store.bind('ws-test', 'B', 'telegram', 'chat', undefined, { responseMode: 'final_only' })
+        emit('B', 'text_complete', 'new')
+        emit('B', 'complete')
+      }
+      expect(signal?.aborted).toBe(true)
+      release()
+      await Bun.sleep(0)
+      expect(adapter.sent).toEqual(['x'.repeat(4096), ...(action === 'rebind' ? ['new'] : [])])
+      await gateway.stop()
+    })
+  }
 })

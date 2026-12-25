@@ -10,7 +10,7 @@
  * interactive cards, attachments, and Markdown→post rich-text formatting.
  */
 
-import { isOutboundTimeout, outboundSignal } from '../../outbound-request'
+import { isOutboundTimeout, outboundHttp, outboundSignal, willRetrySend } from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -196,6 +196,7 @@ interface LarkCardActionEvent {
 }
 
 export class LarkAdapter implements PlatformAdapter {
+  readonly perRequestTimeout = true
   readonly platform = 'lark' as const
   readonly capabilities: AdapterCapabilities = {
     messageEditing: true,
@@ -245,7 +246,7 @@ export class LarkAdapter implements PlatformAdapter {
     // The SDK interceptor unwraps Axios responses to the body expected by
     // HttpInstance, which Axios's generic return type cannot express.
     const http = lark.defaultHttpInstance as lark.HttpInstance
-    const signalOptions = () => ({ signal: outboundSignal() })
+    const signalOptions = (signal?: AbortSignal) => ({ signal })
     this.client = new lark.Client({
       appId: creds.appId,
       appSecret: creds.appSecret,
@@ -254,8 +255,8 @@ export class LarkAdapter implements PlatformAdapter {
       // and tenant token acquisition uses post(). Never mutate global defaults.
       httpInstance: {
         ...http,
-        request: opts => http.request({ ...opts, ...signalOptions() }),
-        post: (url, data, opts) => http.post(url, data, { ...opts, ...signalOptions() }),
+        request: opts => outboundHttp(signal => http.request({ ...opts, ...signalOptions(signal) })),
+        post: (url, data, opts) => outboundHttp(signal => http.post(url, data, { ...opts, ...signalOptions(signal) })),
       },
       loggerLevel: lark.LoggerLevel.warn,
     }) as unknown as LarkClient
@@ -461,7 +462,7 @@ export class LarkAdapter implements PlatformAdapter {
       })
     } catch (err: unknown) {
       outboundSignal()?.throwIfAborted()
-      if (isOutboundTimeout(err)) throw err
+      if (isOutboundTimeout(err) || willRetrySend(err)) throw err
       // The SDK wraps every error in axios's `AxiosError`. The actual
       // Lark-side reason (code + msg) lives at `err.response.data`, NOT at
       // the top level — extract it so the log line is actually useful.

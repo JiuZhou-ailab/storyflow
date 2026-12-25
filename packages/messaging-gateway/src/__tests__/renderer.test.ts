@@ -706,7 +706,7 @@ describe('Renderer — outbound deadlines', () => {
         ev.delta(' more'), ev.final('part more!'), ev.delta('next'), ev.final('next answer'), ev.complete(),
       ])
       expect(adapter.calls.slice(3).map(c => [c.kind, c.messageId, c.text])).toEqual([
-        ['sendText', '3', 'part more!'], ['sendText', '4', 'next'], ['editMessage', '4', 'next answer'],
+        ['editMessage', '1', 'part more!'], ['sendText', '3', 'next'], ['editMessage', '3', 'next answer'],
       ])
     })
   }
@@ -734,12 +734,16 @@ describe('Renderer — outbound deadlines', () => {
     const renderer = new Renderer()
     const binding = makeBinding({ responseMode: 'streaming', approvalChannel: 'chat' })
     const adapter = makeAdapter()
-    adapter.editMessage = async () => { throw new Error('edit timed out') }
+    const edit = adapter.editMessage
+    adapter.editMessage = async () => {
+      adapter.editMessage = edit
+      throw new Error('edit timed out')
+    }
     adapter.sendButtons = async () => { throw new Error('approval failed') }
     await renderer.handle(ev.delta('part'), binding, adapter)
     await expect(renderer.handle(permission, binding, adapter)).rejects.toThrow('approval failed')
     await play(renderer, binding, adapter, [ev.final('part'), ev.complete()])
-    expect(adapter.calls.map(c => c.text)).toEqual(['part'])
+    expect(adapter.calls.map(c => [c.messageId, c.text])).toEqual([['1', 'part'], ['1', 'part']])
   })
 
   it('shows a repeated tool after a progress status edit timeout', async () => {
@@ -783,7 +787,7 @@ describe('Renderer — outbound deadlines', () => {
     })
   }
 
-  it('waits for an in-flight scheduled edit before sending the final answer separately', async () => {
+  it('edits the same message after a scheduled preview timeout without delivery', async () => {
     const renderer = new Renderer({ requestTimeoutMs: 30 })
     const binding = makeBinding({ responseMode: 'streaming' })
     const adapter = makeAdapter()
@@ -791,15 +795,16 @@ describe('Renderer — outbound deadlines', () => {
     let started!: () => void
     const editing = new Promise<void>(resolve => { started = resolve })
     adapter.editMessage = async (...args) => {
-      await edit(...args)
+      adapter.editMessage = edit
+      expect(args.slice(1, 3)).toEqual(['1', 'ab'])
       started()
       return new Promise<never>(() => {})
     }
     await play(renderer, binding, adapter, [ev.delta('a'), ev.delta('b')])
     await editing
-    await play(renderer, binding, adapter, [ev.final('abc'), ev.complete()])
-    expect(adapter.calls.map(c => [c.kind, c.text])).toEqual([
-      ['sendText', 'a'], ['editMessage', 'ab'], ['sendText', 'abc'],
+    await play(renderer, binding, adapter, [ev.final('ab'), ev.complete()])
+    expect(adapter.calls.map(c => [c.kind, c.messageId, c.text])).toEqual([
+      ['sendText', '1', 'a'], ['editMessage', '1', 'ab'],
     ])
   }, 6000)
 
@@ -857,4 +862,97 @@ describe('Renderer — outbound deadlines', () => {
     await play(renderer, makeBinding(), adapter, [ev.final('abcdefgh'), ev.complete()])
     expect(adapter.calls.slice(1).map(c => c.text)).toEqual(['ab', 'cd', 'ef', 'gh'])
   })
+})
+
+describe('Renderer delivery outcomes', () => {
+  const rejected = Object.assign(new Error('bad request'), { status: 400 })
+  for (const responseMode of ['streaming', 'progress', 'final_only'] as const) {
+    for (const failure of ['rejection', 'disconnect', 'persistent rejection']) {
+      it(`${responseMode}: bounds final sends after ${failure} and consumes the run`, async () => {
+        const renderer = new Renderer()
+        const binding = makeBinding({ responseMode })
+        const adapter = makeAdapter({ messageEditing: false })
+        const send = adapter.sendText
+        let attempts = 0
+        adapter.sendText = async (...args) => {
+          if (args[1] === 'answer') {
+            attempts++
+            if (failure === 'disconnect') throw new Error('ECONNRESET')
+            if (attempts === 1 || failure === 'persistent rejection') throw rejected
+          }
+          return send(...args)
+        }
+        const results = await Promise.allSettled([ev.final('answer'), ev.complete()]
+          .map(event => renderer.handle(event, binding, adapter)))
+        expect(results.some(result => result.status === 'rejected')).toBe(failure !== 'rejection')
+        expect(attempts).toBe(failure === 'disconnect' ? 1 : 2)
+        await play(renderer, binding, adapter, [ev.final('next'), ev.complete()])
+        expect(adapter.calls.filter(call => call.text !== '💭 thinking…').map(call => call.text))
+          .toEqual(failure === 'rejection' ? ['answer', 'next'] : ['next'])
+      })
+    }
+  }
+
+  it('recovers when preview and final sends are both rejected', async () => {
+    const adapter = makeAdapter()
+    const send = adapter.sendText
+    const attempts: string[] = []
+    adapter.sendText = async (...args) => {
+      attempts.push(args[1])
+      if (args[1] === 'half' || attempts.filter(text => text === 'full').length === 1) throw rejected
+      return send(...args)
+    }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming' }), adapter,
+      [ev.delta('half'), ev.final('full'), ev.complete(), ev.final('next')])
+    expect(attempts).toEqual(['half', 'half', 'full', 'full', 'next'])
+    expect(adapter.calls.map(call => call.text)).toEqual(['full', 'next'])
+  })
+
+  it('re-edits identical final text after an approval preview timed out without delivery', async () => {
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    adapter.editMessage = async () => {
+      adapter.editMessage = edit
+      throw new Error('timeout')
+    }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming', approvalChannel: 'chat' }), adapter,
+      [ev.delta('a'), ev.delta('b'), { type: 'permission_request', sessionId: 's',
+        request: { requestId: 'r', toolName: 'read' } }, ev.final('ab'), ev.complete()])
+    expect(adapter.calls.map(call => call.kind)).toEqual(['sendText', 'sendButtons', 'editMessage'])
+    expect(adapter.calls.at(-1)).toMatchObject({ messageId: '1', text: 'ab' })
+  })
+
+  for (const type of ['permission_request', 'error']) {
+    it(`drops queued status edits before ${type}`, async () => {
+      const renderer = new Renderer()
+      const binding = makeBinding({ approvalChannel: 'chat' })
+      const adapter = makeAdapter()
+      const events = Array.from({ length: 10 }, (_, i) => [ev.toolStart(String(i)), ev.toolResult()]).flat()
+      events.push({ type, sessionId: 's', request: { requestId: 'r', toolName: 'read' }, error: 'oops' })
+      await Promise.all(events.map(event => renderer.handle(event, binding, adapter)))
+      expect(adapter.calls.map(call => call.kind)).toEqual(['sendText', type === 'error' ? 'sendText' : 'sendButtons'])
+    })
+  }
+})
+
+it('does not run a pending streaming edit after binding removal', async () => {
+  const renderer = new Renderer()
+  const binding = makeBinding({ responseMode: 'streaming' })
+  const adapter = makeAdapter()
+  await play(renderer, binding, adapter, [ev.delta('old'), ev.delta(' tail')])
+  renderer.removeBinding(binding.id)
+  await play(renderer, binding, adapter, [ev.final('new'), ev.complete()])
+  await Bun.sleep(3650)
+  expect(adapter.calls.map(call => call.text)).toEqual(['old', 'new'])
+}, 6000)
+
+it('retains the preview ID when typing times out after the whole answer', async () => {
+  const renderer = new Renderer()
+  const binding = makeBinding({ responseMode: 'streaming', showToolActivity: false })
+  const adapter = makeAdapter()
+  adapter.sendTyping = async () => { throw new Error('typing timed out') }
+  await renderer.handle(ev.delta('answer'), binding, adapter)
+  await expect(renderer.handle(ev.toolStart(), binding, adapter)).rejects.toThrow('timed out')
+  await play(renderer, binding, adapter, [ev.final('answer'), ev.complete()])
+  expect(adapter.calls.map(c => [c.kind, c.messageId])).toEqual([['sendText', '1'], ['editMessage', '1']])
 })

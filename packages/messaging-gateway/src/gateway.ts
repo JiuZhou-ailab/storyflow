@@ -144,9 +144,10 @@ export class MessagingGateway {
       opts.legacyStorageDir,
       this.log.child({ component: 'binding-store' }),
     )
-    if (opts.onBindingChanged) {
-      this.bindingStore.onChange(opts.onBindingChanged)
-    }
+    this.bindingStore.onChange(() => {
+      this.renderer.retainBindings(new Set(this.bindingStore.getAll().map(binding => binding.id)))
+      opts.onBindingChanged?.()
+    })
 
     this.pendingStore = new PendingSendersStore(
       opts.storageDir,
@@ -270,6 +271,7 @@ export class MessagingGateway {
   async stop(): Promise<void> {
     if (!this.started) return
     this.started = false
+    this.renderer.retainBindings(new Set())
 
     for (const [platform, adapter] of this.adapters) {
       try {
@@ -315,7 +317,7 @@ export class MessagingGateway {
   // -------------------------------------------------------------------------
 
   onSessionEvent(channel: string, _target: PushTarget, ...args: any[]): void {
-    if (channel !== RPC_CHANNELS.sessions.EVENT) return
+    if (!this.started || channel !== RPC_CHANNELS.sessions.EVENT) return
 
     const event = args[0] as SessionEvent | undefined
     if (!event?.sessionId) return

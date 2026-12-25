@@ -25,8 +25,8 @@
  * and emits the prompt/error as a distinct message regardless of mode.
  */
 
-import { boundedAdapter, isOutboundTimeout, type OutboundAdapter } from './outbound-request'
-import { EditRejectedError } from './types'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { boundedAdapter, classifyError, isOutboundTimeout, type OutboundAdapter } from './outbound-request'
 import type {
   PlatformAdapter,
   ChannelBinding,
@@ -65,6 +65,9 @@ interface PermissionRequest {
 
 interface RenderState {
   pending: Promise<void>
+  lifetime: AbortController
+  statusVersion: number
+  backoffTimer?: ReturnType<typeof setTimeout>
   // --- streaming mode ---------------------------------------------------
   /** Accumulated text for the current response (streaming mode). */
   textBuffer: string
@@ -86,9 +89,9 @@ interface RenderState {
   progressMessageId: string | null
   /** Progress: last status label attempted, to avoid redundant edits. */
   progressStatus: string | null
-  placeholderTimedOut: boolean
-  /** After a preview timeout, buffer until the segment ends. Avoid replaying identical text. */
-  timedOutPreview: string | null
+  unconfirmedPlaceholder: boolean
+  /** Only an unconfirmed initial send lacks an ID for a safe final edit. */
+  unconfirmedSend: string | null
 }
 
 // Match Telegram startup's network budget. Never wait longer than one
@@ -99,6 +102,10 @@ const DEFAULT_EDIT_INTERVAL_MS = 3500
 const BACKOFF_RESET_MS = 30_000
 
 const THINKING_LABEL = '💭 thinking…'
+const SUPERSEDES_STATUS = new Set([
+  'tool_start', 'tool_result', 'text_complete', 'complete',
+  'permission_request', 'credential_request', 'plan_submitted', 'error', 'typed_error',
+])
 
 /**
  * Max characters rendered inline with the buttons before we spill the full
@@ -141,6 +148,8 @@ export class Renderer {
     if (!state) {
       state = {
         pending: Promise.resolve(),
+        lifetime: new AbortController(),
+        statusVersion: 0,
         textBuffer: '',
         processing: false,
         streamingMessageId: null,
@@ -150,8 +159,8 @@ export class Renderer {
         finalBuffer: '',
         progressMessageId: null,
         progressStatus: null,
-        placeholderTimedOut: false,
-        timedOutPreview: null,
+        unconfirmedPlaceholder: false,
+        unconfirmedSend: null,
       }
       this.states.set(bindingId, state)
     }
@@ -165,9 +174,14 @@ export class Renderer {
     adapter: PlatformAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
+    // Only coalesce status edits. Keep the first bubble and always consume
+    // text_complete, even if a newer event has superseded its status label.
+    if (SUPERSEDES_STATUS.has(event.type)) state.statusVersion++
+    const version = state.statusVersion
     const task = state.pending.then(() => {
       if (this.states.get(binding.id) === state) {
-        return this.render(event, binding, boundedAdapter(adapter, this.requestTimeoutMs))
+        const outbound = boundedAdapter(adapter, this.requestTimeoutMs, state.lifetime.signal)
+        return this.render(event, binding, outbound, version !== state.statusVersion)
       }
     })
     // Report failures to the gateway without blocking subsequent events.
@@ -179,6 +193,7 @@ export class Renderer {
     event: SessionEvent,
     binding: ChannelBinding,
     adapter: OutboundAdapter,
+    staleStatus: boolean,
   ): Promise<void> {
     const state = this.getState(binding.id)
     // Permission / error prompts are mode-agnostic — handle first so they
@@ -205,7 +220,7 @@ export class Renderer {
       case 'streaming':
         return this.handleStreaming(event, binding, adapter)
       case 'progress':
-        return this.handleProgress(event, binding, adapter)
+        return this.handleProgress(event, binding, adapter, staleStatus)
       case 'final_only':
         return this.handleFinalOnly(event, binding, adapter)
     }
@@ -229,7 +244,7 @@ export class Renderer {
         state.textBuffer += delta
         state.processing = true
 
-        if (adapter.capabilities.messageEditing && state.timedOutPreview === null) {
+        if (adapter.capabilities.messageEditing && state.unconfirmedSend === null) {
           await this.handleStreamingDelta(state, binding, adapter)
         }
         break
@@ -237,13 +252,13 @@ export class Renderer {
 
       case 'text_complete': {
         const text = (typeof event.text === 'string' ? event.text : state.textBuffer).trim()
-        const { streamingMessageId, timedOutPreview } = state
+        const { streamingMessageId, unconfirmedSend } = state
         // Consume this segment before I/O so even an uncertain final delivery
         // cannot be replayed by complete or leak into the next segment.
         this.resetStreamingSegment(state)
-        if (!text || text === timedOutPreview) return
+        if (!text || text === unconfirmedSend) return
         if (streamingMessageId && adapter.capabilities.messageEditing) {
-          await this.tryEditMessage(adapter, binding, streamingMessageId, text, state)
+          await this.deliverEditedAnswer(adapter, binding, streamingMessageId, text, state)
         } else {
           await this.sendText(adapter, binding, text)
         }
@@ -252,7 +267,7 @@ export class Renderer {
 
       case 'complete': {
         const text = state.textBuffer.trim()
-        const shouldSend = text && !state.streamingMessageId && text !== state.timedOutPreview
+        const shouldSend = text && !state.streamingMessageId && text !== state.unconfirmedSend
         this.resetRun(state)
         if (shouldSend) await this.sendText(adapter, binding, text)
         break
@@ -272,8 +287,9 @@ export class Renderer {
             await adapter.sendTyping(binding.channelId, bindingOpts(binding))
           }
         } catch (err) {
-          if (isOutboundTimeout(err)) this.stopStreamingPreview(state, state.timedOutPreview ?? '')
-          else if (!binding.config.showToolActivity) return // Typing is best effort.
+          if (isOutboundTimeout(err)) {
+            if (!state.streamingMessageId) state.unconfirmedSend ??= ''
+          } else if (!binding.config.showToolActivity) return // Typing is best effort.
           throw err
         }
         break
@@ -293,8 +309,8 @@ export class Renderer {
         state.lastEditedLength = state.textBuffer.length
         this.scheduleEdit(state, binding, adapter)
       } catch (err) {
-        if (isOutboundTimeout(err)) {
-          this.stopStreamingPreview(state, state.textBuffer.trim())
+        if (classifyError(err).kind === 'unknown') {
+          state.unconfirmedSend = state.textBuffer.trim()
           throw err
         }
         // If posting fails, accumulate and try on complete
@@ -313,26 +329,11 @@ export class Renderer {
     if (!state.streamingMessageId || !state.textBuffer.trim()) return
     this.cancelEditTimer(state)
     try {
-      await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+      await this.tryEditMessage(adapter, binding, state.streamingMessageId, state.textBuffer.trim(), state)
       this.resetStreamingSegment(state)
     } catch (err) {
-      // Keep the buffered segment and timed-out text for final delivery.
+      // Keep the message ID and buffer for a safe final edit.
       console.error('Streaming preview edit failed', binding.id, err)
-    }
-  }
-
-  private async editStreamingPreview(
-    state: RenderState,
-    binding: ChannelBinding,
-    adapter: OutboundAdapter,
-    messageId: string,
-  ): Promise<void> {
-    const text = state.textBuffer.trim()
-    try {
-      await this.tryEditMessage(adapter, binding, messageId, text, state)
-    } catch (err) {
-      if (isOutboundTimeout(err)) this.stopStreamingPreview(state, truncateForAdapter(text, adapter))
-      throw err
     }
   }
 
@@ -341,7 +342,7 @@ export class Renderer {
     binding: ChannelBinding,
     adapter: OutboundAdapter,
   ): void {
-    if (state.editTimer) return
+    if (state.editTimer || state.lifetime.signal.aborted) return
 
     const intervalMs = Math.max(binding.config.editIntervalMs, state.currentEditIntervalMs)
 
@@ -353,7 +354,7 @@ export class Renderer {
         state.editTimer = null
         if (!state.streamingMessageId || state.textBuffer.length <= state.lastEditedLength) return
         if (!state.textBuffer.trim()) return
-        await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+        await this.tryEditMessage(adapter, binding, state.streamingMessageId, state.textBuffer.trim(), state)
         state.lastEditedLength = state.textBuffer.length
         if (state.processing && this.states.get(binding.id) === state) {
           this.scheduleEdit(state, binding, adapter)
@@ -373,9 +374,11 @@ export class Renderer {
     event: SessionEvent,
     binding: ChannelBinding,
     adapter: OutboundAdapter,
+    staleStatus: boolean,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
+    const skipStatus = staleStatus && (!!state.progressMessageId || state.unconfirmedPlaceholder)
     switch (event.type) {
       case 'text_delta':
         // Tokens are not shown in progress mode — we wait for text_complete.
@@ -390,11 +393,12 @@ export class Renderer {
         }
         // Intermediate text is dropped. Make sure the bubble exists and shows
         // thinking status so the user knows the run is alive.
-        await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+        if (!skipStatus) await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
         return
       }
 
       case 'tool_start': {
+        if (skipStatus) return
         const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
         const displayName =
           typeof event.toolDisplayName === 'string' && event.toolDisplayName.length > 0
@@ -407,7 +411,7 @@ export class Renderer {
       case 'tool_result': {
         // Tool finished — revert the indicator to thinking until the next
         // tool_start or text_complete. Skip if we haven't posted yet (unlikely).
-        if (state.progressMessageId) {
+        if (!skipStatus && state.progressMessageId) {
           await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
         }
         return
@@ -418,7 +422,7 @@ export class Renderer {
         try {
           if (!finalText) return
           if (state.progressMessageId && adapter.capabilities.messageEditing) {
-            await this.finishProgress(adapter, binding, state.progressMessageId, finalText, state)
+            await this.deliverEditedAnswer(adapter, binding, state.progressMessageId, finalText, state)
           } else {
             await this.sendText(adapter, binding, finalText)
           }
@@ -430,7 +434,7 @@ export class Renderer {
     }
   }
 
-  private async finishProgress(
+  private async deliverEditedAnswer(
     adapter: OutboundAdapter,
     binding: ChannelBinding,
     messageId: string,
@@ -445,12 +449,12 @@ export class Renderer {
         await adapter.editMessage(binding.channelId, messageId, chunks[0]!, opts)
         break
       } catch (err) {
-        const outcome = classifyEditError(err)
+        const outcome = classifyError(err)
         if (outcome.kind === 'unchanged') break
         if (outcome.kind === 'rate-limited' && attempt === 0) {
           const delay = outcome.retryAfterMs || state.currentEditIntervalMs
           if (!Number.isFinite(delay) || delay > MAX_RETRY_AFTER_MS) throw err
-          await new Promise(resolve => setTimeout(resolve, delay))
+          await sleep(delay, undefined, { signal: state.lifetime.signal })
           if (this.states.get(binding.id) !== state) return
           continue
         }
@@ -477,7 +481,7 @@ export class Renderer {
     adapter: OutboundAdapter,
     status: string,
   ): Promise<void> {
-    if (state.placeholderTimedOut) {
+    if (state.unconfirmedPlaceholder) {
       // The original bubble may exist without a receipt. Send distinct tool
       // hints separately and leave the final answer on the fresh-send path.
       if (status === THINKING_LABEL || status === state.progressStatus) return
@@ -491,9 +495,9 @@ export class Renderer {
         state.progressMessageId = sent.messageId
         state.progressStatus = status
       } catch (err) {
-        if (isOutboundTimeout(err)) {
+        if (classifyError(err).kind === 'unknown') {
           // Never replay the placeholder. The answer is a distinct send.
-          state.placeholderTimedOut = true
+          state.unconfirmedPlaceholder = true
           state.progressStatus = status
           throw err
         }
@@ -650,29 +654,33 @@ Approve in the desktop app to continue.`,
         ? `${header}\n\nOpen the desktop app to see the plan, or use the buttons below to accept.`
         : `${header}\n\n${firstLines(planContent, 15)}\n\n…full plan attached below.`
 
+    let planError: unknown
     try {
       const sent = await adapter.sendButtons(binding.channelId, bodyText, buttons, bindingOpts(binding))
       this.recordPlanMessage?.(binding, token, sent.messageId)
-
-      if (!fitsInline && planContent.length > 0) {
-        await adapter.sendFile(
-          binding.channelId,
-          Buffer.from(planContent, 'utf-8'),
-          'plan.md',
-          'Full plan',
-          bindingOpts(binding),
-        )
-      }
     } catch (err) {
-      if (isOutboundTimeout(err)) throw err
-      // Fall back to a plain text notice so the user at least knows.
+      planError = err
+    }
+
+    // The card only contains a preview. Its missing receipt says nothing
+    // about delivery of the independent document.
+    if (!fitsInline && planContent.length > 0) {
+      try {
+        await adapter.sendFile(
+          binding.channelId, Buffer.from(planContent, 'utf-8'), 'plan.md', 'Full plan', bindingOpts(binding),
+        )
+      } catch (err) {
+        planError ??= err
+      }
+    }
+    if (planError) {
+      // A desktop pointer is independent of the card and the attachment.
       await adapter.sendText(
         binding.channelId,
-        `📝 A plan is ready for review (couldn't render inline: ${
-          err instanceof Error ? err.message : 'unknown error'
-        }). Open the desktop app to approve it.`,
+        '📝 A plan is ready for review. Open the desktop app to inspect and approve it.',
         bindingOpts(binding),
       )
+      throw planError
     }
   }
 
@@ -706,17 +714,16 @@ Approve in the desktop app to continue.`,
       await adapter.editMessage(binding.channelId, messageId, truncated, bindingOpts(binding))
       state.currentEditIntervalMs = DEFAULT_EDIT_INTERVAL_MS
     } catch (err: unknown) {
-      if (isOutboundTimeout(err)) throw err
-      const is429 =
-        err instanceof Error &&
-        (err.message.includes('429') || err.message.includes('Too Many Requests'))
-      if (is429) {
+      const outcome = classifyError(err)
+      if (outcome.kind === 'unknown' || state.lifetime.signal.aborted) throw err
+      if (outcome.kind === 'rate-limited') {
         state.currentEditIntervalMs = Math.min(state.currentEditIntervalMs * 2, 15_000)
-        setTimeout(() => {
+        clearTimeout(state.backoffTimer)
+        state.backoffTimer = setTimeout(() => {
           state.currentEditIntervalMs = DEFAULT_EDIT_INTERVAL_MS
         }, BACKOFF_RESET_MS)
       }
-      // Other errors: silently skip — text_complete / complete will retry.
+      if (state.streamingMessageId && outcome.kind !== 'unchanged') throw err
     }
   }
 
@@ -727,18 +734,12 @@ Approve in the desktop app to continue.`,
     }
   }
 
-  private stopStreamingPreview(state: RenderState, text: string): void {
-    this.cancelEditTimer(state)
-    state.streamingMessageId = null
-    state.timedOutPreview = text
-  }
-
   private resetStreamingSegment(state: RenderState): void {
     this.cancelEditTimer(state)
     state.textBuffer = ''
     state.streamingMessageId = null
     state.lastEditedLength = 0
-    state.timedOutPreview = null
+    state.unconfirmedSend = null
   }
 
   /** Reset per-run state (called on `complete`, `error`, etc.). */
@@ -748,7 +749,7 @@ Approve in the desktop app to continue.`,
     state.finalBuffer = ''
     state.progressMessageId = null
     state.progressStatus = null
-    state.placeholderTimedOut = false
+    state.unconfirmedPlaceholder = false
   }
 
   /** Send text, splitting if it exceeds platform limits. */
@@ -771,12 +772,20 @@ Approve in the desktop app to continue.`,
     return last
   }
 
+  retainBindings(active: ReadonlySet<string>): void {
+    for (const id of this.states.keys()) {
+      if (!active.has(id)) this.removeBinding(id)
+    }
+  }
+
   /** Clean up state for a removed binding. */
   removeBinding(bindingId: string): void {
     const state = this.states.get(bindingId)
     if (state) {
       this.cancelEditTimer(state)
+      clearTimeout(state.backoffTimer)
       this.states.delete(bindingId)
+      state.lifetime.abort()
     }
   }
 }
@@ -784,33 +793,6 @@ Approve in the desktop app to continue.`,
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function classifyEditError(err: unknown):
-  | { kind: 'unchanged' | 'rejected' | 'unknown' }
-  | { kind: 'rate-limited'; retryAfterMs: number } {
-  if (isOutboundTimeout(err)) return { kind: 'unknown' }
-  const error = err as {
-    error_code?: number
-    status?: number
-    response?: { status?: number }
-    parameters?: { retry_after?: number }
-    description?: string
-    message?: string
-  } | null
-  const code = error?.error_code ?? error?.status ?? error?.response?.status
-  const description = error?.description ?? error?.message ?? ''
-  if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
-  if (code === 429 || /\b429\b|too many requests/i.test(description)) {
-    const seconds = error?.parameters?.retry_after ?? Number(/retry after (\d+)/i.exec(description)?.[1] ?? 0)
-    return { kind: 'rate-limited', retryAfterMs: seconds * 1000 }
-  }
-  if (
-    err instanceof EditRejectedError ||
-    code === 400 || code === 403 || code === 404 ||
-    /message to edit not found|message can't be edited/i.test(description)
-  ) return { kind: 'rejected' }
-  return { kind: 'unknown' }
-}
 
 function resolveResponseMode(
   responseMode: ResponseMode | undefined,

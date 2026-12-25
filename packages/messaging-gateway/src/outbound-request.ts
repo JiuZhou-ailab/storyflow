@@ -1,11 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { PlatformAdapter } from './types'
+import { EditRejectedError, type PlatformAdapter } from './types'
 
 // Lark's generated methods don't forward AbortSignal to their HTTP client.
 // Scope it to one adapter call, including any asynchronous token lookup.
-const signals = new AsyncLocalStorage<AbortSignal>()
+const signals = new AsyncLocalStorage<{ signal: AbortSignal; timeoutMs: number; retryable: boolean }>()
 export function outboundSignal(): AbortSignal | undefined {
-  return signals.getStore()
+  return signals.getStore()?.signal
 }
 
 export class OutboundTimeout extends Error {}
@@ -20,32 +20,91 @@ export type OutboundAdapter = Pick<PlatformAdapter,
   'capabilities' | 'sendText' | 'editMessage' | 'sendButtons' | 'sendTyping' | 'sendFile'
 >
 
-// Race only the I/O. All state changes and subsequent chunks stay on the
-// caller's side of the deadline even if a transport ignores cancellation.
-export function boundedAdapter(adapter: PlatformAdapter, timeoutMs: number): OutboundAdapter {
-  async function request<T>(operation: string, send: () => Promise<T>): Promise<T> {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const error = new OutboundTimeout(`${operation} timed out after ${timeoutMs}ms`)
-        reject(error)
-        controller.abort(error)
-      }, timeoutMs)
-    })
+// Each HTTP call in a composite operation gets a fresh deadline, including
+// authentication. Cancellation of the binding still covers the whole chain.
+export function outboundHttp<T>(send: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  const scope = signals.getStore()
+  if (!scope) return send()
+  return withDeadline('HTTP request', scope.timeoutMs, scope.signal, send)
+}
+
+async function withDeadline<T>(
+  operation: string, timeoutMs: number, parent: AbortSignal, send: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  parent.throwIfAborted()
+  const controller = new AbortController()
+  const cancel = () => controller.abort(parent.reason)
+  parent.addEventListener('abort', cancel, { once: true })
+  const { signal } = controller
+  const deadline = new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+  const timer = setTimeout(() => {
+    controller.abort(new OutboundTimeout(`${operation} timed out after ${timeoutMs}ms`))
+  }, timeoutMs)
+  try {
+    return await Promise.race([send(signal), deadline])
+  } finally {
+    clearTimeout(timer)
+    parent.removeEventListener('abort', cancel)
+  }
+}
+
+export function willRetrySend(error: unknown): boolean {
+  return !!signals.getStore()?.retryable && classifyError(error).kind === 'rejected'
+}
+
+export function boundedAdapter(
+  adapter: PlatformAdapter, timeoutMs: number, lifetime = new AbortController().signal,
+): OutboundAdapter {
+  async function request<T>(operation: string, send: () => Promise<T>, retryable = false): Promise<T> {
+    lifetime.throwIfAborted()
+    const run = (signal: AbortSignal) => signals.run({ signal, timeoutMs, retryable }, send)
     try {
-      return await Promise.race([signals.run(controller.signal, send), deadline])
-    } finally {
-      clearTimeout(timer!)
+      const result = adapter.perRequestTimeout
+        ? await run(lifetime)
+        : await withDeadline(operation, timeoutMs, lifetime, run)
+      lifetime.throwIfAborted()
+      return result
+    } catch (error) {
+      if (!retryable || classifyError(error).kind !== 'rejected') throw error
+      return request(operation, send)
     }
   }
 
   return {
     capabilities: adapter.capabilities,
-    sendText: (...args) => request('sendText', () => adapter.sendText(...args)),
+    sendText: (...args) => request('sendText', () => adapter.sendText(...args), true),
     editMessage: (...args) => request('editMessage', () => adapter.editMessage(...args)),
-    sendButtons: (...args) => request('sendButtons', () => adapter.sendButtons(...args)),
+    sendButtons: (...args) => request('sendButtons', () => adapter.sendButtons(...args), true),
     sendTyping: (...args) => request('sendTyping', () => adapter.sendTyping(...args)),
-    sendFile: (...args) => request('sendFile', () => adapter.sendFile(...args)),
+    sendFile: (...args) => request('sendFile', () => adapter.sendFile(...args), true),
   }
+}
+
+export function classifyError(err: unknown):
+  | { kind: 'unchanged' | 'rejected' | 'unknown' }
+  | { kind: 'rate-limited'; retryAfterMs: number } {
+  if (isOutboundTimeout(err)) return { kind: 'unknown' }
+  const error = err as {
+    error_code?: number
+    status?: number
+    response?: { status?: number }
+    parameters?: { retry_after?: number }
+    description?: string
+    message?: string
+  } | null
+  const code = error?.error_code ?? error?.status ?? error?.response?.status
+  const description = error?.description ?? error?.message ?? ''
+  if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
+  if (code === 429 || /\b429\b|too many requests/i.test(description)) {
+    const seconds = error?.parameters?.retry_after ?? Number(/retry after (\d+)/i.exec(description)?.[1] ?? 0)
+    return { kind: 'rate-limited', retryAfterMs: seconds * 1000 }
+  }
+  if (
+    err instanceof EditRejectedError ||
+    code === 400 || code === 403 || code === 404 ||
+    /message to edit not found|message can't be edited/i.test(description)
+  ) return { kind: 'rejected' }
+  return { kind: 'unknown' }
 }

@@ -24,7 +24,7 @@ it('aborts the fetch started by grammY when an edit times out', async () => {
   expect(aborted).toBe(true)
 })
 
-it('passes the same deadline through Lark authentication and message creation', async () => {
+it('aborts only the timed-out Lark HTTP request', async () => {
   const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
   const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
     tenant_access_token: 'fake', expire: 3600,
@@ -38,7 +38,7 @@ it('passes the same deadline through Lark authentication and message creation', 
     await expect(boundedAdapter(adapter, 50).sendText('chat', 'answer')).rejects.toBeInstanceOf(OutboundTimeout)
     const signal = create.mock.calls[0]?.[0].signal
     expect(signal?.aborted).toBe(true)
-    expect(token.mock.calls[0]?.[2]?.signal).toBe(signal)
+    expect(token.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
     await adapter.destroy()
   } finally {
     create.mockRestore()
@@ -46,3 +46,48 @@ it('passes the same deadline through Lark authentication and message creation', 
     start.mockRestore()
   }
 })
+
+for (const patch of ['slow', 'timeout', 'failure']) {
+  it(`budgets Lark token, create, patch (${patch}), upload and file message separately`, async () => {
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    // The SDK's Axios interceptor returns the response body, not AxiosResponse.
+    const transport: {
+      post: (url: string) => Promise<unknown>
+      request: (opts: { method?: string; url?: string }) => Promise<unknown>
+    } = lark.defaultHttpInstance
+    const token = spyOn(transport, 'post').mockImplementation(async () => {
+      await Bun.sleep(70)
+      return { tenant_access_token: 'fake', expire: 3600 }
+    })
+    const calls: string[] = []
+    const http = spyOn(transport, 'request').mockImplementation(async opts => {
+      const method = String(opts.method).toLowerCase()
+      calls.push(method)
+      if (method === 'patch') {
+        if (patch === 'timeout') return new Promise<never>(() => {})
+        if (patch === 'failure') throw new Error('patch failed')
+      }
+      await Bun.sleep(70)
+      if (opts.url?.endsWith('/files')) return { code: 0, data: { file_key: 'file' } }
+      return { code: 0, data: { message_id: 'msg' } }
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'test-' + patch, appSecret: 'fake', domain: 'feishu' }),
+      })
+      const outbound = boundedAdapter(adapter, 120)
+      const card = await outbound.sendButtons('chat', 'plan', [{ id: 'accept', label: 'Accept' }])
+      expect(card.messageId).toBe('msg')
+      const file = await outbound.sendFile('chat', Buffer.from('plan'), 'plan.md')
+      expect(file.messageId).toBe('msg')
+      expect(token).toHaveBeenCalledTimes(1)
+      expect(calls).toEqual(['post', 'patch', 'post', 'post'])
+    } finally {
+      await adapter.destroy()
+      http.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
+  })
+}

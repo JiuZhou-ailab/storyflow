@@ -186,6 +186,8 @@ export interface PlatformConfig {
 export class EditRejectedError extends Error {}
 
 export interface PlatformAdapter {
+  /** Composite adapters that enforce the outbound deadline at each HTTP call. */
+  readonly perRequestTimeout?: boolean
   readonly platform: PlatformType
   readonly capabilities: AdapterCapabilities
 

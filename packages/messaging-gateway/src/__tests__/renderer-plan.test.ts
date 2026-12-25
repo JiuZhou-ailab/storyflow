@@ -279,11 +279,17 @@ describe('Renderer — plan_submitted', () => {
   })
 })
 
-it('does not send a fallback or attach a file after a plan card times out', async () => {
+it('sends plan.md independently without replaying a timed-out card', async () => {
   const renderer = new Renderer({ planTokens: new PlanTokenRegistry(), requestTimeoutMs: 30 })
   const adapter = makeAdapter()
-  adapter.sendButtons = () => new Promise<never>(() => {})
+  const send = adapter.sendButtons
+  adapter.sendButtons = async (...args) => {
+    await send(...args)
+    return new Promise<never>(() => {})
+  }
   await expect(renderer.handle(planEvent('x'.repeat(4000)), makeBinding('telegram'), adapter))
     .rejects.toThrow('timed out')
-  expect(adapter.calls).toEqual([])
+  expect(adapter.calls.map(call => call.kind)).toEqual(['sendButtons', 'sendFile', 'sendText'])
+  expect(adapter.calls[2]?.text).toContain('desktop app')
+  expect(adapter.calls[1]).toMatchObject({ fileName: 'plan.md', fileSize: 4000 })
 })
