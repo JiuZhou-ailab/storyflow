@@ -851,6 +851,26 @@ describe('session message loading atoms', () => {
     expect(store.get(sessionMetaMapAtom).get(sessionId)?.lastFinalMessageId).toBe('m1')
   })
 
+  it('keeps an empty response reloadable when metadata reports persisted history', async () => {
+    const store = createStore()
+    const sessionId = 'session-empty-history'
+    globalThis.window = {
+      electronAPI: {
+        getSessionMessages: async (id: string) => makeSession({ id, messages: [] }),
+      },
+    } as unknown as typeof window
+    store.set(sessionAtomFamily(sessionId), makeSession({ id: sessionId, messages: [], messageCount: 2 }))
+    store.set(sessionMetaMapAtom, new Map([
+      [sessionId, { id: sessionId, workspaceId: 'workspace-1', messageCount: 2 }],
+    ]))
+
+    store.set(loadedSessionsAtom, new Set([sessionId]))
+    await store.set(ensureSessionMessagesLoadedAtom, sessionId)
+
+    expect(store.get(loadedSessionsAtom).has(sessionId)).toBe(false)
+    expect(store.get(sessionAtomFamily(sessionId))?.messages).toEqual([])
+  })
+
   it('does not mark stale empty-response fallback as loaded', async () => {
     const store = createStore()
     const sessionId = 'session-1'
