@@ -225,9 +225,18 @@ describe('sendMessage durability', () => {
       managed.agent = { getCurrentTurnUsage() {}, interruptForHandoff() {}, dispose() {} }
       await sm.sendMessage(id, 'additional context')
       expect(sm.getPendingPlanExecution(id)).toBeNull()
-      await (sm as any).handlePlanSubmitted(managed, path)
+      const host = sm as unknown as {
+        handlePlanSubmitted(managed: unknown, planPath: string): Promise<void>
+        processEvent(managed: unknown, event: unknown): Promise<void>
+        onProcessingStopped(id: string, reason: string, generation: number): Promise<void>
+      }
+      await host.handlePlanSubmitted(managed, path)
       expect(managed.messages.at(-1).role).toBe('plan')
       expect(managed.messageQueue).toHaveLength(1)
+      // Plan submission only interrupts Pi. Let the chat loop's completion
+      // event perform the normal cleanup before replaying the queued message.
+      await host.processEvent(managed, { type: 'complete' })
+      await host.onProcessingStopped(id, 'complete', managed.processingGeneration)
       managed.agent = undefined
       const chats = installAgent()
       await sm.setPendingPlanExecution(id, path, note)
@@ -868,6 +877,28 @@ describe('sendMessage durability', () => {
     }).persistence).loadMessagesFromDisk(restored)
     expect(restored.messages.find(m => m.id === ackedMessageId)?.isPending).toBe(false)
     expect(restored.messageQueue.map(entry => entry.messageId as string | null)).toEqual([ackedMessageId])
+  })
+
+  it('restores a queue behind an unanswered plan without dispatching it on load', async () => {
+    const managed = buildSession('restore-pending-plan')
+    managed.messages = [
+      { id: 'queued', role: 'user', content: 'later', isQueued: true, timestamp: 1 },
+      { id: 'plan', role: 'plan', content: 'review first', timestamp: 2 },
+    ]
+    sm['persistSession'](managed)
+    await sm.flushAllSessions()
+    const restored = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+    sm['sessions'].set(restored.id, restored)
+    const replay = spyOn(sm, 'sendMessage').mockResolvedValue(undefined)
+    try {
+      await sm.getSession(restored.id)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(restored.messageQueue.map(entry => entry.messageId)).toEqual(['queued'])
+      expect(restored.awaitingPlanDecision).toBe(true)
+      expect(replay).not.toHaveBeenCalled()
+    } finally {
+      replay.mockRestore()
+    }
   })
 
   it('does not replay a deleted message after the Host process exits immediately', async () => {
@@ -1958,13 +1989,9 @@ describe('plan submission durability', () => {
     )
     managed.isProcessing = true
     managed.turnStartedAt = Date.now() - 1_000
+    const usage = { inputTokens: 12, outputTokens: 3, cacheReadTokens: 4, costUsd: 0.02 }
     managed.agent = {
-      getCurrentTurnUsage: () => ({
-        inputTokens: 12,
-        outputTokens: 3,
-        cacheReadTokens: 4,
-        costUsd: 0.02,
-      }),
+      getCurrentTurnUsage: () => usage,
       interruptForHandoff: () => {},
     } as never
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(sessionId, managed)
@@ -1991,9 +2018,16 @@ describe('plan submission durability', () => {
       onDiskAtComplete = persistedPlan?.turnMetrics?.usage?.inputTokens === 12
     })
 
-    await (sm as unknown as {
+    const host = sm as unknown as {
       handlePlanSubmitted(managed: unknown, planPath: string): Promise<void>
-    }).handlePlanSubmitted(managed, planPath)
+      processEvent(managed: unknown, event: unknown): Promise<void>
+      onProcessingStopped(id: string, reason: string, generation: number): Promise<void>
+    }
+    await host.handlePlanSubmitted(managed, planPath)
+    expect(completeEvent).toBeUndefined()
+    expect(managed.isProcessing).toBe(true)
+    await host.processEvent(managed, { type: 'complete', usage })
+    await host.onProcessingStopped(sessionId, 'complete', managed.processingGeneration)
 
     expect(onDiskAtComplete).toBe(true)
     expect(completeEvent?.tokenUsage).toEqual(expect.objectContaining({

@@ -3,6 +3,7 @@
 // pos: Renderer boundary against stale transcript and transport fallback projections
 
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
+import type { Dispatch, SetStateAction } from 'react'
 import type { Session, TransportConnectionState, Workspace } from '../../shared/types'
 
 interface MessageLoadMeta {
@@ -108,6 +109,38 @@ export function shouldTreatSessionLoadFailureAsTransportFallback(
     || state.status === 'reconnecting'
     || state.status === 'failed'
     || state.status === 'disconnected'
+}
+
+export interface SessionLoadAttempt {
+  sessionId: string
+  error: string | null
+  retrying: boolean
+}
+
+export async function trackSessionMessagesLoad(
+  sessionId: string,
+  request: Promise<Session | null>,
+  unavailable: string,
+  retrying: boolean,
+  setAttempt: Dispatch<SetStateAction<SessionLoadAttempt | null>>,
+): Promise<void> {
+  const pending = { sessionId, error: null, retrying }
+  setAttempt(pending)
+  const error = await sessionMessagesLoadError(request, unavailable)
+  // A return visit to the same session or another retry owns a different attempt.
+  setAttempt(current => current === pending ? { sessionId, error, retrying: false } : current)
+}
+
+/** Both initial load and manual retry must surface a missing payload as a failure. */
+export async function sessionMessagesLoadError(
+  request: Promise<Session | null>,
+  unavailable: string,
+): Promise<string | null> {
+  try {
+    return await request ? null : unavailable
+  } catch (error) {
+    return formatSessionLoadFailure(error)
+  }
 }
 
 export function formatSessionLoadFailure(error: unknown): string {
