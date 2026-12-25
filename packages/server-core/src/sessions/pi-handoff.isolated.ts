@@ -2,6 +2,7 @@
 // output: Handoff settlement and exactly-once continuation through the desktop send path
 // pos: Regression for #593, isolated because imports capture config paths
 import { afterAll, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -193,11 +194,13 @@ async function runScenario(scenario: Scenario) {
         expect(firstUserMessageId).toBeDefined();
         const rewind = manager.rewindUserMessage(sessionId, firstUserMessageId!);
         const rewindResult = rewind.then(() => undefined, error => error);
+        const sessionDirectory = getSessionPath(project, sessionId);
+        expect(existsSync(sessionDirectory)).toBe(true);
         await manager.deleteSession(sessionId);
         expect(await rewindResult).toBeInstanceOf(Error);
         expect(oldChild.exitCode !== null || oldChild.signalCode !== null).toBe(true);
         expect(await manager.getSession(sessionId)).toBeNull();
-        expect(await Bun.file(getSessionPath(project, sessionId)).exists()).toBe(false);
+        expect(existsSync(sessionDirectory)).toBe(false);
         return;
       }
       if (scenario === 'exit') {
