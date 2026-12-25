@@ -33,6 +33,7 @@ const entry = `
     }).flat(),
   })
   const sessions = {a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy')}
+  sessions.empty = {...session('empty'), messages: [], messageCount: 0}
   sessions.streaming = {...session('streaming'), isProcessing: true}
   const noop = () => {}
 
@@ -158,10 +159,30 @@ const checks = `async () => {
   window.filterList('苏白'); await wait(300)
   window.focusSession('a'); result.listFilter = await settle()
   window.filterList(''); await wait(100); result.cleared = CSS.highlights.size
+
+  // Return to the cached transcript in the same task that finishes its exit,
+  // before React commits the empty session that Motion had queued.
+  const hasHistory = () => chat.textContent.includes('第 39 问')
+  result.beforeSwitch = hasHistory()
+  window.focusSession('empty')
+  const deadline = performance.now() + 2000
+  while (hasHistory()) {
+    if (performance.now() >= deadline) throw new Error('Session switch did not start')
+    const exit = chat.getAnimations({subtree: true}).find(animation =>
+      animation.effect.getKeyframes().at(-1)?.opacity === '0')
+    if (exit) {
+      await new Promise(resolve => exit.addEventListener('finish', resolve, {once: true}))
+      break
+    }
+    await new Promise(requestAnimationFrame)
+  }
+  window.focusSession('a')
+  await wait(300)
+  result.historyAfterReturn = hasHistory()
   return result
 }`
 
-it('keeps the first search match visible and follows new replies in a long session', async () => {
+it('keeps the active transcript, first search match and new replies visible across session switches', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-search-highlight-'))
   try {
     // A separate process avoids esbuild's shared Node subprocess pipes under Bun.
@@ -197,6 +218,7 @@ app.whenReady().then(async()=>{
     expect(exit, stdout + stderr).toBe(0)
     const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
     expect(JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!), stdout).toEqual({
+      beforeSwitch: true, historyAfterReturn: true,
       beforeReply: true, afterReply: true, duringPendingScroll: first,
       fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
       fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,

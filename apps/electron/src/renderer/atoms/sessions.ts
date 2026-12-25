@@ -658,16 +658,7 @@ async function loadSessionMessages(
     const existing = sessionLoadingPromises.get(sessionId)
     if (existing) return existing.promise
     if (get(loadedSessionsAtom).has(sessionId)) {
-      const current = get(sessionAtomFamily(sessionId))
-      const expectedMessageCount = Math.max(
-        current?.messageCount ?? 0,
-        get(sessionMetaMapAtom).get(sessionId)?.messageCount ?? 0,
-      )
-      // A session can be marked loaded by a stale empty snapshot while its
-      // metadata still proves that persisted history exists. Re-fetch it.
-      if (!current || current.messages.length > 0 || expectedMessageCount === 0) {
-        return current
-      }
+      return get(sessionAtomFamily(sessionId))
     }
   }
 
@@ -693,20 +684,6 @@ const mergeLoadedSessionAtom = atom(
     const preservedStaleMessages = !!existingSession
       && existingSession.messages.length > 0
       && (!loadedSession.messages || loadedSession.messages.length === 0)
-    const existingMeta = get(sessionMetaMapAtom).get(sessionId)
-    // A transient empty response must not make a session with persisted history
-    // look ready. Keep it reloadable so ChatPage stays in the loading state and
-    // retries instead of rendering the welcome view over known history.
-    const expectedMessageCount = Math.max(
-      existingSession?.messageCount ?? 0,
-      existingMeta?.messageCount ?? 0,
-      loadedSession.messageCount ?? 0,
-    )
-    // Never commit an empty payload as the final lazy-load result. Known empty
-    // sessions remain renderable through the zero-message state, while a
-    // transient empty read stays retryable and cannot show a welcome page over
-    // persisted history whose count may not be present in this snapshot.
-    const emptyPersistedHistory = !loadedSession.messages?.length
 
     const mergedSession = existingSession
       ? {
@@ -748,12 +725,12 @@ const mergeLoadedSessionAtom = atom(
     // Mark as loaded only when we received a fresh payload.
     // If we had to preserve stale in-memory messages because the backend returned
     // an empty array during lazy-load recovery, keep the session reloadable.
-    if (!preservedStaleMessages && !emptyPersistedHistory && options?.markLoaded !== false) {
+    if (!preservedStaleMessages && options?.markLoaded !== false) {
       const newLoadedSessions = new Set(get(loadedSessionsAtom))
       newLoadedSessions.add(sessionId)
       set(loadedSessionsAtom, newLoadedSessions)
       reconcileLoadedSessionTranscripts(get, set)
-    } else if (options?.markLoaded === false || emptyPersistedHistory) {
+    } else if (options?.markLoaded === false) {
       const loadedSessions = get(loadedSessionsAtom)
       if (loadedSessions.has(sessionId)) {
         const newLoadedSessions = new Set(loadedSessions)

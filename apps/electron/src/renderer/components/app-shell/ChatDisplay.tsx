@@ -1044,8 +1044,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
 
-  // On a session switch the new turns mount only after the old ones have faded out, which is
-  // later than the search effects first run. Counting mounts lets those effects run again.
+  // Lazy-loaded turns can mount after the search effects first run. Count mounts to retry them.
   const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
 
   // Reset match state when session or search query changes
@@ -2029,17 +2028,15 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 "mx-auto min-w-0",
                 compactMode ? "px-3 py-4 space-y-2" : [CHAT_LAYOUT.containerPaddingX, "pt-12 pb-8", CHAT_LAYOUT.messageSpacing]
               )}>
-                {/* Session-level AnimatePresence: Prevents layout jump when switching sessions */}
-                <AnimatePresence mode={compactMode ? "sync" : "wait"} initial={false}>
-                  <motion.div
-                    key={compactMode ? 'compact-session' : session?.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
-                  >
-                    {/* Loading/Content AnimatePresence: sync mode avoids stale loading exits masking ready content */}
-                    <AnimatePresence mode="sync" initial={false}>
+                {/* Replace the transcript immediately. Waiting for the previous session's exit
+                    can commit its pending replacement after the user has already switched back. */}
+                <motion.div
+                  key={compactMode ? 'compact-session' : session.id}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
+                >
+                  <AnimatePresence mode="sync" initial={false}>
                     {messagesLoading ? (
                       /* Loading State: Show spinner while messages are being lazy loaded */
                       <motion.div
@@ -2434,9 +2431,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   })}
                     </motion.div>
                     )}
-                    </AnimatePresence>
-                  </motion.div>
-                </AnimatePresence>
+                  </AnimatePresence>
+                </motion.div>
                 {/* Processing Indicator - always visible while processing */}
                 {session.isProcessing && (
                   <ProcessingIndicator

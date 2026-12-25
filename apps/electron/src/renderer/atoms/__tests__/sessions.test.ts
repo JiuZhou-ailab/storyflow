@@ -549,6 +549,19 @@ describe('session message loading atoms', () => {
     return { store, id, requests }
   }
 
+  it('loads a genuinely empty session once across return visits', async () => {
+    const { store, id, requests } = setupLoads()
+    const empty = makeSession({ id, messages: [], messageCount: 0 })
+    store.set(initializeSessionsAtom, [empty])
+    const loading = store.set(ensureSessionMessagesLoadedAtom, id)
+    requests[0].resolve(empty)
+    const loaded = await loading
+
+    expect(store.get(sessionMessagesLoadedAtomFamily(id))).toBe(true)
+    expect(await store.set(ensureSessionMessagesLoadedAtom, id)).toBe(loaded)
+    expect(requests).toHaveLength(1)
+  })
+
   function startOverlappingLoads() {
     const { store, id, requests } = setupLoads()
     const initial = store.set(ensureSessionMessagesLoadedAtom, id)
@@ -849,26 +862,6 @@ describe('session message loading atoms', () => {
     await store.set(ensureSessionMessagesLoadedAtom, sessionId)
 
     expect(store.get(sessionMetaMapAtom).get(sessionId)?.lastFinalMessageId).toBe('m1')
-  })
-
-  it('keeps an empty response reloadable when metadata reports persisted history', async () => {
-    const store = createStore()
-    const sessionId = 'session-empty-history'
-    globalThis.window = {
-      electronAPI: {
-        getSessionMessages: async (id: string) => makeSession({ id, messages: [] }),
-      },
-    } as unknown as typeof window
-    store.set(sessionAtomFamily(sessionId), makeSession({ id: sessionId, messages: [], messageCount: 2 }))
-    store.set(sessionMetaMapAtom, new Map([
-      [sessionId, { id: sessionId, workspaceId: 'workspace-1', messageCount: 2 }],
-    ]))
-
-    store.set(loadedSessionsAtom, new Set([sessionId]))
-    await store.set(ensureSessionMessagesLoadedAtom, sessionId)
-
-    expect(store.get(loadedSessionsAtom).has(sessionId)).toBe(false)
-    expect(store.get(sessionAtomFamily(sessionId))?.messages).toEqual([])
   })
 
   it('does not mark stale empty-response fallback as loaded', async () => {
