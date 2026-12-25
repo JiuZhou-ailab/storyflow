@@ -280,8 +280,8 @@ describe('Renderer — progress mode (default)', () => {
       if (++attempts === 1) throw new Error('ECONNRESET')
       throw Object.assign(new Error('rejected'), { status: 400 })
     }
-    await expect(play(renderer, makeBinding(), adapter, [ev.final('answer'), ev.complete()]))
-      .rejects.toThrow('rejected')
+    const binding = makeBinding({ responseMode: 'streaming' })
+    await play(renderer, binding, adapter, [ev.delta('answer'), ev.final('answer'), ev.complete()])
     expect(adapter.calls.map(c => c.kind)).toEqual(['sendText', 'editMessage', 'editMessage'])
   })
 

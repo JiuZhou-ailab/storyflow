@@ -487,9 +487,9 @@ export class Renderer {
           // rejected retry cannot duplicate an already visible first chunk.
           if (uncertainEdit) {
             // After an unknown edit, a later explicit rejection still cannot
-            // establish delivery for a single-chunk answer. With a confirmed
-            // first chunk, however, its independent tail remains safe to send.
-            if (message.confirmedText.trim() !== chunks[0]!.trim() || chunks.length === 1) throw err
+            // establish delivery. If the first chunk was already confirmed,
+            // suppress the duplicate and continue with any independent tail.
+            if (message.confirmedText.trim() !== chunks[0]!.trim()) throw err
           } else if (message.confirmedText.trim() !== chunks[0]!.trim()) {
             start = 0
           }

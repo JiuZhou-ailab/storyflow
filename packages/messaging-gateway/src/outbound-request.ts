@@ -4,7 +4,12 @@ import { EditRejectedError, type PlatformAdapter } from './types'
 
 // Lark's generated methods don't forward AbortSignal to their HTTP client.
 // Scope it to one adapter call, including any asynchronous token lookup.
-const signals = new AsyncLocalStorage<{ signal: AbortSignal; timeoutMs: number; retryable: boolean }>()
+const signals = new AsyncLocalStorage<{
+  signal: AbortSignal
+  timeoutMs: number
+  retryable: boolean
+  attempt: number
+}>()
 export function outboundSignal(): AbortSignal | undefined {
   return signals.getStore()?.signal
 }
@@ -64,17 +69,24 @@ export async function waitForRetry(
 
 // Avoid a Lark plain-text fallback during retries or after a hard stop.
 export function skipCardFallback(error: unknown): boolean {
-  const { kind } = classifyError(error)
-  return isOutboundTimeout(error) || kind === 'forbidden' || kind === 'rate-limited'
-    || (!!signals.getStore()?.retryable && kind === 'rejected')
+  const outcome = classifyError(error)
+  const scope = signals.getStore()
+  if (outcome.kind === 'rate-limited' && outcome.retryAfterMs !== undefined
+    && outcome.retryAfterMs > MAX_RETRY_AFTER_MS) return false
+  // Retryable card requests get one silent retry. If that retry also fails,
+  // fall back to a plain message so approvals and plans remain visible.
+  return !!scope && scope.retryable && scope.attempt === 0
+    && (outcome.kind === 'rate-limited' || outcome.kind === 'rejected')
 }
 
 export function boundedAdapter(
   adapter: PlatformAdapter, timeoutMs: number, lifetime = new AbortController().signal,
 ): OutboundAdapter {
-  async function request<T>(operation: string, send: () => Promise<T>, retryable = false): Promise<T> {
+  async function request<T>(
+    operation: string, send: () => Promise<T>, retryable = false, attempt = 0,
+  ): Promise<T> {
     lifetime.throwIfAborted()
-    const run = (signal: AbortSignal) => signals.run({ signal, timeoutMs, retryable }, send)
+    const run = (signal: AbortSignal) => signals.run({ signal, timeoutMs, retryable, attempt }, send)
     try {
       const result = adapter.perRequestTimeout
         ? await run(lifetime)
@@ -85,9 +97,11 @@ export function boundedAdapter(
       if (!retryable) throw error
       const outcome = classifyError(error)
       if (outcome.kind === 'rate-limited') {
+        if (attempt > 0) throw error
         await waitForRetry(error, outcome.retryAfterMs, lifetime)
       } else if (outcome.kind !== 'rejected') throw error
-      return request(operation, send)
+      if (attempt > 0) throw error
+      return request(operation, send, retryable, attempt + 1)
     }
   }
 
@@ -108,7 +122,7 @@ export function classifyError(err: unknown):
   const error = err as {
     error_code?: number
     status?: number
-    response?: { status?: number; headers?: { 'retry-after'?: string } }
+    response?: { status?: number; headers?: Record<string, string | number | undefined> }
     parameters?: { retry_after?: number }
     description?: string
     message?: string
@@ -118,7 +132,10 @@ export function classifyError(err: unknown):
   if (code === 403) return { kind: 'forbidden' }
   if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
   if (code === 429 || /\b429\b|too many requests/i.test(description)) {
-    const seconds = error?.parameters?.retry_after ?? error?.response?.headers?.['retry-after']
+    const headers = error?.response?.headers
+    const headerValue = headers?.['retry-after'] ?? headers?.['Retry-After']
+      ?? headers?.['x-ogw-ratelimit-reset'] ?? headers?.['X-Ogw-Ratelimit-Reset']
+    const seconds = error?.parameters?.retry_after ?? headerValue
       ?? /retry after (\d+(?:\.\d+)?)/i.exec(description)?.[1]
     return { kind: 'rate-limited', retryAfterMs: seconds === undefined ? undefined : Number(seconds) * 1000 }
   }

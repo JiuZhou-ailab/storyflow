@@ -12,6 +12,7 @@
 import { describe, expect, it } from 'bun:test'
 import { EditRejectedError } from '../types'
 import { parseLarkCredentials, LarkAdapter } from '../adapters/lark/index'
+import { boundedAdapter } from '../outbound-request'
 
 describe('parseLarkCredentials', () => {
   it('parses a valid JSON-encoded credential blob', () => {
@@ -87,4 +88,38 @@ describe('LarkAdapter — text edits', () => {
       await expect(adapter.editMessage('chat', 'id', 'answer')).rejects.toBeInstanceOf(EditRejectedError)
     }
   })
+})
+
+describe('LarkAdapter — card fallback', () => {
+  for (const scenario of ['forbidden', 'retry-timeout', 'retry-again'] as const) {
+    it(`falls back to text after card ${scenario}`, async () => {
+      const adapter = new LarkAdapter()
+      const calls: string[] = []
+      let cardAttempts = 0
+      const failure = scenario === 'forbidden'
+        ? { response: { status: 403 } }
+        : { response: { status: 429, headers: scenario === 'retry-timeout'
+          ? { 'x-ogw-ratelimit-reset': '11' } : { 'x-ogw-ratelimit-reset': '0' } } }
+      Object.assign(adapter, {
+        client: { im: { message: {
+          create: async ({ data }: { data: { msg_type: string } }) => {
+            calls.push(data.msg_type)
+            if (data.msg_type === 'interactive') {
+              cardAttempts++
+              if (scenario !== 'retry-again' || cardAttempts <= 2) throw failure
+            }
+            return { data: { message_id: String(calls.length) } }
+          },
+          patch: async () => ({}),
+        } } },
+      })
+
+      await expect(boundedAdapter(adapter, 50).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )).rejects.toBeDefined()
+      expect(calls).toEqual(scenario === 'retry-again'
+        ? ['interactive', 'interactive', 'text']
+        : ['interactive', 'text'])
+    })
+  }
 })

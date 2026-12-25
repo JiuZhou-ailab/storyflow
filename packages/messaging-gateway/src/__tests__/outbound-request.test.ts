@@ -3,7 +3,7 @@ import { Bot } from 'grammy'
 import * as lark from '@larksuiteoapi/node-sdk'
 import { TelegramAdapter } from '../adapters/telegram'
 import { LarkAdapter } from '../adapters/lark'
-import { boundedAdapter, OutboundTimeout } from '../outbound-request'
+import { boundedAdapter, classifyError, OutboundTimeout } from '../outbound-request'
 
 it('aborts the fetch started by grammY when an edit times out', async () => {
   let aborted = false
@@ -22,6 +22,15 @@ it('aborts the fetch started by grammY when an edit times out', async () => {
   await expect(boundedAdapter(adapter, 50).editMessage('1', '2', 'answer'))
     .rejects.toBeInstanceOf(OutboundTimeout)
   expect(aborted).toBe(true)
+})
+
+it('uses Feishu x-ogw-ratelimit-reset for bounded retry waits', () => {
+  for (const [seconds, expected] of [[1, 1000], [5, 5000], [12, 12000]] as const) {
+    const outcome = classifyError({
+      response: { status: 429, headers: { 'x-ogw-ratelimit-reset': String(seconds) } },
+    })
+    expect(outcome).toEqual({ kind: 'rate-limited', retryAfterMs: expected })
+  }
 })
 
 it('aborts only the timed-out Lark HTTP request', async () => {
