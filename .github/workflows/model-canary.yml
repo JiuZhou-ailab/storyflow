@@ -1,0 +1,14 @@
+name: Live model canary
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generate:
+    uses: ./.github/workflows/deploy-managed-auth.yml
+    with:
+      deploy: false
+      verify_model_generation: true
+    secrets:
+      STORYFLOW_ACCESS_CANARY_SESSION: ${{ secrets.STORYFLOW_ACCESS_CANARY_SESSION }}
+      STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET: ${{ secrets.STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET }}

@@ -38,6 +38,8 @@ import { createLogger } from '../../../utils/debug.ts';
  * raw stack until the upstream fix lands. See plans/fix-pi-gpt-compaction.md.
  */
 const SDK_AUTOCOMPACT_RACE_SIGNATURE = /_autoCompactionAbortController\.signal/;
+const CONTEXT_OVERFLOW_RECOVERY_FAILURE =
+  'Context overflow recovery failed after one compact-and-retry attempt.';
 
 /**
  * Combined event type the adapter can handle.
@@ -67,7 +69,6 @@ export class PiEventAdapter {
   private turnIndex = 0;
   private currentTurnId: string | null = null;
   private commandOutput = new Map<string, string>();
-  private progressMode = new Map<string, 'snapshot' | 'delta'>();
   private readCommands = new Map<string, ReadCommandInfo>();
   private blockReasons = new Map<string, string>();
 
@@ -111,12 +112,15 @@ export class PiEventAdapter {
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
+  // Pi's preflight recovery check runs before agent_start. An exhausted-
+  // recovery event before that boundary belongs to the previous turn, while
+  // the same event after agent_start is a real failure this turn.
+  private agentStarted = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
     this.turnIndex++;
     this.commandOutput.clear();
-    this.progressMode.clear();
     this.readCommands.clear();
     this.blockReasons.clear();
     this.currentTurnId = turnId || null;
@@ -154,7 +158,6 @@ export class PiEventAdapter {
   private consumeOutput(id: string): string | undefined {
     const output = this.commandOutput.get(id);
     if (output !== undefined) this.commandOutput.delete(id);
-    this.progressMode.delete(id);
     return output;
   }
 
@@ -287,6 +290,7 @@ export class PiEventAdapter {
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
     this.pendingOverflowError = null;
+    this.agentStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
   }
 
@@ -300,7 +304,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'agent_start':
-        // Internal — agent run has started
+        // Pi performs its preflight overflow check before this event.
+        this.agentStarted = true;
         break;
 
       case 'agent_end':
@@ -351,7 +356,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'message_start':
-        // Pi SDK emits message_start for user messages too — skip non-assistant
+        // Pi SDK emits message_start for user messages too. They are not the
+        // lifecycle boundary for overflow recovery, so skip them here.
         break;
 
       case 'message_update': {
@@ -553,22 +559,10 @@ export class PiEventAdapter {
         const text = this.extractContentText(partialResult);
         if (!text) break;
 
-        // Pi tools may send either a replacement snapshot or an appended delta.
-        // Bash is known to send snapshots. For other tools, a growing prefix
-        // identifies snapshots while unrelated chunks retain the delta contract.
-        const toolName = this.toolNames.get(toolCallId) ?? this.resolveToolName(event.toolName);
-        const previous = this.commandOutput.get(toolCallId);
-        if (toolName === 'Bash') {
-          this.progressMode.set(toolCallId, 'snapshot');
-          this.commandOutput.set(toolCallId, text);
-        } else if (this.progressMode.get(toolCallId) === 'snapshot' ||
-          (previous !== undefined && text.startsWith(previous))) {
-          this.progressMode.set(toolCallId, 'snapshot');
-          this.commandOutput.set(toolCallId, text);
-        } else {
-          this.progressMode.set(toolCallId, 'delta');
-          this.commandOutput.set(toolCallId, (previous ?? '') + text);
-        }
+        // Pi progress is a replacement snapshot. Keep only the latest update.
+        // Bash relies on the same behavior and its final result still carries
+        // the exit status and truncation details when available.
+        this.commandOutput.set(toolCallId, text);
         break;
       }
 
@@ -602,10 +596,22 @@ export class PiEventAdapter {
           result = this.extractToolResult(event.result, isError);
         } else {
           const finalResult = this.extractToolResult(event.result, isError);
-          // Pi progress is optional and may be stale or incomplete. Prefer the
-          // tool's final text whenever it provides one, then fall back to the
-          // progress stream for tools that omit final content.
-          result = this.hasToolResultText(event.result) ? finalResult : progress ?? finalResult;
+          const finalText = this.hasToolResultText(event.result);
+          if (isError) {
+            // Preserve the most useful failure detail in order: final text,
+            // explicit error description, latest progress, generic fallback.
+            result = finalText
+              ? finalResult
+              : this.extractToolErrorText(event.result) ?? progress ?? finalResult;
+          } else {
+            // A non-text result such as an image or details object is still a
+            // completed result. Bash keeps its historical progress fallback
+            // because details may carry truncation and exit-status metadata.
+            const hasNonTextResult = this.hasNonTextResult(event.result);
+            result = finalText || (resolvedToolName !== 'Bash' && hasNonTextResult)
+              ? finalResult
+              : progress ?? finalResult;
+          }
         }
 
         // After tool completion, the assistant may generate new text
@@ -634,6 +640,7 @@ export class PiEventAdapter {
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        if (compactionEvent.aborted) break;
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',
@@ -658,6 +665,15 @@ export class PiEventAdapter {
             };
           }
         } else if (compactionEvent.errorMessage) {
+          if (
+            !this.agentStarted &&
+            compactionEvent.reason === 'overflow' &&
+            (compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.' ||
+              compactionEvent.errorMessage.startsWith(CONTEXT_OVERFLOW_RECOVERY_FAILURE))
+          ) {
+            this.pendingOverflowError = null;
+            break;
+          }
           // Defensive handler for the Pi SDK auto-compaction race (cause A
           // in plans/fix-pi-gpt-compaction.md). The raw stack
           // `undefined is not an object (evaluating 'this._autoCompactionAbortController.signal')`
@@ -790,14 +806,56 @@ export class PiEventAdapter {
     return PI_TOOL_NAME_MAP[rawName] || rawName || 'tool';
   }
 
-  private hasToolResultText(result: unknown): boolean {
-    if (typeof result === 'string') return result.trim().length > 0;
-    if (!result || typeof result !== 'object') return false;
+  private extractToolText(result: unknown): string | undefined {
+    if (typeof result === 'string') return result.trim() ? result : undefined;
+    if (!result || typeof result !== 'object') return undefined;
     const content = (result as { content?: unknown }).content;
-    return Array.isArray(content) && content.some((item) =>
-      item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string' &&
-      (item as { text: string }).text.trim().length > 0,
-    );
+    if (!Array.isArray(content)) return undefined;
+    const texts = content
+      .filter((item): item is { type: 'text'; text: string } =>
+        !!item && typeof item === 'object' &&
+        (item as { type?: unknown }).type === 'text' &&
+        typeof (item as { text?: unknown }).text === 'string',
+      )
+      .map((item) => item.text);
+    if (texts.length === 0) return undefined;
+    const nonEmptyTexts = texts.filter((text) => text !== '');
+    return nonEmptyTexts.length > 0 ? nonEmptyTexts.join('\n') : '';
+  }
+
+  private hasToolResultText(result: unknown): boolean {
+    const text = this.extractToolText(result);
+    return text !== undefined && text.trim().length > 0;
+  }
+
+  private hasNonTextResult(result: unknown): boolean {
+    if (!result || typeof result !== 'object') return false;
+    const typed = result as { content?: unknown; details?: unknown };
+    return (Array.isArray(typed.content) && typed.content.some((item) =>
+      !!item && typeof item === 'object' && (item as { type?: unknown }).type !== 'text')) ||
+      typed.details != null;
+  }
+
+  private extractErrorText(value: unknown): string | undefined {
+    if (typeof value === 'string' && value.trim()) return value;
+    if (!value || typeof value !== 'object') return undefined;
+    const error = value as { message?: unknown; errorMessage?: unknown };
+    return [error.message, error.errorMessage]
+      .find((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  }
+
+  private extractToolErrorText(result: unknown): string | undefined {
+    if (!result || typeof result !== 'object') return undefined;
+    const typed = result as {
+      error?: unknown;
+      errorMessage?: unknown;
+      message?: unknown;
+      details?: { error?: unknown; errorMessage?: unknown; message?: unknown };
+    };
+    return [typed.error, typed.errorMessage, typed.message,
+      typed.details?.error, typed.details?.errorMessage, typed.details?.message]
+      .map((value) => this.extractErrorText(value))
+      .find((value): value is string => value !== undefined);
   }
 
   /**
@@ -829,33 +887,26 @@ export class PiEventAdapter {
   /**
    * Extract a string result from Pi tool execution result.
    */
-  private extractToolResult(result: unknown, isError: boolean, fallback?: string): string {
+  private extractToolResult(result: unknown, isError: boolean): string {
     if (!result) {
-      return fallback ?? (isError ? 'Tool execution failed' : 'Success');
+      return isError ? 'Tool execution failed' : 'Success';
     }
 
-    if (typeof result === 'string') return result;
+    const text = this.extractToolText(result);
+    if (text !== undefined && text.trim()) return text;
 
-    // Pi tool results follow the AgentToolResult shape: { content: [...], details: ... }
-    const typed = result as {
-      content?: Array<{ type: string; text?: string }>;
-      details?: unknown;
-    };
-
-    if (Array.isArray(typed.content)) {
-      const texts = typed.content
-        .filter((c) => c.type === 'text' && c.text)
-        .map((c) => c.text!);
-      if (texts.length > 0) return texts.join('\n');
-      if (fallback) return fallback;
+    if (isError) {
+      const detail = this.extractToolErrorText(result);
+      if (detail) return detail;
     }
 
-    // Fall back to JSON
-    try {
-      return JSON.stringify(result);
-    } catch {
-      return String(result);
-    }
+    // Preserve an explicitly returned blank text block when there is no
+    // progress or other result to display (for example, an empty file).
+    if (!isError && text !== undefined && !this.hasNonTextResult(result)) return text;
+
+    // Images and structured details have no renderer-visible text. Keep the
+    // result concise instead of serializing image data or internal metadata.
+    return isError ? 'Tool execution failed' : 'Success';
   }
 
   /**

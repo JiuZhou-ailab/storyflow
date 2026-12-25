@@ -42,6 +42,32 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
 5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
+## 打标签前探测 arm64
+
+先在候选分支运行 [Probe macOS arm64](../.github/workflows/probe-arm64.yml)。它只请求 GitHub 托管机器并检查原生架构和 Xcode，不读取密钥、不创建版本。
+
+```bash
+gh workflow run probe-arm64.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH" -f runner=macos-latest
+gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 --json databaseId,headSha,status,conclusion
+# 选中刚触发且 headSha 匹配的 PROBE_ID
+gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
+```
+
+只有 probe 和 result 都成功且摘要为 PASS 才算通过。取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+
+## 打标签前模型检查
+
+在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册、逐模型生成和 Gemini 直连接口的正向鉴权。Gemini 的 `x-goog-api-key` 正向路径只由这个检查覆盖，Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
+
+```bash
+gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"
+gh run list --repo JiuZhou-ailab/storyflow --workflow model-canary.yml --limit 5 --json databaseId,headSha,status,conclusion
+# 选中 headSha 匹配的 CANARY_ID
+gh run watch "$CANARY_ID" --repo JiuZhou-ailab/storyflow --exit-status
+```
+
+若 canary 失败，先按日志区分模型上游即时响应、Gemini 鉴权或网络故障与目录、原生注册、登录授权、网关契约等确定性故障。前一类不会改变 Release 的确定性门禁结果，但在确认受影响模型不会进入本次版本并得到发布负责人判断前不要继续发版。后一类表示发布依赖的服务或契约异常，必须修复后再跑 Release。canary 失败本身不要求重跑已经通过的 Release 验证。
+
 ## 触发正式发布
 
 以下变量替换为本次已批准的值；不要照抄历史版本。工作目录必须是干净的候选 checkout。

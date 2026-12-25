@@ -1077,9 +1077,9 @@ describe('PiEventAdapter', () => {
       expect(finish('').result).toBe('ABC');
     });
 
-    it('uses accumulated extension-tool deltas when final text is missing', () => {
+    it('uses only the latest extension-tool progress when final text is missing', () => {
       const finish = startWithUpdates('extension_tool', ['A', 'B', 'C']);
-      expect(finish('').result).toBe('ABC');
+      expect(finish('').result).toBe('C');
     });
 
     it('uses tool as the fallback name when Pi sends an empty tool name', () => {
@@ -1111,6 +1111,168 @@ describe('PiEventAdapter', () => {
       const finish = startWithUpdates('bash', ['preview']);
       adapter.setBlockReason('call_1', 'blocked');
       expect(finish('failed', true).result).toBe('blocked');
+    });
+
+    it('prefers an error result over extension-tool progress', () => {
+      startWithUpdates('extension_tool', ['working']);
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: 'call_1',
+        toolName: 'extension_tool',
+        result: { details: { errorMessage: 'The extension failed' } },
+        isError: true,
+      } as any))[0];
+      expect(result).toMatchObject({ result: 'The extension failed', isError: true });
+    });
+
+    it('keeps extension-tool progress when failure has no explanation', () => {
+      const finish = startWithUpdates('extension_tool', ['working']);
+      expect(finish('', true).result).toBe('working');
+    });
+
+    it('uses an extension block reason after progress', () => {
+      const finish = startWithUpdates('extension_tool', ['working']);
+      adapter.setBlockReason('call_1', 'Permission denied');
+      expect(finish('', true).result).toBe('Permission denied');
+    });
+
+    it('uses a short success message for image-only results', () => {
+      const call = { toolCallId: 'image-only', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: 'image-only',
+        result: { content: [{ type: 'image', data: 'base64-image-data', mimeType: 'image/png' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+      expect(result.result).not.toContain('base64-image-data');
+    });
+
+    it('uses a short success message for results with details only', () => {
+      const call = { toolCallId: 'details-only', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: 'details-only',
+        result: { details: { structured: { value: 42 } } },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+    });
+
+    it('uses a short success message for an empty text block with an image', () => {
+      const call = { toolCallId: 'empty-text-image', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: {
+          content: [
+            { type: 'text', text: '' },
+            { type: 'image', data: 'base64-image-data', mimeType: 'image/png' },
+          ],
+        },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+    });
+
+    it('uses a short success message for an empty text block with details', () => {
+      const call = { toolCallId: 'empty-text-details', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }], details: { structured: { value: 42 } } },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+    });
+
+    it('omits empty text blocks when joining tool result text', () => {
+      const call = { toolCallId: 'joined-text', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [
+          { type: 'text', text: '' },
+          { type: 'text', text: 'hi' },
+          { type: 'text', text: '' },
+          { type: 'text', text: 'there' },
+        ] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('hi\nthere');
+    });
+
+    it('keeps an all-empty text result as an empty string', () => {
+      const call = { toolCallId: 'all-empty-text', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }, { type: 'text', text: '' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('');
+    });
+
+    it('uses the latest progress when the final result has an empty text block', () => {
+      const call = { toolCallId: 'empty-text-after-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('working');
+    });
+
+    it('uses the latest progress when the final result is whitespace text', () => {
+      const call = { toolCallId: 'whitespace-after-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: ' \n' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('working');
+    });
+
+    it('preserves whitespace text when there is no progress', () => {
+      const call = { toolCallId: 'whitespace-without-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '\n \n' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('\n \n');
     });
 
     it('prefers the final result even when progress looks cumulative', () => {
@@ -1325,6 +1487,85 @@ describe('PiEventAdapter', () => {
       } as any));
 
       expect(events).toHaveLength(0);
+    });
+
+    it('should hide an exhausted-recovery failure before agent_start', () => {
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: true,
+        reason: 'overflow',
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([]);
+
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([]);
+    });
+
+    it('should keep a real context overflow failure after agent_start', () => {
+      adapter.startTurn();
+      collect(adapter.adaptEvent({ type: 'agent_start' } as any));
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      }]);
+    });
+
+    it('should keep an exhausted-recovery failure after agent_start', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      // A successful compact-and-retry must not make the next exhausted
+      // recovery failure look stale.
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: { summary: 'summary', estimatedTokensAfter: 10 },
+        aborted: false,
+        reason: 'overflow',
+      } as any))).toHaveLength(2);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
+    });
+
+    it('should keep a custom-only turn recovery failure after agent_start', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({ type: 'message_start', message: { role: 'custom', content: 'extension' } } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
     });
 
     it('should emit status for auto_retry_start', () => {
