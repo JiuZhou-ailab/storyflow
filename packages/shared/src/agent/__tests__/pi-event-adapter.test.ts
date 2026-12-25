@@ -1529,7 +1529,7 @@ describe('settled output integrity', () => {
     collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-1', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
     collect(adapter.adaptEvent(message('stop', [])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
-      { type: 'error', message: expect.stringContaining('Previous steps') },
+      { type: 'error', message: expect.stringContaining('Previous completed steps') },
       { type: 'complete', status: 'incomplete' },
     ]);
     adapter.startTurn();
@@ -1544,7 +1544,25 @@ describe('settled output integrity', () => {
     collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-2', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
     collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
-      { type: 'error', message: 'The output limit was reached. Previous steps are preserved. Send “Continue” to continue.' },
+      { type: 'error', message: 'The output limit was reached. Previous completed steps are preserved. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-3', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-3', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-3', result: { content: [{ type: 'text', text: 'denied' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The model returned no content this time. Send “Continue”.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-4', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-4', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-4', result: { content: [{ type: 'text', text: 'not run' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('length', [{ type: 'text', text: 'partial' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The generated content reached the output limit. Generated content is preserved. Send “Continue”.' },
       { type: 'complete', status: 'incomplete', stopReason: 'length' },
     ]);
     adapter.startTurn();

@@ -287,12 +287,15 @@ describe('model stream diagnostics', () => {
 
   it('records bounded Gemini thought/tool counters and fixed interception reasons', async () => {
     const cases = [
-      ['empty parts', { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] }, { gemini_thought_blocks: 0, gemini_thought_chars: 0, gemini_tool_call_count: 0, gemini_interception_reason: 'none' }],
-      ['thinking and tool', { candidates: [{ content: { parts: [{ thought: true, text: 'private thought' }, { functionCall: { name: 'private-tool', args: { secret: 'private-arg' } } }] }, finishReason: 'STOP' }] }, { gemini_thought_blocks: 1, gemini_thought_chars: 15, gemini_tool_call_count: 1, gemini_interception_reason: 'none' }],
+      ['empty parts', { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] }, { gemini_thought_parts: 0, gemini_thought_chars: 0, gemini_tool_call_count: 0, gemini_interception_reason: 'none' }],
+      ['thinking and tool', { candidates: [{ content: { parts: [{ thought: true, text: 'private thought' }, { functionCall: { name: 'private-tool', args: { secret: 'private-arg' } } }] }, finishReason: 'STOP' }] }, { gemini_thought_parts: 1, gemini_thought_chars: 15, gemini_tool_call_count: 1, gemini_interception_reason: 'none' }],
+      ['tool calls', { candidates: [{ content: { parts: Array.from({ length: 101 }, () => ({ functionCall: { name: 'private-tool', args: { secret: 'private-arg' } } })) }, finishReason: 'STOP' }] }, { gemini_tool_call_count: 100 }],
       ['safety', { candidates: [{ finishReason: 'SAFETY' }] }, { gemini_interception_reason: 'safety' }],
       ['prompt blocked', { promptFeedback: { blockReason: 'SAFETY' } }, { gemini_interception_reason: 'safety' }],
       ['unknown', { candidates: [{ finishReason: 'NEW_REASON' }] }, { gemini_interception_reason: 'unknown' }],
       ['max output', { candidates: [{ content: { parts: [{ thought: true, text: 'private thought' }] }, finishReason: 'MAX_TOKENS' }] }, { gemini_interception_reason: 'none' }],
+      ['jailbreak', { candidates: [{ finishReason: 'JAILBREAK' }] }, { gemini_interception_reason: 'safety' }],
+      ['malformed response', { candidates: [{ finishReason: 'MALFORMED_RESPONSE' }] }, { gemini_interception_reason: 'other' }],
     ] as const
     for (const [name, event, expected] of cases) {
       const log = spyOn(console, 'log').mockImplementation(() => {})
@@ -311,13 +314,13 @@ describe('model stream diagnostics', () => {
   })
 
   it('caps Gemini diagnostic counters and lengths', async () => {
-    const event = Array.from({ length: 20 }, () => ({ candidates: [{ content: { parts: Array.from({ length: 5 }, () => ({ thought: true, text: 'x'.repeat(10_000) })) }, finishReason: 'MAX_TOKENS' }] }))
+    const event = Array.from({ length: 101 }, () => ({ candidates: [{ content: { parts: [{ thought: true, text: 'x'.repeat(10_000) }] }, finishReason: 'MAX_TOKENS' }] }))
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
       const bytes = new TextEncoder().encode(JSON.stringify(event))
       const result = observeModelStream(new Response(bytes, { headers: jsonHeaders }), gemini, Date.now())
       await result.arrayBuffer()
-      expect(log.mock.calls[0]?.[0]).toMatchObject({ gemini_thought_blocks: 100, gemini_thought_chars: 1_000_000, gemini_tool_call_count: 0 })
+      expect(log.mock.calls[0]?.[0]).toMatchObject({ gemini_thought_parts: 100, gemini_thought_chars: 1_000_000, gemini_tool_call_count: 0 })
     } finally {
       log.mockRestore()
     }

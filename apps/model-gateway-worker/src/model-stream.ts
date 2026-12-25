@@ -23,7 +23,7 @@ const STOPS = new Set([
   'SPII', 'MALFORMED_FUNCTION_CALL', 'IMAGE_SAFETY', 'UNEXPECTED_TOOL_CALL', 'NO_IMAGE',
 ])
 const MAX_EVENTS = 64
-const MAX_GEMINI_THOUGHT_BLOCKS = 100
+const MAX_GEMINI_THOUGHT_PARTS = 100
 const MAX_GEMINI_THOUGHT_CHARS = 1_000_000
 const MAX_GEMINI_TOOL_CALLS = 100
 
@@ -40,6 +40,7 @@ function geminiInterceptionReason(value: unknown): GeminiInterceptionReason {
     case 'BLOCKLIST':
     case 'PROHIBITED_CONTENT':
     case 'SPII':
+    case 'JAILBREAK':
     case 'IMAGE_SAFETY':
     case 'IMAGE_PROHIBITED_CONTENT':
     case 'MODEL_ARMOR':
@@ -53,6 +54,8 @@ function geminiInterceptionReason(value: unknown): GeminiInterceptionReason {
     case 'TOO_MANY_TOOL_CALLS':
       return 'unexpected_tool_call'
     case 'LANGUAGE':
+    case 'MALFORMED_RESPONSE':
+    case 'IMAGE_OTHER':
     case 'OTHER':
     case 'NO_IMAGE':
       return 'other'
@@ -72,7 +75,7 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
   let stopReason: string | null = null
   let firstTextMs: number | null = null
   let textLength = 0
-  let geminiThoughtBlocks = 0
+  let geminiThoughtParts = 0
   let geminiThoughtChars = 0
   let geminiToolCalls = 0
   let geminiInterception: GeminiInterceptionReason = 'none'
@@ -170,7 +173,7 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
             if (Array.isArray(parts)) {
               for (const part of parts) {
                 if (part?.thought === true) {
-                  geminiThoughtBlocks = Math.min(MAX_GEMINI_THOUGHT_BLOCKS, geminiThoughtBlocks + 1)
+                  geminiThoughtParts = Math.min(MAX_GEMINI_THOUGHT_PARTS, geminiThoughtParts + 1)
                   if (typeof part?.text === 'string') geminiThoughtChars = Math.min(MAX_GEMINI_THOUGHT_CHARS, geminiThoughtChars + part.text.length)
                 } else text(part?.text)
                 if (part?.functionCall && typeof part.functionCall === 'object') geminiToolCalls = Math.min(MAX_GEMINI_TOOL_CALLS, geminiToolCalls + 1)
@@ -204,7 +207,7 @@ function streamSummary(context: StreamContext, headersAt: number, jsonArray: boo
       duration_ms: elapsed(), first_text_ms: firstTextMs, text_length: textLength, stop_reason: stopReason,
       ...tokens,
       ...(api === 'google-generative-ai' && {
-        gemini_thought_blocks: geminiThoughtBlocks,
+        gemini_thought_parts: geminiThoughtParts,
         gemini_thought_chars: geminiThoughtChars,
         gemini_tool_call_count: geminiToolCalls,
         gemini_interception_reason: geminiInterception,
