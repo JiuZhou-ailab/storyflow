@@ -17,18 +17,23 @@ writeFileSync(appUpdateConfigPath, JSON.stringify({
   provider: 'generic', url: 'https://example.invalid/', updaterCacheDirName: 'storyflow-updater',
 }))
 const arch = process.arch
+const platform = process.platform
+Object.defineProperty(process, 'platform', { value: 'darwin' })
 afterAll(() => {
   probe.mockRestore()
   Object.defineProperty(process, 'arch', { value: arch })
+  Object.defineProperty(process, 'platform', { value: platform })
   rmSync(root, { recursive: true, force: true })
 })
 
 let rosetta = false
 let setupCount = 0
+const nativeUpdater = new EventEmitter()
+nativeUpdater.setMaxListeners(0)
 const probes: { execFileSync(cmd: string): string | Buffer } = childProcess
 const probe = spyOn(probes, 'execFileSync').mockImplementation((cmd: string) =>
   cmd === 'sysctl' && rosetta ? 'sysctl.proc_translated: 1' : '')
-mock.module('electron', () => ({ app: { isPackaged: true }, autoUpdater: new EventEmitter() }))
+mock.module('electron', () => ({ app: { isPackaged: true }, autoUpdater: nativeUpdater }))
 mock.module('electron-updater/out/AppAdapter', () => ({ getAppCacheDir: () => root }))
 mock.module('../menu', () => ({ rebuildMenu() {} }))
 mock.module('../logger', () => ({ mainLog: { info() {}, warn() {}, error() {} } }))
@@ -51,7 +56,7 @@ async function setup(cpu: 'intel' | 'apple' | 'rosetta', download: (url: URL) =>
   })
   mock.module('electron-updater', () => ({ autoUpdater: updater }))
   const updates = await import(`../auto-update.ts?cpu=${cpu}-${++setupCount}`) as typeof import('../auto-update')
-  return { updates, updater }
+  return { updates, updater, nativeUpdater }
 }
 
 test('Intel launch survives an immediate missing package rejection and manual check explains it', async () => {
@@ -89,6 +94,54 @@ test.each(['apple', 'rosetta'] as const)('%s selects arm64 and handles rejection
 
 test('native error event after ready changes ready to error', async () => {
   const pending = Promise.withResolvers<void>()
+  const { updates, updater, nativeUpdater } = await setup('apple', () => pending.promise)
+  expect((await updates.checkForUpdatesOnLaunch()).action).toBe('downloading')
+
+  updater.emit('update-downloaded', {
+    version: '2.0.0', downloadedFile: 'cached.zip', files: [],
+    path: 'cached.zip', sha512: 'hash', releaseDate: '2026-05-29',
+  })
+  pending.resolve()
+  await pending.promise
+  nativeUpdater.emit('error', new Error('Code signature did not pass validation'))
+
+  expect(updates.getUpdateInfo()).toMatchObject({
+    downloadState: 'error', error: 'Code signature did not pass validation',
+  })
+
+  let preparationCount = 0
+  updates.setUpdateInstallPreparation(async () => { preparationCount++ })
+  await expect(updates.installUpdate()).rejects.toThrow('No update ready to install')
+  expect(preparationCount).toBe(0)
+})
+
+test('ready download promise rejection changes ready to error', async () => {
+  const pending = Promise.withResolvers<void>()
+  const { updates, updater } = await setup('apple', () => pending.promise)
+  Object.assign(updater, {
+    checkForUpdates: async () => {
+      updater.emit('update-available', {
+        version: '2.0.0', path: 'Storyflow-arm64.zip', sha512: 'hash',
+        releaseDate: '2026-05-29', files: [{ url: 'Storyflow-arm64.zip', sha512: 'hash' }],
+      })
+      return { updateInfo: { version: '2.0.0' }, downloadPromise: pending.promise }
+    },
+  })
+  expect((await updates.checkForUpdatesOnLaunch()).action).toBe('downloading')
+
+  updater.emit('update-downloaded', {
+    version: '2.0.0', downloadedFile: 'cached.zip', files: [],
+    path: 'cached.zip', sha512: 'hash', releaseDate: '2026-05-29',
+  })
+  const failure = new Error('native staging failed')
+  pending.reject(failure)
+  await new Promise(resolve => setImmediate(resolve))
+
+  expect(updates.getUpdateInfo()).toMatchObject({ downloadState: 'error', error: failure.message })
+})
+
+test('ready update survives an ordinary failed re-check while download promise is pending', async () => {
+  const pending = Promise.withResolvers<void>()
   const { updates, updater } = await setup('apple', () => pending.promise)
   expect((await updates.checkForUpdatesOnLaunch()).action).toBe('downloading')
 
@@ -96,10 +149,15 @@ test('native error event after ready changes ready to error', async () => {
     version: '2.0.0', downloadedFile: 'cached.zip', files: [],
     path: 'cached.zip', sha512: 'hash', releaseDate: '2026-05-29',
   })
-  updater.emit('error', new Error('Cannot update while running on a read-only volume'))
-
-  expect(updates.getUpdateInfo()).toMatchObject({
-    downloadState: 'error', error: 'Cannot update while running on a read-only volume',
+  const failure = new Error('net::ERR_EMPTY_RESPONSE')
+  Object.assign(updater, {
+    checkForUpdates: async () => {
+      updater.emit('error', failure)
+      return null
+    },
   })
+
+  await updates.checkForUpdates()
+  expect(updates.getUpdateInfo()).toMatchObject({ downloadState: 'ready', error: undefined })
   pending.resolve()
 })

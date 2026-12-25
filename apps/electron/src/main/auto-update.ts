@@ -19,7 +19,7 @@
  */
 
 import { autoUpdater, type UpdateInfo as ReleaseInfo } from 'electron-updater'
-import { app } from 'electron'
+import * as electron from 'electron'
 import { getAppCacheDir } from 'electron-updater/out/AppAdapter'
 import * as path from 'path'
 import * as fs from 'fs'
@@ -32,6 +32,11 @@ import {
 import { readJsonFileSync } from '@craft-agent/shared/utils/files'
 import { RPC_CHANNELS, type UpdateInfo } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
+
+const { app } = electron
+const nativeAutoUpdater = Reflect.get(electron, 'autoUpdater') as {
+  on(event: 'error', listener: (error: Error) => void): unknown
+} | undefined
 
 // electron-builder lowercases extraMetadata.name when generating app-update.yml.
 const UPDATE_CACHE = 'storyflow-updater'
@@ -47,12 +52,6 @@ let updateInfo: UpdateInfo = {
 }
 
 let eventSink: EventSink | null = null
-
-// A macOS download can emit `update-downloaded` before Squirrel finishes
-// fetching, verifying, and staging the archive. Keep the promise around so an
-// error event in that window is treated as a native download failure instead
-// of an ordinary failed re-check.
-const pendingDownloadPromises = new Set<Promise<unknown>>()
 
 type UpdateInstallPreparation = () => Promise<void>
 let prepareForUpdateInstall: UpdateInstallPreparation = async () => {}
@@ -225,9 +224,15 @@ function handleUpdateError(error: unknown, nativeDownloadFailure = false): void 
   broadcastUpdateInfo()
 }
 
-autoUpdater.on('error', error => {
-  handleUpdateError(error, pendingDownloadPromises.size > 0)
-})
+autoUpdater.on('error', error => handleUpdateError(error))
+
+// On macOS, electron-updater's `update-downloaded` event can precede the
+// native Squirrel fetch, verification, and staging. Those failures are emitted
+// by Electron's updater after electron-updater's download promise has resolved.
+// Keep this listener separate from electron-updater's ordinary check failures.
+if (process.platform === 'darwin' && nativeAutoUpdater) {
+  nativeAutoUpdater.on('error', error => handleUpdateError(error, true))
+}
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
@@ -363,18 +368,13 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
     // Check for updates - this returns a promise that resolves with the check result
     const result = await autoUpdater.checkForUpdates()
     // Observe the separate background download before yielding to the event loop.
-    // On macOS this promise can reject after update-downloaded has marked the
-    // update ready, when Squirrel's native fetch, verification, or staging
-    // phase fails.
+    // Some download failures do not emit Electron's native error event, so the
+    // rejection remains an independent error path even after the update is ready.
     const downloadPromise = result?.downloadPromise
     if (downloadPromise) {
-      pendingDownloadPromises.add(downloadPromise)
       void downloadPromise.then(
-        () => pendingDownloadPromises.delete(downloadPromise),
-        error => {
-          pendingDownloadPromises.delete(downloadPromise)
-          handleUpdateError(error, true)
-        },
+        undefined,
+        error => handleUpdateError(error, true),
       )
     }
 
