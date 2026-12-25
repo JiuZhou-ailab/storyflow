@@ -4,7 +4,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { SignJWT } from 'jose'
 import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, releaseModelCanaryTokenHash } from '../packages/shared/src/auth/release-model-canary'
-import { MANAGED_MODEL_CATALOG, MANAGED_MODEL_CATALOG_VERSION, type ManagedModelDefinition } from '../packages/shared/src/config/managed-model-catalog'
+import { MANAGED_MODEL_CATALOG, type ManagedModelDefinition } from '../packages/shared/src/config/managed-model-catalog'
 
 const THINKING_LEVEL_KEYS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const MODEL_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'])
@@ -102,6 +102,9 @@ if (import.meta.main) {
     throw new Error('Missing release model canary capability. Deploy the updated managed auth services before verification.')
   }
   const { verifyManagedModelsLive } = await import('./verify-managed-models-live')
-  await verifyManagedModelsLive({ catalogToken: modelAccessToken, generationToken: modelCanaryAccessToken })
-  console.log(`Verified managed catalog v${MANAGED_MODEL_CATALOG_VERSION} and all native model calls`)
+  await verifyManagedModelsLive({
+    catalogToken: modelAccessToken,
+    generationToken: modelCanaryAccessToken,
+    verifyGeneration: process.env.VERIFY_MODEL_GENERATION !== 'false',
+  })
 }

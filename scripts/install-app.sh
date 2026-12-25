@@ -71,7 +71,7 @@ if [ "$OS_TYPE" = "darwin" ] && [ "$arch" = "x64" ]; then
     if [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = "1" ]; then
         arch="arm64"
     else
-        error "Intel Macs are no longer supported. The last supported version is v0.26.12."
+        error "Intel Macs are no longer supported. The last supported version is v0.26.13. Download it from https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13."
     fi
 fi
 

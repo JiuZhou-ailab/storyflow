@@ -9,6 +9,7 @@ import {
   sessionPersistenceQueue,
   pickSessionFields,
   type StoredSession,
+  type StoredMessage,
 } from '@craft-agent/shared/sessions'
 import { storedToMessage, messageToStored, type Message } from '@craft-agent/core/types'
 import {
@@ -64,6 +65,13 @@ export interface PersistenceDeps {
   onInitReady?: () => void
 }
 
+// Only explicitly confirmed user messages can settle a lost send receipt on reconnect.
+function restoreMessage(stored: StoredMessage): Message {
+  const message = storedToMessage(stored)
+  if (message.role === 'user') message.isPending = false
+  return message
+}
+
 export class SessionPersistence {
   // Deduplicates concurrent lazy loads of the same session's messages.
   private messageLoadingPromises: Map<string, Promise<void>> = new Map()
@@ -75,7 +83,7 @@ export class SessionPersistence {
   private readonly queueStopSnapshots = new WeakMap<ManagedSession, (messages: StoredSession['messages']) => void>()
   private queuedMessageWrites = new WeakMap<ManagedSession, {
     committed: Promise<boolean>
-    project: (messages: StoredSession['messages']) => void
+    project: (snapshot: StoredSession) => void
   }>()
   // Coordinates startup initialization waiters from IPC handlers.
   private initGate = new InitGate()
@@ -280,16 +288,16 @@ export class SessionPersistence {
    * `loadStoredSession` is synchronous (sync fs reads), so the entire path
    * stays sync — no microtask race window between the load and the enqueue.
    */
-  persistSession(managed: ManagedSession): void {
-    if (this.deps.getSession(managed.id) !== managed) return
+  persistSession(managed: ManagedSession): boolean {
+    if (this.deps.getSession(managed.id) !== managed) return false
     if (managed.runtimeState) {
       if (managed.runtimeState === 'invalidating') this.deferredInvalidationWrites.add(managed)
-      return
+      return false
     }
     if (!managed.messagesLoaded) {
       this.hydrateMessagesForColdPersist(managed)
     }
-    this.enqueuePersist(managed)
+    return this.enqueuePersist(managed)
   }
 
   // Cold-persist hydration. Mirrors the messages/queue-recovery half of
@@ -306,8 +314,9 @@ export class SessionPersistence {
     if (!stored) {
       throw new Error(`Cannot persist cold Session ${managed.id}: its durable transcript is unavailable.`)
     }
-    managed.messages = (stored.messages || []).map(storedToMessage)
+    managed.messages = (stored.messages || []).map(restoreMessage)
     managed.tokenUsage = stored.tokenUsage
+    managed.pendingPlanExecution = stored.pendingPlanExecution
     // Deferred-load fields (intentionally undefined after startup, see
     // loadSessionsFromDisk). Populate from disk only if not already set in
     // memory — a caller may have mutated them via setSessionSources etc.
@@ -367,6 +376,12 @@ export class SessionPersistence {
       && managed.messageQueue.length > 0
       && !this.queuedRecoveryScheduled.has(managed.id)
     ) {
+      // Queued input before a plan predates approval. A later user message
+      // (including a queued approval) resumes the queue in transcript order.
+      if (managed.messages.findLast(m => m.role === 'user' || m.role === 'plan')?.role === 'plan') {
+        managed.awaitingPlanDecision = true
+        return
+      }
       this.queuedRecoveryScheduled.add(managed.id)
       setImmediate(() => {
         this.queuedRecoveryScheduled.delete(managed.id)
@@ -377,11 +392,13 @@ export class SessionPersistence {
 
   // Build the StoredSession snapshot and hand it to the persistence queue.
   // Caller must ensure `managed.messagesLoaded` is true.
-  private enqueuePersist(managed: ManagedSession): void {
+  private enqueuePersist(managed: ManagedSession): boolean {
     try {
       this.enqueuePersistStrict(managed)
+      return true
     } catch (error) {
       getSessionLog().error(`Failed to queue session ${managed.id} for persistence:`, error)
+      return false
     }
   }
 
@@ -398,7 +415,7 @@ export class SessionPersistence {
     sessionPersistenceQueue.enqueue(staged ? {
       id: managed.id,
       snapshot: async () => {
-        if (await staged.committed) staged.project(snapshot.messages)
+        if (await staged.committed) staged.project(snapshot)
         return snapshot
       },
     } : snapshot)
@@ -409,14 +426,19 @@ export class SessionPersistence {
     managed: ManagedSession,
     entry: ManagedSession['messageQueue'][number],
     userMessage: Message | undefined,
+    cancelPlan: ManagedSession['pendingPlanExecution'],
   ): Promise<void> {
     const storedMessage = userMessage && messageToStored(userMessage)
     await this.commitQueuedMessageWrite(managed, messages => {
       if (storedMessage) messages.push(storedMessage)
     }, () => {
-      if (userMessage) managed.messages.push(userMessage)
+      if (userMessage) {
+        userMessage.isPending = false
+        managed.messages.push(userMessage)
+      }
       managed.messageQueue.push(entry)
-    })
+      if (managed.pendingPlanExecution === cancelPlan) managed.pendingPlanExecution = undefined
+    }, { cancelPlan })
   }
 
   /** Commit the replay transition before taking the head out of the live queue. */
@@ -489,15 +511,23 @@ export class SessionPersistence {
     managed: ManagedSession,
     project: (messages: StoredSession['messages']) => void,
     publish: () => void,
-    { allowInvalidating = false } = {},
+    { allowInvalidating = false, cancelPlan }: {
+      allowInvalidating?: boolean
+      cancelPlan?: ManagedSession['pendingPlanExecution']
+    } = {},
   ): Promise<void> {
     if (managed.runtimeState && !(allowInvalidating && managed.runtimeState === 'invalidating')) {
       throw new Error(`Session ${managed.id} is closing`)
     }
     const snapshot = this.snapshot(managed, managed.messages)
-    project(snapshot.messages)
+    // Concurrent snapshots must cancel the same plan only if admission succeeds.
+    const projectSnapshot = (target: StoredSession) => {
+      project(target.messages)
+      if (cancelPlan && target.pendingPlanExecution === cancelPlan) delete target.pendingPlanExecution
+    }
+    projectSnapshot(snapshot)
     const settled = Promise.withResolvers<boolean>()
-    this.queuedMessageWrites.set(managed, { committed: settled.promise, project })
+    this.queuedMessageWrites.set(managed, { committed: settled.promise, project: projectSnapshot })
     let committed = false
     try {
       sessionPersistenceQueue.enqueue(snapshot)
@@ -638,8 +668,9 @@ export class SessionPersistence {
     projectRootOverride?: string,
     recoverQueuedMessages = true,
   ): void {
-    managed.messages = (storedSession.messages || []).map(storedToMessage)
+    managed.messages = (storedSession.messages || []).map(restoreMessage)
     managed.tokenUsage = storedSession.tokenUsage
+    managed.pendingPlanExecution = storedSession.pendingPlanExecution
     managed.lastReadMessageId = storedSession.lastReadMessageId
     managed.hasUnread = storedSession.hasUnread
     managed.enabledSourceSlugs = this.restoreEnabledSourceSlugs(

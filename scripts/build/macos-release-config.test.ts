@@ -141,7 +141,7 @@ describe('macOS release configuration', () => {
   test('runs packaged macOS E2E on the native Apple Silicon runner', () => {
     const workflow = readRepoFile('.github/workflows/release.yml');
 
-    expect(workflow).toContain('runs-on: macos-26');
+    expect(workflow).toContain('runs-on: macos-latest');
     expect(workflow).toContain('electron:dist:mac -- --arch=arm64');
     expect(workflow).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
     expect(workflow).toContain('release/mac-arm64/Storyflow.app/Contents/MacOS/Storyflow');

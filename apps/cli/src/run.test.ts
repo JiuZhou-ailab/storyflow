@@ -12,6 +12,8 @@ import type { SpawnedServer } from './server-spawner.ts'
 interface MockServerOptions {
   /** What LLM_Connection:list returns */
   connections?: unknown[]
+  onRequest?: (channel: string, args: unknown[]) => void
+  fileRpc?: (channel: string, args: unknown[]) => unknown
 }
 
 interface MockServer {
@@ -77,10 +79,30 @@ function createMockServer(opts?: MockServerOptions): MockServer {
           if (!invokeArgs[ch]) invokeArgs[ch] = []
           invokeArgs[ch].push(envelope.args ?? [])
 
+          opts?.onRequest?.(ch, envelope.args ?? [])
           let result: unknown
           switch (ch) {
+            case 'system:homeDir':
+              result = '/server/home'
+              break
+            case 'file:read':
+            case 'file:write':
+            case 'file:delete':
+              try {
+                result = opts?.fileRpc?.(ch, envelope.args ?? [])
+              } catch (error) {
+                ws.send(serializeEnvelope({
+                  id: envelope.id, type: 'response', channel: ch,
+                  error: { code: 'HANDLER_ERROR', message: (error as Error).message },
+                }))
+                return
+              }
+              break
             case 'workspaces:get':
               result = [{ id: 'ws-1', name: 'Test Workspace' }]
+              break
+            case 'workspaces:beginValidation':
+              result = { id: 'ws-1', rootPath: '/server/project', registered: true, matchers: { pass: 'abc123', blocked: 'def456' } }
               break
             case 'workspaces:create':
               result = { id: 'ws-1', name: 'ci-workspace' }
@@ -425,4 +447,83 @@ describe('run command', () => {
 
     client.destroy()
   })
+})
+
+describe('--validate-server automation recovery', () => {
+  const scenarios = process.platform === 'win32'
+    ? ['read error', 'write error']
+    : ['read error', 'write error', 'early SIGINT', 'SIGINT', 'SIGTERM', 'SIGHUP']
+
+  for (const scenario of scenarios) {
+    it(`protects the server files on ${scenario}`, async () => {
+      const config = '/server/project/automations.json'
+      const history = '/server/project/automations-history.jsonl'
+      const original = { [config]: '{ "version": 2 }\r\n', [history]: 'previous\n' }
+      const files: Record<string, string> = { ...original }
+      let installed = false
+      let running = false
+      const server = createMockServer({
+        onRequest(channel, args) {
+          if (channel === 'sessions:command' && (args[1] as { type?: string })?.type === 'setSessionStatus') {
+            // Interrupt before the CLI polls for the new session ID.
+            running = true
+            proc.kill(scenario as 'SIGINT' | 'SIGTERM' | 'SIGHUP')
+          }
+          if (channel === 'workspaces:validationAutomations' && args[0] && running) {
+            running = false
+            files[history] += 'late completion\n'
+          }
+        },
+        fileRpc(channel, [path, content]) {
+          const key = String(path)
+          if (channel === 'file:read') {
+            if (scenario === 'read error') throw new Error('EACCES: permission denied')
+            return files[key]
+          }
+          if (channel === 'file:delete') {
+            delete files[key]
+            return
+          }
+          files[key] = String(content)
+          if (!installed && key === config) {
+            installed = true
+            files[history] = 'changed'
+            if (scenario === 'write error') throw new Error('lost acknowledgement')
+            if (scenario === 'early SIGINT') proc.kill('SIGINT')
+          }
+        },
+      })
+      const proc = Bun.spawn([process.execPath, 'apps/cli/src/index.ts', '--validate-server',
+        '--url', server.url, '--workspace-dir', '/server/project', '--no-spinner'], {
+        cwd: import.meta.dir + '/../../..',
+        stdout: 'ignore', stderr: 'pipe',
+      })
+      try {
+        const stderr = await new Response(proc.stderr).text()
+        const codes: Record<string, number> = { 'early SIGINT': 130, SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }
+        expect(await proc.exited).toBe(codes[scenario] ?? 1)
+        if (scenario in codes) {
+          expect(running).toBe(false)
+          expect(server.invokeArgs['workspaces:validationAutomations']).toEqual([[true]])
+          const calls = server.invokedChannels
+          expect(calls.indexOf('workspaces:validationAutomations')).toBeLessThan(calls.lastIndexOf('workspaceSettings:update'))
+          expect(calls.lastIndexOf('workspaceSettings:update')).toBeLessThan(calls.lastIndexOf('file:write'))
+        }
+        if (scenario === 'read error') {
+          expect(stderr).toContain('Cannot read ' + config)
+          expect(stderr).toContain('EACCES')
+          expect(server.invokedChannels).not.toContain('file:write')
+          expect(server.invokedChannels).not.toContain('file:delete')
+        } else {
+          expect(installed).toBe(true)
+          expect(server.invokeArgs['file:write']?.[0]?.[1]).toContain('CLI Validate Condition Pass')
+        }
+        expect(files).toEqual(original)
+        expect(server.invokedChannels.at(-1)).toBe('workspaces:endValidation')
+      } finally {
+        if (proc.exitCode === null) proc.kill()
+        server.close()
+      }
+    }, 10000)
+  }
 })

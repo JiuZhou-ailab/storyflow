@@ -37,6 +37,7 @@ export interface NeonAuthEmailPasswordInput {
   name?: string
   origin?: string
   callbackURL?: string
+  resumeVerification?: boolean
 }
 
 export interface NeonAuthEmailOtpInput {
@@ -111,6 +112,12 @@ interface NormalizedNeonAuthConfig extends NeonAuthVerifierContext {
   tokenVerifier?: NeonAuthTokenVerifier
 }
 
+export class NeonAuthRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
 export class NeonAuthService {
   private readonly config: NormalizedNeonAuthConfig | null
   private readonly remoteVerifier: NeonAuthTokenVerifier | null
@@ -166,6 +173,10 @@ export class NeonAuthService {
     return identity
   }
 
+  resolveSignInEmail(value: string): string | undefined {
+    return normalizeEmailIdentifier(value, this.config?.usernameEmailDomain)?.email
+  }
+
   async authenticateWithEmailPassword(input: NeonAuthEmailPasswordInput): Promise<NeonAuthEmailPasswordResult> {
     if (!this.config) {
       throw new Error('Neon Auth is not configured')
@@ -211,15 +222,22 @@ export class NeonAuthService {
     })
     const responseBody = await parseJsonObject(res)
 
+    const canResume = input.mode === 'sign-in' && input.resumeVerification && this.config.emailSignUpEnabled
     if (!res.ok) {
-      throw new Error(formatNeonAuthError(`Neon Auth email ${path} failed`, responseBody, res.status))
+      const message = formatNeonAuthError(`Neon Auth email ${path} failed`, responseBody, res.status)
+      const code = readString(responseBody.code) ?? readString(readObject(responseBody, ['error'])?.code)
+      if (canResume && [400, 401, 403].includes(res.status)
+        && (code === 'EMAIL_NOT_VERIFIED' || /^email not verified[.]?$/i.test(message))) {
+        return { status: 'verification-required' }
+      }
+      throw new Error(message)
     }
 
     const sessionCookie = readSessionCookieHeader(res.headers)
     const token = readAuthAccessToken(responseBody, res.headers)
       ?? await this.fetchJsonWebToken(sessionCookie, origin)
     const user = readEmailPasswordUser(responseBody)
-    if (input.mode === 'sign-up' && user?.emailVerified === false) {
+    if ((input.mode === 'sign-up' || (canResume && !token)) && user?.emailVerified === false) {
       return {
         status: 'verification-required',
         user,
@@ -257,7 +275,7 @@ export class NeonAuthService {
       body: JSON.stringify({ email, otp }),
     })
     const body = await parseJsonObject(res)
-    if (!res.ok) throw new Error(formatNeonAuthError('Neon Auth email verification failed', body, res.status))
+    if (!res.ok) throw new NeonAuthRequestError(formatNeonAuthError('Neon Auth email verification failed', body, res.status), res.status)
   }
 
   async sendEmailVerificationOtp(input: NeonAuthEmailVerificationInput): Promise<void> {
@@ -271,7 +289,7 @@ export class NeonAuthService {
       body: JSON.stringify({ email, type: 'email-verification' }),
     })
     const body = await parseJsonObject(res)
-    if (!res.ok) throw new Error(formatNeonAuthError('Neon Auth verification email failed', body, res.status))
+    if (!res.ok) throw new NeonAuthRequestError(formatNeonAuthError('Neon Auth verification email failed', body, res.status), res.status)
   }
 
   async getOrganizationToken(input: NeonAuthOrganizationTokenInput): Promise<string> {

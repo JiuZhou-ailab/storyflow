@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -136,6 +136,7 @@ import { useFocusZone } from "@/hooks/keyboard"
 import { useFocusActions } from "@/context/FocusContext"
 import { createConversationWithFeedback } from "./ActivityRailRows"
 import { hasSessionHistoryContent } from "@/utils/session"
+import { sendNovelWorkspaceMessage } from './novel-workspace-send'
 import type { Session, LoadedSource, LoadedSkill, AutomationFilter, WhatsNewManifest } from "../../../shared/types"
 import {
   ensureSessionMessagesLoadedAtom,
@@ -145,6 +146,7 @@ import {
   sessionMetaAtomFamily,
   sendToWorkspaceAtom,
 } from "@/atoms/sessions"
+import { useSessionSearchTarget } from "@/hooks/useSessionSearchTarget"
 import { sessionListSearchActiveAtom, sessionListSearchQueryAtom } from "@/atoms/session-list-search"
 import { sourcesAtom } from "@/atoms/sources"
 import { skillsAtom } from "@/atoms/skills"
@@ -214,6 +216,7 @@ import {
   detectNovelProjectFromSearchResults,
   getLatestNovelFileChangesFromMessages,
   getNovelFileChangeActivityKey,
+  getNovelFileChangeSignature,
   getNovelWorkspaceRelativePath,
   getNovelWorkspaceCandidateRoots,
   normalizeRootPath,
@@ -221,6 +224,7 @@ import {
   closeNovelDocumentTab,
   isNovelWorkspaceFilePathInRoot,
   mapNativeWorkspaceCatalog,
+  mergeNewWorkspacePaths,
   mapSearchResultsToNovelWorkspaceFiles,
   NOVEL_WORKSPACE_DETECTION_QUERIES,
   shouldUseEmptyProjectStarterLayout,
@@ -1000,6 +1004,7 @@ function AppShellContent({
   // Search state for session list
   const [searchActive, setSearchActive] = useAtom(sessionListSearchActiveAtom)
   const [searchQuery, setSearchQuery] = useAtom(sessionListSearchQueryAtom)
+  const { active: locatingHit, setTarget } = useSessionSearchTarget(activeWorkspaceId, focusedSessionId)
   const [globalSearchOpen, setGlobalSearchOpen] = React.useState(false)
   React.useEffect(() => {
     if (openGlobalSearchSignal > 0) {
@@ -1043,7 +1048,7 @@ function AppShellContent({
 
   // Reset match info when search is deactivated
   React.useEffect(() => {
-    if (!searchActive || !searchQuery) {
+    if (!locatingHit && (!searchActive || !searchQuery)) {
       setChatMatchInfo(prev => {
         if (prev.sessionId === null && prev.count === 0 && prev.index === 0) {
           return prev
@@ -1051,7 +1056,7 @@ function AppShellContent({
         return { sessionId: null, count: 0, index: 0 }
       })
     }
-  }, [searchActive, searchQuery])
+  }, [locatingHit, searchActive, searchQuery])
 
   // Filter dropdown: inline search query for filtering statuses/labels in a flat list.
   // When empty, the dropdown shows hierarchical submenus. When typing, shows a flat filtered list.
@@ -1107,7 +1112,7 @@ function AppShellContent({
     automations, automationWorkspace, automationTestResults,
     automationPendingDelete, pendingDeleteAutomation, setAutomationPendingDelete,
     handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, confirmDeleteAutomation,
-    getAutomationHistory, handleReplayAutomation,
+    retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
@@ -1442,10 +1447,10 @@ function AppShellContent({
 
   // Search match navigation (CMD+G next, CMD+SHIFT+G prev)
   useAction('chat.nextSearchMatch', () => chatDisplayRef.current?.goToNextMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
   useAction('chat.prevSearchMatch', () => chatDisplayRef.current?.goToPrevMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
 
   // ESC to stop processing - requires double-press within 1 second
@@ -1741,10 +1746,8 @@ function AppShellContent({
     })
   }, [activeSessionWorkingDirectory, effectiveSessionAtom, effectiveSessionFolderPath, novelFileChangeActivityKey, store])
   const latestNovelFileChangesSignature = React.useMemo(
-    () => latestNovelFileChanges
-      .map(change => `${change.id}:${change.filePath}:${change.changeKind}:${change.error ?? ''}`)
-      .join('\n'),
-    [latestNovelFileChanges]
+    () => getNovelFileChangeSignature(effectiveSessionId, latestNovelFileChanges),
+    [effectiveSessionId, latestNovelFileChanges]
   )
 
   const novelWorkspaceCandidateRoots = React.useMemo(
@@ -1761,9 +1764,9 @@ function AppShellContent({
   const [novelWorkspaceRoot, setNovelWorkspaceRoot] = React.useState<string | null>(null)
   const [novelWorkspaceFiles, setNovelWorkspaceFiles] = React.useState<NovelWorkspaceFile[]>([])
   const [novelWorkspaceDirectories, setNovelWorkspaceDirectories] = React.useState<string[]>([])
-  const [novelWorkspaceTruncated, setNovelWorkspaceTruncated] = React.useState(false)
-  const setNovelWorkspaceCatalogIfChanged = React.useCallback((catalog: NativeWorkspaceCatalog) => {
-    setNovelWorkspaceTruncated(catalog.truncated === true)
+  const [catalogStatus, setCatalogStatus] = React.useState<'pending' | 'truncated' | 'complete'>('pending')
+  const setNovelWorkspaceCatalogIfChanged = React.useCallback((catalog: NativeWorkspaceCatalog & { probe?: boolean }) => {
+    setCatalogStatus(catalog.probe ? 'pending' : catalog.truncated ? 'truncated' : 'complete')
     setNovelWorkspaceFiles((previous) => areNovelWorkspaceFilesEqual(previous, catalog.files) ? previous : catalog.files)
     setNovelWorkspaceDirectories((previous) => (
       previous.length === catalog.directories.length
@@ -1782,7 +1785,7 @@ function AppShellContent({
   const novelWorkspaceLastRefreshKeyRef = React.useRef<string | null>(null)
   const ensureNovelDocumentSavedRef = React.useRef<() => Promise<boolean>>(async () => true)
   const latestNovelFileChangesSignatureRef = React.useRef('')
-  latestNovelFileChangesSignatureRef.current = latestNovelFileChangesSignature
+  latestNovelFileChangesSignatureRef.current = effectiveSessionIsProcessing ? '' : latestNovelFileChangesSignature
   const [novelProjectRenameOpen, setNovelProjectRenameOpen] = React.useState(false)
   const [novelProjectRenameValue, setNovelProjectRenameValue] = React.useState('')
 
@@ -2021,7 +2024,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
       return
     }
 
@@ -2034,7 +2037,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
     }
 
     if (!rightWorkspaceVisible) {
@@ -2078,7 +2081,7 @@ function AppShellContent({
               : (probeFiles) => {
                   if (cancelled) return
                   setNovelWorkspaceRoot(rootPath)
-                  setNovelWorkspaceCatalogIfChanged({ files: probeFiles, directories: [] })
+                  setNovelWorkspaceCatalogIfChanged({ files: probeFiles, directories: [], probe: true })
                   setNovelWorkspaceDetectionSettledKey(novelWorkspaceCandidateKey)
                   setNovelWorkspaceDetecting(false)
                 },
@@ -2114,7 +2117,7 @@ function AppShellContent({
       setNovelWorkspaceRoot(null)
       setNovelWorkspaceFiles([])
       setNovelWorkspaceDirectories([])
-      setNovelWorkspaceTruncated(false)
+      setCatalogStatus('pending')
       setNovelWorkspaceDetectionSettledKey(novelWorkspaceCandidateKey)
       setNovelWorkspaceDetecting(false)
     }
@@ -2127,21 +2130,34 @@ function AppShellContent({
   }, [catalogRetry, activeWritingWorkspaceRoot, loadNovelWorkspaceFiles, markNovelWorkspaceFileChangesCovered, novelWorkspaceCandidateKey, novelWorkspaceCandidateRoots, rightWorkspaceVisible, refreshNovelWorkspaceFiles, setNovelWorkspaceCatalogIfChanged])
 
   React.useEffect(() => {
-    if (!novelWorkspaceRoot || !latestNovelFileChangesSignature) return
-    if (effectiveSessionIsProcessing) return
+    if (!novelWorkspaceRoot || !latestNovelFileChangesSignature || !novelWorkspaceCandidateRootsRef.current.includes(novelWorkspaceRoot)) return
+    if (effectiveSessionIsProcessing) {
+      // Never publish a partial turn as the final snapshot. Only admit paths
+      // confirmed by the scoped directory read, not paths from tool arguments.
+      const root = novelWorkspaceRoot
+      const revision = readWorkspaceCatalogRevision(novelWorkspaceCatalogRevisionRef.current, root)
+      let cancelled = false
+      const timer = window.setTimeout(async () => {
+        try {
+          const next = await loadNovelWorkspaceFileTree(root)
+          if (cancelled || novelWorkspaceRootRef.current !== root ||
+              readWorkspaceCatalogRevision(novelWorkspaceCatalogRevisionRef.current, root) !== revision) return
+          const current = novelWorkspaceCatalogCacheRef.current.get(root)
+          if (!current) return
+          const catalog = { ...mergeNewWorkspacePaths(current, next), truncated: current.truncated || next.truncated }
+          novelWorkspaceCatalogCacheRef.current.set(root, catalog)
+          setNovelWorkspaceCatalogIfChanged(catalog)
+        } catch (error) {
+          console.warn('[AppShell] Failed to check for new files:', error)
+        }
+      }, 250)
+      return () => { cancelled = true; window.clearTimeout(timer) }
+    }
 
     const refreshKey = `${novelWorkspaceRoot}\n${latestNovelFileChangesSignature}`
     if (novelWorkspaceLastRefreshKeyRef.current === refreshKey) return
     if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
     if (novelFileChangeRefreshTracker.isPending(refreshKey)) return
-
-    const sessionWasProcessing = effectiveSessionId
-      ? novelSessionProcessingRef.current[effectiveSessionId] === true
-      : false
-    if (!sessionWasProcessing && novelWorkspaceCatalogCacheRef.current.has(novelWorkspaceRoot)) {
-      markNovelWorkspaceFileChangesCovered(novelWorkspaceRoot, latestNovelFileChangesSignature)
-      return
-    }
 
     const timeoutId = window.setTimeout(() => {
       if (novelFileChangeRefreshTracker.hasCompleted(refreshKey)) return
@@ -2160,7 +2176,8 @@ function AppShellContent({
     }
   }, [
     effectiveSessionIsProcessing,
-    effectiveSessionId,
+    novelFileChangeActivityKey,
+    setNovelWorkspaceCatalogIfChanged,
     latestNovelFileChangesSignature,
     markNovelWorkspaceFileChangesCovered,
     novelWorkspaceRoot,
@@ -2259,6 +2276,25 @@ function AppShellContent({
   const selectedNovelFilePath = novelDocumentTabs.activePath
 
   React.useEffect(() => {
+    if (!projectScopeKey || !novelWorkspaceRoot || !showNovelWorkspaceSidebar) return
+    if (rightWorkspaceTabsByScope[projectScopeKey]) {
+      storage.set(storage.KEYS.lastProjectDocument, selectedNovelFilePath, projectScopeKey)
+      return
+    }
+    const path = storage.get<string | null>(storage.KEYS.lastProjectDocument, null, projectScopeKey)
+    if (!path || !isTextDocumentPath(path)) return
+    if (!novelWorkspaceFileByPath.has(path)) {
+      // The initial search probe and truncated catalogs cannot establish absence.
+      if (catalogStatus === 'complete') {
+        storage.remove(storage.KEYS.lastProjectDocument, projectScopeKey)
+      }
+      return
+    }
+    setRightWorkspaceTabsByScope(current => current[projectScopeKey] ? current : openScopedTab(current, projectScopeKey, novelWorkspaceRoot, path))
+  }, [projectScopeKey, novelWorkspaceRoot, showNovelWorkspaceSidebar, rightWorkspaceTabsByScope,
+    selectedNovelFilePath, novelWorkspaceFileByPath, catalogStatus, setRightWorkspaceTabsByScope])
+
+  React.useEffect(() => {
     setNarrowProjectDirectoryOverride(null)
   }, [isWideRightWorkspace, novelWorkspaceRoot])
 
@@ -2331,8 +2367,6 @@ function AppShellContent({
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
-  // Read by the file-tree refresh: a turn that just ended may have changed files.
-  const novelSessionProcessingRef = React.useRef<Record<string, boolean>>({})
 
   React.useEffect(() => {
     latestNovelDocumentPathRef.current = selectedNovelDocumentPath
@@ -2406,17 +2440,19 @@ function AppShellContent({
     invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
   })
 
-  const ensureNovelDocumentSaved = React.useCallback(async (): Promise<boolean> => {
+  const ensureNovelDocumentSaved = React.useCallback(async (sending = false): Promise<boolean> => {
     // The Project draft saves silently; other open documents go through the shared leave gate.
     if (!await saveSelectedNovelDocument()) {
       const state = selectedNovelDocumentModel?.state
-      const error = state?.snapshotError ?? state?.error ?? state?.saveFailure?.message
-      toast.error(t('writing.autoSaveFailed', 'Failed to save document'), {
-        description: error === 'conflict' || error === 'missing' ? t(`textDocument.${error}`) : error ?? undefined,
+      const error = state?.error ?? state?.saveFailure?.message
+      toast.error(sending ? t('textDocument.notSent') : t('writing.autoSaveFailed', 'Failed to save document'), {
+        description: state?.snapshotError ?? (error ? documentErrorMessage(t, error, true) : undefined),
       })
       return false
     }
-    return requestDocumentLeave()
+    const ready = await requestDocumentLeave()
+    if (!ready && sending) toast.error(t('textDocument.notSent'))
+    return ready
   }, [saveSelectedNovelDocument, selectedNovelDocumentModel, t])
   ensureNovelDocumentSavedRef.current = ensureNovelDocumentSaved
 
@@ -2566,11 +2602,6 @@ function AppShellContent({
   }, [ensureNovelDocumentSaved, novelDocumentTabs, selectedNovelFilePath, setNovelDocumentTabs])
 
   React.useEffect(() => {
-    if (!effectiveSessionId || !novelWorkspaceRoot) return
-    novelSessionProcessingRef.current[effectiveSessionId] = effectiveSessionIsProcessing
-  }, [effectiveSessionIsProcessing, effectiveSessionId, novelWorkspaceRoot])
-
-  React.useEffect(() => {
     if (!selectedNovelDocumentPath || novelDocumentDirty || latestNovelFileChanges.length === 0) return
 
     const hasSelectedFileChange = reviewableNovelFileChanges.some(change =>
@@ -2655,8 +2686,14 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return
-    return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
+    return sendNovelWorkspaceMessage({
+      sessionId,
+      effectiveSessionId,
+      novelWorkspaceRoot,
+      payload: { message, attachments, skillSlugs, badges, options },
+      ensureNovelDocumentSaved,
+      send: payload => onSendMessage(sessionId, payload.message, payload.attachments, payload.skillSlugs, payload.badges, payload.options),
+    })
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 
   const handleSendNovelSelectionToChat = React.useCallback(async (message: string) => {
@@ -2847,7 +2884,10 @@ function AppShellContent({
     }
     reconcileSessionTranscriptWorkingSet(openIds)
     if (session.selected) {
-      void ensureMessagesLoaded(session.selected)
+      // ChatPage handles the shared request's error and retry UI.
+      void ensureMessagesLoaded(session.selected).catch(error => {
+        console.error('[AppShell] Failed to preload session messages:', error)
+      })
     }
   }, [session.selected, panelStack, ensureMessagesLoaded, reconcileSessionTranscriptWorkingSet])
 
@@ -3480,7 +3520,7 @@ function AppShellContent({
           rootPath: novelWorkspaceRoot,
           files: novelWorkspaceFiles,
           directories: novelWorkspaceDirectories,
-          truncated: novelWorkspaceTruncated,
+          truncated: catalogStatus === 'truncated',
           selectedPath: selectedNovelFile?.path,
           expandedIds: expandedFolders,
           labels: workspaceFileTreeLabels,
@@ -3513,20 +3553,21 @@ function AppShellContent({
       {t(`textDocument.${selectedNovelDocumentStatus.status}`)}
     </span>
   ) : null
+  const switchWritingDocumentView = (view: WritingDocumentView) => {
+    if (!selectedNovelFile || !flushSelectedNovelDocument()) return
+    const path = selectedNovelFile.path
+    setNovelSourceViewPaths(current => {
+      const next = new Set(current)
+      if (view === 'source') next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }
   const writingDocumentViewToggle = selectedNovelFile && canWriteInRichText(selectedNovelFile.path) ? (
     <SettingsSegmentedControl<WritingDocumentView>
       size="sm"
       value={selectedNovelDocumentView}
-      onValueChange={(view) => {
-        if (!flushSelectedNovelDocument()) return
-        const path = selectedNovelFile.path
-        setNovelSourceViewPaths(current => {
-          const next = new Set(current)
-          if (view === 'source') next.add(path)
-          else next.delete(path)
-          return next
-        })
-      }}
+      onValueChange={switchWritingDocumentView}
       options={[
         { value: 'writing', label: t('textDocument.viewWriting') },
         { value: 'source', label: t('textDocument.viewSource') },
@@ -3552,7 +3593,7 @@ function AppShellContent({
                     state={selectedNovelDocumentState}
                     save={saveSelectedNovelDocument}
                   />
-                  {selectedNovelDocumentView === 'writing' ? (
+                  {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
                       className="h-auto min-h-0 flex-1"
@@ -3568,10 +3609,11 @@ function AppShellContent({
                       onAskAiForSelection={handleAskAiForNovelSelection}
                       onAddSelectionToChat={handleAddNovelSelectionToChat}
                       onSendSelectionToChat={handleSendNovelSelectionToChat}
+                      onSwitchToSource={() => switchWritingDocumentView('source')}
                     />
                   ) : (
                     <>
-                      {writingDocumentViewToggle ? (
+                      {writingDocumentViewToggle && !selectedNovelDocumentState.page ? (
                         <div
                           data-testid="source-view-bar"
                           className="flex h-[36px] shrink-0 items-center justify-end border-b border-foreground/[0.06] bg-background px-2"
@@ -3602,6 +3644,7 @@ function AppShellContent({
                 <WorkspaceEmptyState
                   workspaceName={activeWorkspace?.name ?? t('writing.workspace')}
                   rootPath={novelWorkspaceRoot}
+                  hasUserContent={novelWorkspaceFiles.length > 0 || novelWorkspaceDirectories.length > 0}
                   onCreateFile={() => handleWorkspaceOpeningCommand('create-file')}
                   onImportFiles={() => handleWorkspaceOpeningCommand('import-files')}
                   onOpenSkills={() => handleWorkspaceOpeningCommand('open-skills')}
@@ -4248,6 +4291,7 @@ function AppShellContent({
                             <StyledDropdownMenuSeparator />
                             <StyledDropdownMenuItem
                               onClick={() => {
+                                setTarget(null)
                                 setSearchActive(true)
                               }}
                             >
@@ -4472,6 +4516,7 @@ function AppShellContent({
                 onTestAutomation={handleTestAutomation}
                 onToggleAutomation={handleToggleAutomation}
                 onDuplicateAutomation={handleDuplicateAutomation}
+                onRefresh={refreshAutomations}
                 onDeleteAutomation={handleDeleteAutomation}
                 selectedAutomationId={isAutomationsNavigation(navState) && navState.details ? navState.details.automationId : null}
                 workspaceRootPath={automationWorkspace?.rootPath}
@@ -4663,8 +4708,9 @@ function AppShellContent({
         formatNovelFileTitle={formatGlobalSearchNovelFileTitle}
         onOpenWorkspace={onSelectWorkspace}
         onOpenSession={(workspaceId, sessionId, query) => {
-          setSearchActive(true)
-          setSearchQuery(query)
+          setSearchActive(false)
+          setSearchQuery('')
+          setTarget({ workspaceId, sessionId, query })
           void handleActivitySessionSelect(sessionId, workspaceId)
         }}
         onOpenNovelFile={handleSelectNovelFileByPath}

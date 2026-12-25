@@ -10,6 +10,8 @@
 
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
+import { UpdateCheckerProvider } from '@/hooks/useUpdateChecker'
+import { workspaceUrl } from './workspace-url'
 import { createWebApi } from './adapter/web-api'
 import type { WsRpcClient } from '@craft-agent/server-core/transport'
 
@@ -34,28 +36,42 @@ function LoadingScreen() {
 function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
   const { t } = useTranslation()
 
+  const [logoutState, setLogoutState] = useState<'idle' | 'pending' | 'failed'>('idle')
+
+  async function logout() {
+    setLogoutState('pending')
+    try {
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      })
+      if (response.status !== 204) throw new Error('Logout not confirmed')
+      window.location.href = '/login'
+    } catch {
+      setLogoutState('failed')
+    }
+  }
+
   return (
     <div className="flex flex-col items-center justify-center h-screen font-sans text-foreground/50 gap-3">
       <p className="text-base font-medium text-destructive">{t("webui.connectionFailed")}</p>
       <p className="text-[13px] max-w-md text-center">{message}</p>
       <div className="flex gap-2 mt-2">
         <button
+          disabled={logoutState === 'pending'}
           onClick={onRetry}
           className="px-4 py-1.5 rounded-md bg-background shadow-minimal text-[13px] text-foreground/70 cursor-pointer"
         >
           {t("common.retry")}
         </button>
         <button
-          onClick={() => {
-            fetch('/api/auth/logout', { method: 'POST' }).then(() => {
-              window.location.href = '/login'
-            })
-          }}
+          disabled={logoutState === 'pending'}
+          onClick={logout}
           className="px-4 py-1.5 rounded-md bg-background shadow-minimal text-[13px] text-foreground/70 cursor-pointer"
         >
           {t("webui.logOut")}
         </button>
       </div>
+      {logoutState === 'failed' && <p role="alert" className="text-destructive">{t('webui.logoutFailed')}</p>}
     </div>
   )
 }
@@ -76,7 +92,7 @@ export default function App() {
       if (!configRes.ok) {
         if (configRes.status === 401) {
           // Session expired — redirect to login
-          window.location.href = '/login'
+          window.location.href = workspaceUrl('/login')
           return
         }
         throw new Error(`Failed to fetch config: ${configRes.status}`)
@@ -143,7 +159,9 @@ export default function App() {
 
   return (
     <Suspense fallback={<LoadingScreen />}>
-      <ElectronApp />
+      <UpdateCheckerProvider>
+        <ElectronApp />
+      </UpdateCheckerProvider>
     </Suspense>
   )
 }
