@@ -143,7 +143,7 @@ test('coming back before the confirmation cannot send the message twice', () => 
 })
 
 test('a draft edited after coming back survives the confirmation', () => {
-  const draft = { text: 'hello, and more', files: [] }
+  const draft = { text: ', and more', files: [] }
   expect(results['send: draft edited after coming back']).toEqual({ composer: draft, saved: draft })
 })
 
