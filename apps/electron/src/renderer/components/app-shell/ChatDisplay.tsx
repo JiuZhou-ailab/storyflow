@@ -1968,7 +1968,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Compute if we should skip scroll-to-bottom (when search is active on session switch)
   // At render time, prevSessionIdForScrollRef still has the OLD session ID, so we can detect the switch
   const isSessionSwitchForScroll = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
-  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive
+  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive && matchingOccurrences.length > 0
   const hasUnrenderedLoadedMessages = !messagesLoading
     && turns.length === 0
     && queuedUserMessages.length === 0

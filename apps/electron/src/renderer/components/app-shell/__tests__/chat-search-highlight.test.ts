@@ -36,6 +36,7 @@ const entry = `
   // Both transcripts put the first hit in the initial page, several screens above the bottom.
   sessions.recent = session('recent', [33, 34])
   sessions.peer = session('peer', [33])
+  sessions.noMatch = session('noMatch', [])
   sessions.empty = {...session('empty'), messages: [], messageCount: 0}
   sessions.streaming = {...session('streaming'), isProcessing: true}
   const noop = () => {}
@@ -213,6 +214,18 @@ const switchChecks = `async () => {
   await focus('recent')
   await focus('peer')
   result.quickReturn = await settle()
+
+  await focus('noMatch')
+  await wait(200)
+  await focus('peer')
+  result.returnedHitAfterNoMatch = await settle()
+
+  await focus('empty')
+  await settle()
+  await focus('noMatch')
+  await settle()
+  result.noMatchAtBottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
+
   window.filterList('')
   await focus('streaming')
   const count = text => chat.textContent.split(text).length - 1
@@ -288,6 +301,14 @@ describe('switching loaded transcripts', () => {
   it('locates initial-page hits from a search result and a filtered list', () => {
     expect(result.openHit).toEqual({ ...single, passive: 2 })
     expect(result.listFilter).toEqual(single)
+  })
+
+  it('opens a long transcript at the bottom from an empty session when the list query has no hits', () => {
+    expect(result.noMatchAtBottom).toBe(true)
+  })
+
+  it('keeps the hit visible after 200 ms in a session without matches', () => {
+    expect(result.returnedHitAfterNoMatch).toEqual(single)
   })
 
   it('keeps an already visible initial-page hit on screen after a rapid round trip', () => {
