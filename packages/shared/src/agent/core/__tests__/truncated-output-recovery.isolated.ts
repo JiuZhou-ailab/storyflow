@@ -140,4 +140,4 @@ test('restores stopped truncation through the real subprocess after restart', as
     server.stop(true);
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 65_000); // Two subprocess runs, each with a 30-second timeout.
