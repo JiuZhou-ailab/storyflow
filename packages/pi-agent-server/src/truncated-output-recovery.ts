@@ -51,63 +51,51 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   pi.on('before_agent_start', (_event, context) => {
     pending = [];
     if (!context?.sessionManager) return;
-    pending = readDurableRecoveries(context.sessionManager.getBranch());
+    pending = readRecoveryMarkers(context.sessionManager.getBranch()).recoveries;
   });
 
   pi.on('message_end', event => {
     if (isAssistant(event.message) && event.message.stopReason === 'length') pending.push({ message: event.message });
   });
 
-  pi.on('session_compact', (_event, context) => {
-    // A threshold compaction can happen in the middle of a continuation with
-    // tool calls. Re-read durable markers so later provider requests in the
-    // same run keep a retained recovery in the context. Markers whose targets
-    // were summarized are filtered out by readDurableRecoveries().
+  pi.on('session_compact', (event, context) => {
     if (!context?.sessionManager) {
       pending = [];
       return;
     }
-    const validTargets = new Set(
-      readDurableRecoveries(context.sessionManager.getBranch()).flatMap(recovery =>
-        recovery.targetId ? [recovery.targetId] : [],
-      ),
+    if (pending.length === 0) return;
+    const branch = context.sessionManager.getBranch();
+    const retryId = retryTargetId(branch, event.willRetry);
+    const { staleTargets } = readRecoveryMarkers(branch);
+    // Ordinary failures leave no marker. A queued turn can still need the
+    // omitted reply if the successful compaction kept its source entry.
+    const retained = new Set(context.sessionManager.buildSessionProjection().entries
+      .filter(entry => entry.messages.length === 0)
+      .map(entry => entry.sourceEntry.id));
+    pending = pending.filter(({ targetId }) =>
+      targetId !== undefined && targetId !== retryId && retained.has(targetId) && !staleTargets.has(targetId),
     );
-    pending = pending.filter(recovery => recovery.targetId !== undefined && validTargets.has(recovery.targetId));
   });
 
   pi.on('session_before_compact', (event, context) => {
-    // Pi has removed this failed answer specifically to retry the turn after an
-    // overflow compaction. It must not be copied into the summary input.
     const branch = context.sessionManager.getBranch();
     const projection = context.sessionManager.buildSessionProjection();
     const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
     if (firstKeptIndex < 0) return;
-    const durable = readDurableRecoveries(branch);
-    const markerTargets = new Set(
-      branch.flatMap(entry =>
-        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
-          ? [entry.data.targetId]
-          : [],
-      ),
-    );
-    for (const candidate of pending) rememberResolvedRecovery(branch, candidate);
-    const retryCandidate = event.willRetry ? pending.at(-1) : undefined;
-    const candidates = [...pending, ...durable];
+    const { recoveries, staleTargets } = readRecoveryMarkers(branch);
+    const retryId = retryTargetId(branch, event.willRetry);
     const included = new Set<string>();
     const insertedByMessages = new Map<typeof event.preparation.messagesToSummarize, number>();
-    for (const candidate of candidates) {
-      if (candidate === retryCandidate) continue;
+    for (const candidate of [...pending, ...recoveries]) {
       const recovery = rememberResolvedRecovery(branch, candidate);
-      if (!recovery || included.has(recovery.targetId)) continue;
+      if (!recovery || recovery.targetId === retryId || included.has(recovery.targetId)) continue;
       // A marker is authoritative after reload. If it became stale through a
       // later edit, do not let the in-memory message resurrect it.
-      if (!candidate.targetId && markerTargets.has(recovery.targetId)) continue;
+      if (staleTargets.has(recovery.targetId)) continue;
       included.add(recovery.targetId);
       const targetIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === recovery.targetId);
-      // The target remains in the post-compaction context. Its durable marker
-      // is intentionally left alone and context() will put the visible text
-      // back at the original position.
-      if (targetIndex >= firstKeptIndex) continue;
+      // Only summarize targets in the compacted prefix of this projection.
+      if (targetIndex < 0 || targetIndex >= firstKeptIndex) continue;
 
       const replacement = {
         ...recovery.message,
@@ -207,34 +195,51 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 }
 
+// After reopening, Pi can retry an older assistant message if later replies
+// are omitted from the projected context. Follow the removal in edit order.
+function retryTargetId(branch: SessionEntry[], willRetry: boolean): string | undefined {
+  if (!willRetry) return undefined;
+  const entriesById = new Map(branch.map(entry => [entry.id, entry]));
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry?.type !== 'context_edit' || entry.replacement !== null) continue;
+    const target = entriesById.get(entry.targetId);
+    if (target?.type === 'message' && isAssistant(target.message)) return entry.targetId;
+  }
+  return undefined;
+}
+
 function isRecoveryMarker(value: unknown): value is RecoveryMarker {
   return typeof value === 'object' && value !== null &&
     typeof (value as { targetId?: unknown }).targetId === 'string';
 }
 
-function readDurableRecoveries(branch: SessionEntry[]): PendingRecovery[] {
-  const recoveries: PendingRecovery[] = [];
+function readRecoveryMarkers(branch: SessionEntry[]) {
+  const recoveries: ResolvedRecovery[] = [];
+  const staleTargets = new Set<string>();
   const entriesById = new Map(branch.map(entry => [entry.id, entry]));
   for (let index = 0; index < branch.length; index++) {
     const markerEntry = branch[index];
     if (!markerEntry || markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
     const marker = markerEntry.data;
     if (!isRecoveryMarker(marker)) continue;
+    staleTargets.add(marker.targetId);
     const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
     const target = entriesById.get(marker.targetId);
     if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
-    const entriesAfterMarker = branch.slice(index + 1);
-    // A later compaction or edit means the user or Pi changed the projection
-    // after the stop. Do not resurrect content from before that change.
-    if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
-    if (entriesAfterMarker.some(entry =>
+    // A retained reply can receive its marker after a successful compaction.
+    if (branch.slice(targetIndex + 1, index).some(entry =>
+      entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry),
+    )) continue;
+    if (branch.slice(index + 1).some(entry =>
       (entry.type === 'context_edit' && entry.targetId === marker.targetId) ||
       (entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry)),
     )) continue;
     const text = visibleText(target.message);
     if (text) recoveries.push({ message: target.message, targetId: target.id, text });
   }
-  return recoveries;
+  for (const recovery of recoveries) staleTargets.delete(recovery.targetId);
+  return { recoveries, staleTargets };
 }
 
 function resolveOmittedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
