@@ -574,3 +574,75 @@ test('persists the marker when the user aborts a willRetry compaction', async ()
     return completion(model, 'WILL-RETRY-PARTIAL', 'length');
   }, abortRetryCompaction, { persistent: true });
 });
+
+test('keeps multiple summarized recoveries in turn order', async () => {
+  let stopCount = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && stopCount < 2) {
+        stopCount++;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt(`P1-USER ${'first context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    await f.session.reload();
+    await f.session.prompt(`P2-USER ${'second context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    expect(stopCount).toBe(2);
+
+    await f.session.reload();
+    await f.session.prompt(`P3-USER ${'third context '.repeat(50_000)}`);
+    await f.session.waitForIdle();
+    const beforeCompact = f.requests.length;
+    await f.session.compact();
+    const summaries = f.requests.slice(beforeCompact).map(request => JSON.stringify(request.body))
+      .filter(body => body.includes('context summarization assistant'));
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    const summary = summaries.join('\n');
+    expect(occurrences(summary, 'P1-PARTIAL')).toBe(1);
+    expect(occurrences(summary, 'P2-PARTIAL')).toBe(1);
+    expect(summary.indexOf('P1-USER')).toBeLessThan(summary.indexOf('P1-PARTIAL'));
+    expect(summary.indexOf('P1-PARTIAL')).toBeLessThan(summary.indexOf('P2-USER'));
+    expect(summary.indexOf('P2-USER')).toBeLessThan(summary.indexOf('P2-PARTIAL'));
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
+    if (body.includes('P3-USER')) return completion(model, 'P3-DONE', 'stop');
+    if (body.includes('P2-USER')) return completion(model, 'P2-PARTIAL', 'length');
+    if (body.includes('P1-USER')) return completion(model, 'P1-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, contextWindow: 60_000 });
+});
+
+test('summarizes earlier marked recovery while omitting the retry attempt', async () => {
+  let compactions = 0;
+  let p2Responses = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && compactions++ === 0) void f.session.abort();
+    });
+    await f.session.prompt(`P1-USER ${'first context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    await f.session.reload();
+    const beforeSecond = f.requests.length;
+    await f.session.prompt(`P2-USER ${'second context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    const secondBodies = f.requests.slice(beforeSecond).map(request => JSON.stringify(request.body));
+    const summaries = secondBodies.filter(body => body.includes('context summarization assistant'));
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    expect(summaries.some(body => occurrences(body, 'P1-PARTIAL') === 1 && occurrences(body, 'P2-PARTIAL') === 0)).toBe(true);
+    const retry = secondBodies.findLast(body => body.includes('P2-USER') && !body.includes('context summarization assistant'));
+    expect(retry).toBeDefined();
+    expect(occurrences(retry!, 'P2-PARTIAL')).toBe(0);
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
+    if (body.includes('P2-USER')) {
+      p2Responses++;
+      return completion(model, p2Responses === 1 ? 'P2-PARTIAL' : 'RETRY-PARTIAL', 'length');
+    }
+    if (body.includes('P1-USER')) return completion(model, 'P1-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, contextWindow: 60_000 });
+});

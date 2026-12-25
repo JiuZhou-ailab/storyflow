@@ -91,11 +91,12 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       ),
     );
     for (const candidate of pending) rememberResolvedRecovery(branch, candidate);
-    if (event.willRetry) return;
+    const retryCandidate = event.willRetry ? pending.at(-1) : undefined;
     const candidates = [...pending, ...durable];
     const included = new Set<string>();
-    const summarizedTargets = new Set<string>();
+    const insertedByMessages = new Map<typeof event.preparation.messagesToSummarize, number>();
     for (const candidate of candidates) {
+      if (candidate === retryCandidate) continue;
       const recovery = rememberResolvedRecovery(branch, candidate);
       if (!recovery || included.has(recovery.targetId)) continue;
       // A marker is authoritative after reload. If it became stale through a
@@ -107,7 +108,6 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       // is intentionally left alone and context() will put the visible text
       // back at the original position.
       if (targetIndex >= firstKeptIndex) continue;
-      summarizedTargets.add(recovery.targetId);
 
       const replacement = {
         ...recovery.message,
@@ -123,11 +123,10 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       const rangeStart = inTurnPrefix ? turnStartIndex : findCompactionBoundaryIndex(projection.entries);
       const rangeEnd = inTurnPrefix ? firstKeptIndex : (turnStartIndex >= 0 ? turnStartIndex : firstKeptIndex);
       const insertionIndex = countCompactionMessages(projection.entries, rangeStart, Math.min(targetIndex, rangeEnd));
-      messages.splice(Math.min(insertionIndex, messages.length), 0, replacement);
+      const inserted = insertedByMessages.get(messages) ?? 0;
+      messages.splice(Math.min(insertionIndex + inserted, messages.length), 0, replacement);
+      insertedByMessages.set(messages, inserted + 1);
     }
-    pending = pending.filter(recovery =>
-      recovery.targetId === undefined || !summarizedTargets.has(recovery.targetId),
-    );
   });
 
   pi.on('session_compact_failed', (event, context) => {
