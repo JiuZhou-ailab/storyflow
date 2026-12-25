@@ -242,3 +242,47 @@ test('a refused popover restores only user input and retries with its hidden con
 test('leaving an empty session with only whitespace requests cleanup', () => {
   expect(results['new session: whitespace']).toBe('  \n ')
 })
+
+test('an expired permission leaves the next request actionable even on double click', () => {
+  expect(results['cards: permission']).toEqual({ calls: ['first', 'second'], busy: true, expired: 1, restored: true })
+})
+
+test('Enter and repeated form submissions deliver one credential and reset the next card', () => {
+  expect(results['cards: credential']).toEqual({ calls: ['first'], busy: true, labels: 1, next: '' })
+})
+
+test('focus preserves choices, click switches modes, and a rejected answer can be resubmitted', () => {
+  expect(results['cards: question']).toEqual({ kept: true, cleared: true, busy: true, failure: true, calls: ['A', 'A'] })
+})
+
+test('sends a manuscript with a follow-up example verbatim', () => {
+  expect(results['cards: manuscript']).toBe('**Follow-ups** preface [#3] illustration → note and ending')
+})
+
+test('history exposes attachment buttons and announces clipboard failures', () => {
+  expect(results['cards: history']).toEqual({ attachment: true, failure: true })
+})
+
+test('stop reports failure and retries once', () => {
+  expect(results['cards: stop']).toEqual({ calls: 2, busy: true, failure: true, recovered: true })
+})
+
+test('a failed switch shows the current model and retries the requested model', () => {
+  expect(results['cards: model']).toEqual({ calls: ['alternative', 'alternative'], busy: true, previous: true, changed: true })
+})
+
+test('30 prompts share one tab stop and selection focuses the message', () => {
+  expect(results['cards: toc']).toEqual({ count: 30, stops: 1, skipped: true, stable: true, closed: true, target: 'Question 1' })
+})
+
+test('admin approval locks while pending and resets the next request', () => {
+  expect(results['cards: admin']).toEqual({ calls: ['old', 'live'], busy: true, reset: true })
+})
+
+test('auth retries after disconnect and ignores a late timeout after completion', () => {
+  expect(results['cards: auth']).toEqual({ calls: 2, retry: true, unknown: true, lateNotice: false })
+})
+
+test('first opening a long diff puts the selected file in the viewport', () => {
+  expect(results['cards: diff']).toBe(true)
+})

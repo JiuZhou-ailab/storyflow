@@ -21,7 +21,7 @@ import type { ToolResult } from './types.ts';
 
 // Handlers
 import { handleSubmitPlan } from './handlers/submit-plan.ts';
-import { handleAskUserQuestion } from './handlers/ask-user-question.ts';
+import { handleAskUserQuestion, hasUniqueOptionLabels } from './handlers/ask-user-question.ts';
 import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillCreate } from './handlers/skill-create.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
@@ -64,6 +64,9 @@ export const AskUserQuestionSchema = z.object({
     })).max(4).refine(
       options => options.length === 0 || options.length >= 2,
       'Provide either no options for free-form input or 2-4 concrete options.',
+    ).refine(
+      hasUniqueOptionLabels,
+      'Option labels must be unique within each question.',
     ),
     multiSelect: z.boolean().default(false),
   })).min(1).max(4).refine(
