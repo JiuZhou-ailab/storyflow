@@ -2391,7 +2391,13 @@ function AppShellContent({
     [novelDocumentTabs.paths, novelWorkspaceFileByPath, novelWorkspaceRoot],
   )
 
-  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string }) | null>(null)
+  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string; scopeKey: string }) | null>(null)
+  React.useEffect(() => {
+    // Switching projects hides the tab. Closing, deleting or moving it retires the search.
+    if (novelSearchTarget && !rightWorkspaceTabsByScope[novelSearchTarget.scopeKey]?.paths.includes(novelSearchTarget.path)) {
+      setNovelSearchTarget(null)
+    }
+  }, [novelSearchTarget, rightWorkspaceTabsByScope])
   const [novelDocumentReloadVersion, setNovelDocumentReloadVersion] = React.useState(0)
   // One draft per file; the view is only how it is shown. Markdown opens in the writing view.
   const [novelSourceViewPaths, setNovelSourceViewPaths] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -2619,9 +2625,10 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? {
+    if (selected) setNovelSearchTarget(target && root ? {
       ...target,
       path: filePath,
+      scopeKey: getProjectScopeKey(root),
       // Completion belongs to this search across editor remounts and view changes.
       onResult: (result, source) => setNovelSearchTarget(current => {
         if (current?.requestId !== target.requestId) return current
