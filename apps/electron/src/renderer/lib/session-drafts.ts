@@ -9,6 +9,9 @@ import { coerceInputText } from './input-text'
 
 const SAVE_DELAY_MS = 500
 
+const sameAttachmentRef = (a: DraftAttachmentRef, b: DraftAttachmentRef) =>
+  a.path === b.path && a.name === b.name && JSON.stringify(a.content) === JSON.stringify(b.content)
+
 // Counting edits, rather than comparing text, keeps a draft the user retyped word for word.
 interface DraftRevision {
   readonly text: number
@@ -21,6 +24,10 @@ export interface DraftClaim {
   /** `composer` sends text and attachments; `text` is the note that travels with a plan approval. */
   readonly scope: 'composer' | 'text'
   readonly revision: DraftRevision
+  /** The text and attachments handed to the send, used to preserve later additions. */
+  readonly text: string
+  readonly attachments: readonly DraftAttachmentRef[]
+  readonly viewEpoch: number
   readonly editContext?: ContentBadge
 }
 
@@ -51,6 +58,7 @@ export class SessionDrafts {
   private revisions = new Map<string, DraftRevision>()
   private saves = new Map<string, ReturnType<typeof setTimeout>>()
   private views = new Map<string, Set<DraftView>>()
+  private viewEpochs = new Map<string, number>()
   private claims = new Set<DraftClaim>()
   private compacting = new Map<string, DraftClaim>()
   private unconfirmed = new Map<string, { sessionId: string; receipt: SendReceipt }>()
@@ -124,6 +132,7 @@ export class SessionDrafts {
   }
 
   attachView(sessionId: string, view: DraftView): () => void {
+    this.viewEpochs.set(sessionId, (this.viewEpochs.get(sessionId) ?? 0) + 1)
     const views = this.views.get(sessionId) ?? new Set()
     this.views.set(sessionId, views.add(view))
     return () => {
@@ -162,6 +171,9 @@ export class SessionDrafts {
     this.io.flush(sessionId)
     const claim: DraftClaim = {
       sessionId, scope, revision: this.revision(sessionId),
+      text: this.getText(sessionId),
+      attachments: this.getAttachmentRefs(sessionId).map(ref => ({ ...ref })),
+      viewEpoch: this.viewEpochs.get(sessionId) ?? 0,
       editContext: scope === 'composer' ? this.editContexts.get(sessionId) : undefined,
     }
     this.claims.add(claim)
@@ -290,16 +302,38 @@ export class SessionDrafts {
     this.revisions.set(sessionId, revision)
   }
 
-  private clearIfUnedited({ sessionId, scope, revision }: DraftClaim) {
+  private clearIfUnedited({ sessionId, scope, revision, text: sentText, attachments: sentAttachments, viewEpoch }: DraftClaim) {
     this.io.flush(sessionId)
     const current = this.revision(sessionId)
-    if (current.text !== revision.text) return
+    const currentText = this.getText(sessionId)
+    const currentAttachments = this.getAttachmentRefs(sessionId)
+    const sameView = (this.viewEpochs.get(sessionId) ?? 0) === viewEpoch
+    const textWasAppended = sameView
+      && current.text !== revision.text
+      && currentText !== sentText && currentText.startsWith(sentText)
+
+    // A plain append is safe to split from the sent prefix. Any edit inside the
+    // sent text keeps the whole value because the boundary can no longer be known.
+    const text = current.text === revision.text
+      ? ''
+      : textWasAppended
+        ? currentText.slice(sentText.length)
+        : currentText
+    const attachments = current.attachments === revision.attachments
+      ? (current.text === revision.text || textWasAppended ? [] : currentAttachments)
+      : this.appendedAttachments(currentAttachments, sentAttachments)
+
     if (scope === 'text') {
-      this.setText(sessionId, '')
-      this.show(sessionId, { text: '' })
-    } else if (current.attachments === revision.attachments) {
-      this.replace(sessionId, { text: '', attachments: [] })
+      this.setText(sessionId, text)
+      this.show(sessionId, { text })
+      return
     }
+    this.replace(sessionId, { text, attachments: seedDraftFiles(attachments) })
+  }
+
+  private appendedAttachments(current: DraftAttachmentRef[], sent: readonly DraftAttachmentRef[]) {
+    if (sent.length > current.length || sent.some((ref, index) => !sameAttachmentRef(ref, current[index]!))) return current
+    return current.slice(sent.length)
   }
 
   private show(sessionId: string, draft: Partial<ComposerSnapshot>) {

@@ -34,21 +34,43 @@ test('a confirmed send clears the draft it carried, once, whichever answer comes
   expect(accepted).toBe(1)
 })
 
-test('any edit since the send keeps the whole draft', () => {
-  const edits = [
-    () => drafts.setText('s1', 'hello again'),
-    () => { drafts.setText('s1', 'other'); drafts.setText('s1', 'hello') },
-    () => drafts.setAttachments('s1', [file('b.txt')]),
-    () => { typing = 'still typing' },
+test('an append made while sending survives without repeating the sent text', () => {
+  const draft = drafts.claim('s1', 'composer')
+  drafts.setText('s1', 'hello again')
+  drafts.accept({ draft })
+  expect(content()).toEqual({ text: ' again', files: [] })
+})
+
+test('an appended attachment made while sending survives without repeating the sent attachment', () => {
+  const draft = drafts.claim('s1', 'composer')
+  drafts.setAttachments('s1', [file('a.txt'), file('b.txt')])
+  drafts.accept({ draft })
+  expect(content()).toEqual({ text: '', files: ['b.txt'] })
+})
+
+test('a replacement after switching composers keeps the complete draft', () => {
+  const detach = drafts.attachView('s1', { getAttachments: () => [], show: () => {} })
+  const draft = drafts.claim('s1', 'composer')
+  detach()
+  drafts.attachView('s1', { getAttachments: () => [], show: () => {} })
+  drafts.setText('s1', 'hello, and more')
+  drafts.accept({ draft })
+  expect(content()).toEqual({ text: 'hello, and more', files: ['a.txt'] })
+})
+
+test('an edit inside the sent text keeps the whole draft', () => {
+  const edits: [() => void, { text: string; files: string[] }][] = [
+    [() => { drafts.setText('s1', 'other'); drafts.setText('s1', 'hello') }, { text: 'hello', files: ['a.txt'] }],
+    [() => drafts.setAttachments('s1', [file('b.txt')]), { text: '', files: ['b.txt'] }],
+    [() => { typing = 'still typing' }, { text: 'still typing', files: ['a.txt'] }],
   ]
-  for (const edit of edits) {
+  for (const [edit, expected] of edits) {
     typing = undefined
     drafts.replace('s1', { text: 'hello', attachments: [file('a.txt')] })
     const draft = drafts.claim('s1', 'composer')
     edit()
-    const edited = { ...content(), ...(typing ? { text: typing } : {}) }
     drafts.accept({ draft })
-    expect(content()).toEqual(edited)
+    expect(content()).toEqual(expected)
   }
 })
 
