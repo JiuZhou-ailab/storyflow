@@ -10,6 +10,7 @@
  * via manual smoke against a real Lark Custom App.
  */
 import { describe, expect, it } from 'bun:test'
+import { EditRejectedError } from '../types'
 import { parseLarkCredentials, LarkAdapter } from '../adapters/lark/index'
 
 describe('parseLarkCredentials', () => {
@@ -72,5 +73,18 @@ describe('LarkAdapter — static contract', () => {
   it('starts disconnected before initialize', () => {
     const adapter = new LarkAdapter()
     expect(adapter.isConnected()).toBe(false)
+  })
+})
+
+describe('LarkAdapter — text edits', () => {
+  it('reports an expired edit whether the SDK returns or throws the rejection', async () => {
+    for (const update of [
+      async () => ({ code: 230003 }),
+      async () => { throw { response: { code: 234001 } } },
+    ]) {
+      const adapter = new LarkAdapter()
+      Object.assign(adapter, { client: { im: { message: { update } } } })
+      await expect(adapter.editMessage('chat', 'id', 'answer')).rejects.toBeInstanceOf(EditRejectedError)
+    }
   })
 })

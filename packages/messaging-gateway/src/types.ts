@@ -182,6 +182,9 @@ export interface PlatformConfig {
   [key: string]: unknown
 }
 
+/** The platform confirmed that the original message could not be edited. */
+export class EditRejectedError extends Error {}
+
 export interface PlatformAdapter {
   readonly platform: PlatformType
   readonly capabilities: AdapterCapabilities

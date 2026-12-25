@@ -201,6 +201,125 @@ describe('Renderer — progress mode (default)', () => {
     expect(edits[0]!.text).toBe('hello world')
   })
 
+  for (const length of [4096, 4097, 9000]) {
+    it(`edits the first chunk and sends the remainder in order (${length})`, async () => {
+      const adapter = makeAdapter()
+      const text = 'a'.repeat(4096) + 'b'.repeat(Math.min(4096, length - 4096)) + 'c'.repeat(Math.max(0, length - 8192))
+      await play(renderer, makeBinding(), adapter, [ev.final(text), ev.complete()])
+      const parts = adapter.calls.slice(1)
+      expect(parts.map(c => c.kind)).toEqual(['editMessage', ...Array(Math.ceil(length / 4096) - 1).fill('sendText')])
+      expect(parts.every(c => c.text!.length <= 4096)).toBe(true)
+      expect(parts.map(c => c.text).join('')).toBe(text)
+    })
+  }
+
+  it('preserves separators and surrogate pairs across chunks', async () => {
+    const adapter = makeAdapter({ maxMessageLength: 12 })
+    const text = 'a'.repeat(11) + '😀hello world\n\nmore'
+    await play(renderer, makeBinding(), adapter, [ev.final(text), ev.complete()])
+    expect(adapter.calls[1]!.text).toBe('a'.repeat(11))
+    expect(adapter.calls.slice(1).map(c => c.text).join('')).toBe(text)
+  })
+
+  it('resends all chunks after a definite rejection, including the topic', async () => {
+    const adapter = makeAdapter()
+    adapter.editMessage = async () => { throw Object.assign(new Error('Bad Request'), { error_code: 400 }) }
+    const topics: (number | undefined)[] = []
+    const send = adapter.sendText
+    adapter.sendText = async (channel, text, opts) => {
+      topics.push(opts?.threadId)
+      return send(channel, text, opts)
+    }
+    const first = 'a'.repeat(4096)
+    await play(renderer, { ...makeBinding(), threadId: 42 }, adapter, [ev.final(first + 'b'), ev.complete()])
+    expect(adapter.calls.slice(1).map(c => c.text)).toEqual([first, 'b'])
+    expect(topics).toEqual([42, 42, 42])
+  })
+
+  it('treats unchanged as delivered and sends only the tail', async () => {
+    const adapter = makeAdapter()
+    adapter.editMessage = async () => { throw new Error('400: Bad Request: message is not modified') }
+    await play(renderer, makeBinding(), adapter, [ev.final('a'.repeat(4096) + 'b'), ev.complete()])
+    expect(adapter.calls.slice(1).map(c => c.text)).toEqual(['b'])
+  })
+
+  it('retries a rate-limited edit on the same bubble', async () => {
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    let attempts = 0
+    adapter.editMessage = async (...args) => {
+      if (!attempts++) throw { error_code: 429, parameters: { retry_after: 0.01 } }
+      return edit(...args)
+    }
+    await play(renderer, makeBinding(), adapter, [ev.final('answer'), ev.complete()])
+    expect(attempts).toBe(2)
+    expect(adapter.calls.map(c => [c.kind, c.messageId])).toEqual([['sendText', '1'], ['editMessage', '1']])
+  })
+
+  it('stops after a second 429 without sending a replacement or a tail', async () => {
+    const adapter = makeAdapter()
+    let attempts = 0
+    adapter.editMessage = async () => {
+      attempts++
+      throw Object.assign(new Error('429'), { parameters: { retry_after: 0.01 } })
+    }
+    const run = play(renderer, makeBinding(), adapter, [ev.final('a'.repeat(4097)), ev.complete()])
+    await expect(run).rejects.toThrow('429')
+    expect(attempts).toBe(2)
+    expect(adapter.calls.length).toBe(1)
+  })
+
+  it('does not replay delivered chunks after a continuation fails', async () => {
+    const adapter = makeAdapter()
+    const binding = makeBinding()
+    const send = adapter.sendText
+    await renderer.handle(ev.final('a'.repeat(4096) + 'b'), binding, adapter)
+    adapter.sendText = async () => { throw new Error('timeout') }
+    await expect(renderer.handle(ev.complete(), binding, adapter)).rejects.toThrow('timeout')
+    adapter.sendText = send
+    await play(renderer, binding, adapter, [ev.final('next'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['💭 thinking…', 'a'.repeat(4096), '💭 thinking…', 'next'])
+  })
+
+  it('reports unknown delivery without replaying it or poisoning the next run', async () => {
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    adapter.editMessage = async (...args) => {
+      await edit(...args)
+      adapter.editMessage = edit
+      throw new Error('timeout')
+    }
+    const binding = makeBinding()
+    await renderer.handle(ev.final('first'), binding, adapter)
+    const failed = renderer.handle(ev.complete(), binding, adapter)
+    const next = play(renderer, binding, adapter, [ev.final('second'), ev.complete()])
+    await expect(failed).rejects.toThrow('timeout')
+    await next
+    expect(adapter.calls.map(c => c.text)).toEqual(['💭 thinking…', 'first', '💭 thinking…', 'second'])
+  })
+
+  it('waits for a late receipt across runs while other bindings proceed', async () => {
+    const adapter = makeAdapter()
+    const send = adapter.sendText
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    adapter.sendText = async (...args) => {
+      adapter.sendText = send
+      const receipt = await send(...args)
+      await gate
+      return receipt
+    }
+    const binding = makeBinding()
+    const pending = [ev.final('first'), ev.complete(), ev.final('second'), ev.complete()]
+      .map(event => renderer.handle(event, binding, adapter))
+    await play(renderer, { ...binding, id: 'other' }, adapter, [ev.final('other'), ev.complete()])
+    expect(adapter.calls.at(-1)?.text).toBe('other')
+    release()
+    await Promise.all(pending)
+    expect(adapter.calls.filter(c => c.kind === 'editMessage').map(c => [c.messageId, c.text]))
+      .toEqual([['2', 'other'], ['1', 'first'], ['3', 'second']])
+  })
+
   it('drops intermediate text — never appears in any message', async () => {
     const adapter = makeAdapter()
     const binding = makeBinding()

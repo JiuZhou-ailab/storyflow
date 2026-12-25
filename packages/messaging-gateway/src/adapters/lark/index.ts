@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import * as lark from '@larksuiteoapi/node-sdk'
+import { EditRejectedError } from '../../types'
 import type {
   PlatformAdapter,
   PlatformConfig,
@@ -132,7 +133,7 @@ interface LarkClient {
       update: (args: {
         path: { message_id: string }
         data: { msg_type: string; content: string }
-      }) => Promise<unknown>
+      }) => Promise<{ code?: number } | null>
       patch: (args: {
         path: { message_id: string }
         data: { content: string }
@@ -385,12 +386,15 @@ export class LarkAdapter implements PlatformAdapter {
     }
 
     try {
-      await this.client.im.message.update({
+      const result = await this.client.im.message.update({
         path: { message_id: messageId },
         data: { msg_type: msgType, content },
       })
+      if (result?.code) throw result
     } catch (err: unknown) {
-      if (isLarkEditExpiredError(err)) return
+      if (isLarkEditExpiredError(err)) {
+        throw new EditRejectedError('Lark message can no longer be edited', { cause: err })
+      }
       throw err
     }
   }

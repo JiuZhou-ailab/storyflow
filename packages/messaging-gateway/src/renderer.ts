@@ -25,6 +25,7 @@
  * and emits the prompt/error as a distinct message regardless of mode.
  */
 
+import { EditRejectedError } from './types'
 import type {
   PlatformAdapter,
   ChannelBinding,
@@ -62,6 +63,7 @@ interface PermissionRequest {
 }
 
 interface RenderState {
+  pending: Promise<void>
   // --- streaming mode ---------------------------------------------------
   /** Accumulated text for the current response (streaming mode). */
   textBuffer: string
@@ -127,6 +129,7 @@ export class Renderer {
     let state = this.states.get(bindingId)
     if (!state) {
       state = {
+        pending: Promise.resolve(),
         textBuffer: '',
         processing: false,
         streamingMessageId: null,
@@ -143,7 +146,21 @@ export class Renderer {
   }
 
   /** Handle an outbound session event for a specific binding. */
-  async handle(
+  handle(
+    event: SessionEvent,
+    binding: ChannelBinding,
+    adapter: PlatformAdapter,
+  ): Promise<void> {
+    const state = this.getState(binding.id)
+    const task = state.pending.then(() => {
+      if (this.states.get(binding.id) === state) return this.render(event, binding, adapter)
+    })
+    // Report failures to the gateway without blocking subsequent events.
+    state.pending = task.catch(() => {})
+    return task
+  }
+
+  private async render(
     event: SessionEvent,
     binding: ChannelBinding,
     adapter: PlatformAdapter,
@@ -350,26 +367,53 @@ export class Renderer {
 
       case 'complete': {
         const finalText = state.finalBuffer.trim()
-        if (state.progressMessageId && adapter.capabilities.messageEditing) {
-          if (finalText) {
-            await this.tryEditMessage(
-              adapter,
-              binding,
-              state.progressMessageId,
-              truncateForAdapter(finalText, adapter),
-              state,
-            )
+        try {
+          if (!finalText) return
+          if (state.progressMessageId && adapter.capabilities.messageEditing) {
+            await this.finishProgress(adapter, binding, state.progressMessageId, finalText, state)
+          } else {
+            await this.sendText(adapter, binding, finalText)
           }
-          // If the run ended with no final text, leave the last status in
-          // place rather than deleting/editing to an empty string — avoids
-          // Telegram "message is not modified" errors and keeps a trace.
-        } else if (finalText) {
-          // Adapter can't edit (WhatsApp) — send one message at the end.
-          await this.sendText(adapter, binding, finalText)
+        } finally {
+          this.resetRun(state)
         }
-        this.resetRun(state)
         return
       }
+    }
+  }
+
+  private async finishProgress(
+    adapter: PlatformAdapter,
+    binding: ChannelBinding,
+    messageId: string,
+    text: string,
+    state: RenderState,
+  ): Promise<void> {
+    const chunks = splitText(text, adapter.capabilities.maxMessageLength)
+    const opts = bindingOpts(binding)
+    let start = 1
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await adapter.editMessage(binding.channelId, messageId, chunks[0]!, opts)
+        break
+      } catch (err) {
+        const outcome = classifyEditError(err)
+        if (outcome.kind === 'unchanged') break
+        if (outcome.kind === 'rate-limited' && attempt === 0) {
+          const delay = outcome.retryAfterMs || state.currentEditIntervalMs
+          await new Promise(resolve => setTimeout(resolve, delay))
+          if (this.states.get(binding.id) !== state) return
+          continue
+        }
+        // A timeout may have committed the edit. Only replay a confirmed rejection.
+        if (outcome.kind !== 'rejected') throw err
+        start = 0
+        break
+      }
+    }
+    for (const chunk of chunks.slice(start)) {
+      if (this.states.get(binding.id) !== state) return
+      await adapter.sendText(binding.channelId, chunk, opts)
     }
   }
 
@@ -678,6 +722,32 @@ Approve in the desktop app to continue.`,
 // Helpers
 // ---------------------------------------------------------------------------
 
+function classifyEditError(err: unknown):
+  | { kind: 'unchanged' | 'rejected' | 'unknown' }
+  | { kind: 'rate-limited'; retryAfterMs: number } {
+  const error = err as {
+    error_code?: number
+    status?: number
+    response?: { status?: number }
+    parameters?: { retry_after?: number }
+    description?: string
+    message?: string
+  } | null
+  const code = error?.error_code ?? error?.status ?? error?.response?.status
+  const description = error?.description ?? error?.message ?? ''
+  if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
+  if (code === 429 || /\b429\b|too many requests/i.test(description)) {
+    const seconds = error?.parameters?.retry_after ?? Number(/retry after (\d+)/i.exec(description)?.[1] ?? 0)
+    return { kind: 'rate-limited', retryAfterMs: seconds * 1000 }
+  }
+  if (
+    err instanceof EditRejectedError ||
+    code === 400 || code === 403 || code === 404 ||
+    /message to edit not found|message can't be edited/i.test(description)
+  ) return { kind: 'rejected' }
+  return { kind: 'unknown' }
+}
+
 function resolveResponseMode(
   responseMode: ResponseMode | undefined,
   streamResponses: boolean | undefined,
@@ -706,15 +776,14 @@ function splitText(text: string, maxLen: number): string[] {
     let splitAt = remaining.lastIndexOf('\n\n', maxLen)
     if (splitAt <= 0) splitAt = remaining.lastIndexOf('\n', maxLen)
     if (splitAt <= 0) splitAt = remaining.lastIndexOf(' ', maxLen)
-    if (splitAt <= 0) splitAt = maxLen
+    if (splitAt <= 0 || !remaining.slice(0, splitAt).trim()) splitAt = maxLen
 
-    chunks.push(remaining.slice(0, splitAt).trimEnd())
-    remaining = remaining.slice(splitAt).trimStart()
+    if (splitAt > 1 && /[\uD800-\uDBFF]/.test(remaining[splitAt - 1]!)) splitAt--
+    chunks.push(remaining.slice(0, splitAt))
+    remaining = remaining.slice(splitAt)
   }
 
-  if (remaining.trim()) {
-    chunks.push(remaining.trim())
-  }
+  if (remaining) chunks.push(remaining)
 
   return chunks
 }
