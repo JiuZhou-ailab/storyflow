@@ -15,7 +15,7 @@ import type { ReactNode } from 'react'
 import { useMemo, useState, useCallback } from 'react'
 import type { StoredSession } from '@craft-agent/core'
 import storyflowLogo from '../../assets/storyflow-logo.png'
-import { redactErrorDetails } from '../../lib/redact-error-details'
+import { getErrorMessageBody, redactErrorDetails } from '../../lib/redact-error-details'
 import { cn } from '../../lib/utils'
 import { CHAT_LAYOUT, CHAT_CLASSES } from '../../lib/layout'
 import { PlatformProvider, type PlatformActions } from '../../context'
@@ -165,7 +165,9 @@ export function SessionViewer({
                 return (
                   <SystemMessage
                     key={turn.message.id}
-                    content={msgType === 'error' ? redactErrorDetails(turn.message.content) : turn.message.content}
+                    content={msgType === 'error'
+                      ? redactErrorDetails(getErrorMessageBody(turn.message))
+                      : turn.message.content}
                     type={msgType}
                   />
                 )

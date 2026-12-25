@@ -119,6 +119,8 @@ it('keeps diagnostic words readable across common error contexts', () => {
     'Bearer authentication required', 'Unexpected token: }', 'Unexpected token: {',
     'Unexpected token: [', 'Unexpected token: "foo"', '--token is required', 'Missing bearer token',
     'max_tokens: 8192 is too large', 'Rate limit reached for requests', 'The api_key is missing',
+    'Your Starter plan has expired', 'Invalid token: missing scope',
+    'Basic authentication is required', 'Token: missing audience',
     'Your token has expired', 'token_count=1532', 'api key: missing', 'session cookie: missing',
     'cookie: missing', 'Secret: not found', 'eos_token: 2', 'stop_token: null', 'unk_token: "<unk>"',
   ]
@@ -205,9 +207,10 @@ describe('credential boundaries in error messages', () => {
         const message = JSON.stringify({ message: phrase + mark })
         expect(redactErrorDetails(message)).toBe(message)
       }
-      for (const suffix of [value, '"' + value + ' other"', '["' + value + '"]', '123']) {
+      for (const suffix of [value, '"' + value + ' other"', '["' + value + '"]']) {
         expect(redactErrorDetails(phrase + '\t' + suffix)).toBe(phrase + '\t' + mask)
       }
+      expect(redactErrorDetails(phrase + '\t123')).toBe(phrase + '\t123')
     }
   })
 

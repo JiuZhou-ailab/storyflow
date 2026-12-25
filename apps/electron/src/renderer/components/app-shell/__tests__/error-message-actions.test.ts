@@ -104,6 +104,7 @@ describe('redactErrorDetails', () => {
     'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
     'token: expected ', 'Unexpected token: [\n', 'Bearer plan ',
     'cookie: a\n', 'sk-', 'authorization: ', 'token="a\nb" ', 'secret=\\"a\n',
+    'secret=\\\\"unfinished\n', '{{{{{{{{{{',
   ]
 
   it.each(shapes)('scans repeated %j in linear time through 320 KiB', shape => {

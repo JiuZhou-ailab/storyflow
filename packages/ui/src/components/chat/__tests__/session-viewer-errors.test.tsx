@@ -23,6 +23,17 @@ it('masks error content before Markdown rendering and leaves info messages alone
   expect(html).toContain('apiKey=ExampleSetting')
 })
 
+it('strips a legacy error title before masking the historical body', () => {
+  const html = render([{
+    id: 'legacy-error',
+    type: 'error',
+    errorTitle: 'Access failed',
+    content: 'Access failed: Your API key was rejected',
+  }])
+  expect(html).toContain('Your API key was rejected')
+  expect(html).not.toContain('Access failed: Your API key')
+})
+
 it('renders an empty transcript', () => {
   expect(render([])).toContain('Storyflow')
 })

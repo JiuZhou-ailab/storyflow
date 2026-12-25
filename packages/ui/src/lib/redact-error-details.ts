@@ -20,6 +20,15 @@ const LINE_REST = /[^\r\n]*/y
 const PLAIN_VALUE = /[^\s,;&"']+/y
 const AUTH_VALUE = /[^\s,;"']+/y
 
+export function getErrorMessageBody(
+  message: { content: string, errorTitle?: string },
+): string {
+  const prefix = message.errorTitle ? `${message.errorTitle}: ` : ''
+  return prefix && message.content.startsWith(prefix)
+    ? message.content.slice(prefix.length)
+    : message.content
+}
+
 function matchEnd(pattern: RegExp, text: string, start: number): number {
   pattern.lastIndex = start
   return pattern.test(text) ? pattern.lastIndex : start
@@ -44,17 +53,33 @@ function fieldValueStart(text: string, start: number, word: string): number {
 const FIELD_STATUS = /(?:expected|expired|missing)[.!?。！？]?(?=$|[\s"'),;}\]])/iy
 const SCHEME_DESCRIPTION = /(?:authentication|plan)[.!?。！？]?(?=$|[\s"'),;}\]])/iy
 const REQUIRED_FLAG = /is[ \t]+required[.!?。！？]?(?=$|[\s"'),;}\]])/iy
-const DIAGNOSTIC_CONTINUATION = /(?:string|number|boolean|object|array|null|is required|does not|not found|required)[.!?]?(?=$|[\s,;"')])/iy
+
+function isSecretLikeDiagnosticValue(text: string, start: number): boolean {
+  const value = text.slice(start).match(/^[\[\{"']*([^\s,;&"'}\]]+)/)?.[1] ?? ''
+  if (!value || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(value)) return false
+  return (value.length >= 8 && /^[A-Za-z0-9]+$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value))
+    || (value.length >= 20 && /^[^\s,;&"']+$/.test(value))
+}
+
+function diagnosticPhraseEnd(pattern: RegExp, text: string, start: number): number {
+  const end = matchEnd(pattern, text, start)
+  const closer = text[end]
+  if (closer === ')' || closer === '}' || closer === ']') {
+    const after = text[end + 1]
+    if (after !== undefined && !/[\s,;.!?。！？"')\]}]/.test(after)) return start
+  }
+  return end
+}
 
 function diagnosticEnd(text: string, field: number, word: string, start: number): number {
   if (start - field > DIAGNOSTIC_WINDOW) return start
   const separator = text.slice(field + word.length, start)
   if (/^(?:token|secret)$/i.test(word) && /^\s*:\s*$/.test(separator)) {
-    return matchEnd(FIELD_STATUS, text, start)
+    return diagnosticPhraseEnd(FIELD_STATUS, text, start)
   }
   if (/^[ \t]+$/.test(separator)) {
-    if (STANDALONE_SCHEME.test(word)) return matchEnd(SCHEME_DESCRIPTION, text, start)
-    if (/^--token$/i.test(word)) return matchEnd(REQUIRED_FLAG, text, start)
+    if (STANDALONE_SCHEME.test(word)) return diagnosticPhraseEnd(SCHEME_DESCRIPTION, text, start)
+    if (/^--token$/i.test(word)) return diagnosticPhraseEnd(REQUIRED_FLAG, text, start)
   }
   return start
 }
@@ -74,7 +99,7 @@ function isDiagnostic(text: string, field: number, word: string, start: number, 
   if (/^token[-_]basic$/.test(name) && /^\s*:\s*$/.test(text.slice(field + word.length, start))
     && /^\d{1,7}$/.test(value)) return true
   if (name.endsWith('token')) {
-    if (value.length >= 2 && /["']/.test(value[0]) && value[0] === value.at(-1)) {
+    if (value.length >= 2 && /["']/.test(value[0] ?? '') && value[0] === value[value.length - 1]) {
       value = value.slice(1, -1)
     }
     if (!value || (TOKEN_SETTING.test(value) && value.replace(/\D/g, '').length <= 7)) return true
@@ -103,7 +128,7 @@ function runReader(text: string, pattern: RegExp, trim = false) {
     if (start >= end) {
       finish = end = matchEnd(pattern, text, start)
       if (trim) {
-        while (finish > start && /[}\])\x60]/.test(text[finish - 1])) finish--
+        while (finish > start && /[}\])\x60]/.test(text[finish - 1] ?? '')) finish--
       }
     }
     return Math.max(start, finish)
@@ -126,8 +151,14 @@ function quoteReader(text: string) {
     return list
   }
   return (start: number, quoteAt: number) => {
-    const list = closers(text[quoteAt], quoteAt - start)
-    while (list.next < list.offsets.length && list.offsets[list.next] <= quoteAt) list.next++
+    const quote = text[quoteAt]
+    if (quote !== '"' && quote !== "'") return lineEnd(quoteAt)
+    const list = closers(quote, quoteAt - start)
+    while (list.next < list.offsets.length) {
+      const offset = list.offsets[list.next]
+      if (offset === undefined || offset > quoteAt) break
+      list.next++
+    }
     cursor = Math.max(cursor, quoteAt + 1)
     while (list.next === list.offsets.length && cursor < text.length) {
       const from = cursor
@@ -144,7 +175,8 @@ function quoteReader(text: string) {
         if (width - 1 !== escapes) closers(quote, width - 1).offsets.push(cursor - 1)
       }
     }
-    return list.next < list.offsets.length ? list.offsets[list.next] + 1 : lineEnd(quoteAt)
+    const closingOffset = list.offsets[list.next]
+    return closingOffset === undefined ? lineEnd(quoteAt) : closingOffset + 1
   }
 }
 
@@ -166,7 +198,7 @@ function compoundEnd(text: string, start: number, quotedEnd: ReturnType<typeof q
 
 function authorityEnd(text: string, start: number): number {
   let at = start
-  for (let j = start; j < text.length && !/[\s/?#]/.test(text[j]); j++) {
+  for (let j = start; j < text.length && !/[\s/?#]/.test(text[j] ?? ''); j++) {
     if (text[j] === '@') at = j
   }
   return at
@@ -214,13 +246,13 @@ export function redactErrorDetails(text: string): string {
     let mustMask = match.index < copied
     if (!mustMask) {
       // A lone delimiter in a parser error must not swallow the stack trace.
-      if (/^token$/i.test(word) && /[({\[]/.test(text[start])
+      if (/^token$/i.test(word) && /[({\[]/.test(text[start] ?? '')
         && /\bunexpected\s+$/i.test(text.slice(Math.max(0, match.index - 24), match.index))
         && matchEnd(PARSER_DELIMITER, text, start) > start) continue
       const phrase = diagnosticEnd(text, match.index, word, start)
       if (phrase > start) {
         const next = matchEnd(SPACE, text, phrase)
-        if (next === phrase || matchEnd(DIAGNOSTIC_CONTINUATION, text, next) > next) continue
+        if (next === phrase || !isSecretLikeDiagnosticValue(text, next)) continue
         mustMask = true
         start = next
       }
