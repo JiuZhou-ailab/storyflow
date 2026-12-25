@@ -179,10 +179,21 @@ describe('cold-session metadata persistence', () => {
     ])
     expect(readDiskHeader(id).labels).toEqual(['x::old', 'a', 'b'])
     await Promise.all([
-      sm.updateSessionLabel(id, { action: 'remove', entry: 'x' }),
-      sm.updateSessionLabel(id, { action: 'edit', entry: 'b::new' }),
+      sm.updateSessionLabel(id, { action: 'remove', entry: 'x::old' }),
+      sm.updateSessionLabel(id, { action: 'edit', original: 'b', entry: 'b::new' }),
     ])
     expect(readDiskHeader(id).labels).toEqual(['a', 'b::new'])
+  })
+
+  it('edits and removes only the selected value of a multi-valued label on disk', async () => {
+    const id = 'cold-label-values'
+    seedColdSession(id, { labels: ['person::林', 'person::陈', 'a'] })
+    await sm.updateSessionLabel(id, { action: 'edit', original: 'person::林', entry: 'person::林黛玉' })
+    expect(readDiskHeader(id).labels).toEqual(['person::林黛玉', 'person::陈', 'a'])
+    await sm.updateSessionLabel(id, { action: 'remove', entry: 'person::林' })
+    expect(readDiskHeader(id).labels).toEqual(['person::林黛玉', 'person::陈', 'a'])
+    await sm.updateSessionLabel(id, { action: 'remove', entry: 'person::林黛玉' })
+    expect(readDiskHeader(id).labels).toEqual(['person::陈', 'a'])
   })
 
   it('setSessionLabels on a cold session is on disk after flushSession resolves', async () => {

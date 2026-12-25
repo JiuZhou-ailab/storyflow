@@ -1,6 +1,7 @@
 // input: Built Electron app and an offline turn containing both supported diff formats
 // output: Visible highlighted content and headers after both viewers signal readiness
 // pos: Desktop regression for the shared diff renderer
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -28,15 +29,16 @@ try {
   writeFileSync(sessionPath, [JSON.stringify({ ...header, name: 'Diff viewer QA', messageCount: messages.length, lastFinalMessageId: 'assistant-diff', lastMessageRole: 'assistant' }), ...messages.map(m => JSON.stringify(m))].join('\n') + '\n')
   app = await launchApp(fixture)
   const live = app
+  const { literal } = await rendererLanguage(live)
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 800, deviceScaleFactor: 1, mobile: false }, live.sid)
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   await evalOn(live, `(() => {const url=new URL(location.href); url.search=new URLSearchParams({workspaceId:${JSON.stringify(workspace.id)},ws:${JSON.stringify(workspace.id)},route:'allSessions/session/${sessionId}'}).toString(); location.href=url.href})()`)
   await waitFor(live, `document.body.textContent.includes('修改完成') && !document.querySelector('.z-splash')`)
-  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"]')`, 5000, '900px window starts with collapsed right pane')
+  await waitFor(live, `!!document.querySelector('button[data-testid="expand-right-workspace"]')`, 5000, '900px window starts with collapsed right pane')
   await evalOn(live, `Array.from(document.querySelectorAll('[role="button"]')).find(e=>e.querySelector('svg.lucide-ellipsis'))?.click()`)
-  await waitFor(live, `Array.from(document.querySelectorAll('[data-simple-dropdown-item]')).some(e=>/查看文件变更|View file changes/.test(e.textContent))`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[data-simple-dropdown-item]')).find(e=>/查看文件变更|View file changes/.test(e.textContent)).click()`)
+  await waitFor(live, `Array.from(document.querySelectorAll('[data-simple-dropdown-item]')).some(e=>e.textContent.includes(${literal('chat.viewFileChanges')}))`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[data-simple-dropdown-item]')).find(e=>e.textContent.includes(${literal('chat.viewFileChanges')})).click()`)
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, '900px View file changes maximizes right workspace directly')
   const viewers = `Array.from(document.querySelectorAll('diffs-container'))`
   await waitFor(live, `${viewers}.length === 2 && ${viewers}.every(e=>e.shadowRoot?.querySelector('[data-diffs-header]'))`, 15000)

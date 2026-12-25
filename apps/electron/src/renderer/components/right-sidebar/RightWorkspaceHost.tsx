@@ -168,6 +168,7 @@ export function RightWorkspaceHost({
         <HeaderIconButton
           icon={<PanelRightClose className="h-4 w-4" strokeWidth={1.7} />}
           tooltip={t('rightWorkspace.collapse', '收起右侧栏')}
+          data-testid="collapse-right-workspace"
           aria-label={t('rightWorkspace.collapse', '收起右侧栏')}
           aria-expanded={isShown}
           onClick={onClose}

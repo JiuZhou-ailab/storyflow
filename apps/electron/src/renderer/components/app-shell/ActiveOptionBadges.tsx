@@ -108,8 +108,8 @@ export function ActiveOptionBadges({
                   autoOpen={config.id === autoOpenLabelId}
                   onAutoOpenConsumed={onAutoOpenConsumed}
                   sessionId={sessionId}
-                  onValueChange={value => onLabelsChange?.({ action: 'edit', entry: formatLabelEntry(config.id, value) })}
-                  onRemove={() => onLabelsChange?.({ action: 'remove', entry: config.id })}
+                  onValueChange={value => onLabelsChange?.({ action: 'edit', original: sessionLabels[index]!, entry: formatLabelEntry(config.id, value) })}
+                  onRemove={() => onLabelsChange?.({ action: 'remove', entry: sessionLabels[index]! })}
                 />
               ))}
             </div>

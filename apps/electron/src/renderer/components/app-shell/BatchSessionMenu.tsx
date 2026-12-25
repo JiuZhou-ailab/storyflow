@@ -84,7 +84,7 @@ export function BatchSessionMenu({ onSendToWorkspace }: BatchSessionMenuProps = 
       (meta.labels || []).some(entry => extractLabelId(entry) === labelId)
     )
     selectedMetas.forEach(meta => {
-      onLabelsChange(meta.id, { action: allHaveLabel ? 'remove' : 'add', entry: labelId })
+      onLabelsChange(meta.id, { action: allHaveLabel ? 'removeById' : 'add', entry: labelId })
     })
   }, [ctx, selectedMetas])
 

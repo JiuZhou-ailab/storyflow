@@ -22,7 +22,6 @@ import {
 } from './contract.ts'
 import {
   expandWritingChapterDirectoryExpression,
-  openFixtureProjectExpression,
   projectButtonsReadyExpression,
   writingChapterLabel,
   writingChapterMountedExpression,
@@ -123,8 +122,7 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
   const switchDurations = await attachRendererSwitchCollector(live)
   await waitFor(live, projectButtonsReadyExpression(), 60_000, 'ActivityRail ready')
   await dismissAnnouncement(live)
-  await evalOn(live, openFixtureProjectExpression('sessions'))
-  await openExpandedProjectSession(live)
+  await openExpandedProjectSession(live, 'sessions')
   await waitFor(live, `(async () => (await window.electronAPI.getSessions()).length >= 2)()`, 60_000, 'sessions loaded')
 
   // Keep the right sidebar expanded while switching long sessions so sidebar effects are exercised too.

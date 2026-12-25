@@ -341,6 +341,7 @@ function ConversationFilesContent({
           <HeaderIconButton
             icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
             tooltip={directoryLabel}
+            data-testid="toggle-directory"
             aria-label={directoryLabel}
             aria-expanded={directoryVisible}
             data-state={directoryVisible ? 'open' : 'closed'}

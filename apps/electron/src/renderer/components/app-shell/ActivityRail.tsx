@@ -864,6 +864,7 @@ export function ActivityRail({
               action={onOpenFreeConversations ? (
                 <button
                   type="button"
+                  data-testid="activity-new-free"
                   aria-label={t('rail.newFree')}
                   title={t('rail.newFree')}
                   className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:ring-1 focus-visible:ring-ring"
@@ -1014,6 +1015,8 @@ export function ActivityRail({
                     <button
                       type="button"
                       className="mb-1 w-full rounded-[7px] px-3 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground"
+                      data-testid="activity-all-projects"
+                      aria-expanded={showAllProjects}
                       onClick={() => setShowAllProjects(value => !value)}
                     >
                       {showAllProjects ? t('rail.fewer') : t('rail.allProjects', { total: projectWorkspaces.length })}

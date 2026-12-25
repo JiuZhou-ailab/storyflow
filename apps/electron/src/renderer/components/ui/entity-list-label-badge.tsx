@@ -7,12 +7,13 @@ import { LabelValueTypeIcon } from "./label-icon"
 import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 
 interface EntityListLabelBadgeProps {
+  entry: string
   label: LabelConfig
   rawValue?: string
   onLabelsChange?: (change: SessionLabelChange) => void
 }
 
-export function EntityListLabelBadge({ label, rawValue, onLabelsChange }: EntityListLabelBadgeProps) {
+export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }: EntityListLabelBadgeProps) {
   const [open, setOpen] = useState(false)
   const { isDark } = useTheme()
   const color = label.color ? resolveEntityColor(label.color, isDark) : null
@@ -24,8 +25,8 @@ export function EntityListLabelBadge({ label, rawValue, onLabelsChange }: Entity
       value={rawValue}
       open={open}
       onOpenChange={setOpen}
-      onValueChange={value => onLabelsChange?.({ action: 'edit', entry: formatLabelEntry(label.id, value) })}
-      onRemove={() => onLabelsChange?.({ action: 'remove', entry: label.id })}
+      onValueChange={value => onLabelsChange?.({ action: 'edit', original: entry, entry: formatLabelEntry(label.id, value) })}
+      onRemove={() => onLabelsChange?.({ action: 'remove', entry })}
     >
       <div
         role="button"

@@ -431,7 +431,7 @@ function SessionBatchActionsPanel() {
     )
 
     selectedMetas.forEach(meta => {
-      onSessionLabelsChange(meta.id, { action: allHaveLabel ? 'remove' : 'add', entry: labelId })
+      onSessionLabelsChange(meta.id, { action: allHaveLabel ? 'removeById' : 'add', entry: labelId })
     })
   }, [selectedMetas, onSessionLabelsChange])
 

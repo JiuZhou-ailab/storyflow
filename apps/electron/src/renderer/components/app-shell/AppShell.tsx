@@ -2758,6 +2758,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={label}
+        data-testid="expand-right-workspace"
         aria-label={label}
         aria-expanded={false}
         onClick={handleExpandRightWorkspace}
@@ -2803,6 +2804,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={directoryToggleLabel}
+        data-testid="toggle-directory"
         aria-label={directoryToggleLabel}
         aria-expanded={effectiveProjectDirectoryVisible}
         data-state={effectiveProjectDirectoryVisible ? 'open' : 'closed'}

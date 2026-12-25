@@ -468,6 +468,7 @@ export function ProjectFolderRow({
         {expandable && onOpenProject && (
           <button
             type="button"
+            data-project-action="toggle"
             aria-label={t('rail.toggleProject', { name: workspace.name })}
             aria-expanded={expanded}
             className="flex size-6 shrink-0 items-center justify-center rounded hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring"
@@ -478,6 +479,7 @@ export function ProjectFolderRow({
         )}
         <button
           type="button"
+          data-project-action="open"
           aria-label={t('rail.project', { name: workspace.name })}
           title={getProjectRowTitle(workspace, !!onRelink, t)}
           aria-current={active ? 'page' : undefined}
@@ -520,6 +522,7 @@ export function ProjectFolderRow({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                data-project-action="manage"
                 aria-label={t('rail.manage', { name: workspace.name })}
                 className={cn(
                   'flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100 data-[state=open]:opacity-100',
@@ -549,6 +552,7 @@ export function ProjectFolderRow({
         {onCreateConversation ? (
           <button
             type="button"
+            data-project-action="create"
             aria-label={t('rail.createIn', { name: workspace.name })}
             title={t('rail.newTask')}
             className="mr-1 flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
@@ -561,7 +565,7 @@ export function ProjectFolderRow({
   )
 
   return (
-    <div>
+    <div data-project-id={workspace.id}>
       {hasMenu ? (
         <ContextMenu>
           <ContextMenuTrigger asChild>{rowContent}</ContextMenuTrigger>

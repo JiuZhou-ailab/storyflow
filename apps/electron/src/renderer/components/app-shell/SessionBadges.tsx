@@ -4,6 +4,7 @@ import type { SessionMeta } from "@/atoms/sessions"
 import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 
 export interface ResolvedSessionLabelBadge {
+  entry: string
   config: LabelConfig
   rawValue: string | undefined
 }
@@ -24,7 +25,7 @@ export function resolveSessionLabelBadges(
       const parsed = parseLabelEntry(entry)
       const config = labelById.get(parsed.id)
       if (!config) return null
-      return { config, rawValue: parsed.rawValue }
+      return { entry, config, rawValue: parsed.rawValue }
     })
     .filter((label): label is ResolvedSessionLabelBadge => label != null)
 }
@@ -34,9 +35,10 @@ export function SessionBadges({ item, resolvedLabels, onLabelsChange }: SessionB
 
   return (
     <>
-      {resolvedLabels.map(({ config, rawValue }, idx) => (
+      {resolvedLabels.map(({ entry, config, rawValue }, idx) => (
         <EntityListLabelBadge
           key={`${config.id}-${idx}`}
+          entry={entry}
           label={config}
           rawValue={rawValue}
           onLabelsChange={(updated) => onLabelsChange?.(item.id, updated)}
