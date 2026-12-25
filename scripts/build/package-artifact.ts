@@ -191,11 +191,11 @@ async function main() {
   } });
   const platform = values.platform ?? process.platform;
   const arch = values.arch ?? process.arch;
-  if ((platform !== 'darwin' && platform !== 'win32') || (arch !== 'arm64' && arch !== 'x64') || (platform === 'win32' && arch !== 'x64')) {
+  if ((platform !== 'darwin' && platform !== 'win32') || (platform === 'darwin' && arch !== 'arm64') || (platform === 'win32' && arch !== 'x64')) {
     throw new Error(`Unsupported release target: ${platform}-${arch}`);
   }
   const releaseDir = resolve(values['release-dir'] ?? join(rootDir, 'apps/electron/release'));
-  const appPath = platform === 'darwin' ? join(releaseDir, arch === 'arm64' ? 'mac-arm64' : 'mac', 'Storyflow.app') : join(releaseDir, 'win-unpacked');
+  const appPath = platform === 'darwin' ? join(releaseDir, 'mac-arm64', 'Storyflow.app') : join(releaseDir, 'win-unpacked');
   const formats = platform === 'darwin' ? ['dmg', 'zip'] : ['exe'];
   const artifacts: Awaited<ReturnType<typeof verifyArchive>>[] = [];
   const failures: string[] = [];

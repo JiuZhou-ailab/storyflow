@@ -30,7 +30,6 @@
     "dev": "vite dev",
     "typecheck": "tsc --noEmit",
     "dist:mac": "cd ../.. && bun run scripts/build.ts --platform=darwin --arch=arm64",
-    "dist:mac:x64": "cd ../.. && bun run scripts/build.ts --platform=darwin --arch=x64",
     "dist:win": "cd ../.. && bun run scripts/build.ts --platform=win32",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix"

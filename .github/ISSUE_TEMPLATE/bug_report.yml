@@ -22,7 +22,6 @@ body:
       label: Operating System
       options:
         - macOS (Apple Silicon)
-        - macOS (Intel)
         - Windows 11
         - Windows 10
         - Linux (Ubuntu/Debian)

@@ -130,9 +130,8 @@ function normalizeBaseUrl(value: string): string {
 
 function shouldUploadFile(fileName: string): boolean {
   return (
-    /^Storyflow-.+\.(dmg|zip|exe)$/.test(fileName) ||
-    /^Storyflow-.+\.(dmg|zip|exe)\.blockmap$/.test(fileName) ||
-    /^latest(?:-mac(?:-(?:arm64|x64))?)?\.yml$/.test(fileName) ||
+    /^Storyflow-(?:arm64\.(?:dmg|zip)|.+\.exe)(?:\.blockmap)?$/.test(fileName) ||
+    /^latest(?:-mac(?:-arm64)?)?\.yml$/.test(fileName) ||
     /^install-app\.(?:sh|ps1)$/.test(fileName) ||
     fileName === "whats-new.json"
   );
@@ -153,9 +152,8 @@ function shouldUploadFileForProfile(fileName: string, profile: ReleaseAssetProfi
 
   if (profile === "macos") {
     return (
-      /^Storyflow-.+\.(dmg|zip)$/.test(fileName) ||
-      /^Storyflow-.+\.(dmg|zip)\.blockmap$/.test(fileName) ||
-      /^latest-mac(?:-(?:arm64|x64))?\.yml$/.test(fileName) ||
+      /^Storyflow-arm64\.(dmg|zip)(?:\.blockmap)?$/.test(fileName) ||
+      /^latest-mac(?:-arm64)?\.yml$/.test(fileName) ||
       fileName === releaseAssetFiles.installSh
     );
   }
@@ -178,9 +176,7 @@ function requiredAssetsForProfile(profile: ReleaseAssetProfile): readonly string
   if (profile === "macos") {
     return [
       releaseAssetFiles.macArm64Dmg,
-      releaseAssetFiles.macX64Dmg,
       releaseAssetFiles.macArm64Zip,
-      releaseAssetFiles.macX64Zip,
       releaseAssetFiles.macManifest,
     ];
   }

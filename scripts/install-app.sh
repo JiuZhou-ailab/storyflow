@@ -59,6 +59,22 @@ case "$OS" in
     *)      error "Unsupported operating system: $OS" ;;
 esac
 
+# Detect architecture
+case "$(uname -m)" in
+    x86_64|amd64) arch="x64" ;;
+    arm64|aarch64) arch="arm64" ;;
+    *) error "Unsupported architecture: $(uname -m)" ;;
+esac
+
+if [ "$OS_TYPE" = "darwin" ] && [ "$arch" = "x64" ]; then
+    # A translated shell reports x86_64 even on Apple Silicon.
+    if [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = "1" ]; then
+        arch="arm64"
+    else
+        error "Intel Macs are no longer supported. The last supported version is v0.26.12."
+    fi
+fi
+
 # Check for required dependencies
 DOWNLOADER=""
 if command -v curl >/dev/null 2>&1; then
@@ -179,13 +195,6 @@ ensure_single_manifest_value() {
             ;;
     esac
 }
-
-# Detect architecture
-case "$(uname -m)" in
-    x86_64|amd64) arch="x64" ;;
-    arm64|aarch64) arch="arm64" ;;
-    *) error "Unsupported architecture: $(uname -m)" ;;
-esac
 
 # Set platform-specific variables
 if [ "$OS_TYPE" = "darwin" ]; then

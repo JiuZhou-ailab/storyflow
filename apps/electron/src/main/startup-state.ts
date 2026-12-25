@@ -33,11 +33,8 @@ export function getStartupRelaunchArgs(argv: string[], choice: StartupRecoveryCh
 }
 
 export function getStartupRecoveryDownloadUrl(platform: string, arch: string): string {
-  if (platform === 'darwin') {
-    const fileName = arch === 'arm64'
-      ? releaseAssetFiles.macArm64Dmg
-      : releaseAssetFiles.macX64Dmg
-    return `${STABLE_DOWNLOAD_BASE_URL}/${fileName}`
+  if (platform === 'darwin' && arch === 'arm64') {
+    return `${STABLE_DOWNLOAD_BASE_URL}/${releaseAssetFiles.macArm64Dmg}`
   }
 
   if (platform === 'win32' && arch === 'x64') {

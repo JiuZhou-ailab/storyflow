@@ -342,11 +342,10 @@ bun run electron:build
 
 ```bash
 bun run electron:dist:dev:mac -- --arch=arm64
-bun run electron:dist:dev:mac -- --arch=x64
 bun run electron:dist:dev:win
 ```
 
-当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 产物按架构区分：Apple Silicon Mac 使用 `Storyflow-arm64.dmg`，Intel Mac 使用 `Storyflow-x64.dmg`，并且 Electron runtime 需要 macOS 12.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
+当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 仅支持 Apple Silicon，安装包为 `Storyflow-arm64.dmg`，并且 Electron runtime 需要 macOS 12.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
 
 ### macOS 安全提示
 

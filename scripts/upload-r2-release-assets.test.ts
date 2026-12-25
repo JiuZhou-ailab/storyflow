@@ -49,7 +49,7 @@ describe("upload-r2-release-assets", () => {
     expect(result.stdout).toContain(`https://story-storage.zjding.com/latest/${releaseAssetFiles.macArm64Dmg}`);
     expect(result.stdout).not.toContain("https://story-storage.zjding.com/latest/Storyflow-0.9.12-arm64.dmg");
     expect(result.stdout).toContain(`https://story-storage.zjding.com/latest/${releaseAssetFiles.macManifest}`);
-    expect(result.stdout).toContain("Published 9 asset(s)");
+    expect(result.stdout).toContain("Published 7 asset(s)");
 
     const immutableInstaller = result.stdout.indexOf(
       `releases/v0.9.12/${releaseAssetFiles.macArm64Dmg}`,
@@ -63,6 +63,20 @@ describe("upload-r2-release-assets", () => {
     expect(immutableInstaller).toBeGreaterThan(-1);
     expect(latestInstaller).toBeGreaterThan(immutableInstaller);
     expect(latestManifest).toBeGreaterThan(latestInstaller);
+  });
+
+  test.each(["full", "macos"])("excludes stale Intel artifacts from %s uploads", profile => {
+    const assetsDir = makeAssetsDir([
+      ...requiredPublicReleaseAssets, "latest-mac-arm64.yml", "Storyflow-arm64.zip.blockmap",
+      "Storyflow-x64.dmg", "Storyflow-x64.zip", "Storyflow-x64.zip.blockmap", "latest-mac-x64.yml",
+    ]);
+    const result = runUpload(["--dry-run", `--profile=${profile}`], assetsDir);
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toMatch(/x64\.(dmg|zip)|latest-mac-x64/);
+    for (const file of ["Storyflow-arm64.dmg", "Storyflow-arm64.zip", "Storyflow-arm64.zip.blockmap", "latest-mac-arm64.yml", "latest-mac.yml"]) {
+      expect(result.stdout).toContain(`/latest/${file}`);
+    }
+    expect(result.stdout).toContain(profile === "full" ? "Published 9 asset(s)" : "Published 6 asset(s)");
   });
 
   test("fails before upload when a required public asset is missing", () => {

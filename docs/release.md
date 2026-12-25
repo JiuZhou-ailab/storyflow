@@ -38,7 +38,7 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 
 1. 普通发版从通过 CI 的 `main` 发；明确限定范围的补丁从上一个稳定 tag 建 `release/<version>`，只挑本次授权改动，以 PR 合入该分支。0.26.1 曾以 v0.26.0 为基线走补丁分支，这不是以后所有版本都从该分支发。
 2. 在准备 PR 中同步根、`apps/*`、`packages/*` 的所有 package.json 版本及 bun.lock workspace 版本，写 `apps/electron/resources/release-notes/<version>.md`。`bun install` 后检查 lock diff，避免带入无关依赖更新。执行 `RELEASE_VERSION=vX.Y.Z bun run check-version`，确认相对稳定 tag 的完整 diff 符合范围。CI 绿后合并版本 PR，记录最终提交 SHA。
-3. **触发 Release 前**，在最终候选 SHA 上构建安装包。macOS 用 `bun run electron:dist:mac -- --arch=arm64` / `--arch=x64`（需签名、公证配置），Windows 用 `bun run electron:dist:win`；本机开发预检可用 `bun run electron:dist:dev:mac -- --arch=arm64`，但未签名开发包不能冒充最终签名产物。不要裸跑 electron-builder，脚本负责 runtime staging。
+3. **触发 Release 前**，在最终候选 SHA 上构建安装包。macOS 用 `bun run electron:dist:mac -- --arch=arm64`（需签名、公证配置），Windows 用 `bun run electron:dist:win`；本机开发预检可用 `bun run electron:dist:dev:mac -- --arch=arm64`，但未签名开发包不能冒充最终签名产物。不要裸跑 electron-builder，脚本负责 runtime staging。
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
 5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
@@ -75,7 +75,7 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，两个 `build-macos`（arm64/x64），`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-macos`（arm64），`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 
@@ -87,7 +87,7 @@ gh release view "$RELEASE_TAG" --repo JiuZhou-ailab/storyflow \
 PUBLIC_BASE=${STORYFLOW_R2_PUBLIC_BASE_URL:-https://story-storage.zjding.com}
 LATEST_PREFIX=${STORYFLOW_R2_LATEST_PREFIX:-latest}
 PUBLIC_LATEST="${PUBLIC_BASE%/}/${LATEST_PREFIX#/}"
-for name in Storyflow-arm64.dmg Storyflow-x64.dmg Storyflow-x64.exe install-app.sh install-app.ps1; do
+for name in Storyflow-arm64.dmg Storyflow-x64.exe install-app.sh install-app.ps1; do
   curl --fail --silent --show-error --head "$PUBLIC_LATEST/$name" || exit 1
 done
 for name in latest-mac.yml latest.yml whats-new.json; do
@@ -95,9 +95,9 @@ for name in latest-mac.yml latest.yml whats-new.json; do
 done
 ```
 
-确认非 draft、非 prerelease、GitHub Latest 指向目标版（`gh api repos/JiuZhou-ailab/storyflow/releases/latest --jq .tag_name`），清单和 whats-new 版本均正确。GitHub 资产包括两架构 DMG/ZIP、Windows EXE、blockmap、mac 合并及分架构清单、Windows 清单、安装脚本和 whats-new。R2 同时有 `releases/<tag>/` 和 `latest/`；前者还包含带版本号的安装包别名，后者给官网和更新器使用。
+确认非 draft、非 prerelease、GitHub Latest 指向目标版（`gh api repos/JiuZhou-ailab/storyflow/releases/latest --jq .tag_name`），清单和 whats-new 版本均正确。GitHub 资产包括 Apple Silicon DMG/ZIP、Windows EXE、blockmap、`latest-mac.yml` 和 `latest-mac-arm64.yml`、Windows 清单、安装脚本和 whats-new。R2 同时有 `releases/<tag>/` 和 `latest/`；前者还包含带版本号的安装包别名，后者给官网和更新器使用。
 
-HEAD 200 只证明 URL 可达。将 GitHub 和 R2 的三个安装包实际下载到不同目录，比较 SHA256，按安装包验收步骤安装复核；检查 YAML 内每个引用文件的下载地址、size 和 sha512 与实际字节相符。检查 `releases/<tag>/` 对应资产也可下载。最后在旧稳定版客户端手动检查更新，确认目标版本、下载和重启升级成功，保存证据。R2 latest 缓存为 300 秒且 must-revalidate；遇到旧值要核对源站并等待/按运维流程清缓存，不能只凭一次 HEAD 判成功。
+HEAD 200 只证明 URL 可达。将 GitHub 和 R2 的两个安装包实际下载到不同目录，比较 SHA256，按安装包验收步骤安装复核；检查 YAML 内每个引用文件的下载地址、size 和 sha512 与实际字节相符。检查 `releases/<tag>/` 对应资产也可下载。最后在旧稳定版客户端手动检查更新，确认目标版本、下载和重启升级成功，保存证据。R2 latest 缓存为 300 秒且 must-revalidate；遇到旧值要核对源站并等待/按运维流程清缓存，不能只凭一次 HEAD 判成功。
 
 ## 紧急撤回
 
@@ -138,7 +138,7 @@ bun run release:upload-r2 -- --tag="$GOOD_TAG" --assets-dir="$ROLLBACK_DIR/good"
 bun run release:upload-r2 -- --tag="$GOOD_TAG" --assets-dir="$ROLLBACK_DIR/good" --profile=full
 ```
 
-上传脚本先写 `releases/<GOOD_TAG>/`，再覆盖所有平台 latest 安装包、ZIP、blockmap、安装脚本、whats-new 和分架构清单，**最后写 latest-mac.yml/latest.yml**。不要只改 version 字段、只删清单或只覆盖两个 YAML，否则哈希和包字节可能不一致。若过程失败，保留备份和错误，在补齐前保持撤回未完成。
+上传脚本先写 `releases/<GOOD_TAG>/`，再覆盖所有平台 latest 安装包、ZIP、blockmap、安装脚本、whats-new 和 `latest-mac-arm64.yml`，**最后写 latest-mac.yml/latest.yml**。不要只改 version 字段、只删清单或只覆盖两个 YAML，否则哈希和包字节可能不一致。若过程失败，保留备份和错误，在补齐前保持撤回未完成。
 
 按「确认发布成功」对 GOOD_TAG 重做公开 GET、版本、安装包哈希和客户端检查更新验证。GitHub 与 R2 都指向稳定版才登记撤回完成。已安装坏版本的用户不会自动降级，需告知退出应用、备份数据后手动安装稳定版；不得承诺覆盖安装必然兼容。
 
