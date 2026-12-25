@@ -592,3 +592,105 @@ describe('Renderer — WhatsApp desktop-only approvals', () => {
     expect(sends[0]!.text).toContain('desktop app')
   })
 })
+
+describe('Renderer — outbound deadlines', () => {
+  const permission = {
+    type: 'permission_request',
+    sessionId: 's',
+    request: { requestId: 'r1', toolName: 'bash', description: 'run tests' },
+  }
+
+  for (const blocked of ['placeholder', 'edit', 'continuation', 'rate limit']) {
+    it(`delivers approval and next answer after a stuck ${blocked}`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ approvalChannel: 'chat' })
+      const adapter = makeAdapter({ maxMessageLength: 6 })
+      const { sendText, editMessage } = adapter
+      const never = new Promise<never>(() => {})
+      const limited = Object.assign(new Error('429'), { parameters: { retry_after: 86400 } })
+      adapter.sendText = async (...args) => {
+        const sent = await sendText(...args)
+        if (blocked === 'placeholder' && sent.messageId === '1') return never
+        if (blocked === 'continuation' && args[1] === 'middle') return never
+        return sent
+      }
+      adapter.editMessage = async (...args) => {
+        await editMessage(...args)
+        if (args[2] !== 'abcdef') return
+        if (blocked === 'edit') return never
+        if (blocked === 'rate limit') throw limited
+      }
+      const results = await Promise.allSettled([
+        ev.final('abcdefmiddletail'), ev.complete(), permission, ev.final('next'), ev.complete(),
+      ].map(event => renderer.handle(event, binding, adapter)))
+      const failed = results.filter(r => r.status === 'rejected')
+      expect(failed).toHaveLength(1)
+      expect(failed[0]!.reason.message).toContain(blocked === 'rate limit' ? '429' : 'timed out')
+      expect(adapter.calls.slice(-3).map(c => c.kind)).toEqual(['sendButtons', 'sendText', 'editMessage'])
+      expect(adapter.calls.at(-1)?.text).toBe('next')
+      expect(adapter.calls.at(-1)?.messageId).toBe(adapter.calls.at(-2)?.messageId)
+      expect(adapter.calls.slice(0, -3).map(c => c.text)).toEqual([
+        '💭 thinking…', 'abcdef',
+        ...(['placeholder', 'continuation'].includes(blocked) ? ['middle'] : []),
+        ...(blocked === 'placeholder' ? ['tail'] : []),
+      ])
+    }, 1500)
+  }
+
+  it('ignores a placeholder receipt released while the next bubble is active', async () => {
+    const renderer = new Renderer({ requestTimeoutMs: 30 })
+    const binding = makeBinding()
+    const adapter = makeAdapter()
+    const send = adapter.sendText
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    adapter.sendText = async (...args) => {
+      adapter.sendText = send
+      const receipt = await send(...args)
+      await gate
+      return receipt
+    }
+    await expect(renderer.handle(ev.toolStart(), binding, adapter)).rejects.toThrow('timed out')
+    await play(renderer, binding, adapter, [ev.final('first'), ev.complete(), ev.final('second')])
+    release()
+    await Bun.sleep(1)
+    await renderer.handle(ev.complete(), binding, adapter)
+    expect(adapter.calls.map(c => [c.kind, c.messageId])).toEqual([
+      ['sendText', '1'], ['sendText', '2'], ['sendText', '3'], ['editMessage', '3'],
+    ])
+    expect(adapter.calls.at(-1)?.text).toBe('second')
+  })
+
+  for (const responseMode of ['streaming', 'final_only'] as const) {
+    it(`does not replay a timed-out ${responseMode} send on completion or the next run`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ responseMode })
+      const adapter = makeAdapter()
+      const send = adapter.sendText
+      adapter.sendText = async (...args) => {
+        adapter.sendText = send
+        await send(...args)
+        return new Promise<never>(() => {})
+      }
+      const first = responseMode === 'streaming'
+        ? [ev.delta('old'), ev.final('old'), ev.complete()]
+        : [ev.final('old'), ev.complete()]
+      const results = await Promise.allSettled(first.map(event => renderer.handle(event, binding, adapter)))
+      expect(results.filter(r => r.status === 'rejected')).toHaveLength(1)
+      await play(renderer, binding, adapter, [ev.final('new'), ev.complete()])
+      expect(adapter.calls.map(c => c.text)).toEqual(['old', 'new'])
+    })
+  }
+
+  it('gives every chunk a fresh deadline', async () => {
+    const renderer = new Renderer({ requestTimeoutMs: 100 })
+    const adapter = makeAdapter({ maxMessageLength: 2 })
+    const send = adapter.sendText
+    adapter.sendText = async (...args) => {
+      await Bun.sleep(40)
+      return send(...args)
+    }
+    await play(renderer, makeBinding(), adapter, [ev.final('abcdefgh'), ev.complete()])
+    expect(adapter.calls.slice(1).map(c => c.text)).toEqual(['ab', 'cd', 'ef', 'gh'])
+  })
+})

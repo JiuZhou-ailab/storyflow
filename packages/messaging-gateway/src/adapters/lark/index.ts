@@ -10,6 +10,7 @@
  * interactive cards, attachments, and Markdown→post rich-text formatting.
  */
 
+import { isOutboundTimeout, outboundSignal } from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -241,10 +242,18 @@ export class LarkAdapter implements PlatformAdapter {
     const sdkDomain = resolveLarkDomain(creds.domain)
 
     // Construct REST client (sends + lookups go through this).
+    const http: lark.HttpInstance = lark.defaultHttpInstance
     this.client = new lark.Client({
       appId: creds.appId,
       appSecret: creds.appSecret,
       domain: sdkDomain,
+      // Keep the SDK's response interceptors. Message APIs use request()
+      // and tenant token acquisition uses post(). Never mutate global defaults.
+      httpInstance: {
+        ...http,
+        request: opts => lark.defaultHttpInstance.request({ ...opts, signal: outboundSignal() }),
+        post: (url, data, opts) => lark.defaultHttpInstance.post(url, data, { ...opts, signal: outboundSignal() }),
+      },
       loggerLevel: lark.LoggerLevel.warn,
     }) as unknown as LarkClient
 
@@ -339,6 +348,7 @@ export class LarkAdapter implements PlatformAdapter {
       data: { receive_id: channelId, msg_type: msgType, content },
     })
     const messageId = result?.data?.message_id ?? ''
+    outboundSignal()?.throwIfAborted()
     if (messageId) this.sentMsgTypes.set(messageId, msgType)
     return { platform: 'lark', channelId, messageId }
   }
@@ -447,6 +457,8 @@ export class LarkAdapter implements PlatformAdapter {
         buttonCount: Math.min(buttons.length, LARK_MAX_BUTTONS),
       })
     } catch (err: unknown) {
+      outboundSignal()?.throwIfAborted()
+      if (isOutboundTimeout(err)) throw err
       // The SDK wraps every error in axios's `AxiosError`. The actual
       // Lark-side reason (code + msg) lives at `err.response.data`, NOT at
       // the top level — extract it so the log line is actually useful.
@@ -495,6 +507,7 @@ export class LarkAdapter implements PlatformAdapter {
       throw err
     }
 
+    outboundSignal()?.throwIfAborted()
     if (messageId) {
       this.sentMsgTypes.set(messageId, 'interactive')
       // Patch with the real message_id baked into each button's value so card
@@ -579,6 +592,7 @@ export class LarkAdapter implements PlatformAdapter {
     })
     const messageId = result?.data?.message_id ?? ''
 
+    outboundSignal()?.throwIfAborted()
     // Lark can't combine caption + file in one message. If the caller wants a
     // caption, send it as a follow-up text message (best-effort).
     if (caption) {

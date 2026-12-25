@@ -278,3 +278,12 @@ describe('Renderer — plan_submitted', () => {
     expect(adapter.calls.some((c) => c.kind === 'sendFile')).toBe(false)
   })
 })
+
+it('does not send a fallback or attach a file after a plan card times out', async () => {
+  const renderer = new Renderer({ planTokens: new PlanTokenRegistry(), requestTimeoutMs: 30 })
+  const adapter = makeAdapter()
+  adapter.sendButtons = () => new Promise<never>(() => {})
+  await expect(renderer.handle(planEvent('x'.repeat(4000)), makeBinding('telegram'), adapter))
+    .rejects.toThrow('timed out')
+  expect(adapter.calls).toEqual([])
+})

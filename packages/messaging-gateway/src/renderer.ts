@@ -25,6 +25,7 @@
  * and emits the prompt/error as a distinct message regardless of mode.
  */
 
+import { boundedAdapter, isOutboundTimeout, type OutboundAdapter } from './outbound-request'
 import { EditRejectedError } from './types'
 import type {
   PlatformAdapter,
@@ -85,8 +86,14 @@ interface RenderState {
   progressMessageId: string | null
   /** Progress: last status label written to the bubble, to avoid redundant edits. */
   progressStatus: string | null
+  placeholderTimedOut: boolean
+  streamingTimedOut: boolean
 }
 
+// Match Telegram startup's network budget. Never wait longer than one
+// request for a rate limit, or retry earlier than the platform permits.
+const REQUEST_TIMEOUT_MS = 10_000
+const MAX_RETRY_AFTER_MS = 10_000
 const DEFAULT_EDIT_INTERVAL_MS = 3500
 const BACKOFF_RESET_MS = 30_000
 
@@ -116,11 +123,14 @@ export class Renderer {
   private states = new Map<string, RenderState>()
   private readonly planTokens: PlanTokenRegistry | undefined
   private readonly recordPlanMessage: PlanMessageRecorder | undefined
+  private readonly requestTimeoutMs: number
 
   constructor(deps?: {
+    requestTimeoutMs?: number
     planTokens?: PlanTokenRegistry
     recordPlanMessage?: PlanMessageRecorder
   }) {
+    this.requestTimeoutMs = deps?.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
     this.planTokens = deps?.planTokens
     this.recordPlanMessage = deps?.recordPlanMessage
   }
@@ -139,6 +149,8 @@ export class Renderer {
         finalBuffer: '',
         progressMessageId: null,
         progressStatus: null,
+        placeholderTimedOut: false,
+        streamingTimedOut: false,
       }
       this.states.set(bindingId, state)
     }
@@ -153,7 +165,9 @@ export class Renderer {
   ): Promise<void> {
     const state = this.getState(binding.id)
     const task = state.pending.then(() => {
-      if (this.states.get(binding.id) === state) return this.render(event, binding, adapter)
+      if (this.states.get(binding.id) === state) {
+        return this.render(event, binding, boundedAdapter(adapter, this.requestTimeoutMs))
+      }
     })
     // Report failures to the gateway without blocking subsequent events.
     state.pending = task.catch(() => {})
@@ -163,12 +177,13 @@ export class Renderer {
   private async render(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
+    const state = this.getState(binding.id)
     // Permission / error prompts are mode-agnostic — handle first so they
     // can't be swallowed by mode state.
     if (event.type === 'permission_request') {
-      await this.handlePermissionRequest(event, binding, adapter, this.getState(binding.id))
+      await this.handlePermissionRequest(event, binding, adapter, state)
       return
     }
     if (event.type === 'credential_request') {
@@ -180,14 +195,27 @@ export class Renderer {
       return
     }
     if (event.type === 'error' || event.type === 'typed_error') {
-      await this.handleError(event, binding, adapter, this.getState(binding.id))
+      await this.handleError(event, binding, adapter, state)
       return
     }
 
     const mode = resolveResponseMode(binding.config.responseMode, binding.config.streamResponses)
     switch (mode) {
       case 'streaming':
-        return this.handleStreaming(event, binding, adapter)
+        if (state.streamingTimedOut) {
+          if (event.type === 'complete') this.resetRun(state)
+          return
+        }
+        try {
+          await this.handleStreaming(event, binding, adapter)
+        } catch (err) {
+          if (isOutboundTimeout(err) && event.type !== 'tool_start') {
+            this.resetRun(state)
+            state.streamingTimedOut = event.type !== 'complete'
+          }
+          throw err
+        }
+        return
       case 'progress':
         return this.handleProgress(event, binding, adapter)
       case 'final_only':
@@ -196,13 +224,13 @@ export class Renderer {
   }
 
   // ---------------------------------------------------------------------------
-  // Mode: streaming (legacy behaviour — unchanged)
+  // Mode: streaming (legacy)
   // ---------------------------------------------------------------------------
 
   private async handleStreaming(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -266,7 +294,9 @@ export class Renderer {
           }
           await adapter.sendText(binding.channelId, `🔧 ${displayName}...`, bindingOpts(binding))
         } else {
-          await adapter.sendTyping(binding.channelId, bindingOpts(binding)).catch(() => {})
+          await adapter.sendTyping(binding.channelId, bindingOpts(binding)).catch(err => {
+            if (isOutboundTimeout(err)) throw err
+          })
         }
         break
       }
@@ -276,7 +306,7 @@ export class Renderer {
   private async handleStreamingDelta(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     if (!state.streamingMessageId && state.textBuffer.length > 0) {
       try {
@@ -284,7 +314,8 @@ export class Renderer {
         state.streamingMessageId = sent.messageId
         state.lastEditedLength = state.textBuffer.length
         this.scheduleEdit(state, binding, adapter)
-      } catch {
+      } catch (err) {
+        if (isOutboundTimeout(err)) throw err
         // If posting fails, accumulate and try on complete
       }
       return
@@ -295,7 +326,7 @@ export class Renderer {
   private scheduleEdit(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): void {
     if (state.editTimer) return
 
@@ -308,7 +339,15 @@ export class Renderer {
       const text = state.textBuffer.trim()
       if (!text) return
 
-      await this.tryEditMessage(adapter, binding, state.streamingMessageId, text, state)
+      const messageId = state.streamingMessageId
+      try {
+        await this.tryEditMessage(adapter, binding, messageId, text, state)
+      } catch (err) {
+        // Background timer has no gateway caller to report the error to.
+        console.error('Streaming edit failed', err)
+        return
+      }
+      if (state.streamingMessageId !== messageId) return
       state.lastEditedLength = state.textBuffer.length
 
       if (state.processing) {
@@ -324,7 +363,7 @@ export class Renderer {
   private async handleProgress(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -383,7 +422,7 @@ export class Renderer {
   }
 
   private async finishProgress(
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     binding: ChannelBinding,
     messageId: string,
     text: string,
@@ -401,6 +440,7 @@ export class Renderer {
         if (outcome.kind === 'unchanged') break
         if (outcome.kind === 'rate-limited' && attempt === 0) {
           const delay = outcome.retryAfterMs || state.currentEditIntervalMs
+          if (!Number.isFinite(delay) || delay > MAX_RETRY_AFTER_MS) throw err
           await new Promise(resolve => setTimeout(resolve, delay))
           if (this.states.get(binding.id) !== state) return
           continue
@@ -425,15 +465,21 @@ export class Renderer {
   private async ensureProgressBubble(
     state: RenderState,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     status: string,
   ): Promise<void> {
+    if (state.placeholderTimedOut) return
     if (!state.progressMessageId) {
       try {
         const sent = await adapter.sendText(binding.channelId, status, bindingOpts(binding))
         state.progressMessageId = sent.messageId
         state.progressStatus = status
-      } catch {
+      } catch (err) {
+        if (isOutboundTimeout(err)) {
+          // Never replay the placeholder. The answer is a distinct send.
+          state.placeholderTimedOut = true
+          throw err
+        }
         // If posting fails, we'll try again on the next event.
       }
       return
@@ -451,7 +497,7 @@ export class Renderer {
   private async handleFinalOnly(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     const state = this.getState(binding.id)
 
@@ -470,10 +516,10 @@ export class Renderer {
 
       case 'complete': {
         const finalText = state.finalBuffer.trim()
+        this.resetRun(state)
         if (finalText) {
           await this.sendText(adapter, binding, finalText)
         }
-        this.resetRun(state)
         return
       }
     }
@@ -487,7 +533,7 @@ export class Renderer {
   private async handlePermissionRequest(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     state: RenderState,
   ): Promise<void> {
     const request = event.request as PermissionRequest | undefined
@@ -538,7 +584,7 @@ Approve in the desktop app to continue.`,
 
   private async handleCredentialRequest(
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     if (binding.platform !== 'whatsapp') return
     await adapter.sendText(
@@ -551,7 +597,7 @@ Approve in the desktop app to continue.`,
   private async handlePlanSubmitted(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
   ): Promise<void> {
     // WhatsApp: no interactive buttons yet — keep the generic pointer.
     if (binding.platform === 'whatsapp') {
@@ -614,6 +660,7 @@ Approve in the desktop app to continue.`,
         )
       }
     } catch (err) {
+      if (isOutboundTimeout(err)) throw err
       // Fall back to a plain text notice so the user at least knows.
       await adapter.sendText(
         binding.channelId,
@@ -628,13 +675,12 @@ Approve in the desktop app to continue.`,
   private async handleError(
     event: SessionEvent,
     binding: ChannelBinding,
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     state: RenderState,
   ): Promise<void> {
     const errorMsg = extractErrorMessage(event.error)
-    this.cancelEditTimer(state)
-    await adapter.sendText(binding.channelId, `❌ ${errorMsg}`, bindingOpts(binding))
     this.resetRun(state)
+    await adapter.sendText(binding.channelId, `❌ ${errorMsg}`, bindingOpts(binding))
   }
 
   // ---------------------------------------------------------------------------
@@ -642,7 +688,7 @@ Approve in the desktop app to continue.`,
   // ---------------------------------------------------------------------------
 
   private async tryEditMessage(
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     binding: ChannelBinding,
     messageId: string,
     text: string,
@@ -656,6 +702,7 @@ Approve in the desktop app to continue.`,
       await adapter.editMessage(binding.channelId, messageId, truncated, bindingOpts(binding))
       state.currentEditIntervalMs = DEFAULT_EDIT_INTERVAL_MS
     } catch (err: unknown) {
+      if (isOutboundTimeout(err)) throw err
       const is429 =
         err instanceof Error &&
         (err.message.includes('429') || err.message.includes('Too Many Requests'))
@@ -686,11 +733,13 @@ Approve in the desktop app to continue.`,
     state.finalBuffer = ''
     state.progressMessageId = null
     state.progressStatus = null
+    state.placeholderTimedOut = false
+    state.streamingTimedOut = false
   }
 
   /** Send text, splitting if it exceeds platform limits. */
   private async sendText(
-    adapter: PlatformAdapter,
+    adapter: OutboundAdapter,
     binding: ChannelBinding,
     text: string,
   ): Promise<SentMessage | undefined> {
@@ -725,6 +774,7 @@ Approve in the desktop app to continue.`,
 function classifyEditError(err: unknown):
   | { kind: 'unchanged' | 'rejected' | 'unknown' }
   | { kind: 'rate-limited'; retryAfterMs: number } {
+  if (isOutboundTimeout(err)) return { kind: 'unknown' }
   const error = err as {
     error_code?: number
     status?: number
@@ -762,7 +812,7 @@ function appendFinal(existing: string, next: string): string {
   return existing.endsWith('\n') ? existing + next : existing + '\n\n' + next
 }
 
-function truncateForAdapter(text: string, adapter: PlatformAdapter): string {
+function truncateForAdapter(text: string, adapter: OutboundAdapter): string {
   const maxLen = adapter.capabilities.maxMessageLength
   if (text.length <= maxLen) return text
   return text.slice(0, maxLen - 4) + ' ...'
