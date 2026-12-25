@@ -320,6 +320,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
           bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           bun scripts/release-artifacts.ts upload ${{ env.MAC_ARCH == 'arm64' && 'arm64' || 'intel' }}
@@ -484,6 +485,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
           $releases = gh release list --repo $env:GH_REPO --exclude-drafts --exclude-pre-releases --limit 20 --json tagName | ConvertFrom-Json
           $baseline = $releases | Where-Object { $_.tagName -ne $env:RELEASE_TAG } | Select-Object -First 1
@@ -519,6 +521,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
           bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           bun scripts/release-artifacts.ts upload windows
@@ -576,6 +579,7 @@ jobs:
           bun scripts/release-artifacts.ts check-tag
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             bun scripts/release-artifacts.ts plan
+            bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
             gh release edit "$RELEASE_TAG" --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file"
             exit 0
           elif [ "$RELEASE_PROFILE" != "full" ]; then
@@ -593,7 +597,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-        run: gh release upload "$RELEASE_TAG" scripts/install-app.sh scripts/install-app.ps1 .release-metadata/whats-new.json --clobber
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
+          gh release upload "$RELEASE_TAG" scripts/install-app.sh scripts/install-app.ps1 .release-metadata/whats-new.json --clobber
 
   check-packages:
     outputs:
@@ -673,6 +680,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
@@ -684,6 +692,7 @@ jobs:
             latest-mac.yml \
             arm64=latest-mac-arm64.yml \
             x64=latest-mac-x64.yml
+          bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           gh release upload "$RELEASE_TAG" latest-mac.yml --clobber
 
       - name: Verify release assets
@@ -694,8 +703,9 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
-          assets="$(gh release view "$RELEASE_TAG" --json assets)"
-          asset_names="$(jq -r '.assets[].name' <<< "$assets")"
+          set -euo pipefail
+          assets=$(gh release view "$RELEASE_TAG" --json assets)
+          asset_names=$(jq -r '.assets[].name' <<< "$assets")
           echo "$asset_names"
 
           if [ "$RELEASE_PROFILE" = "full" ] || [ "$RELEASE_PROFILE" = "macos-hotfix" ]; then
@@ -758,16 +768,17 @@ jobs:
           fi
           mkdir -p .release-assets
           gh release download "$RELEASE_TAG" --dir .release-assets
-          ls -lah .release-assets
           bun scripts/release-artifacts.ts verify
-          fingerprint=$(sha256sum .release-assets/* | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          cd .release-assets
+          shopt -s dotglob
+          fingerprint=$(sha256sum -- * | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
           if [[ "$fingerprint" != "$VERIFIED_ASSETS" ]]; then
             echo "::error::Downloaded assets differ from verify-release. Stop and investigate before publishing."
             exit 1
           fi
-          python3 scripts/merge-macos-update-manifests.py "$RUNNER_TEMP/merged.yml" \
-            arm64=.release-assets/latest-mac-arm64.yml x64=.release-assets/latest-mac-x64.yml
-          cmp "$RUNNER_TEMP/merged.yml" .release-assets/latest-mac.yml
+          python3 "$GITHUB_WORKSPACE/scripts/merge-macos-update-manifests.py" "$RUNNER_TEMP/merged.yml" \
+            arm64=latest-mac-arm64.yml x64=latest-mac-x64.yml
+          cmp "$RUNNER_TEMP/merged.yml" latest-mac.yml
 
       - name: Publish GitHub Release
         env:
@@ -775,7 +786,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
-          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" = "true" ]; then
+          set -euo pipefail
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')
+          if [[ "$draft" == true ]]; then
             gh release edit "$RELEASE_TAG" --draft=false
           fi
 
