@@ -195,6 +195,40 @@ describe('Pi abort settlement deadline', () => {
   });
 });
 
+describe('Pi orphan recovery', () => {
+  const busyServer = join(fixtureDir, 'busy.js');
+  const prompts = join(fixtureDir, 'received');
+  writeFileSync(busyServer, turnServer('setTimeout(() => process.exit(0), 50);', `
+    if (msg.type === 'prompt') {
+      require('node:fs').appendFileSync(${JSON.stringify(prompts)}, msg.message + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'prompt_result', id: msg.id, status: 'busy' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'event', promptId: 'old', event: { type: 'agent_settled' } }) + '\\n');
+    }
+  `));
+
+  it('retries a rejected prompt only once and explains a second refusal in Chinese', async () => {
+    const agent = new PiAgent(createConfig(busyServer));
+    try {
+      const turn = await startChat(agent, 'recover');
+      const events = await within(turn.finished, 3_000);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('重新发送') }));
+      expect(readFileSync(prompts, 'utf8').split('\n').filter(s => s === 'recover')).toHaveLength(2);
+      expect(isAlive(turn.pid)).toBe(false);
+    } finally { agent.destroy(); }
+  });
+
+  it('does not resubmit a message stopped during recovery', async () => {
+    const agent = new PiAgent(createConfig(busyServer));
+    try {
+      const turn = await startChat(agent, 'stop');
+      agent.forceAbort(AbortReason.UserStop);
+      expect(await within(turn.finished, 3_000)).toEqual([]);
+      expect(readFileSync(prompts, 'utf8').split('\n').filter(s => s === 'stop')).toHaveLength(1);
+      expect(isAlive(turn.pid)).toBe(false);
+    } finally { agent.destroy(); }
+  });
+});
+
 describe('Pi subprocess lifecycle', () => {
   it('reports the executable and original synchronous spawn error on each chat attempt', async () => {
     const executable = join(fixtureDir, 'pi-agent-server.exe');

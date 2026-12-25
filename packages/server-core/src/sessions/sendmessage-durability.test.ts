@@ -1679,13 +1679,9 @@ describe('plan submission durability', () => {
     )
     managed.isProcessing = true
     managed.turnStartedAt = Date.now() - 1_000
+    const usage = { inputTokens: 12, outputTokens: 3, cacheReadTokens: 4, costUsd: 0.02 }
     managed.agent = {
-      getCurrentTurnUsage: () => ({
-        inputTokens: 12,
-        outputTokens: 3,
-        cacheReadTokens: 4,
-        costUsd: 0.02,
-      }),
+      getCurrentTurnUsage: () => usage,
       interruptForHandoff: () => {},
     } as never
     ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(sessionId, managed)
@@ -1712,9 +1708,16 @@ describe('plan submission durability', () => {
       onDiskAtComplete = persistedPlan?.turnMetrics?.usage?.inputTokens === 12
     })
 
-    await (sm as unknown as {
+    const host = sm as unknown as {
       handlePlanSubmitted(managed: unknown, planPath: string): Promise<void>
-    }).handlePlanSubmitted(managed, planPath)
+      processEvent(managed: unknown, event: unknown): Promise<void>
+      onProcessingStopped(id: string, reason: string, generation: number): Promise<void>
+    }
+    await host.handlePlanSubmitted(managed, planPath)
+    expect(completeEvent).toBeUndefined()
+    expect(managed.isProcessing).toBe(true)
+    await host.processEvent(managed, { type: 'complete', usage })
+    await host.onProcessingStopped(sessionId, 'complete', managed.processingGeneration)
 
     expect(onDiskAtComplete).toBe(true)
     expect(completeEvent?.tokenUsage).toEqual(expect.objectContaining({

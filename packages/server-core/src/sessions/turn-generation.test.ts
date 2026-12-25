@@ -157,3 +157,18 @@ it('flushes a deferred write when shutdown acquires a newer runtime epoch', asyn
   expect(managed.runtimeEpoch).toBe(2)
   expect(readFileSync(getSessionFilePath(root, managed.id), 'utf8')).toContain('durable on shutdown')
 })
+
+it('keeps Stop and its fallback behind native settlement', async () => {
+  const settled = gate()
+  managed.isProcessing = true
+  managed.agent = { forceAbort() {}, waitForNativeTurn: () => settled.promise, dispose() {} } as never
+  const stopping = manager.cancelProcessing(managed.id)
+  const fallback = internal.onProcessingStopped(managed.id, 'timeout', managed.processingGeneration)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(managed.isProcessing).toBe(true)
+  expect(events).toEqual([])
+  settled.resolve()
+  await Promise.all([stopping, fallback])
+  expect(events.map(event => event.type)).toEqual(['interrupted', 'complete'])
+  expect(managed.isProcessing).toBe(false)
+})

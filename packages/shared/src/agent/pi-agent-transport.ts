@@ -28,7 +28,6 @@ import type {
   BackendConfig,
   ConversationRewindRequest,
 } from './backend/types.ts';
-import { AbortReason } from './backend/types.ts';
 import { getBackendRuntime } from './backend/internal/driver-types.ts';
 
 // Import models from centralized registry
@@ -85,9 +84,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
 
 /**
  * How long a cancelled turn waits for Pi's settlement before the child is treated
- * as stuck (#78). A healthy Pi settles within milliseconds. Keep this above
- * SessionManager's 5s stop timer: the exit error the stop produces then arrives
- * after the UI turn is closed and is dropped instead of shown.
+ * as stuck (#78). SessionManager also waits for this settlement on timeout.
  */
 const ABORT_SETTLE_TIMEOUT_MS = 10_000;
 /** Time a stuck child gets to shut down (dispose the session, stop its tools) before SIGKILL. */
@@ -136,9 +133,11 @@ export abstract class PiAgentTransport extends PiAgentHost {
 
   // State
   protected _isProcessing: boolean = false;
-  protected abortReason?: AbortReason;
   protected queryCancellationEpoch = 0;
   protected activePromptId: string | null = null;
+  protected busyPromptId: string | null = null;
+  private nativeSettlement?: ReturnType<typeof Promise.withResolvers<void>>;
+
   /** Prompt whose abort deadline is armed; repeated stops share that one deadline. */
   private abortDeadlinePromptId: string | null = null;
   /** Host may reconsider eviction after a cancelled native turn finally settles. */
@@ -449,6 +448,15 @@ export abstract class PiAgentTransport extends PiAgentHost {
         this.handleSubprocessExit(null, null);
         return;
       }
+      // A child error (including a failed signal) does not establish exit.
+      // Keep ownership until settlement or the exit handler runs.
+      if (this.activePromptId) {
+        if (this.busyPromptId !== this.activePromptId) {
+          this.send({ type: 'abort' });
+          this.armAbortSettleDeadline();
+        }
+        return;
+      }
       this.resetSubprocessErrorDedup();
       this.eventQueue.enqueue({ type: 'error', message: `Pi subprocess error: ${error.message}` });
       this.eventQueue.complete();
@@ -488,7 +496,8 @@ export abstract class PiAgentTransport extends PiAgentHost {
       enable1MContext: this.config.enable1MContext,
       // Branch params for Pi SDK session fork
       branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
-      branchFromSessionPath: this.config.session?.branchFromSessionPath,
+      // Once Pi has created the fork, respawn must resume its own transcript.
+      branchFromSessionPath: this.piSessionId ? undefined : this.config.session?.branchFromSessionPath,
       branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
     });
     if (chatGptPlan && piAuth?.credential.type === 'api_key') this.chatGptPlanAccessToken = piAuth.credential.key;
@@ -743,6 +752,19 @@ export abstract class PiAgentTransport extends PiAgentHost {
     }
   }
 
+  /** A generator or a Host timeout can finish before the subprocess stops. */
+  waitForNativeTurn(): Promise<void> | undefined {
+    if (!this.activePromptId) return;
+    this.nativeSettlement ??= Promise.withResolvers<void>();
+    return this.nativeSettlement.promise;
+  }
+
+  protected finishNativeTurn(): void {
+    this.activePromptId = null;
+    this.nativeSettlement?.resolve();
+    this.nativeSettlement = undefined;
+  }
+
   /**
    * Bound the wait for Pi's settlement after an abort (#78).
    *
@@ -754,15 +776,17 @@ export abstract class PiAgentTransport extends PiAgentHost {
   protected armAbortSettleDeadline(): void {
     const child = this.subprocess;
     const promptId = this.activePromptId;
-    if (!child || !promptId || this.abortDeadlinePromptId === promptId) return;
+    if (!child || !promptId) return;
+    const orphaned = this.busyPromptId === promptId;
+    if (!orphaned && this.abortDeadlinePromptId === promptId) return;
     this.abortDeadlinePromptId = promptId;
     const unsettled = () => this.subprocess === child && this.activePromptId === promptId;
     const settleMs = this.transportOptions.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS;
     const graceMs = this.transportOptions.abortStopGraceMs ?? ABORT_STOP_GRACE_MS;
 
-    const settleTimer = setTimeout(() => {
+    const stopChild = () => {
       if (!unsettled()) return;
-      this.debug(`Pi did not settle within ${settleMs}ms of abort; stopping subprocess ${child.pid ?? '(unknown pid)'}`);
+      this.debug(`Stopping Pi subprocess ${child.pid ?? '(unknown pid)'}: ${orphaned ? 'orphaned run' : 'abort timed out'}`);
       // Stop listening first. A settlement emitted while the child shuts down would
       // close the turn early and hand the next prompt to a process about to exit.
       this.stopReadingStdout?.();
@@ -781,11 +805,16 @@ export abstract class PiAgentTransport extends PiAgentHost {
         // Unlike the ready timeout, do not close the turn here: this child owns a
         // live session, so the turn stays open until its real exit is reported.
         // A process the OS cannot reap is not safe to replace either.
-        child.kill('SIGKILL');
+        if (!child.kill('SIGKILL') && unsettled()) {
+          this.eventQueue.enqueue({ type: 'error', message: '无法确认上一轮任务已停止。请退出应用后重新打开对话，再发送消息。' });
+        }
       }, graceMs);
       killTimer.unref?.();
-    }, settleMs);
-    settleTimer.unref?.();
+    };
+    // A rejected new turn has no matching settlement coming. This also
+    // supersedes a Stop timer armed while the busy response was in flight.
+    if (orphaned) stopChild();
+    else setTimeout(stopChild, settleMs).unref?.();
   }
 
   /**
@@ -809,7 +838,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
    * Parse a JSONL line from subprocess stdout and dispatch by type.
    */
   protected handleLine(line: string): void {
-    if (!line.trim()) return;
+    if (!line.trim() || (this.busyPromptId && this.busyPromptId === this.activePromptId)) return;
 
     let msg: PiOutboundMessage;
     try {
@@ -835,13 +864,21 @@ export abstract class PiAgentTransport extends PiAgentHost {
         break;
 
       case 'event':
+        if (msg.promptId && msg.promptId !== this.activePromptId) break;
         // Pi SDK event -- forward through PiEventAdapter
         this.handleSubprocessEvent(msg.event as Record<string, unknown>);
         break;
 
       case 'prompt_result':
         if (msg.id === this.activePromptId) {
-          this.activePromptId = null;
+          if (msg.status === 'busy') {
+            // The child rejected this message before prompt execution. Retire
+            // the orphaned run and keep the queue open until confirmed exit.
+            this.busyPromptId = msg.id;
+            this.armAbortSettleDeadline();
+            break;
+          }
+          this.finishNativeTurn();
           this.eventQueue.complete();
           this.onNativeTurnSettled?.();
         }
@@ -1076,7 +1113,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
     // Pi emits agent_settled only after retries, compaction and queued
     // continuations have drained. It is the sole stream completion signal.
     if (eventType === 'agent_settled') {
-      this.activePromptId = null;
+      this.finishNativeTurn();
       this.eventQueue.complete();
       this.onNativeTurnSettled?.();
     }

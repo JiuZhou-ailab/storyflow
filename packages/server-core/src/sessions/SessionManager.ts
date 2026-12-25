@@ -38,7 +38,7 @@ import {
   type Workspace,
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
-import { toWorkspaceInfo, type ActiveSessionInfo, type RemoteServerConnectionInput, type SessionProcessingStatus } from '@craft-agent/core/types'
+import { toWorkspaceInfo, type ActiveSessionInfo, type RemoteServerConnectionInput } from '@craft-agent/core/types'
 import {
   resolveProjectOwnedPath,
   isFreeConversationWorkspaceId,
@@ -129,7 +129,7 @@ import {
 } from './managed-gateway-auth-error'
 
 // Import from server-core domain utilities
-import { CHATGPT_PLAN_INTERACTIVE_ONLY, sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation, releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
+import { CHATGPT_PLAN_INTERACTIVE_ONLY, sanitizeForTitle, shouldActivateBrowserOverlay, rollbackFailedBranchCreation } from '@craft-agent/server-core/domain'
 export { sanitizeForTitle }
 
 // Host-injected singletons (logger/platform/runtime hooks) live in
@@ -464,7 +464,6 @@ export class SessionManager implements ISessionManager {
     persistSession: managed => this.persistSession(managed),
     handleConversationRewind: (managed, request) => this.handleConversationRewind(managed, request),
     monotonic: () => this.monotonic(),
-    setProcessing: (managed, processing) => this.setProcessing(managed, processing),
     getBrowserPaneManager: () => this.browserPaneManager,
     hasActiveAdminRememberApproval: (sessionId, commandHash) =>
       this.hasActiveAdminRememberApproval(sessionId, commandHash),
@@ -597,13 +596,16 @@ export class SessionManager implements ISessionManager {
     })
 
     managed.messages.push(timeoutMessage)
-    this.sendEvent({
+    managed.agent?.forceAbort(AbortReason.Timeout)
+    const publish = () => this.sendEvent({
       type: 'error',
       sessionId,
       error: timeoutMessage.content,
       timestamp: timeoutMessage.timestamp,
     }, managed.workspace.id)
-    managed.agent?.forceAbort(AbortReason.Timeout)
+    const pending = managed.agent?.waitForNativeTurn?.()
+    if (pending) void pending.then(publish)
+    else publish()
     void this.onProcessingStopped(sessionId, 'timeout', generation).catch(error => {
       getSessionLog().error('Failed to stop processing after turn timeout:', error)
     })
@@ -1277,20 +1279,7 @@ export class SessionManager implements ISessionManager {
       if (managed.isProcessing && managed.agent) {
         getSessionLog().info(`Interrupting for plan submission in session ${managed.id}`)
         managed.agent.interruptForHandoff(AbortReason.PlanSubmitted)
-        this.setProcessing(managed, false)
-
-        await releaseBrowserOwnershipOnForcedStop(this.browserPaneManager, managed.id)
-        if (managed.processingGeneration !== generation) return
-
-        this.sendEvent({
-          type: 'complete',
-          sessionId: managed.id,
-          tokenUsage: managed.tokenUsage,
-          turnMetrics: managed.pendingTurnMetrics
-            ? Array.from(managed.pendingTurnMetrics, ([messageId, metrics]) => ({ messageId, metrics }))
-            : undefined,
-        }, managed.workspace.id)
-        managed.pendingTurnMetrics = undefined
+        // Return the tool result so Pi can settle. The chat loop owns completion.
       }
     } catch (error) {
       getSessionLog().error(`Failed to read plan file:`, error)
@@ -1739,15 +1728,12 @@ export class SessionManager implements ISessionManager {
     for (const managed of this.sessions.values()) {
       if (!managed.isProcessing) continue
 
-      let status: SessionProcessingStatus = 'processing'
-      if (managed.stopRequested) status = 'idle'
-
       result.push({
         sessionId: managed.id,
         workspaceId: managed.workspace.id,
         workspaceName: managed.workspace.name,
         title: managed.name || undefined,
-        status,
+        status: 'processing',
         triggeredBy: managed.triggeredBy
           ? { automationName: managed.triggeredBy.automationName ?? 'Unknown', timestamp: managed.triggeredBy.timestamp ?? 0 }
           : undefined,
@@ -3702,7 +3688,7 @@ export class SessionManager implements ISessionManager {
     // Claim the agent for the full source-setup and chat lifecycle. Its cold-session build at
     // ~L2956 now sees fresh tokens (or correctly-needs_auth failed sources, since
     // ensureFreshToken mirrors the disk write to source.config in-memory).
-    // A forced stop may finish the UI turn before its iterator has settled.
+    // The previous iterator may still be releasing its runtime lease.
     await previousTurn
     const workspaceBrief = isFreeConversationWorkspaceId(managed.workspace.id)
       ? undefined
@@ -3743,6 +3729,7 @@ export class SessionManager implements ISessionManager {
       sendSpan.mark('servers.applied')
     }
 
+      if (managed.stopRequested || this.turnHasEnded(managed, myGeneration)) return
       getSessionLog().info('Starting chat', {
         sessionId,
         workspaceId: managed.workspace.id,
@@ -3862,9 +3849,7 @@ export class SessionManager implements ISessionManager {
         // Handle complete event - SDK always sends this (even after interrupt)
         // This is the central place where processing ends
         if (event.type === 'complete') {
-          // Auth/plan handoff paths already stopped processing and emitted a complete
-          // event to the renderer. Ignore the backend's trailing complete to avoid
-          // double cleanup and duplicate UI completion events.
+          // A timeout may already have finished cleanup.
           if (!managed.isProcessing) {
             getSessionLog().info('Chat completed after explicit handoff/stop; skipping normal completion handling')
             sendSpan.mark('chat.complete.already_stopped')
@@ -3968,12 +3953,7 @@ export class SessionManager implements ISessionManager {
         sendSpan.setMetadata('abort_reason', reason || 'unknown')
         sendSpan.end()
 
-        // UI handoff paths (plan submission, auth request) handle their own cleanup
-        // by setting isProcessing = false directly. All other abort reasons route
-        // through onProcessingStopped for queue draining.
-        if (reason === AbortReason.UserStop || reason === AbortReason.Redirect || reason === undefined) {
-          await this.onProcessingStopped(sessionId, 'interrupted', myGeneration)
-        }
+        await this.onProcessingStopped(sessionId, 'interrupted', myGeneration)
       } else {
         getSessionLog().error('Error in chat:', error)
         getSessionLog().error('Error message:', error instanceof Error ? error.message : String(error))
@@ -4117,6 +4097,11 @@ export class SessionManager implements ISessionManager {
     }
 
     this.failedQueueStops.delete(managed)
+
+    // This event also clears the renderer's processing state. The stop
+    // publication keeps immediate sends behind it until Pi has drained.
+    const pending = managed.agent?.waitForNativeTurn?.()
+    if (pending) await pending
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
     // Silent mode is used when redirecting (sending new message while processing)
@@ -4290,6 +4275,13 @@ export class SessionManager implements ISessionManager {
     let releaseAdmission: (() => void) | undefined
     try {
       getSessionLog().info(`Processing stopped for session ${sessionId}: ${reason}`)
+      // The 5s generator fallback and hard watchdog can beat Pi's abort
+      // deadline. Keep new sends queued until settlement or confirmed exit.
+      const pending = managed.agent?.waitForNativeTurn?.()
+      if (pending) {
+        await pending
+        if (this.sessions.get(sessionId) !== managed || managed.processingGeneration !== generation) return
+      }
       // Whatever the stop reason, the agent may have written files during the turn.
       if (!isFreeConversationWorkspaceId(managed.workspace.id)) {
         void this.workspaceFreshness.checkpoint(sessionId, managed.workspace.rootPath)
@@ -5362,6 +5354,8 @@ export class SessionManager implements ISessionManager {
           const finalMessage = finalMessageId && finalMessageId !== managed.turnStartFinalMessageId
             ? managed.messages.findLast(message => message.id === finalMessageId)
             : undefined
+          // SubmitPlan persisted its usage before notifying the UI.
+          if (finalMessage?.role === 'plan' && finalMessage.turnMetrics) break
           this.accumulateTurnUsage(managed, event.usage, finalMessage?.timestamp)
           if (finalMessage) {
             this.attachTurnMetrics(managed, finalMessage, event.usage)

@@ -77,8 +77,8 @@ export class PiAgent extends PiAgentToolHost {
   ): AsyncGenerator<AgentEvent> {
     let message = messageParam;
     // Reset state for new turn
+    const epoch = this.queryCancellationEpoch;
     this._isProcessing = true;
-    this.abortReason = undefined;
     this.eventQueue.reset();
     this.adapter.startTurn();
 
@@ -200,34 +200,47 @@ export class PiAgent extends PiAgentToolHost {
       ].filter(Boolean);
       const userMessage = userParts.join('\n\n');
 
-      // Send prompt to subprocess
-      const turnId = `turn-${++this.rpcIdCounter}`;
-      this.activePromptId = turnId;
-      this.send({
-        type: 'prompt',
-        id: turnId,
-        message: userMessage,
-        systemPrompt,
-        turnPolicy,
-        turnContext,
-        images: images.length > 0 ? images : undefined,
-        rewindBoundary: options?.rewindBoundary,
-      });
+      for (let attempt = 0; ; attempt++) {
+        if (epoch !== this.queryCancellationEpoch) return;
+        const turnId = `turn-${++this.rpcIdCounter}`;
+        this.activePromptId = turnId;
+        const sent = this.send({
+          type: 'prompt',
+          delivery: attempt === 0 ? 'newTurn' : 'recovery',
+          id: turnId,
+          message: userMessage,
+          systemPrompt,
+          turnPolicy,
+          turnContext,
+          images: images.length > 0 ? images : undefined,
+          rewindBoundary: options?.rewindBoundary,
+        });
+        if (sent === false) {
+          this.finishNativeTurn();
+          throw new Error('无法发送消息，请稍后重试。');
+        }
 
-      // Yield the Pi-owned turn until its native settlement event closes the queue.
-      for await (const event of this.eventQueue.drain()) {
-        yield event;
+        for await (const event of this.eventQueue.drain()) yield event;
+        if (this.busyPromptId !== turnId) break;
+        this.busyPromptId = null;
+        if (epoch !== this.queryCancellationEpoch) return;
+        // Only an explicit preflight refusal is replayable. A crash or
+        // provider failure after acceptance may already have changed files.
+        if (attempt > 0 || this.subprocess) {
+          throw new Error('上一轮任务未能正常停止，请稍后重新发送消息。若仍失败，请重启应用后重试。');
+        }
+        this.eventQueue.reset();
+        this.adapter.startTurn();
+        try {
+          await this.ensureSubprocess();
+        } catch (error) {
+          if (epoch !== this.queryCancellationEpoch) return;
+          this.debug(`Pi recovery failed: ${String(error)}`);
+          throw new Error('暂时无法恢复对话，请稍后重新发送消息。若仍失败，请重启应用后重试。');
+        }
       }
     } catch (error) {
-      if (error instanceof Error && error.message.includes('abort')) {
-        if (this.abortReason === AbortReason.PlanSubmitted) {
-          return;
-        }
-        if (this.abortReason === AbortReason.AuthRequest) {
-          return;
-        }
-        return;
-      }
+      if (error instanceof Error && error.name === 'AbortError') return;
 
       const errorObj = error instanceof Error ? error : new Error(String(error));
       // Executable paths and local startup errors can contain provider error keywords.
@@ -241,6 +254,13 @@ export class PiAgent extends PiAgentToolHost {
 
       yield { type: 'complete' };
     } finally {
+      // A consumer can leave the iterator early (e.g. processing an event
+      // threw). Do not release the session to another chat while Pi runs.
+      const pending = this.subprocess && this.waitForNativeTurn();
+      if (pending) {
+        await this.abort();
+        await pending;
+      }
       this._isProcessing = false;
     }
   }
@@ -373,29 +393,16 @@ export class PiAgent extends PiAgentToolHost {
   }
 
   async abort(reason?: string): Promise<void> {
-    this.queryCancellationEpoch++;
-    // Fire Stop hook event (fire-and-forget)
-    this.emitAutomationEvent('Stop', { hook_event_name: 'Stop' });
-
-    // Deny all pending permissions
-    for (const [, pending] of this.pendingPermissions) {
-      pending.resolve(false);
-    }
-    this.pendingPermissions.clear();
-
-    // Send abort to subprocess
-    this.send({ type: 'abort' });
-    // Keep draining until Pi's agent_settled (or a correlated preflight
-    // result). Closing here lets the next chat consume the old settlement.
-    this.armAbortSettleDeadline();
+    this.requestAbort();
   }
 
   forceAbort(reason: AbortReason): void {
-    this.queryCancellationEpoch++;
-    // Fire Stop hook event (fire-and-forget)
-    this.emitAutomationEvent('Stop', { hook_event_name: 'Stop' });
+    this.requestAbort();
+  }
 
-    this.abortReason = reason;
+  private requestAbort(): void {
+    this.queryCancellationEpoch++;
+    this.emitAutomationEvent('Stop', { hook_event_name: 'Stop' });
 
     // Reject all pending permissions
     for (const [, pending] of this.pendingPermissions) {
@@ -403,14 +410,8 @@ export class PiAgent extends PiAgentToolHost {
     }
     this.pendingPermissions.clear();
 
-    // For PlanSubmitted and AuthRequest, just interrupt the turn
-    if (reason === AbortReason.PlanSubmitted || reason === AbortReason.AuthRequest) {
-      this._isProcessing = false;
-      this.eventQueue.complete();
-      return;
-    }
-
-    // For other reasons, send abort to subprocess
+    // UI handoffs also stop the native run. Closing the queue here would
+    // let Pi continue past SubmitPlan / auth and start another model call.
     this.send({ type: 'abort' });
     this.armAbortSettleDeadline();
   }

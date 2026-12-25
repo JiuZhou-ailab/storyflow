@@ -705,8 +705,9 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
   protected handleSubprocessExit(code: number | null, signal: string | null): void {
     this.debug(`Pi subprocess exited: code=${code}, signal=${signal}`);
 
+    const recovering = this.busyPromptId !== null && this.busyPromptId === this.activePromptId;
     this.subprocess = null;
-    this.activePromptId = null;
+    this.finishNativeTurn();
     this.stopReadingStdout?.();
     this.stopReadingStdout = null;
     this.resetSubprocessErrorDedup();
@@ -714,7 +715,9 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
     this.subprocessReadyResolve = null;
 
     // If we were processing, emit error + complete
-    if (this._isProcessing) {
+    if (recovering) {
+      this.eventQueue.complete();
+    } else if (this._isProcessing) {
       const exitReason = signal ? `signal ${signal}` : `code ${code}`;
       this.eventQueue.enqueue({
         type: 'error',
