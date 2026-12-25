@@ -229,7 +229,9 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     displayName: message.toolDisplayName,  // LLM-generated human-friendly name
     toolDisplayMeta: message.toolDisplayMeta,  // Embedded metadata with base64 icon for viewer
     timestamp: message.timestamp,
-    error: message.isError ? stripErrorTags(message.toolResult ?? message.content) : undefined,
+    error: message.isError
+      ? stripErrorTags(message.toolResult ?? message.content) || 'Tool execution failed'
+      : undefined,
     // parentId: The toolUseId of the parent tool (e.g., Task subagent).
     // This is tracked by session manager's parentToolStack, NOT the SDK's
     // parent_tool_use_id which is for result-matching, not hierarchy.

@@ -44,9 +44,15 @@ describe('tool result display', () => {
     expect(activity?.content).toBe('file contents')
   })
 
-  it('keeps an explicitly saved empty error result empty', () => {
+  it('uses a generic error for an explicitly saved empty error result', () => {
     const activity = firstActivity(toolTurn({ toolResult: '', isError: true }))
 
-    expect(activity?.error).toBe('')
+    expect(activity?.error).toBe('Tool execution failed')
+  })
+
+  it('uses a generic error when stripping error tags leaves no message', () => {
+    const activity = firstActivity(toolTurn({ toolResult: '<error><tool_use_error>  </tool_use_error></error>', isError: true }))
+
+    expect(activity?.error).toBe('Tool execution failed')
   })
 })

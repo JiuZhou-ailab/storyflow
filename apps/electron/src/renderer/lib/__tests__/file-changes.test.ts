@@ -4,6 +4,8 @@
 
 import { describe, expect, it } from 'bun:test'
 import type { ActivityItem } from '@craft-agent/ui'
+import type { Message } from '@craft-agent/core'
+import { groupMessagesByTurn } from '@craft-agent/ui/chat/turn-utils'
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from '../file-changes'
 
 function activity(overrides: Partial<ActivityItem>): ActivityItem {
@@ -234,5 +236,40 @@ describe('collectFileChangesFromActivities', () => {
     expect(changes[0]?.toolType).toBe('Write')
     expect(changes[0]?.original).toBe('')
     expect(changes[0]?.modified).toBe('# 第四章')
+  })
+
+  it('keeps failed empty Edit and Write activities out of successful file changes', () => {
+    const messages: Message[] = [
+      { id: 'user-1', role: 'user', content: 'Edit these files', timestamp: 1 },
+      {
+        id: 'failed-edit',
+        role: 'tool',
+        content: 'Running Edit...',
+        toolName: 'Edit',
+        toolInput: { file_path: '/novel/chapter.md', edits: [{ oldText: 'old', newText: 'new' }] },
+        toolResult: '',
+        isError: true,
+        toolStatus: 'completed',
+        timestamp: 2,
+      },
+      {
+        id: 'failed-write',
+        role: 'tool',
+        content: 'Running Write...',
+        toolName: 'Write',
+        toolInput: { file_path: '/novel/appendix.md', content: 'new content' },
+        toolResult: '',
+        isError: true,
+        toolStatus: 'completed',
+        timestamp: 3,
+      },
+    ]
+    const turn = groupMessagesByTurn(messages).find(candidate => candidate.type === 'assistant')
+    if (!turn || turn.type !== 'assistant') throw new Error('assistant turn not found')
+    const changes = collectFileChangesFromActivities(turn.activities)
+
+    expect(changes).toHaveLength(2)
+    expect(changes.every((change) => change.error)).toBe(true)
+    expect(changes.filter((change) => !change.error)).toHaveLength(0)
   })
 })
