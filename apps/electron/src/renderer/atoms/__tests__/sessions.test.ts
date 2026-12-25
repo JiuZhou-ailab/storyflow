@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { deriveSessionMessagesLoadState, sessionMessagesLoadError } from '../../lib/session-load'
 import { createStore } from 'jotai'
 import { acceptUserQuestionRevisionAtom, restoreUserQuestionsAtom, pendingUserQuestionsAtom, pendingUserQuestionAtomFamily } from '../pending-requests'
 import type { Message, Session } from '../../../shared/types'
@@ -16,6 +17,10 @@ import {
   sessionMessagesLoadedAtomFamily,
   ensureSessionMessagesLoadedAtom,
   forceSessionMessagesReloadAtom,
+  refreshSessionFromServerAtom,
+  sessionDraftsAtom,
+  requestSessionMessages,
+  applyCreatedSessionAtom,
   unloadSessionTranscriptAtom,
   reconcileCurrentSessionTranscriptWorkingSetAtom,
   reconcileSessionTranscriptWorkingSetAtom,
@@ -525,6 +530,293 @@ describe('session message loading atoms', () => {
     expect(forcedResult?.messages.map((message) => message.id)).toEqual(['m1', 'm2'])
     expect(store.get(sessionAtomFamily(sessionId))?.messages.map((message) => message.id)).toEqual(['m1', 'm2'])
     expect(store.get(loadedSessionsAtom).has(sessionId)).toBe(true)
+  })
+
+  function setupLoads() {
+    const store = createStore()
+    const id = 'overlap'
+    const requests: PromiseWithResolvers<Session | null>[] = []
+    globalThis.window = {
+      electronAPI: {
+        getSessionMessages: () => {
+          const request = Promise.withResolvers<Session | null>()
+          requests.push(request)
+          return request.promise
+        },
+      },
+    } as unknown as typeof window
+    store.set(initializeSessionsAtom, [makeSession({ id, messageCount: 2 })])
+    return { store, id, requests }
+  }
+
+  function startOverlappingLoads() {
+    const { store, id, requests } = setupLoads()
+    const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+    const refresh = store.set(forceSessionMessagesReloadAtom, id)
+    return { store, id, requests, initial, refresh }
+  }
+
+  it('ignores a late initial response after a forced refresh completes', async () => {
+    const { store, id, requests, initial, refresh } = startOverlappingLoads()
+    requests[1].resolve(makeSession({ id, messages: [msg('old', 'assistant'), msg('new', 'assistant')] }))
+    const current = await refresh
+    const loaded = store.get(loadedSessionsAtom)
+
+    requests[0].resolve(makeSession({ id, messages: [msg('old', 'assistant')] }))
+    await initial
+    expect(store.get(sessionAtomFamily(id))).toBe(current)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
+    expect(store.get(loadedSessionsAtom)).toBe(loaded)
+  })
+
+  it('keeps a pending refresh shared when the superseded request finishes first', async () => {
+    const { store, id, requests, initial, refresh } = startOverlappingLoads()
+    requests[0].resolve(makeSession({ id, messages: [msg('old', 'assistant')] }))
+    await Promise.resolve()
+    expect(store.get(loadedSessionsAtom).has(id)).toBe(false)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBeUndefined()
+
+    const joined = store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(requests).toHaveLength(2)
+    requests[1].resolve(makeSession({ id, messages: [msg('new', 'assistant')] }))
+    expect(await joined).toBe(await refresh)
+    expect(await initial).toBe(await refresh)
+  })
+
+  for (const first of ['initial', 'refresh']) {
+    for (const failure of ['timeout', 'null']) {
+      it(`shows ChatPage retry instead of a spinner after ${failure} (${first} settles first)`, async () => {
+        const { store, id, requests, initial, refresh } = startOverlappingLoads()
+        const pageError = sessionMessagesLoadError(initial, 'unavailable')
+        const refreshError = sessionMessagesLoadError(refresh, 'unavailable')
+        const finishInitial = () => requests[0].resolve(makeSession({ id, messages: [msg('old')] }))
+        if (first === 'initial') {
+          finishInitial()
+          await Promise.resolve()
+        }
+        if (failure === 'timeout') requests[1].reject(new Error('timeout'))
+        else requests[1].resolve(null)
+        await refreshError
+        if (first === 'refresh') finishInitial()
+
+        const state = deriveSessionMessagesLoadState({
+          session: store.get(sessionAtomFamily(id)),
+          sessionMeta: store.get(sessionMetaMapAtom).get(id),
+          messagesLoaded: store.get(sessionMessagesLoadedAtomFamily(id)),
+          loadError: await pageError,
+        })
+        expect(state.messagesLoading).toBe(false)
+        expect(state.error).toBe(failure === 'timeout' ? 'timeout' : 'unavailable')
+        expect(store.get(sessionAtomFamily(id))?.messages).toEqual([])
+        const retry = store.set(forceSessionMessagesReloadAtom, id)
+        requests[2].resolve(makeSession({ id, messages: [msg('new')] }))
+        expect((await retry)?.messages[0].id).toBe('new')
+      })
+    }
+  }
+
+  it('delivers a refresh failure even while the original IPC is still pending', async () => {
+    const { requests, initial, refresh } = startOverlappingLoads()
+    requests[1].resolve(null)
+    expect(await refresh).toBeNull()
+    expect(await initial).toBeNull()
+    requests[0].reject(new Error('late failure'))
+  })
+
+  it('keeps the reconnect snapshot when an ordinary load returns late', async () => {
+    const { store, id, requests } = setupLoads()
+    const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+    const confirmed: Message[][] = []
+    store.set(sessionDraftsAtom, { confirmSnapshot: (_id: string, messages: Message[]) => confirmed.push(messages) } as never)
+    const synced: Session[] = []
+    const refresh = store.set(refreshSessionFromServerAtom, id, session => synced.push(session))
+    const fresh = makeSession({ id, messages: [msg('old'), msg('new', 'assistant')] })
+    requests[1].resolve(fresh)
+    expect(await refresh).toBe('refreshed')
+    const loaded = store.get(loadedSessionsAtom)
+    requests[0].resolve(makeSession({ id, messages: [msg('old', 'assistant')] }))
+    expect(await initial).toBe(fresh)
+    expect(synced).toEqual([fresh])
+    expect(confirmed).toEqual([fresh.messages])
+    expect(store.get(sessionAtomFamily(id))).toBe(fresh)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
+    expect(store.get(loadedSessionsAtom)).toBe(loaded)
+  })
+
+  it('abandons compaction after reconnect adopts an idle session', async () => {
+    const { store, id, requests } = setupLoads()
+    const abandoned: string[] = []
+    store.set(sessionDraftsAtom, {
+      confirmSnapshot: () => {},
+      abandonCompaction: (sessionId: string) => abandoned.push(sessionId),
+    } as never)
+    const refresh = store.set(refreshSessionFromServerAtom, id, () => {})
+    requests[0].resolve(makeSession({ id, isProcessing: false }))
+
+    expect(await refresh).toBe('refreshed')
+    expect(abandoned).toEqual([id])
+  })
+
+  it('keeps compaction held after reconnect adopts a processing session', async () => {
+    const { store, id, requests } = setupLoads()
+    const abandoned: string[] = []
+    store.set(sessionDraftsAtom, {
+      confirmSnapshot: () => {},
+      abandonCompaction: (sessionId: string) => abandoned.push(sessionId),
+    } as never)
+    const refresh = store.set(refreshSessionFromServerAtom, id, () => {})
+    requests[0].resolve(makeSession({ id, isProcessing: true }))
+
+    expect(await refresh).toBe('refreshed')
+    expect(abandoned).toEqual([])
+  })
+
+  for (const hasLiveMessages of [true, false]) {
+    it(`finishes a joined load when the created snapshot trails metadata (live messages: ${hasLiveMessages})`, async () => {
+      const { store, id, requests } = setupLoads()
+      const live = [msg('first'), msg('live', 'assistant')]
+      const current = makeSession({ id, messageCount: 2, messages: hasLiveMessages ? live : [] })
+      store.set(sessionAtomFamily(id), current)
+      const confirmed: Message[][] = []
+      store.set(sessionDraftsAtom, { confirmSnapshot: (_id: string, messages: Message[]) => confirmed.push(messages) } as never)
+      const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+      const created = requestSessionMessages(id, snapshot => snapshot && store.set(applyCreatedSessionAtom, snapshot, () => {
+        throw new Error('Rejected snapshots must not sync session options')
+      }))
+      const history = [msg('first')]
+      requests[1].resolve(makeSession({ id, messageCount: 1, messages: history, sessionFolderPath: '/session' }))
+      const result = await initial
+      expect(await created).toBe(result)
+      expect(await sessionMessagesLoadError(initial, 'unavailable')).toBeNull()
+      expect(store.get(loadedSessionsAtom).has(id)).toBe(hasLiveMessages)
+      expect(result?.sessionFolderPath).toBe('/session')
+      expect(result?.messages).toBe(hasLiveMessages ? live : history)
+      expect(store.get(sessionAtomFamily(id))).toBe(result)
+      expect(confirmed).toEqual([history])
+      requests[0].resolve(null)
+    })
+  }
+
+  it('keeps an incomplete rejected creation snapshot reloadable', () => {
+    const store = createStore()
+    const id = 'created-incomplete'
+    const current = makeSession({
+      id,
+      messageCount: 10,
+      messages: [msg('latest', 'assistant')],
+    })
+    store.set(sessionAtomFamily(id), current)
+    store.set(sessionMetaMapAtom, new Map([[id, {
+      id,
+      workspaceId: current.workspaceId,
+      messageCount: 10,
+    }]]))
+
+    store.set(applyCreatedSessionAtom, makeSession({
+      id,
+      messageCount: 9,
+      messages: Array.from({ length: 9 }, (_, index) => msg(`history-${index}`)),
+    }), () => {})
+
+    expect(store.get(sessionMessagesLoadedAtomFamily(id))).toBe(false)
+    expect(store.get(sessionAtomFamily(id))?.messages).toEqual(current.messages)
+  })
+
+  it('preserves newer in-memory token usage when rejecting a creation snapshot', () => {
+    const store = createStore()
+    const id = 'created-token-usage'
+    const current = makeSession({
+      id,
+      messageCount: 2,
+      messages: [msg('first'), msg('latest', 'assistant')],
+      tokenUsage: {
+        inputTokens: 99,
+        outputTokens: 99,
+        totalTokens: 198,
+        costUsd: 9.9,
+        contextTokens: 99,
+      },
+    })
+    store.set(sessionAtomFamily(id), current)
+
+    store.set(applyCreatedSessionAtom, makeSession({
+      id,
+      messageCount: 1,
+      messages: [msg('first')],
+      tokenUsage: {
+        inputTokens: 5,
+        outputTokens: 5,
+        totalTokens: 10,
+        costUsd: 0.5,
+        contextTokens: 5,
+      },
+    }), () => {})
+
+    expect(store.get(sessionAtomFamily(id))?.tokenUsage).toEqual(current.tokenUsage)
+  })
+
+  it('skips stale reconnect and session_created side effects after a force reload', async () => {
+    const { store, id, requests } = setupLoads()
+    const synced: Session[] = []
+    const created = requestSessionMessages(id, session => {
+      if (session) synced.push(session)
+      return session
+    })
+    const refresh = store.set(refreshSessionFromServerAtom, id, session => synced.push(session))
+    const forced = store.set(forceSessionMessagesReloadAtom, id)
+    requests[2].resolve(makeSession({ id, messages: [msg('new', 'assistant')] }))
+    const latest = await forced
+    const loaded = store.get(loadedSessionsAtom)
+    const old = makeSession({ id, messages: [msg('old', 'assistant')] })
+    requests[1].resolve(old)
+    requests[0].resolve(old)
+    await refresh
+    expect(await created).toBe(latest)
+    expect(synced).toEqual([])
+    expect(store.get(sessionAtomFamily(id))).toBe(latest)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
+    expect(store.get(loadedSessionsAtom)).toBe(loaded)
+  })
+
+  it('keeps messages and signals a retry on an empty wake-up snapshot', async () => {
+    const { store, id, requests } = setupLoads()
+    const messages = [msg('live')]
+    store.set(sessionAtomFamily(id), makeSession({ id, messages, isProcessing: true }))
+    const refresh = store.set(refreshSessionFromServerAtom, id, () => {})
+    requests[0].resolve(makeSession({ id, messages: [], isProcessing: false }))
+    expect(await refresh).toBe('preserved_stale_messages')
+    expect(store.get(sessionAtomFamily(id))?.messages).toBe(messages)
+    expect(store.get(sessionAtomFamily(id))?.isProcessing).toBe(false)
+  })
+
+  it('settles an evicted load without writing back its late response', async () => {
+    const { store, id, requests } = setupLoads()
+    const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+    store.set(unloadSessionTranscriptAtom, id)
+    expect(await initial).toBeNull()
+    requests[0].resolve(makeSession({ id, messages: [msg('old')] }))
+    await Promise.resolve()
+    expect(store.get(sessionAtomFamily(id))?.messages).toEqual([])
+    expect(store.get(loadedSessionsAtom).has(id)).toBe(false)
+  })
+
+  it('accepts a shorter transcript after rollback but preserves streaming messages', async () => {
+    const store = createStore()
+    const id = 'rollback'
+    const messages = [msg('first', 'assistant'), msg('second', 'assistant')]
+    globalThis.window = {
+      electronAPI: {
+        getSessionMessages: async () => makeSession({ id, messages: messages.slice(0, 1) }),
+      },
+    } as unknown as typeof window
+
+    store.set(sessionAtomFamily(id), makeSession({ id, messages, isProcessing: true }))
+    await store.set(forceSessionMessagesReloadAtom, id)
+    expect(store.get(sessionAtomFamily(id))?.messages).toBe(messages)
+
+    store.set(sessionAtomFamily(id), makeSession({ id, messages, isProcessing: false }))
+    await store.set(forceSessionMessagesReloadAtom, id)
+    expect(store.get(sessionAtomFamily(id))?.messages).toEqual([messages[0]])
   })
 
   it('uses loaded lastFinalMessageId without scanning loaded messages', async () => {
