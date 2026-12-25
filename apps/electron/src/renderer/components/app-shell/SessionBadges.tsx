@@ -41,7 +41,6 @@ export function SessionBadges({ item, resolvedLabels, onLabelsChange }: SessionB
           entry={entry}
           label={config}
           rawValue={rawValue}
-          sessionId={item.id}
           onLabelsChange={(updated) => onLabelsChange?.(item.id, updated)}
         />
       ))}

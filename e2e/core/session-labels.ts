@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parseDate } from 'chrono-node'
+import { format } from 'date-fns'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
 
 const fixture = mkdtempSync(join(tmpdir(), 'session-labels-'))
@@ -30,14 +32,27 @@ try {
     if (event.type === 'labels_changed' && event.sessionId === "${id}") window.labelWrites.push(event.labels)
   })`)
   await evalOn(live, `document.querySelector('[data-testid="activity-rail"] nav .lucide-list-filter').closest('button').click()`)
-  const row = `[data-panel-role="navigator"] [data-session-id="${id}"]`
-  const badge = (name: string, surface: string) => surface === 'list'
-    ? `Array.from(document.querySelectorAll('${row} [role="button"]')).find(b=>b.textContent.startsWith('${name}'))`
+  const rowFor = (sessionId: string) => `[data-panel-role="navigator"] [data-session-id="${sessionId}"]`
+  const badge = (name: string, surface: string, sessionId = id) => surface === 'list'
+    ? `Array.from(document.querySelectorAll('${rowFor(sessionId)} [role="button"]')).find(b=>b.textContent.startsWith('${name}'))`
     : `Array.from(document.querySelectorAll('button[data-slot=popover-trigger]')).find(b=>b.textContent.startsWith('${name}'))`
-  const input = `document.querySelector('[role=dialog] input')`
-  const remove = `document.querySelector('[role=dialog] button:has(.lucide-trash-2)')`
+  const input = `document.querySelector('[role=dialog][data-state=open] input')`
+  const remove = `document.querySelector('[role=dialog][data-state=open] button:has(.lucide-trash-2)')`
   const disk = () => JSON.parse(readFileSync(join(state, 'sessions', id, 'session.jsonl'), 'utf8').split('\n')[0]!).labels
   const diskFor = (sessionId: string) => JSON.parse(readFileSync(join(state, 'sessions', sessionId, 'session.jsonl'), 'utf8').split('\n')[0]!).labels
+  const waitForDisk = async (sessionId: string, expected: string[]) => {
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      try {
+        if (JSON.stringify(diskFor(sessionId)) === JSON.stringify(expected)) return
+      } catch {
+        // The fixture file may not exist until the first command completes.
+      }
+      await Bun.sleep(50)
+    }
+    assert.deepEqual(diskFor(sessionId), expected)
+  }
+  const inferredFebOne = `due::${format(parseDate('Feb 1')!, 'yyyy-MM-dd')}`
   const key = async (key: string, windowsVirtualKeyCode: number, modifiers = 0) => {
     for (const type of ['keyDown', 'keyUp']) {
       await live.cdp.send('Input.dispatchKeyEvent', { type, key, text: type === 'keyDown' && key === 'Enter' ? '\r' : '', code: key, windowsVirtualKeyCode, modifiers }, live.sid)
@@ -56,13 +71,13 @@ try {
     await evalOn(live, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', { detail: { route: ${JSON.stringify('allSessions/session/')} + ${JSON.stringify(sessionId)} }, bubbles: true }))`)
     await waitFor(live, `new URLSearchParams(location.search).get('route')?.endsWith('/${sessionId}')`)
   }
-  async function openBadge(name: string, surface = 'list') {
-    await waitFor(live, badge(name, surface))
+  async function openBadge(name: string, surface = 'list', sessionId = id) {
+    await waitFor(live, badge(name, surface, sessionId))
     await evalOn(live, `window.labelWrites = []`)
     // Give the navigator keyboard ownership without activating the session.
-    if (surface === 'list') await evalOn(live, `document.querySelector('${row} .entity-row-btn').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))`)
-    await evalOn(live, `${badge(name, surface)}.click()`)
-    await waitFor(live, `document.activeElement === ${name === 'Flag' ? remove : input}`, 4000)
+    if (surface === 'list') await evalOn(live, `document.querySelector('${rowFor(sessionId)} .entity-row-btn').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))`)
+    await evalOn(live, `${badge(name, surface, sessionId)}.click()`)
+    await waitFor(live, `document.querySelector('[role=dialog][data-state=open]') && document.activeElement === ${name === 'Flag' ? remove : input}`, 4000)
   }
   async function typeValue(text: string) {
     await evalOn(live, `${input}.select()`)
@@ -72,7 +87,7 @@ try {
     await waitFor(live, `!${remove}`, 3000)
     if (saved) await waitFor(live, 'window.labelWrites.length > 0', 3000)
     // Allow queued blur events and the session file flush to finish.
-    await Bun.sleep(500)
+    await waitForDisk(id, expected)
     assert.deepEqual(await evalOn(live, 'window.labelWrites'), saved ? [expected] : [])
     assert.deepEqual(disk(), expected)
   }
@@ -173,9 +188,9 @@ try {
   for (const [before, draft, after] of [
     ['person::林', '新', 'person::新'],
     ['person', '新', 'person::新'],
-    ['due::2026-01-10', '2026-02-11', 'due::2026-02-11'],
   ] as const) {
     await switchSession(id)
+    await evalOn(live, 'window.labelWrites = []')
     await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:[${JSON.stringify(before)},'a']}, ${JSON.stringify(ws.id)})`)
     await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:[${JSON.stringify(before)},'a']}, ${JSON.stringify(ws.id)})`)
     await waitFor(live, 'window.labelWrites.length > 0')
@@ -186,23 +201,87 @@ try {
     }
     await typeValue(draft)
     await evalOn(live, 'window.dispatchEvent(new Event("blur"))')
-    await waitFor(live, 'window.labelWrites.length > 0')
+    await waitForDisk(id, [after, 'a'])
     assert.deepEqual(await evalOn(live, 'window.labelWrites'), [[after, 'a']], 'Window blur must commit exactly once to the original session')
     await switchSession(otherId)
-    await Bun.sleep(500)
-    assert.deepEqual(diskFor(id), [after, 'a'])
-    assert.deepEqual(diskFor(otherId), [before, 'a'])
+    await waitForDisk(id, [after, 'a'])
+    await waitForDisk(otherId, [before, 'a'])
   }
+
+  // Date drafts stay open and unchanged on a window blur. Switching sessions
+  // or unmounting the popover saves only complete dates.
+  for (const [draft, expected] of [
+    ['2026-02-1', ['due::2026-01-10', 'a']],
+    ['2026-', ['due::2026-01-10', 'a']],
+    ['2026-02-11', ['due::2026-02-11', 'a']],
+    ['12/2', ['due::2026-12-02', 'a']],
+    ['Feb 1', [inferredFebOne, 'a']],
+  ] as const) {
+    await switchSession(id)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['due::2026-01-10','a']}, ${JSON.stringify(ws.id)})`)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['due::2026-01-10','a']}, ${JSON.stringify(ws.id)})`)
+    await openBadge('Due', 'composer')
+    await typeValue(draft)
+    await evalOn(live, 'window.dispatchEvent(new Event("blur"))')
+    await waitFor(live, `document.querySelector('[role=dialog][data-state=open] input')?.value === ${JSON.stringify(draft)}`)
+    assert.deepEqual(await evalOn(live, 'window.labelWrites'), [])
+    await switchSession(otherId)
+    await waitForDisk(id, expected)
+    await waitForDisk(otherId, ['due::2026-01-10', 'a'])
+  }
+
+  // Enter is an explicit confirmation, so it saves the date recognized by the
+  // popover even when the text still looks like a partially typed ISO date.
+  await switchSession(id)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['due::2026-01-10','a']}, ${JSON.stringify(ws.id)})`)
+  await waitForDisk(id, ['due::2026-01-10', 'a'])
+  await openBadge('Due', 'composer')
+  await typeValue('2026-02-1')
+  await key('Enter', 13)
+  await check(['due::2026-02-01', 'a'])
+
+  // A label opened from another session's list row must restore focus to the
+  // usable chat input in the currently open session after every close action.
+  for (const action of ['enter', 'escape', 'remove'] as const) {
+    await switchSession(id)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+    await waitForDisk(otherId, ['person::林', 'a'])
+    await openBadge('Person', 'list', otherId)
+    if (action === 'enter') {
+      await typeValue('列表编辑')
+      await key('Enter', 13)
+    } else if (action === 'escape') {
+      await key('Escape', 27)
+    } else {
+      await click(remove)
+    }
+    await waitFor(live, `!${remove}`)
+    await waitFor(live, 'document.activeElement === document.querySelector(\'[data-tutorial="chat-input"][contenteditable=true]\')')
+  }
+
+  // Exercise the same draft-save path with a real click on a session row.
+  await switchSession(id)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await waitForDisk(id, ['person::林', 'a'])
+  await openBadge('Person', 'composer')
+  await typeValue('真实点击')
+  await waitFor(live, `document.querySelector(${JSON.stringify(`${rowFor(otherId)} .entity-row-btn`)})`)
+  await click(`document.querySelector(${JSON.stringify(`${rowFor(otherId)} .entity-row-btn`)})`)
+  await waitFor(live, `new URLSearchParams(location.search).get('route')?.endsWith('/${otherId}')`)
+  await waitForDisk(id, ['person::真实点击', 'a'])
+  await waitForDisk(otherId, ['person::林', 'a'])
+
   // Direct switching without a window blur must still unmount the old keyed
   // popover without allowing its draft to target the new session.
   await switchSession(id)
   await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
   await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
-  await waitFor(live, 'window.labelWrites.length > 0')
+  await waitForDisk(id, ['person::林', 'a'])
   await openBadge('Person', 'composer')
   await typeValue('程序切换')
   await switchSession(otherId)
-  await Bun.sleep(500)
+  await waitForDisk(id, ['person::程序切换', 'a'])
   assert.deepEqual(await evalOn(live, 'window.labelWrites'), [['person::程序切换', 'a']], 'Direct session switching must commit exactly once to the original session')
   assert.deepEqual(diskFor(id), ['person::程序切换', 'a'])
   assert.deepEqual(diskFor(otherId), ['person::林', 'a'])

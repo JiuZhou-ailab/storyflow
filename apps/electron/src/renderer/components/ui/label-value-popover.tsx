@@ -64,7 +64,7 @@ export function LabelValuePopover({
   const valueChangeRef = React.useRef(onValueChange)
   const removeRef = React.useRef(onRemove)
   const openRef = React.useRef(open)
-  const closeRef = React.useRef<(reason: 'save' | 'remove' | 'cancel') => void>(() => {})
+  const closeRef = React.useRef<(reason: 'save' | 'confirm' | 'remove' | 'cancel') => void>(() => {})
 
   draftRef.current = draft
   valueChangeRef.current = onValueChange
@@ -141,19 +141,34 @@ export function LabelValuePopover({
     return undefined
   }, [parsedDate, label.valueType, value])
 
+  /**
+   * Chrono accepts useful shorthand such as "Feb 1", while also resolving
+   * prefixes that are still being typed. Keep the latter as a draft when a
+   * normal dismissal or session unmount saves the popover.
+   */
+  function isCompleteDateDraft(text: string): boolean {
+    const trimmed = text.trim()
+    if (!trimmed) return true
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return true
+    if (/^\d{4}(?:-\d{0,2})?$/.test(trimmed) || /^\d{4}-\d{2}-\d$/.test(trimmed)) return false
+    // A year after a comma is incomplete until all four digits are present.
+    if (/^[A-Za-z]+\s+\d{1,2},\s*\d{1,3}$/.test(trimmed)) return false
+    return Boolean(parsedDateRef.current)
+  }
+
   // Focus can move inside the editor before a click (especially Remove).
   // Only dismissal decides whether to persist the draft.
-  function close(reason: 'save' | 'remove' | 'cancel') {
+  function close(reason: 'save' | 'confirm' | 'remove' | 'cancel') {
     if (closing.current) return
     closing.current = true
     openRef.current = false
     if (reason === 'remove') {
       removeRef.current?.()
-    } else if (reason === 'save' && edited.current) {
+    } else if ((reason === 'save' || reason === 'confirm') && edited.current) {
       const trimmed = draftRef.current.trim()
       if (label.valueType !== 'date' || !trimmed) {
         valueChangeRef.current?.(trimmed || undefined)
-      } else if (parsedDateRef.current) {
+      } else if (parsedDateRef.current && (reason === 'confirm' || isCompleteDateDraft(trimmed))) {
         valueChangeRef.current?.(format(parsedDateRef.current, 'yyyy-MM-dd'))
       }
     }
@@ -169,11 +184,15 @@ export function LabelValuePopover({
   }, [])
 
   // Switching applications blurs the window before a notification can select
-  // another session. Save and close now so the draft remains scoped to the
-  // session that opened this popover.
+  // another session. Text drafts save and close immediately. Date drafts stay
+  // open so an unfinished value remains available when the user returns. A
+  // later session switch or normal dismissal will save only a complete date.
   React.useEffect(() => {
     if (!open) return
-    const handleWindowBlur = () => closeRef.current('save')
+    const handleWindowBlur = () => {
+      if (label.valueType === 'date') return
+      closeRef.current('save')
+    }
     window.addEventListener('blur', handleWindowBlur)
     return () => {
       window.removeEventListener('blur', handleWindowBlur)
@@ -190,7 +209,7 @@ export function LabelValuePopover({
     if (e.key === 'Enter') {
       e.preventDefault()
       if (label.valueType === 'date' && draft.trim() && !parsedDate) return
-      close('save')
+      close('confirm')
     } else if (label.valueType === 'date' && e.key === 'ArrowDown') {
       e.preventDefault()
       setCalendarOpen(true)

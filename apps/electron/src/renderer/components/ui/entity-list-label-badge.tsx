@@ -10,11 +10,10 @@ interface EntityListLabelBadgeProps {
   entry: string
   label: LabelConfig
   rawValue?: string
-  sessionId?: string
   onLabelsChange?: (change: SessionLabelChange) => void
 }
 
-export function EntityListLabelBadge({ entry, label, rawValue, sessionId, onLabelsChange }: EntityListLabelBadgeProps) {
+export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }: EntityListLabelBadgeProps) {
   const [open, setOpen] = useState(false)
   const { isDark } = useTheme()
   const color = label.color ? resolveEntityColor(label.color, isDark) : null
@@ -26,7 +25,6 @@ export function EntityListLabelBadge({ entry, label, rawValue, sessionId, onLabe
       value={rawValue}
       open={open}
       onOpenChange={setOpen}
-      sessionId={sessionId}
       onValueChange={value => onLabelsChange?.({ action: 'edit', original: entry, entry: formatLabelEntry(label.id, value) })}
       onRemove={() => onLabelsChange?.({ action: 'remove', entry })}
     >
@@ -35,6 +33,7 @@ export function EntityListLabelBadge({ entry, label, rawValue, sessionId, onLabe
         tabIndex={0}
         className="shrink-0 h-[18px] max-w-[120px] px-1.5 text-[10px] font-medium rounded flex items-center whitespace-nowrap gap-0.5 cursor-pointer"
         onMouseDown={(e) => { e.stopPropagation(); e.preventDefault() }}
+        onClick={(e) => e.stopPropagation()}
         style={color ? {
           backgroundColor: `color-mix(in srgb, ${color} 6%, transparent)`,
           color: `color-mix(in srgb, ${color} 75%, var(--foreground))`,
