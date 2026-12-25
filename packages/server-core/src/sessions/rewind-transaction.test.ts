@@ -96,6 +96,38 @@ it('manual rewind refuses active work without clearing the queue', async () => {
   }
 })
 
+it('waits for stop cleanup before rewinding a message', async () => {
+  const { rootPath, manager, managed } = createHarness()
+  try {
+    const rewindUserMessage = jest.fn().mockResolvedValue(undefined)
+    managed.agent = { isProcessing: () => false, rewindUserMessage } as never
+    const piSessionsPath = join(rootPath, '.craft-agent', 'sessions', managed.id, '.pi-sessions')
+    mkdirSync(piSessionsPath, { recursive: true })
+    writeFileSync(join(piSessionsPath, 'session.jsonl'), '{}\n')
+
+    const stop = Promise.withResolvers<void>()
+    managed.stopRequested = true
+    managed.drainingStop = true
+    ;(manager as any).stopDrainWaiters.set(managed, {
+      generation: managed.processingGeneration,
+      promise: stop.promise,
+      resolve: stop.resolve,
+    })
+
+    const rewind = manager.rewindUserMessage(managed.id, 'user-2')
+    await Promise.resolve()
+    expect(rewindUserMessage).not.toHaveBeenCalled()
+
+    managed.stopRequested = false
+    managed.drainingStop = false
+    stop.resolve()
+    await expect(rewind).resolves.toEqual({ draftText: 'second' })
+    expect(rewindUserMessage).toHaveBeenCalledWith('user-2')
+  } finally {
+    rmSync(rootPath, { recursive: true, force: true })
+  }
+})
+
 it('rewinds through the existing idle Pi agent without resolving a new model runtime', async () => {
   const { rootPath, manager, managed } = createHarness()
   try {

@@ -260,6 +260,12 @@ export class SessionManager implements ISessionManager {
   private stopTimers = new Map<ManagedSession, ReturnType<typeof setTimeout>>()
   private readonly workspaceFreshness = new WorkspaceFreshness()
   private stoppingGenerations = new WeakMap<ManagedSession, number>()
+  /** Resolves only after a requested stop has completed its final transcript cleanup. */
+  private stopDrainWaiters = new Map<ManagedSession, {
+    generation: number
+    promise: Promise<void>
+    resolve: () => void
+  }>()
   private queuedReplays = new WeakMap<ManagedSession, object>()
   private queuedMessagePublications = new WeakMap<ManagedSession, Promise<void>>()
   // A later transcript write can succeed while a failed Stop still needs to be retried.
@@ -271,6 +277,37 @@ export class SessionManager implements ISessionManager {
     const timer = this.stopTimers.get(managed)
     if (timer) clearTimeout(timer)
     this.stopTimers.delete(managed)
+  }
+
+  private ensureStopDrainWaiter(managed: ManagedSession, generation: number): void {
+    const existing = this.stopDrainWaiters.get(managed)
+    if (existing?.generation === generation) return
+    const deferred = Promise.withResolvers<void>()
+    this.stopDrainWaiters.set(managed, {
+      generation,
+      promise: deferred.promise,
+      resolve: deferred.resolve,
+    })
+  }
+
+  private async waitForStopDrain(managed: ManagedSession): Promise<void> {
+    while (managed.stopRequested || managed.drainingStop) {
+      const waiter = this.stopDrainWaiters.get(managed)
+      if (waiter) {
+        await waiter.promise
+        return
+      }
+      // A stop request installs its waiter synchronously. Yield once for the
+      // watchdog path so a concurrent request cannot be observed in between.
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+    }
+  }
+
+  private resolveStopDrainWaiter(managed: ManagedSession, generation: number): void {
+    const waiter = this.stopDrainWaiters.get(managed)
+    if (waiter?.generation !== generation) return
+    this.stopDrainWaiters.delete(managed)
+    waiter.resolve()
   }
   /** Refresh the Host-owned Project snapshot before a Session operation or Pi lease. */
   private refreshSessionWorkspace(managed: ManagedSession): boolean {
@@ -598,6 +635,7 @@ export class SessionManager implements ISessionManager {
     managed.messages.push(timeoutMessage)
     managed.agent?.forceAbort(AbortReason.Timeout)
     managed.drainingStop = true
+    this.ensureStopDrainWaiter(managed, generation)
     this.sendEvent({
       type: 'error',
       sessionId,
@@ -2415,6 +2453,10 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Session ${sessionId} not found`)
     }
 
+    // Stop feedback is published before Pi has necessarily settled. Wait
+    // outside the runtime lock so stop cleanup can finish before validation.
+    await this.waitForStopDrain(managed)
+
     return this.withAgentRuntimeLock(
       managed,
       getOrCreateAgent => this.rewindUserMessageLocked(managed, userMessageId, getOrCreateAgent),
@@ -4133,6 +4175,7 @@ export class SessionManager implements ISessionManager {
     // Abort immediately, then let the generator drain its remaining events.
     managed.stopRequested = true
     managed.wasInterrupted = true
+    this.ensureStopDrainWaiter(managed, generation)
     managed.agent?.forceAbort(AbortReason.UserStop)
     this.cancelPendingUserQuestionsForSession(sessionId)
 
@@ -4186,6 +4229,8 @@ export class SessionManager implements ISessionManager {
 
       managed.stopRequested = true
       managed.wasInterrupted = true
+      const generation = managed.processingGeneration
+      this.ensureStopDrainWaiter(managed, generation)
 
       if (managed.agent) {
         managed.agent.forceAbort(AbortReason.Redirect)
@@ -4197,7 +4242,6 @@ export class SessionManager implements ISessionManager {
         reason: 'queued_handoff',
       }, managed.workspace.id)
 
-      const generation = managed.processingGeneration
       this.clearStopTimer(managed)
       const timer = setTimeout(() => {
         if (managed.processingGeneration === generation && managed.stopRequested && managed.isProcessing) {
@@ -4419,6 +4463,7 @@ export class SessionManager implements ISessionManager {
       return saved
     } finally {
       if (this.stoppingGenerations.get(managed) === generation) this.stoppingGenerations.delete(managed)
+      this.resolveStopDrainWaiter(managed, generation)
       releaseAdmission?.()
     }
   }
