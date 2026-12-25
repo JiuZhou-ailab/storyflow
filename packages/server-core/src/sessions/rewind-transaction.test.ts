@@ -161,28 +161,46 @@ it.each([
     writeFileSync(join(piSessionsPath, 'session.jsonl'), '{}\n')
 
     jest.useFakeTimers()
+    const rewindUserMessage = jest.fn()
+    ;(managed.agent as { rewindUserMessage: typeof rewindUserMessage }).rewindUserMessage = rewindUserMessage
     const internal = manager as any
-    const originalOnProcessingStopped = internal.onProcessingStopped.bind(manager)
-    const cleanups: Promise<unknown>[] = []
-    internal.onProcessingStopped = (...args: unknown[]) => {
-      const cleanup = originalOnProcessingStopped(...args)
-      cleanups.push(cleanup)
-      return cleanup
-    }
+    const originalProcessNextQueuedMessage = internal.processNextQueuedMessage
     try {
       await manager.cancelProcessing(managed.id)
       jest.advanceTimersByTime(5000)
-      nativeTurn.resolve()
-      await Promise.all(cleanups)
+
+      // The edit must begin while stop cleanup is still waiting for Pi. The
+      // state change below is made by the cleanup itself, immediately before
+      // it releases the stop-drain waiter.
+      const rewind = manager.rewindUserMessage(managed.id, 'user-2')
+      rewind.catch(() => {})
       if (state === 'processing') managed.isProcessing = true
       else {
         managed.awaitingPlanDecision = true
         managed.messageQueue.push({ message: 'queued after stop', messageId: 'queued-after-stop' })
       }
-      const rewind = manager.rewindUserMessage(managed.id, 'user-2')
+
+      if (state === 'processing') {
+        managed.messageQueue.push({ message: 'new turn', messageId: 'new-turn' })
+        internal.processNextQueuedMessage = () => {
+          managed.messageQueue.shift()
+          managed.processingGeneration++
+          managed.isProcessing = true
+        }
+      }
+
+      nativeTurn.resolve()
       await expect(rewind).rejects.toThrow('Cannot rewind while this conversation is processing or has queued messages')
+      expect(rewindUserMessage).not.toHaveBeenCalled()
+      expect(managed.messages.slice(0, 3).map(message => message.id)).toEqual(['user-1', 'assistant-1', 'user-2'])
+      if (state === 'queued') {
+        expect(managed.messageQueue.map(entry => entry.messageId)).toEqual(['queued-after-stop'])
+      } else {
+        expect(managed.messageQueue).toEqual([])
+        expect(managed.isProcessing).toBe(true)
+      }
     } finally {
-      internal.onProcessingStopped = originalOnProcessingStopped
+      internal.processNextQueuedMessage = originalProcessNextQueuedMessage
       jest.useRealTimers()
     }
   } finally {

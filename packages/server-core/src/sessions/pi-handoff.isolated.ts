@@ -188,13 +188,33 @@ async function runScenario(scenario: Scenario) {
       const stillRunning = oldChild.exitCode === null && oldChild.signalCode === null;
       if (scenario === 'host') await manager.cancelProcessing(sessionId);
       if (scenario === 'delete') {
+        const firstUserMessageId = (await manager.getSession(sessionId))?.messages
+          .find(message => message.role === 'user')?.id;
+        expect(firstUserMessageId).toBeDefined();
+        const rewind = manager.rewindUserMessage(sessionId, firstUserMessageId!);
+        const rewindResult = rewind.then(() => undefined, error => error);
         await manager.deleteSession(sessionId);
+        expect(await rewindResult).toBeInstanceOf(Error);
+        expect(oldChild.exitCode !== null || oldChild.signalCode !== null).toBe(true);
         expect(await manager.getSession(sessionId)).toBeNull();
+        expect(await Bun.file(getSessionPath(project, sessionId)).exists()).toBe(false);
         return;
       }
       if (scenario === 'exit') {
+        const firstUserMessageId = (await manager.getSession(sessionId))?.messages
+          .find(message => message.role === 'user')?.id;
+        expect(firstUserMessageId).toBeDefined();
+        const file = getSessionFilePath(project, sessionId);
+        const rewind = manager.rewindUserMessage(sessionId, firstUserMessageId!);
+        const rewindResult = rewind.then(() => undefined, error => error);
         await manager.shutdown();
-        expect(true).toBe(true);
+        expect(await rewindResult).toBeInstanceOf(Error);
+        expect(oldChild.exitCode !== null || oldChild.signalCode !== null).toBe(true);
+        const after = await readFile(file, 'utf8');
+        // Shutdown may append its normal tool/interruption records. The edit
+        // must not truncate the original user history while that cleanup runs.
+        expect(after).toContain('"content":"HANG"');
+        expect(after).toContain('"content":"Response interrupted"');
         return;
       }
       if (scenario === 'rewind') {
