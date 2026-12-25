@@ -78,7 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import type { SourcePositions } from "@/components/files/TextSource"
+import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
 import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
@@ -2365,7 +2365,7 @@ function AppShellContent({
     [novelDocumentTabs.paths, novelWorkspaceFileByPath, novelWorkspaceRoot],
   )
 
-  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchTarget & { path: string }) | null>(null)
+  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string }) | null>(null)
   const [novelDocumentReloadVersion, setNovelDocumentReloadVersion] = React.useState(0)
   // One draft per file; the view is only how it is shown. Markdown opens in the writing view.
   const [novelSourceViewPaths, setNovelSourceViewPaths] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -2592,7 +2592,13 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? { ...target, path: filePath } : null)
+    if (selected) setNovelSearchTarget(target ? {
+      ...target,
+      path: filePath,
+      // Completion belongs to this search across editor remounts and view changes.
+      onLocated: completedStatus => setNovelSearchTarget(current =>
+        current?.requestId === target.requestId ? { ...current, completedStatus } : current),
+    } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
     }

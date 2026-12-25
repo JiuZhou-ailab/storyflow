@@ -156,7 +156,7 @@ try {
   writeFileSync(projectFile,'# Project 原文\n')
   const chapterFile = join(project.rootPath,'chapter.md')
   writeFileSync(chapterFile,'# 第一章\n\n开头\n')
-  const longText = '长章节正文，记录阅读位置。\n'.repeat(500)
+  const longText = '长章节正文，记录阅读位置。\n'.repeat(500) + '这里有春风吹过。\n'
   writeFileSync(join(project.rootPath, 'long.txt'), longText)
   writeFileSync(join(project.rootPath, 'long.md'), longText)
   const projectSessions = join(project.rootPath,'.craft-agent','sessions')
@@ -307,15 +307,73 @@ try {
   await waitFor(live, longChapter)
   const scroller = `(${writingEditor}).closest('.tiptap-editor-content')`
   await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(703); ${scroller}.scrollTop = 3000`)
-  await evalOn(live, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
-  await waitFor(live, `!document.querySelector('[data-testid="chat-project-badge"]') && !${doc}`)
-  await evalOn(live, `document.querySelector('[data-testid="activity-projects"] button[title="新建任务"]').click()`)
-  await waitFor(live, `document.querySelector('[data-testid="chat-project-badge"]')`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  const visitFreeChat = async () => {
+    await evalOn(live, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
+    await waitFor(live, `!document.querySelector('[data-testid="chat-project-badge"]') && !${doc}`)
+    await evalOn(live, `document.querySelector('[data-testid="activity-projects"] button[title="新建任务"]').click()`)
+    await waitFor(live, `document.querySelector('[data-testid="chat-project-badge"]')`)
+    await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  }
+  await visitFreeChat()
   await clickProjectFile('long.md')
   await waitFor(live, longChapter)
   assert.deepEqual(await evalOn(live, `[${writingEditor}.editor.state.selection.head, ${scroller}.scrollTop]`), [703, 3000])
   console.log('PASS: writing caret and scroll survive a trip to free chat')
+
+  const capturePosition = async (name: string) => {
+    if (!process.env.CRAFT_E2E_SCREENSHOTS) return
+    const shot = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
+    writeFileSync(join(process.env.CRAFT_E2E_SCREENSHOTS, name + '.png'), Buffer.from(shot.data, 'base64'))
+  }
+  const search = async (name: string, writing: boolean) => {
+    await evalOn(live, `document.querySelector('[data-tutorial="activity-search"]').click()`)
+    await waitFor(live, `document.activeElement.matches('[cmdk-input]')`)
+    await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
+    const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value === ${JSON.stringify('file:' + join(project.rootPath, name))})`
+    await waitFor(live, hit, 5000)
+    await evalOn(live, `${hit}.click()`)
+    await waitFor(live, writing
+      ? `getSelection().toString() === '春风' && ${scroller}.scrollTop > 1000`
+      : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风' && ${source}.scrollTop > 1000`, 5000)
+  }
+  const switchView = async (label: string) => {
+    await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='${label}').click()`)
+    await waitFor(live, label === '写作' ? longChapter : `${source}?.value.startsWith('长章节')`)
+  }
+  for (const view of ['写作', '原文', 'txt']) {
+    const writing = view === '写作'
+    const name = view === 'txt' ? 'long.txt' : 'long.md'
+    if (view === '原文') await switchView('原文')
+    const move = writing
+      ? `${writingEditor}.editor.commands.setTextSelection(103); ${scroller}.scrollTop = 1000`
+      : `${source}.setSelectionRange(103,103); ${source}.scrollTop = 1000`
+    const position = writing
+      ? `[${writingEditor}.editor.state.selection.from, ${writingEditor}.editor.state.selection.to, ${scroller}.scrollTop]`
+      : `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`
+    await search(name, writing)
+    await capturePosition(view + '-hit')
+    await evalOn(live, move)
+    await visitFreeChat()
+    await waitFor(live, writing ? longChapter : `${doc} && ${source}?.value.startsWith('长章节')`, 5000)
+    assert.deepEqual(await evalOn(live, position), [103, 103, 1000], view + ' after free chat')
+    await capturePosition(view + '-return')
+    await search(name, writing)
+    await evalOn(live, move)
+    if (view !== 'txt') {
+      await switchView(writing ? '原文' : '写作')
+      await switchView(view)
+    } else {
+      await visitFreeChat()
+      await waitFor(live, `${doc} && ${source}?.value.startsWith('长章节')`)
+    }
+    assert.deepEqual(await evalOn(live, position), [103, 103, 1000], view + ' after second search and return')
+    await evalOn(live, writing ? `${writingEditor}.editor.view.focus()` : `${source}.focus()`)
+    const inserted = view + '新字'
+    await live.cdp.send('Input.insertText', { text: inserted }, live.sid)
+    const body = writing ? `${writingEditor}.textContent` : `${source}.value`
+    await waitFor(live, `${body}.includes('${inserted}') && ${body}.includes('这里有春风吹过')`, 5000)
+    console.log('PASS: one jump per search and safe typing after return in ' + view)
+  }
 
 } finally {
   await app?.close()

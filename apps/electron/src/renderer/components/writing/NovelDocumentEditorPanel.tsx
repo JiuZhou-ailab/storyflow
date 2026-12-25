@@ -5,7 +5,8 @@
 import * as React from 'react'
 import { AlertCircle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { DocumentSearchTarget, DocumentSearchLocation } from '@craft-agent/ui'
+import type { DocumentSearchRequest } from '../files/TextSource'
+import type { DocumentSearchLocation } from '@craft-agent/ui'
 import {
   buildNovelSelectionContext,
   formatNovelSelectionChatMessage,
@@ -31,7 +32,7 @@ export interface NovelDocumentEditorPanelProps {
   file?: NovelWorkspaceFile
   positions?: TiptapMarkdownEditorProps['positions']
   content: string
-  searchTarget?: DocumentSearchTarget
+  searchTarget?: DocumentSearchRequest
   loading: boolean
   editable?: boolean
   saving: boolean
@@ -71,8 +72,12 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const { t } = useTranslation()
   const [searchLocation, setSearchLocation] = React.useState<(DocumentSearchLocation & { requestId: string }) | null>(null)
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
-    if (searchTarget) setSearchLocation({ ...location, requestId: searchTarget.requestId })
+    if (!searchTarget) return
+    setSearchLocation({ ...location, requestId: searchTarget.requestId })
+    if (location.status === 'located' || location.status === 'relocated') searchTarget.onLocated?.(location.status)
   }, [searchTarget])
+  const searchStatus = searchTarget?.completedStatus
+    ?? (searchTarget && searchLocation?.requestId === searchTarget.requestId ? searchLocation.status : undefined)
   // Decided when text is loaded or changed outside. This editor's own snapshot coming
   // back as `content` must not lock the view while the author is typing.
   const emittedSnapshot = React.useRef<string | null>(null)
@@ -143,10 +148,10 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     <div className={cn('flex h-full min-w-0 flex-col bg-background', className)}
       data-document-path={file.path}
       data-document-loading={loading ? 'true' : 'false'}
-      data-document-search-state={searchTarget ? (searchLocation?.requestId === searchTarget.requestId ? searchLocation.status : 'pending') : undefined}>
-      {searchLocation && searchLocation.requestId === searchTarget?.requestId && searchLocation.status !== 'located' ? (
+      data-document-search-state={searchStatus ?? (searchTarget ? 'pending' : undefined)}>
+      {searchStatus && searchStatus !== 'located' ? (
         <div role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">
-          {t(`globalSearch.location.${searchLocation.status}`)}
+          {t(`globalSearch.location.${searchStatus}`)}
         </div>
       ) : null}
       {(sourceRequired || headerHidden) && !loading ? (
@@ -185,7 +190,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ariaLabel={file.path.split(/[\\/]/).pop()}
             loading={loading}
             positions={positions}
-            searchTarget={loading ? undefined : searchTarget}
+            searchTarget={loading || searchTarget?.completedStatus ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
             onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}

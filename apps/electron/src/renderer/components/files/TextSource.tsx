@@ -6,6 +6,12 @@ import { useTranslation } from 'react-i18next'
 import { locateSourceSearch, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
+// A successful jump leaves its status available for the notice, but no pending selection.
+export type DocumentSearchRequest = DocumentSearchTarget & {
+  completedStatus?: 'located' | 'relocated'
+  onLocated?: (status: 'located' | 'relocated') => void
+}
+
 export type SourcePositions = Map<string, {
   start: number
   end: number
@@ -18,7 +24,7 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   positions?: SourcePositions
   content: string
   onChange?: (content: string) => void
-  searchTarget?: DocumentSearchTarget
+  searchTarget?: DocumentSearchRequest
   label: string
   /** Wrap long lines. Meant for prose; code keeps its columns. */
   wrap?: boolean
@@ -50,7 +56,7 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   }, [positions, label])
 
   const lines = useMemo(() => content.split('\n'), [content])
-  const location = useMemo(() => searchTarget ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
+  const location = useMemo(() => searchTarget && !searchTarget.completedStatus ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
   const locatedRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!searchTarget || locatedRequest.current === searchTarget.requestId) return
@@ -69,13 +75,15 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
     }
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
-  }, [searchTarget?.requestId, location])
+    if (location.status === 'located' || location.status === 'relocated') searchTarget.onLocated?.(location.status)
+  }, [searchTarget, location])
+  const status = searchTarget?.completedStatus ?? location?.status
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.
   const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`
   const rowStyle = { paddingLeft: `calc(${gutterWidth} + 0.75rem)`, paddingRight: '0.75rem' }
-  return <div className="flex h-full min-h-0 flex-col" data-document-search-state={location?.status}>
-    {location && location.status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${location.status}`)}</div>}
+  return <div className="flex h-full min-h-0 flex-col" data-document-search-state={status}>
+    {status && status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${status}`)}</div>}
     <div className="relative flex min-h-0 flex-1 font-mono text-sm leading-6">
       {wrap ? <>
         <div aria-hidden="true" className="absolute inset-y-0 left-0 border-r border-border/40" style={{ width: gutterWidth }} />

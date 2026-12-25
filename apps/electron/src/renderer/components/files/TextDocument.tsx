@@ -8,7 +8,7 @@ import { splitFrontmatter, type DocumentSearchTarget } from '@craft-agent/ui'
 import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
 import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from './DocumentStatus'
-import { TextSource, type SourcePositions } from './TextSource'
+import { TextSource, type DocumentSearchRequest, type SourcePositions } from './TextSource'
 import { documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
 
 export function useDocumentState(model: DocumentModel): DocumentState {
@@ -128,7 +128,7 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
 
 /** Original-text view of a document; the bar is supplied by the host when it owns one. */
 export function TextDocumentSource({ model, state, searchTarget, positions }: {
-  model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchTarget; positions?: SourcePositions
+  model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchRequest; positions?: SourcePositions
 }) {
   const { t } = useTranslation()
   const page = state.page
