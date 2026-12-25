@@ -6,11 +6,11 @@ on:
         description: Hosted arm64 label to test
         type: choice
         required: true
-        options: [macos-latest, macos-15]
+        options: [macos-latest, macos-26]
 permissions: {}
 jobs:
   probe:
-    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-latest' }}
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 2
     steps:
       - run: |

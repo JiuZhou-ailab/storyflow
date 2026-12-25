@@ -53,7 +53,7 @@ gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 
 gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
 ```
 
-只有 probe 和 result 成功且摘要为 PASS 才算通过。仍在排队时没有结论，取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-15` 单独探测备用池。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+只有 probe 和 result 成功且摘要为 PASS 才算通过。仍在排队时没有结论，取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
 
 ## 触发正式发布
 
@@ -88,7 +88,11 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-arm64`、`build-intel`，`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-arm64-1`、`build-x64`，`build-windows`，`check-packages`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+
+完整发版时，arm64 在同一轮内按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮公开 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询失败、已开始执行、构建或验签等失败、人工取消整轮都不会再排。两种平台 hotfix 只补指定平台，每个缺失的架构最多构建一次。
+
+`check-packages` 要求本轮生成补包计划。已通过来源和 SHA256 校验的平台可跳过构建，其余目标架构必须恰好成功上传一次，运行 ID、尝试次数和提交 SHA 都要匹配。4 次都未分配到机器会明确报错并停止发布。草稿阶段选择 **Re-run all jobs** 重新检查已有包，不能只重跑失败的任务。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 
