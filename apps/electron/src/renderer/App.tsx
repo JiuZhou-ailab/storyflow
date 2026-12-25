@@ -73,6 +73,8 @@ import {
   removeSessionAtom,
   updateSessionAtom,
   replaceLoadedSessionAtom,
+  refreshSessionFromServerAtom,
+  requestSessionMessages,
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
   sessionMetaMapAtom,
@@ -570,20 +572,11 @@ function AppContent() {
 
     const refreshPromise = (async (): Promise<SessionRefreshResult> => {
       try {
-        const fresh = await window.electronAPI.getSessionMessages(sessionId)
-        if (!fresh) return 'failed'
-
-        const prevSession = store.get(sessionAtomFamily(sessionId))
-        const preservedStaleMessages = !!prevSession && prevSession.messages.length > 0 && (!fresh.messages || fresh.messages.length === 0)
-        const nextSession = preservedStaleMessages
-          ? { ...fresh, messages: prevSession.messages }
-          : fresh
-
-        clearStreamingState(sessionId)
-        replaceLoadedSession(nextSession)
-        syncSessionOptionsFromSession(nextSession)
-        void reconcilePermissionModeState(sessionId)
-        return preservedStaleMessages ? 'preserved_stale_messages' : 'refreshed'
+        return await store.set(refreshSessionFromServerAtom, sessionId, nextSession => {
+          clearStreamingState(sessionId)
+          syncSessionOptionsFromSession(nextSession)
+          void reconcilePermissionModeState(sessionId)
+        })
       } catch (err) {
         console.error(`[App] Failed to refresh session ${sessionId}:`, err)
         return 'failed'
@@ -596,7 +589,7 @@ function AppContent() {
     } finally {
       sessionRefreshInFlightRef.current.delete(sessionId)
     }
-  }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
+  }, [clearStreamingState, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
 
   const loadSessionsFromServer = useCallback(async (
     workspaceIdForLoad = windowWorkspaceId,
@@ -1215,23 +1208,24 @@ function AppContent() {
 
       // Session lifecycle events are handled explicitly (not by the agent event processor).
       if (event.type === 'session_created') {
-        window.electronAPI.getSessionMessages(sessionId)
-          .then((createdSession: Session | null) => {
-            if (createdSession) {
-              const currentSession = store.get(sessionAtomFamily(sessionId))
-              if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) return
-              const existingMeta = store.get(sessionMetaMapAtom).has(sessionId)
-              if (existingMeta) {
-                replaceLoadedSession(createdSession)
-              } else {
-                addSession(createdSession)
-              }
-              syncSessionOptionsFromSession(createdSession)
-              return
-            }
-            return window.electronAPI.getSessions().then(initializeSessions)
-          })
-          .catch((error: unknown) => console.error('Failed to handle session_created event:', error))
+        requestSessionMessages(sessionId, createdSession => {
+          if (!createdSession) {
+            // A list response contains empty shells. Don't reset already loaded chats.
+            void refreshSessionListMetadataFromServer({ removeMissing: false, reason: 'session_created' })
+            return null
+          }
+          const currentSession = store.get(sessionAtomFamily(sessionId))
+          if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) {
+            return currentSession?.messages.length ? currentSession : null
+          }
+          if (store.get(sessionMetaMapAtom).has(sessionId)) {
+            replaceLoadedSession(createdSession)
+          } else {
+            addSession(createdSession)
+          }
+          syncSessionOptionsFromSession(createdSession)
+          return createdSession
+        }).catch(error => console.error('Failed to handle session_created event:', error))
         return
       }
 
@@ -1306,7 +1300,7 @@ function AppContent() {
     updateSessionDirect,
     replaceLoadedSession,
     showSessionNotification,
-    initializeSessions,
+    refreshSessionListMetadataFromServer,
     addSession,
     maintainBaseSessionAfterRemoval,
     syncSessionOptionsFromSession,
@@ -1387,7 +1381,9 @@ function AppContent() {
         const session = store.get(sessionAtomFamily(sessionSelection.selected))
         if (session && (!session.messages || session.messages.length === 0)) {
           console.warn('[App] Active session still has no messages after stale reconnect refresh — forcing message reload')
-          await store.set(forceSessionMessagesReloadAtom, sessionSelection.selected)
+          await store.set(forceSessionMessagesReloadAtom, sessionSelection.selected).catch(error => {
+            console.error('[App] Failed to reload messages after reconnect:', error)
+          })
         } else if (session) {
           console.info(`[App] Stale reconnect recovery complete — active session has ${session.messages?.length ?? 0} messages`)
         }

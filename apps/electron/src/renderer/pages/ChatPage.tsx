@@ -25,7 +25,7 @@ import { usePendingPermission, usePendingCredential, usePendingUserQuestion, use
 import { rendererPerf } from '@/lib/perf'
 import { resolveFileLinkTarget } from '@/lib/platform'
 import { coerceInputText } from '@/lib/input-text'
-import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
+import { deriveSessionMessagesLoadState, sessionMessagesLoadError } from '@/lib/session-load'
 import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, sessionMessagesLoadedAtomFamily, sessionMetaAtomFamily, updateSessionAtom } from '@/atoms/sessions'
 import { activeSessionListSearchQueryAtom, sessionListSearchActiveAtom } from '@/atoms/session-list-search'
 import { llmConnectionsAtom, refreshLlmConnectionsAtom, workspaceDefaultLlmConnectionAtom } from '@/atoms/llm-connections'
@@ -168,17 +168,9 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
       ? forceMessagesReload(sessionId)
       : ensureMessagesLoaded(sessionId)
 
-    loadPromise
-      .then((loadedSession) => {
-        if (!cancelled && !loadedSession) {
-          setMessagesLoadError(t('chat.sessionMessagesUnavailable'))
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setMessagesLoadError(formatSessionLoadFailure(error))
-        }
-      })
+    void sessionMessagesLoadError(loadPromise, t('chat.sessionMessagesUnavailable')).then(error => {
+      if (!cancelled) setMessagesLoadError(error)
+    })
 
     return () => {
       cancelled = true
@@ -190,12 +182,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     setMessagesRetrying(true)
 
     try {
-      const loadedSession = await forceMessagesReload(sessionId)
-      if (!loadedSession) {
-        setMessagesLoadError(t('chat.sessionMessagesUnavailable'))
-      }
-    } catch (error) {
-      setMessagesLoadError(formatSessionLoadFailure(error))
+      setMessagesLoadError(await sessionMessagesLoadError(
+        forceMessagesReload(sessionId),
+        t('chat.sessionMessagesUnavailable'),
+      ))
     } finally {
       setMessagesRetrying(false)
     }

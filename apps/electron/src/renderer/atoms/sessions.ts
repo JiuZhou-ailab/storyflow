@@ -174,7 +174,7 @@ export const sessionMessagesLoadedAtomFamily = atomFamily(
  * start loading before the first completes and marks the session as loaded.
  * Module-level map since it tracks in-flight promises, not React state.
  */
-const sessionLoadingPromises = new Map<string, Promise<Session | null>>()
+const sessionLoadingPromises = new Map<string, PromiseWithResolvers<Session | null>>()
 
 // NOTE: sessionsAtom REMOVED to fix memory leak
 // The sessions array with messages was being retained by Jotai's internal state.
@@ -536,6 +536,57 @@ export const removeSessionAtom = atom(
 )
 
 /**
+ * Start a replacement fetch. Link callers immediately, so even a hung older IPC
+ * follows the replacement's success, null or rejection after cache cleanup.
+ * Keep all snapshot writes and related side effects in the synchronous callback.
+ */
+export function requestSessionMessages(
+  sessionId: string,
+  apply: (snapshot: Session | null) => Session | null,
+): Promise<Session | null> {
+  const previous = sessionLoadingPromises.get(sessionId)
+  const request = Promise.withResolvers<Session | null>()
+  sessionLoadingPromises.set(sessionId, request)
+  previous?.resolve(request.promise)
+
+  const isCurrentRequest = () => sessionLoadingPromises.get(sessionId) === request
+  async function fetchSnapshot() {
+    try {
+      const snapshot = await window.electronAPI.getSessionMessages(sessionId)
+      if (isCurrentRequest()) request.resolve(apply(snapshot))
+    } catch (error) {
+      if (isCurrentRequest()) request.reject(error)
+    } finally {
+      if (isCurrentRequest()) sessionLoadingPromises.delete(sessionId)
+    }
+  }
+  void fetchSnapshot()
+  return request.promise
+}
+
+/** Reconnect replaces the full session, including server-side processing state. */
+export const refreshSessionFromServerAtom = atom(
+  null,
+  async (get, set, sessionId: string, onRefresh: (session: Session) => void) => {
+    let preserved = false
+    const result = await requestSessionMessages(sessionId, fresh => {
+      if (!fresh) return null
+      const messages = get(sessionAtomFamily(sessionId))?.messages
+      let next = fresh
+      if (messages?.length && !fresh.messages?.length) {
+        preserved = true
+        next = { ...fresh, messages }
+      }
+      set(replaceLoadedSessionAtom, next)
+      onRefresh(next)
+      return next
+    })
+    if (!result) return 'failed' as const
+    return preserved ? 'preserved_stale_messages' as const : 'refreshed' as const
+  },
+)
+
+/**
  * Action atom: Load session messages if not already loaded
  * Returns the loaded session or current session if already loaded.
  * Uses promise deduplication to prevent redundant IPC calls from concurrent requests.
@@ -559,32 +610,16 @@ async function loadSessionMessages(
     const nextLoadedSessions = new Set(get(loadedSessionsAtom))
     nextLoadedSessions.delete(sessionId)
     set(loadedSessionsAtom, nextLoadedSessions)
-
-    // Clear any stale in-flight request so the caller gets a fresh fetch.
-    sessionLoadingPromises.delete(sessionId)
   } else {
-    const loadedSessions = get(loadedSessionsAtom)
-
-    // Already loaded, return current session
-    if (loadedSessions.has(sessionId)) {
+    const existing = sessionLoadingPromises.get(sessionId)
+    if (existing) return existing.promise
+    if (get(loadedSessionsAtom).has(sessionId)) {
       return get(sessionAtomFamily(sessionId))
     }
   }
 
-  // Check if already loading - return existing promise to deduplicate concurrent calls
-  const existingPromise = sessionLoadingPromises.get(sessionId)
-  if (existingPromise) {
-    return existingPromise
-  }
-
-  // A forced refresh can replace this request while IPC is pending.
-  const isCurrentRequest = (): boolean => sessionLoadingPromises.get(sessionId) === loadPromise
-  const loadPromise = (async (): Promise<Session | null> => {
-    // Fetch messages from main process
-    const loadedSession = await window.electronAPI.getSessionMessages(sessionId)
-    if (!isCurrentRequest() || !loadedSession) {
-      return get(sessionAtomFamily(sessionId))
-    }
+  return requestSessionMessages(sessionId, loadedSession => {
+    if (!loadedSession) return null
     set(restoreUserQuestionsAtom, loadedSession)
 
     // Merge messages and disk-only fields into existing session, preserving in-memory UI state.
@@ -645,18 +680,7 @@ async function loadSessionMessages(
     }
 
     return mergedSession
-  })()
-
-  // Cache the promise before awaiting
-  sessionLoadingPromises.set(sessionId, loadPromise)
-
-  try {
-    return await loadPromise
-  } finally {
-    if (isCurrentRequest()) {
-      sessionLoadingPromises.delete(sessionId)
-    }
-  }
+  })
 }
 
 export const ensureSessionMessagesLoadedAtom = atom(
@@ -764,6 +788,7 @@ export const unloadSessionTranscriptAtom = atom(
       set(loadedSessionsAtom, nextLoaded)
     }
 
+    sessionLoadingPromises.get(sessionId)?.resolve(null)
     sessionLoadingPromises.delete(sessionId)
 
     // Fire-and-forget: main may refuse (processing/queue). Renderer already dropped.

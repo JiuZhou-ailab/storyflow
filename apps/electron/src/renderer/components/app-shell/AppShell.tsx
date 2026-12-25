@@ -2847,7 +2847,10 @@ function AppShellContent({
     }
     reconcileSessionTranscriptWorkingSet(openIds)
     if (session.selected) {
-      void ensureMessagesLoaded(session.selected)
+      // ChatPage handles the shared request's error and retry UI.
+      void ensureMessagesLoaded(session.selected).catch(error => {
+        console.error('[AppShell] Failed to preload session messages:', error)
+      })
     }
   }, [session.selected, panelStack, ensureMessagesLoaded, reconcileSessionTranscriptWorkingSet])
 
