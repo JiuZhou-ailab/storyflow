@@ -22,6 +22,8 @@
   "auth.connectionRequired": "Conexión requerida",
   "auth.continue": "Continuar",
   "auth.enterApiCredentials": "Introduce las credenciales de API para continuar.",
+  "auth.initializationFailed": "No se pudo iniciar la autenticación: {{error}}",
+  "auth.initializationTimeout": "Se agotó el tiempo de espera de la solicitud.",
   "auth.somethingWentWrong": "Algo salió mal",
   "auth.somethingWentWrongRetry": "Algo salió mal. Toca para reintentar.",
   "automations.addAutomation": "Añadir automatización",

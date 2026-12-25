@@ -22,6 +22,8 @@
   "auth.connectionRequired": "Wymagane połączenie",
   "auth.continue": "Kontynuuj",
   "auth.enterApiCredentials": "Wprowadź dane uwierzytelniające API, aby kontynuować.",
+  "auth.initializationFailed": "Nie udało się zainicjować uwierzytelniania: {{error}}",
+  "auth.initializationTimeout": "Upłynął limit czasu żądania.",
   "auth.somethingWentWrong": "Coś poszło nie tak",
   "auth.somethingWentWrongRetry": "Coś poszło nie tak. Kliknij, aby spróbować ponownie.",
   "automations.addAutomation": "Dodaj automatyzację",

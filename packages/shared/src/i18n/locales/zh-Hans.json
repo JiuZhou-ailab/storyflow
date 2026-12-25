@@ -22,6 +22,8 @@
   "auth.connectionRequired": "需要连接",
   "auth.continue": "继续",
   "auth.enterApiCredentials": "输入 API 凭证以继续。",
+  "auth.initializationFailed": "鉴权初始化失败：{{error}}",
+  "auth.initializationTimeout": "请求超时。",
   "auth.somethingWentWrong": "出错了",
   "auth.somethingWentWrongRetry": "出错了，点击重试。",
   "automations.addAutomation": "添加自动化",

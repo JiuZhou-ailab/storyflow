@@ -8,6 +8,7 @@ import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
+import { saveSendMessageKeySetting } from '@/lib/input-settings'
 import { isMac } from '@/lib/platform'
 
 import {
@@ -66,7 +67,9 @@ export default function InputSettingsPage() {
   const handleSendMessageKeyChange = useCallback((value: string) => {
     const key = value as 'enter' | 'cmd-enter'
     setSendMessageKey(key)
-    window.electronAPI.setSendMessageKey(key)
+    void saveSendMessageKeySetting(key).catch(error => {
+      console.error('Failed to save send message key:', error)
+    })
   }, [])
 
   return (

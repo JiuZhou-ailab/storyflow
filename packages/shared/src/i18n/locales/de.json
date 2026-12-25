@@ -22,6 +22,8 @@
   "auth.connectionRequired": "Verbindung erforderlich",
   "auth.continue": "Weiter",
   "auth.enterApiCredentials": "API-Anmeldedaten eingeben, um fortzufahren.",
+  "auth.initializationFailed": "Authentifizierung konnte nicht initialisiert werden: {{error}}",
+  "auth.initializationTimeout": "Zeitüberschreitung bei der Anfrage.",
   "auth.somethingWentWrong": "Etwas ist schiefgelaufen",
   "auth.somethingWentWrongRetry": "Etwas ist schiefgelaufen. Zum Wiederholen tippen.",
   "automations.addAutomation": "Automatisierung hinzufügen",

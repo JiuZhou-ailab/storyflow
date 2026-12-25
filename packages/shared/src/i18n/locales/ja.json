@@ -22,6 +22,8 @@
   "auth.connectionRequired": "接続が必要です",
   "auth.continue": "続行",
   "auth.enterApiCredentials": "続行するには API 認証情報を入力してください。",
+  "auth.initializationFailed": "認証の初期化に失敗しました：{{error}}",
+  "auth.initializationTimeout": "リクエストがタイムアウトしました。",
   "auth.somethingWentWrong": "エラーが発生しました",
   "auth.somethingWentWrongRetry": "エラーが発生しました。タップして再試行してください。",
   "automations.addAutomation": "オートメーションを追加",

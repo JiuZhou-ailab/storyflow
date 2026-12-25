@@ -22,6 +22,8 @@
   "auth.connectionRequired": "Kapcsolat szükséges",
   "auth.continue": "Folytatás",
   "auth.enterApiCredentials": "A folytatáshoz add meg az API hitelesítő adatokat.",
+  "auth.initializationFailed": "A hitelesítés inicializálása sikertelen: {{error}}",
+  "auth.initializationTimeout": "A kérés túllépte az időkorlátot.",
   "auth.somethingWentWrong": "Valami hiba történt",
   "auth.somethingWentWrongRetry": "Valami hiba történt. Koppints az újrapróbáláshoz.",
   "automations.addAutomation": "Automatizálás hozzáadása",
