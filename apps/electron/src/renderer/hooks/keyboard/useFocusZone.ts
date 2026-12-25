@@ -52,10 +52,9 @@ export function useFocusZone({
 
   // Register zone on mount + stamp container with data attribute for DOM-based zone detection
   useEffect(() => {
-    if (!enabled) {
-      unregisterZone(zoneId)
-      return
-    }
+    // Cleanup removes our previous registration. An inactive panel must
+    // never unregister the active panel's zone on its own mount or render.
+    if (!enabled) return
 
     if (zoneRef.current) {
       zoneRef.current.setAttribute('data-focus-zone', zoneId)

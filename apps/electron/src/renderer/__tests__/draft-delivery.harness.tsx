@@ -15,6 +15,7 @@ import { buildEditPrompt, getEditConfig } from '@/components/ui/EditPopover'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeProvider } from '@/context/ThemeContext'
 import { UpdateCheckerProvider } from '@/hooks/useUpdateChecker'
+import * as storage from '@/lib/local-storage'
 import { navigate, routes } from '@/lib/navigate'
 import type { ElectronAPI, Message, Session, SessionEvent } from '../../shared/types'
 import { createDemoAdapter } from '../../../../webui/src/demo/adapter'
@@ -887,11 +888,67 @@ setupI18n([LanguageDetector, initReactI18next])
 Object.assign(window, {
   scenarioNames: Object.keys(scenarios),
   async runScenario(name: string) {
+    if (name === 'keyboard') overrides.getRuntimeEnvironment = () => 'electron'
     createRoot(document.getElementById('root')!).render(
       <Provider><ThemeProvider activeWorkspaceId={workspace.id}><UpdateCheckerProvider><App /><Toaster /></UpdateCheckerProvider></ThemeProvider></Provider>,
     )
     await open('chat')
     await settle()
+    if (name === 'keyboard') return
     return scenarios[name]!()
+  },
+})
+
+const replies: string[] = []
+Object.assign(window, {
+  replies,
+  prepareWorkspace() {
+    storage.set(storage.KEYS.writingWorkspaceVisible, true)
+    Object.assign(window, { sidebarBrowser: { command: async () => {}, subscribe: () => () => {} } })
+    sessions.get('chat')!.messages.push({
+      id: 'edit', role: 'tool', toolName: 'Edit', toolUseId: 'edit', toolStatus: 'completed',
+      toolInput: { file_path: '/demo-project/第01章.md', old_string: 'old', new_string: 'new' },
+      content: 'updated', turnId: 'edit', timestamp: 3,
+    })
+  },
+  async switchWorkspaceTab(tab: string) {
+    const tree = '[data-capability-panel=files] [data-focus-zone=sidebar]'
+    await until('visible files', () => document.querySelector(tree)?.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+    document.querySelector<HTMLElement>(`[data-capability="${tab}"]`)!.click()
+    await until(tab, () => document.querySelector(`[data-capability-panel="${tab}"][aria-hidden=false]`)
+      && document.querySelector(tree)?.checkVisibility() === false)
+  },
+  async waitForCompactChat() {
+    await until('collapsed navigator', () => window.innerWidth === 640
+      && document.querySelector('[data-panel-role=navigator]')?.getBoundingClientRect().width === 0)
+  },
+  async openSecondPanel() {
+    navigate(routes.view.allSessions('elsewhere'), { newPanel: true })
+    await until('second composer', () => textboxes().length === 2)
+    await settle()
+  },
+  async showRequest(kind: string, sessionId = 'chat') {
+    const panel = all('[data-focus-zone=chat]').find(el => el.innerText.includes('welcome to ' + sessionId))
+    const container = panel!.querySelector('.input-container')!
+    const editor = container.querySelector<HTMLElement>('[role=textbox]')!
+    const request = { sessionId, requestId: kind }
+    overrides.respondToPermission = async (_, id, allowed) => { replies.push(id + ':' + allowed); return true }
+    overrides.respondToCredential = async (_, id, response) => { replies.push(id + ':' + response.value); return true }
+    overrides.respondToUserQuestion = async (_, id, response) => { replies.push(id + ':' + response.answers.Pick); return true }
+    if (kind === 'credential') {
+      emit({ type: 'credential_request', sessionId, request: {
+        ...request, sourceName: 'Example', sourceSlug: 'example', type: 'credential', mode: 'bearer',
+      } })
+    } else if (kind === 'question') {
+      emit({ type: 'user_question_request', sessionId, request: {
+        ...request, questions: [{ header: 'Q', question: 'Pick', multiSelect: true, options: [{ label: 'A', description: 'A' }] }],
+      } })
+    } else {
+      emit({ type: 'permission_request', sessionId, request: {
+        ...request, toolName: 'Bash', description: kind, command: 'ls', type: kind === 'admin' ? 'admin_approval' : 'bash',
+      } })
+    }
+    await until(kind, () => container.hasAttribute('data-structured-input')
+      && !editor.isConnected && container.querySelector('button'))
   },
 })
