@@ -1169,6 +1169,68 @@ describe('PiEventAdapter', () => {
       expect(result.result).toBe('Success');
     });
 
+    it('uses a short success message for an empty text block with an image', () => {
+      const call = { toolCallId: 'empty-text-image', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: {
+          content: [
+            { type: 'text', text: '' },
+            { type: 'image', data: 'base64-image-data', mimeType: 'image/png' },
+          ],
+        },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+    });
+
+    it('uses a short success message for an empty text block with details', () => {
+      const call = { toolCallId: 'empty-text-details', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }], details: { structured: { value: 42 } } },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('Success');
+    });
+
+    it('omits empty text blocks when joining tool result text', () => {
+      const call = { toolCallId: 'joined-text', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [
+          { type: 'text', text: '' },
+          { type: 'text', text: 'hi' },
+          { type: 'text', text: '' },
+          { type: 'text', text: 'there' },
+        ] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('hi\nthere');
+    });
+
+    it('keeps an all-empty text result as an empty string', () => {
+      const call = { toolCallId: 'all-empty-text', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }, { type: 'text', text: '' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('');
+    });
+
     it('uses the latest progress when the final result has an empty text block', () => {
       const call = { toolCallId: 'empty-text-after-progress', toolName: 'extension_tool', args: {} };
       collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));

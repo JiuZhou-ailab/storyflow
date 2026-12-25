@@ -799,7 +799,9 @@ export class PiEventAdapter {
         typeof (item as { text?: unknown }).text === 'string',
       )
       .map((item) => item.text);
-    return texts.length > 0 ? texts.join('\n') : undefined;
+    if (texts.length === 0) return undefined;
+    const nonEmptyTexts = texts.filter((text) => text !== '');
+    return nonEmptyTexts.length > 0 ? nonEmptyTexts.join('\n') : '';
   }
 
   private hasToolResultText(result: unknown): boolean {
@@ -881,7 +883,7 @@ export class PiEventAdapter {
 
     // Preserve an explicitly returned blank text block when there is no
     // progress or other result to display (for example, an empty file).
-    if (!isError && text !== undefined) return text;
+    if (!isError && text !== undefined && !this.hasNonTextResult(result)) return text;
 
     // Images and structured details have no renderer-visible text. Keep the
     // result concise instead of serializing image data or internal metadata.
