@@ -6,7 +6,7 @@ import { readFileSync } from 'fs'
 import { beforeAll, describe, expect, it, mock } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
-import { initReactI18next } from 'react-i18next'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
 
 mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
 mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
@@ -60,4 +60,16 @@ describe('WorkspaceEmptyState', () => {
     expect(appShellSource).toContain('<WorkspaceDockLayout')
     expect(editorSource).not.toContain('WorkspaceEmptyState')
   })
+})
+
+it('uses the existing project prompt when files are present', () => {
+  const i18n = setupI18n().cloneInstance({ lng: 'zh-Hans' })
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <WorkspaceEmptyState workspaceName="故事" rootPath="/p" hasUserContent
+        onCreateFile={() => {}} onImportFiles={() => {}} onOpenSkills={() => {}} />
+    </I18nextProvider>,
+  )
+  expect(html).toContain('接下来想做什么？')
+  expect(html).toContain(i18n.t('chatOpening.project.readyHint'))
 })

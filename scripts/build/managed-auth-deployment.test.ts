@@ -149,7 +149,7 @@ describe('managed auth deployment', () => {
 
     // The positive Broker → Skills Registry canary must run on every release,
     // not only when managed auth is redeployed.
-    expect(releaseWorkflow).toMatch(/verify-managed-auth:[\s\S]*?with:\n\s+deploy: false\n\s+verify_skills_market_auth: true/)
+    expect(releaseWorkflow).toMatch(/verify-managed-auth:[\s\S]*?with:\n\s+deploy: false\n\s+verify_model_generation: false\n\s+verify_skills_market_auth: true/)
 
     const marketContracts = jobs['verify-market-contracts']
     expect(marketContracts).toBeDefined()

@@ -278,7 +278,7 @@ try {
   await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt').click()`)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('EACCES')`)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('权限不足')`)
   chmodSync(denied, 0o600)
   await clickActionsTrigger()
   await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${literal('common.retry')})`)

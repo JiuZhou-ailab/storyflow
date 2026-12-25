@@ -12,11 +12,13 @@ import {
   filterReviewableNovelFileChanges,
   getLatestNovelFileChangesFromMessages,
   getNovelFileChangeActivityKey,
+  getNovelFileChangeSignature,
   getNovelWorkspaceCandidateRoots,
   getNovelWorkspaceRelativePath,
   getNovelWorkspaceVisibleRootDirectories,
   mapSearchResultsToNovelWorkspaceFiles,
   mapNativeWorkspaceCatalog,
+  mergeNewWorkspacePaths,
   openNovelDocumentTab,
   closeNovelDocumentTab,
   closeOtherNovelDocumentTabs,
@@ -637,3 +639,18 @@ function change(filePath: string, overrides: Partial<FileChange> = {}): FileChan
     ...overrides,
   }
 }
+
+it('during generation only adds new paths and preserves the open file metadata', () => {
+  const old = { path: '/p/1.md', relativePath: '1.md', modifiedAt: 1 }
+  const added = { path: '/p/2.md', relativePath: '2.md' }
+  const before = { files: [old], directories: ['old'] }
+  const next = { files: [{ ...old, modifiedAt: 2 }, added], directories: ['new'] }
+  expect(mergeNewWorkspacePaths(before, next)).toEqual({ files: [old, added], directories: ['new', 'old'] })
+  expect(mergeNewWorkspacePaths(before, { files: [], directories: [] })).toEqual(before)
+})
+
+it('keeps the other session’s changes eligible for a disk read even for identical file and tool ids', () => {
+  const changes = [change('chapter.md')]
+  expect(getNovelFileChangeSignature('A', changes)).not.toBe(getNovelFileChangeSignature('B', changes))
+  expect(getNovelFileChangeSignature('B', [])).toBe('')
+})
