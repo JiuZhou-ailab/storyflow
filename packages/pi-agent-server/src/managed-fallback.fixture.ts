@@ -47,6 +47,7 @@ type FixtureOptions = {
   extraTools?: string[];
   maxRetries?: number;
   providerRetries?: number;
+  contextWindow?: number;
   disabled?: boolean;
   custom?: boolean;
   fixed?: boolean;
@@ -134,8 +135,9 @@ export async function fixture(
         name: id,
         reasoning: false,
         input: ["text"],
-        contextWindow:
-          index === 1 ? (options.candidateContext ?? 1_000_000) : 1_000_000,
+        contextWindow: index === 0
+          ? (options.contextWindow ?? 1_000_000)
+          : (options.candidateContext ?? 1_000_000),
         maxTokens: 8192,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         ...(options.catalog ? buildCustomEndpointModelDef(id, undefined, options.catalog.find(model => model.id === id)) : {}),
