@@ -71,9 +71,18 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
 }, ref) {
   const { t } = useTranslation()
   const sourceLocation = useSourceSearch(content, searchTarget)
+  const previousContent = React.useRef(content)
+  React.useEffect(() => {
+    if (previousContent.current !== content) {
+      searchTarget?.onContentChange?.(previousContent.current, content)
+      previousContent.current = content
+    }
+  }, [content, searchTarget])
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
     if (!searchTarget || !sourceLocation) return
-    searchTarget.onResult(location.from === undefined ? location : sourceLocation)
+    // Persist source offsets. TipTap's location uses ProseMirror positions,
+    // which cannot be mapped through a later Markdown serialization.
+    searchTarget.onResult(location.status === 'not-visible' ? location : sourceLocation)
   }, [searchTarget, sourceLocation])
   const result = searchTarget?.result
   const searchStatus = result?.status === 'not-visible' ? result.status

@@ -54,6 +54,52 @@ export function hasSearchAnchor(source: string, anchor?: DocumentSearchAnchor): 
   return false
 }
 
+/** Carry a selected source range through one content change. */
+export function mapSearchLocation(
+  previous: string,
+  next: string,
+  location?: DocumentSearchLocation,
+): DocumentSearchLocation | undefined {
+  if (!location || location.status === 'not-visible') return location
+  // A missed search has no tracked occurrence and must never be revived by
+  // later typing. A previously selected occurrence keeps its range while it is
+  // missing so an undo that restores that exact range can restore the status.
+  if (location.status === 'missing' && (!location.anchor?.match || location.from === undefined || location.to === undefined)) return location
+  if (location.from === undefined || location.to === undefined || previous === next) return location
+
+  let prefix = 0
+  const commonLength = Math.min(previous.length, next.length)
+  while (prefix < commonLength && previous[prefix] === next[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < previous.length - prefix
+    && suffix < next.length - prefix
+    && previous[previous.length - suffix - 1] === next[next.length - suffix - 1]
+  ) suffix += 1
+
+  const oldEnd = previous.length - suffix
+  const newEnd = next.length - suffix
+  const oldChangedLength = oldEnd - prefix
+  const delta = (newEnd - prefix) - oldChangedLength
+  const { from, to } = location
+
+  // An insertion at either edge is outside the hit. Any replacement or
+  // deletion touching a matched character invalidates this exact occurrence.
+  const restoreAt = prefix
+  if (location.status === 'missing' && location.anchor?.match
+    && next.slice(restoreAt, restoreAt + location.anchor.match.length) === location.anchor.match) {
+    return { ...location, status: 'located', from: restoreAt, to: restoreAt + location.anchor.match.length }
+  }
+  if (oldChangedLength === 0) {
+    if (prefix <= from) return { ...location, from: from + delta, to: to + delta }
+    if (prefix >= to) return location
+    return { ...location, status: 'missing', from: undefined, to: undefined }
+  }
+  if (oldEnd <= from) return { ...location, from: from + delta, to: to + delta }
+  if (prefix >= to) return location
+  return { ...location, status: 'missing' }
+}
+
 export function locateSourceSearch(source: string, target: DocumentSearchTarget): DocumentSearchLocation {
   const query = target.query.trim().replace(/\s+/g, ' ')
   if (!query) return { status: 'missing' }

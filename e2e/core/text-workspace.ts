@@ -480,6 +480,69 @@ try {
     console.log('PASS: one jump per search and safe typing after return in ' + view)
   }
 
+  // A selected occurrence is tracked by its edit history. Edits before, after,
+  // or on another paragraph keep it valid, while deleting that occurrence is
+  // missing even when another copy of the query remains. Undo restores it.
+  const tracked = '上方段落\n这里有春风吹过。\n下方也有春风\n'
+  writeFileSync(join(project.rootPath, 'tracked.md'), tracked)
+  writeFileSync(join(project.rootPath, 'tracked.txt'), tracked)
+  const trackedText = (writing: boolean) => writing ? `${writingEditor}.textContent` : `${source}.value`
+  const trackedSearch = async (name: string, writing: boolean) => {
+    const hit = await findHit(name)
+    await evalOn(live, `${hit}.click()`)
+    await waitFor(live, writing
+      ? `((state) => state && state.doc.textBetween(state.selection.from, state.selection.to) === '春风')(${writingEditor}?.editor.state)`
+      : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风'`, 5000)
+  }
+  for (const view of ['写作', '原文', 'txt']) {
+    const writing = view === '写作'
+    const name = view === 'txt' ? 'tracked.txt' : 'tracked.md'
+    await clickProjectFile(name)
+    if (view === '原文') {
+      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
+      await switchView('原文')
+    }
+    await waitFor(live, `${trackedText(writing)}?.includes('春风')`)
+    await trackedSearch(name, writing)
+    const insertBefore = writing
+      ? `${writingEditor}.editor.commands.insertContentAt(${writingEditor}.editor.state.selection.from, '前')`
+      : `(() => { const e=${source}; e.setSelectionRange(e.selectionStart,e.selectionStart); e.focus() })()`
+    if (writing) await evalOn(live, insertBefore)
+    else await live.cdp.send('Input.insertText', { text: '前' }, live.sid)
+    await waitFor(live, `${trackedText(writing)}?.includes('前春风')`)
+    await waitFor(live, `${searchState} !== 'missing'`)
+
+    if (writing) {
+      await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(1); ${writingEditor}.editor.commands.insertContent('新增行\\n')`)
+      await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(${writingEditor}.editor.state.doc.content.size - 1); ${writingEditor}.editor.commands.insertContent('后段改字')`)
+    } else {
+      await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(0,0) })()`)
+      await live.cdp.send('Input.insertText', { text: '新增行\n' }, live.sid)
+      await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(e.value.length,e.value.length) })()`)
+      await live.cdp.send('Input.insertText', { text: '后段改字' }, live.sid)
+    }
+    await waitFor(live, `${trackedText(writing)}?.includes('后段改字')`)
+    await waitFor(live, `${searchState} !== 'missing'`)
+
+    if (writing) {
+      await evalOn(live, `(() => { const e=${writingEditor}.editor; const text=e.state.doc.textBetween(0,e.state.doc.content.size,'\\n'); const p=text.indexOf('春风'); e.commands.setTextSelection(p+1,p+3); e.commands.deleteSelection() })()`)
+    } else {
+      await evalOn(live, `(() => { const e=${source}; const p=e.value.indexOf('春风'); e.focus(); e.setSelectionRange(p,p+2) })()`)
+      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }, live.sid)
+      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }, live.sid)
+    }
+    await waitFor(live, `${searchState} === 'missing'`)
+    if (writing) {
+      await evalOn(live, `${writingEditor}.editor.commands.undo()`)
+    } else {
+      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
+      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
+    }
+    await waitFor(live, `${trackedText(writing)}?.includes('春风')`)
+    await waitFor(live, `${searchState} !== 'missing'`)
+    console.log('PASS: tracked hit survives outside edits and undo in ' + view)
+  }
+
 } finally {
   server.stop(true)
   await app?.close()

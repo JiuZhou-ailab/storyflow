@@ -3,7 +3,7 @@
 // pos: File view only; content ownership and persistence belong to its caller
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { hasSearchAnchor, locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
+import { locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
 // The first attempt consumes the jump, even on a miss. A hidden Markdown
@@ -11,21 +11,18 @@ import { cn } from '@/lib/utils'
 export type DocumentSearchRequest = DocumentSearchTarget & {
   result?: DocumentSearchLocation
   onResult: (result: DocumentSearchLocation) => void
+  onContentChange?: (previous: string, next: string) => void
 }
 
 export function useSourceSearch(content: string, target?: DocumentSearchRequest) {
   return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
 }
 
-export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+export function searchNotice(_content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
   if (!result) return location?.status
-  // A search that did not select anything remains a miss even if the query is
-  // later typed into the document. The next explicit search gets a new result.
-  if (result.status === 'missing') return 'missing'
-  if (result.status === 'not-visible') return 'not-visible'
-  // The selected occurrence is identified by its surrounding text, rather than
-  // its offset. Edits before it therefore do not make a valid hit stale.
-  return hasSearchAnchor(content, result.anchor) ? undefined : 'missing'
+  // The owning document state advances this result through every content
+  // change. Its status is the source of truth across remounts.
+  return result.status === 'missing' || result.status === 'not-visible' ? result.status : undefined
 }
 
 export type SourcePositions = Map<string, {
@@ -48,6 +45,13 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
   const gutter = useRef<HTMLDivElement>(null)
+  const previousContent = useRef(content)
+  useEffect(() => {
+    if (previousContent.current !== content) {
+      searchTarget?.onContentChange?.(previousContent.current, content)
+      previousContent.current = content
+    }
+  }, [content, searchTarget])
   // The document key remounts the textarea before React can overwrite its selection.
   // Restore without focus, before any explicit search request below.
   useLayoutEffect(() => {

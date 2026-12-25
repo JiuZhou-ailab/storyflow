@@ -3,7 +3,7 @@ import { requestDocumentLeave } from '../files/text-document-state'
 // output: Responsive shell with project writing panels, compact project editor, and Free Conversation file docks
 // pos: Top-level renderer layout coordinator for workspace navigation
 
-import type { DocumentSearchTarget } from '@craft-agent/ui'
+import { mapSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import * as React from "react"
 import { useTranslation, Trans } from "react-i18next"
 import { useRef, useEffect, useCallback, useMemo } from "react"
@@ -2598,6 +2598,11 @@ function AppShellContent({
       // Completion belongs to this search across editor remounts and view changes.
       onResult: result => setNovelSearchTarget(current =>
         current?.requestId === target.requestId ? { ...current, result } : current),
+      onContentChange: (previous, next) => setNovelSearchTarget(current => {
+        if (current?.requestId !== target.requestId || !current.result) return current
+        const result = mapSearchLocation(previous, next, current.result)
+        return result === current.result ? current : { ...current, result }
+      }),
     } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
