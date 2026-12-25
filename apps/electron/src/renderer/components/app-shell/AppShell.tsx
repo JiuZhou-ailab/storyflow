@@ -2596,8 +2596,8 @@ function AppShellContent({
       ...target,
       path: filePath,
       // Completion belongs to this search across editor remounts and view changes.
-      onLocated: completedStatus => setNovelSearchTarget(current =>
-        current?.requestId === target.requestId ? { ...current, completedStatus } : current),
+      onResult: result => setNovelSearchTarget(current =>
+        current?.requestId === target.requestId ? { ...current, result } : current),
     } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()

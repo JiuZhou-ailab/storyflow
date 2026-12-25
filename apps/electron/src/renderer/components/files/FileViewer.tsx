@@ -5,10 +5,10 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { documentErrorMessage, TextDocument } from './TextDocument'
-import { TextSource } from './TextSource'
+import { TextSource, type DocumentSearchRequest } from './TextSource'
 import { ExternalLink, FileText } from 'lucide-react'
 import { externalFileIcon } from './external-file-icon'
-import { Spinner, type DocumentSearchTarget } from '@craft-agent/ui'
+import { Spinner } from '@craft-agent/ui'
 import { classifyFile, isVideoFile } from '@craft-agent/ui/file-classification'
 import { useTheme } from '@/hooks/useTheme'
 import type { FilePreviewState } from '@/hooks/useLinkInterceptor'
@@ -25,7 +25,7 @@ interface FileViewerProps {
   path: string | null
   /** Safe user-facing label (e.g. group / relative path) shown instead of raw system paths. */
   displayPath?: string
-  searchTarget?: DocumentSearchTarget
+  searchTarget?: DocumentSearchRequest
   onOpenExternal?: (path: string) => void
   onClose?: () => void
   externalPreviewHint?: string

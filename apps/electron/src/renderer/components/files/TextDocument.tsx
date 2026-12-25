@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { splitFrontmatter, type DocumentSearchTarget } from '@craft-agent/ui'
+import { splitFrontmatter } from '@craft-agent/ui'
 import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
 import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from './DocumentStatus'
@@ -147,7 +147,7 @@ export function TextDocumentSource({ model, state, searchTarget, positions }: {
 }
 
 export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarget, leading }: {
-  path: string; workspaceId: string; sessionId?: string; refresh?: string | number; searchTarget?: DocumentSearchTarget; leading?: ReactNode
+  path: string; workspaceId: string; sessionId?: string; refresh?: string | number; searchTarget?: DocumentSearchRequest; leading?: ReactNode
 }) {
   const model = useMemo(() => documentModel(workspaceId, { path, sessionId }), [workspaceId, path, sessionId])
   const state = useDocumentState(model)

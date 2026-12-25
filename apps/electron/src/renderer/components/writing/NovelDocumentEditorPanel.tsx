@@ -5,7 +5,7 @@
 import * as React from 'react'
 import { AlertCircle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { DocumentSearchRequest } from '../files/TextSource'
+import { searchNotice, useSourceSearch, type DocumentSearchRequest } from '../files/TextSource'
 import type { DocumentSearchLocation } from '@craft-agent/ui'
 import {
   buildNovelSelectionContext,
@@ -70,14 +70,14 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   className,
 }, ref) {
   const { t } = useTranslation()
-  const [searchLocation, setSearchLocation] = React.useState<(DocumentSearchLocation & { requestId: string }) | null>(null)
+  const sourceLocation = useSourceSearch(content, searchTarget)
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
-    if (!searchTarget) return
-    setSearchLocation({ ...location, requestId: searchTarget.requestId })
-    if (location.status === 'located' || location.status === 'relocated') searchTarget.onLocated?.(location.status)
-  }, [searchTarget])
-  const searchStatus = searchTarget?.completedStatus
-    ?? (searchTarget && searchLocation?.requestId === searchTarget.requestId ? searchLocation.status : undefined)
+    if (!searchTarget || !sourceLocation) return
+    searchTarget.onResult(location.from === undefined ? location : sourceLocation)
+  }, [searchTarget, sourceLocation])
+  const result = searchTarget?.result
+  const searchStatus = result?.status === 'not-visible' ? result.status
+    : result && searchNotice(sourceLocation, result)
   // Decided when text is loaded or changed outside. This editor's own snapshot coming
   // back as `content` must not lock the view while the author is typing.
   const emittedSnapshot = React.useRef<string | null>(null)
@@ -190,7 +190,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ariaLabel={file.path.split(/[\\/]/).pop()}
             loading={loading}
             positions={positions}
-            searchTarget={loading || searchTarget?.completedStatus ? undefined : searchTarget}
+            searchTarget={loading || result ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
             onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}

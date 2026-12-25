@@ -1,6 +1,6 @@
 // input: Built Electron app and an isolated conversation with real text files
 // output: Raw text, autosave, conflict choice, multi-file navigation and Markdown snapshot acceptance
-// pos: Offline Electron acceptance for the file workspace; no provider calls
+// pos: Offline Electron acceptance for the file workspace; loopback model only
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, realpathSync } from 'node:fs'
@@ -9,6 +9,23 @@ import { join, resolve } from 'node:path'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
 const fixture = mkdtempSync(join(tmpdir(), 'storyflow-text-workspace-'))
 let app: LaunchedApp | undefined
+const connection = 'perf-fixture-connection'
+let command = ''
+const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+  const body = await request.json() as { tools?: { function: { name: string } }[] }
+  const shell = body.tools?.find(tool => /^bash$/i.test(tool.function.name))
+  const run = shell && command.length > 0
+  const delta = run ? { tool_calls: [{ index: 0, id: 'edit_' + Date.now(), type: 'function',
+    function: { name: shell.function.name, arguments: JSON.stringify({ command }) },
+  }] } : { content: '完成' }
+  if (run) command = ''
+  const sse = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({
+    id: 'offline-edit', model: connection, choices: [{ index: 0, delta, finish_reason }],
+  })}\n\n`
+  return new Response(sse(delta, null) + sse({}, run ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  })
+} })
 try {
   execFileSync(process.execPath, ['run', 'scripts/perf/generate-fixture.ts', '--out', fixture, '--scale', '0.01'], { cwd: resolve(import.meta.dirname, '../..'), stdio: 'pipe' })
   const configPath = join(fixture, 'config.json')
@@ -151,7 +168,18 @@ try {
   await live.close(); app = undefined
   const projectFixture = join(fixture,'project-run')
   execFileSync(process.execPath, ['run', 'scripts/perf/generate-fixture.ts', '--out', projectFixture, '--scale', '0.01'], { cwd: resolve(import.meta.dirname, '../..'), stdio: 'pipe' })
-  const project = JSON.parse(readFileSync(join(projectFixture,'config.json'),'utf8')).workspaces[0]
+  const projectConfigPath = join(projectFixture, 'config.json')
+  const projectConfig = JSON.parse(readFileSync(projectConfigPath, 'utf8'))
+  const project = projectConfig.workspaces[0]
+  projectConfig.llmConnections = [{ slug: connection, name: 'Offline edit', providerType: 'pi_compat',
+    baseUrl: `http://127.0.0.1:${server.port}/v1`, authType: 'none', models: [connection], defaultModel: connection,
+    customEndpoint: { api: 'openai-completions' }, createdAt: Date.now() }]
+  projectConfig.defaultLlmConnection = connection
+  writeFileSync(projectConfigPath, JSON.stringify(projectConfig))
+  const initial = '开头\n\n这里有春风吹过。'
+  for (const name of ['remove.md', 'remove.txt', 'move.md', 'move.txt', 'miss.md', 'miss.txt', 'writing.md']) {
+    writeFileSync(join(project.rootPath, name), initial)
+  }
   const projectFile = join(project.rootPath,'editor-acceptance.txt')
   writeFileSync(projectFile,'# Project 原文\n')
   const chapterFile = join(project.rootPath,'chapter.md')
@@ -164,7 +192,7 @@ try {
   const transcript = join(projectSessions,projectSession,'session.jsonl')
   const header = JSON.parse(readFileSync(transcript,'utf8').split('\n')[0]!)
   const message = {id:'file-link',type:'assistant',content:'[editor-acceptance.txt]('+projectFile+')',timestamp:Date.now()}
-  writeFileSync(transcript,JSON.stringify({...header,messageCount:1,lastFinalMessageId:'file-link',lastMessageRole:'assistant'})+'\n'+JSON.stringify(message)+'\n')
+  writeFileSync(transcript,JSON.stringify({...header,model:connection,permissionMode:'ask',messageCount:1,lastFinalMessageId:'file-link',lastMessageRole:'assistant'})+'\n'+JSON.stringify(message)+'\n')
   app = await launchApp(projectFixture); live = app
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `window.electronAPI.switchWorkspace(${JSON.stringify(project.id)})`)
@@ -178,6 +206,102 @@ try {
     await waitFor(live, row)
     await evalOn(live, `${row}.click()`)
   }
+  const doc = `document.querySelector('[data-testid="text-document"]')`
+  const writingEditor = `${doc}?.querySelector('[contenteditable="true"]')`
+  const source = `${doc}.querySelector('[data-testid="text-source"]')`
+  const findHit = async (name: string) => {
+    await evalOn(live, `document.querySelector('[data-tutorial="activity-search"]').click()`)
+    await waitFor(live, `document.activeElement.matches('[cmdk-input]')`)
+    await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
+    const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value === ${JSON.stringify('file:' + join(project.rootPath, name))})`
+    await waitFor(live, hit, 5000)
+    return hit
+  }
+  const visitFreeChat = async () => {
+    await evalOn(live, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
+    await waitFor(live, `!document.querySelector('[data-testid="chat-project-badge"]') && !${doc}`)
+    await evalOn(live, `document.querySelector('[data-testid="activity-projects"] button[title="新建任务"]').click()`)
+    await waitFor(live, `document.querySelector('[data-testid="chat-project-badge"]')`)
+    await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  }
+  const capturePosition = async (name: string) => {
+    if (!process.env.CRAFT_E2E_SCREENSHOTS) return
+    const shot = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
+    writeFileSync(join(process.env.CRAFT_E2E_SCREENSHOTS, name + '.png'), Buffer.from(shot.data, 'base64'))
+  }
+  const searchState = `${doc}?.querySelector('[data-document-search-state]')?.dataset.documentSearchState`
+  for (const name of ['remove.md', 'remove.txt', 'move.md', 'move.txt']) {
+    const file = join(project.rootPath, name)
+    await clickProjectFile(name)
+    if (name.endsWith('.md')) {
+      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
+      await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+    }
+    await waitFor(live, `${source}?.value === ${JSON.stringify(initial)}`)
+    const removed = name.startsWith('remove')
+    const next = removed ? initial.replace('春风', '微风') : '新增段落\n\n' + initial
+    await capturePosition(name + '-before')
+    let hit = removed ? await findHit(name) : ''
+    if (name === 'remove.md' || name === 'move.txt') {
+      await evalOn(live, `window.electronAPI.sessionCommand('${projectSession}', {type:'setPermissionMode', mode:'allow-all'})`)
+      const edit = `printf '%s' '${next}' > ${name}`
+      command = edit
+      await evalOn(live, `window.electronAPI.sendMessage('${projectSession}', '修改${name}')`)
+      // Model startup and tool execution are separate from the editor's autosave delay.
+      const deadline = Date.now() + 30_000
+      for (;;) {
+        const tool = await evalOn(live, `window.electronAPI.getSessionMessages('${projectSession}').then(session =>
+          session.messages.find(message => message.role === 'tool' && message.toolInput?.command === ${JSON.stringify(edit)}))`)
+        if (tool?.toolStatus === 'completed') break
+        if (tool?.isError || Date.now() > deadline) throw new Error(`Session edit failed for ${name}: ${JSON.stringify(tool)}`)
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      assert.equal(readFileSync(file, 'utf8'), next)
+    } else {
+      writeFileSync(file, next)
+    }
+    if (!removed) hit = await findHit(name)
+    assert.equal(await evalOn(live, `${source}.value`), initial)
+    await evalOn(live, `${hit}.click()`)
+    await waitFor(live, `${source}?.value === ${JSON.stringify(next)}`)
+    assert.equal(await evalOn(live, searchState), removed ? 'missing' : 'located', name)
+    assert.equal(await evalOn(live, `${doc}.querySelector('[data-document-search-state] [role="status"]')?.textContent ?? ''`),
+      removed ? '文件内容已变化，原搜索命中已失效。' : '', name)
+    await capturePosition(name + '-after')
+    console.log('PASS: current search notice after disk edit in ' + name)
+  }
+  for (const name of ['writing.md', 'miss.md', 'miss.txt']) {
+    const file = join(project.rootPath, name)
+    const writing = name === 'writing.md'
+    if (name === 'miss.md') {
+      await clickProjectFile(name)
+      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
+      await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+      await clickProjectFile('editor-acceptance.txt')
+      await waitFor(live, `${source}?.value.includes('Project')`)
+    }
+    const hit = await findHit(name)
+    writeFileSync(file, '开头')
+    await evalOn(live, `${hit}.click()`)
+    await waitFor(live, `${searchState} === 'missing' && ${writing ? writingEditor : source}`)
+    await evalOn(live, writing
+      ? `${writingEditor}.editor.commands.setTextSelection(1); ${writingEditor}.editor.view.focus()`
+      : `${source}.focus(); ${source}.setSelectionRange(0,0)`)
+    await live.cdp.send('Input.insertText', { text: '写到春风' }, live.sid)
+    await waitDisk(file, '写到春风开头')
+    if (writing) {
+      await visitFreeChat()
+      await waitFor(live, `${writingEditor}?.textContent === '写到春风开头' && ${searchState} && ${searchState} !== 'pending'`)
+      await evalOn(live, `${writingEditor}.editor.view.focus()`)
+    }
+    const selection = writing
+      ? `[${writingEditor}.editor.state.selection.from, ${writingEditor}.editor.state.selection.to]`
+      : `[${source}.selectionStart, ${source}.selectionEnd]`
+    assert.deepEqual(await evalOn(live, selection), writing ? [5, 5] : [4, 4], name)
+    await live.cdp.send('Input.insertText', { text: '又绿' }, live.sid)
+    await waitDisk(file, '写到春风又绿开头')
+    console.log('PASS: typing after a missing search saves every character in ' + name)
+  }
   await clickProjectFile('editor-acceptance.txt')
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === ${JSON.stringify('# Project 原文\n')}`).catch(async error => { console.log(await evalOn(live, 'document.body.innerText')); throw error })
   await evalOn(live, `(() => { const e=document.querySelector('[data-testid="text-source"]'); e.focus(); e.setSelectionRange(0,e.value.length) })()`)
@@ -186,10 +310,9 @@ try {
   await waitFor(live, `${status} === '已保存'`)
   console.log('PASS: Project tree opens original text and saves through the same editor')
 
-  const doc = `document.querySelector('[data-testid="text-document"]')`
   await clickProjectFile('chapter.md')
   await waitFor(live, `${doc}?.dataset.documentView === 'writing' && ${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('开头')`)
-  await evalOn(live, `(() => { const e=${doc}.querySelector('[contenteditable="true"]'); e.focus(); const r=document.createRange(); r.selectNodeContents(e); r.collapse(false); const s=getSelection(); s.removeAllRanges(); s.addRange(r) })()`)
+  await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(${writingEditor}.editor.state.doc.content.size - 1); ${writingEditor}.editor.view.focus()`)
   await live.cdp.send('Input.insertText', {text:'写作视图输入'},live.sid)
   // Writing view autosaves; no explicit save is needed.
   const deadline = Date.now() + 5000
@@ -207,7 +330,6 @@ try {
   await waitFor(live, `${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('agent 改写')`)
   console.log('PASS: Markdown writing and source views share one autosaved draft that follows disk changes')
 
-  const writingEditor = `${doc}?.querySelector('[contenteditable="true"]')`
   const projectFileRow = (name: string) =>
     `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes(${JSON.stringify(name)}))`
   const clearChapter = `(() => {
@@ -281,7 +403,6 @@ try {
   assert.equal(readFileSync(irregularFile,'utf8'), irregularExternal)
   console.log('PASS: viewing irregular Markdown in either view never rewrites its bytes')
 
-  const source = `${doc}.querySelector('[data-testid="text-source"]')`
   const openSource = async (name: string) => {
     await clickProjectFile(name)
     await waitFor(live, `${source}?.getAttribute('aria-label').endsWith('/${name}') && ${source}.value.startsWith('长章节')`)
@@ -307,33 +428,17 @@ try {
   await waitFor(live, longChapter)
   const scroller = `(${writingEditor}).closest('.tiptap-editor-content')`
   await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(703); ${scroller}.scrollTop = 3000`)
-  const visitFreeChat = async () => {
-    await evalOn(live, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
-    await waitFor(live, `!document.querySelector('[data-testid="chat-project-badge"]') && !${doc}`)
-    await evalOn(live, `document.querySelector('[data-testid="activity-projects"] button[title="新建任务"]').click()`)
-    await waitFor(live, `document.querySelector('[data-testid="chat-project-badge"]')`)
-    await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
-  }
   await visitFreeChat()
   await clickProjectFile('long.md')
   await waitFor(live, longChapter)
   assert.deepEqual(await evalOn(live, `[${writingEditor}.editor.state.selection.head, ${scroller}.scrollTop]`), [703, 3000])
   console.log('PASS: writing caret and scroll survive a trip to free chat')
 
-  const capturePosition = async (name: string) => {
-    if (!process.env.CRAFT_E2E_SCREENSHOTS) return
-    const shot = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
-    writeFileSync(join(process.env.CRAFT_E2E_SCREENSHOTS, name + '.png'), Buffer.from(shot.data, 'base64'))
-  }
   const search = async (name: string, writing: boolean) => {
-    await evalOn(live, `document.querySelector('[data-tutorial="activity-search"]').click()`)
-    await waitFor(live, `document.activeElement.matches('[cmdk-input]')`)
-    await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
-    const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value === ${JSON.stringify('file:' + join(project.rootPath, name))})`
-    await waitFor(live, hit, 5000)
+    const hit = await findHit(name)
     await evalOn(live, `${hit}.click()`)
     await waitFor(live, writing
-      ? `getSelection().toString() === '春风' && ${scroller}.scrollTop > 1000`
+      ? `((state) => state && state.doc.textBetween(state.selection.from, state.selection.to) === '春风')(${writingEditor}?.editor.state) && ${scroller}.scrollTop > 1000`
       : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风' && ${source}.scrollTop > 1000`, 5000)
   }
   const switchView = async (label: string) => {
@@ -376,6 +481,7 @@ try {
   }
 
 } finally {
+  server.stop(true)
   await app?.close()
   rmSync(fixture, { recursive: true, force: true })
 }

@@ -3,13 +3,26 @@
 // pos: File view only; content ownership and persistence belong to its caller
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { locateSourceSearch, type DocumentSearchTarget } from '@craft-agent/ui'
+import { locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
-// A successful jump leaves its status available for the notice, but no pending selection.
+// The first attempt consumes the jump, even on a miss. A hidden Markdown
+// match still needs its first attempt in source view. Keep offsets in source units.
 export type DocumentSearchRequest = DocumentSearchTarget & {
-  completedStatus?: 'located' | 'relocated'
-  onLocated?: (status: 'located' | 'relocated') => void
+  result?: DocumentSearchLocation
+  onResult: (result: DocumentSearchLocation) => void
+}
+
+export function useSourceSearch(content: string, target?: DocumentSearchRequest) {
+  return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
+}
+
+export function searchNotice(location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+  // A new occurrence after the jump was never selected.
+  if (location?.status === 'relocated' && result && result.status !== 'not-visible' && result.from !== location.from) {
+    return 'missing'
+  }
+  return location?.status
 }
 
 export type SourcePositions = Map<string, {
@@ -56,12 +69,12 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   }, [positions, label])
 
   const lines = useMemo(() => content.split('\n'), [content])
-  const location = useMemo(() => searchTarget && !searchTarget.completedStatus ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
-  const locatedRequest = useRef<string | undefined>(undefined)
+  const location = useSourceSearch(content, searchTarget)
   useEffect(() => {
-    if (!searchTarget || locatedRequest.current === searchTarget.requestId) return
-    if (!input.current || location?.from === undefined || location.to === undefined) return
-    locatedRequest.current = searchTarget.requestId
+    if (!searchTarget || !location || !input.current) return
+    if (searchTarget.result && searchTarget.result.status !== 'not-visible') return
+    searchTarget.onResult(location)
+    if (location.from === undefined || location.to === undefined) return
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
     const before = content.slice(0, location.from).split('\n')
@@ -75,9 +88,8 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
     }
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
-    if (location.status === 'located' || location.status === 'relocated') searchTarget.onLocated?.(location.status)
   }, [searchTarget, location])
-  const status = searchTarget?.completedStatus ?? location?.status
+  const status = searchNotice(location, searchTarget?.result)
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.
   const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`
