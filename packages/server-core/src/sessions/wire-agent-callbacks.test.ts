@@ -41,12 +41,12 @@ function setup(workspace = {
   const setSessionLabels = mock<WireAgentCallbacksDeps['setSessionLabels']>(async () => {})
   const setSessionStatus = mock<WireAgentCallbacksDeps['setSessionStatus']>(async () => {})
   const agent = {} as AgentInstance
+  const sendEvent = mock<WireAgentCallbacksDeps['sendEvent']>(() => {})
 
   wireAgentCallbacks(agent, managed, {
-    sendEvent: () => {},
+    sendEvent,
     persistSession: () => {},
     monotonic: () => 1,
-    setProcessing: () => {},
     getBrowserPaneManager: () => null,
     hasActiveAdminRememberApproval: () => false,
     privilegedExecutionBroker: new PrivilegedExecutionBroker(CONSOLE_LOGGER),
@@ -65,6 +65,8 @@ function setup(workspace = {
 
   return {
     agent,
+    sendEvent,
+    managed,
     peer,
     callbacks: getSessionScopedToolCallbacks(managed.id)!,
     createSession,
@@ -164,4 +166,21 @@ it('only forwards allowed Free Conversation attachments when the requested cwd i
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+it('returns the auth tool result before publishing the pause, leaving completion to the chat loop', async () => {
+  const { agent, managed, sendEvent } = setup()
+  const settled = Promise.withResolvers<void>()
+  managed.agent = agent
+  managed.isProcessing = true
+  const interrupt = mock(() => {})
+  agent.interruptForHandoff = interrupt
+  agent.waitForNativeTurn = () => settled.promise
+  agent.onAuthRequest!({ type: 'oauth', requestId: 'auth-1', sessionId: managed.id, sourceName: 'Test', sourceSlug: 'test' })
+  expect(interrupt).toHaveBeenCalledTimes(1)
+  expect(managed.isProcessing).toBe(true)
+  expect(sendEvent).not.toHaveBeenCalled()
+  settled.resolve()
+  await settled.promise
+  expect(sendEvent.mock.calls.map(([event]) => event.type)).toEqual(['auth_request'])
 })

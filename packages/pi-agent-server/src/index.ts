@@ -241,17 +241,17 @@ async function runMiniCompletion(prompt: string): Promise<string | null> {
 // Event Handling
 // ============================================================
 
-function handleSessionEvent(event: AgentSessionEvent): void {
+function handleSessionEvent(event: AgentSessionEvent, promptId: string): void {
   const promptAttemptState = currentPromptAttemptState;
   const routedEvents = promptAttemptState
     ? routePromptAttemptEvent(event, promptAttemptState)
     : [event];
   for (const routedEvent of routedEvents) {
-    forwardSessionEvent(routedEvent);
+    forwardSessionEvent(routedEvent, promptId);
   }
 }
 
-function forwardSessionEvent(event: AgentSessionEvent): void {
+function forwardSessionEvent(event: AgentSessionEvent, promptId: string): void {
   if (event.type === 'message_start' && event.message.role === 'assistant' && pendingProductRewindBoundary && piSession) {
     const boundary = createProductRewindBoundary(
       piSession.sessionManager.getBranch(),
@@ -284,7 +284,7 @@ function forwardSessionEvent(event: AgentSessionEvent): void {
   }
 
   // Forward all events to main process
-  send({ type: 'event', event: forwardedEvent });
+  send({ type: 'event', promptId, event: forwardedEvent });
 }
 
 // ============================================================
@@ -372,16 +372,44 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
     send({ type: 'prompt_result', id: msg.id, status: 'completed_without_agent' });
     return true;
   };
-  currentUserMessage = msg.message;
+  const promptOptions = {
+    images: msg.images?.length ? msg.images : undefined,
+    streamingBehavior: 'followUp' as const,
+  };
   const promptAttemptState = createPromptAttemptState();
-  currentPromptAttemptState = promptAttemptState;
-  pendingProductRewindBoundary = msg.rewindBoundary ?? null;
-  let sawAgentSettled = false;
+  let settlement: AgentSessionEvent | undefined;
+  let submitted = false;
 
   try {
+    let session = await prepareSession();
+    if (cancelled()) return;
+    // A live Pi run owns the loader, event subscription and rewind boundary.
+    // Check before either reload or disposal, including when tools changed.
+    // A standalone compaction can safely drain. An active run compacting
+    // without a Host owner must be stopped before it can resume generation.
+    if (session.isCompacting && (!msg.delivery || !session.isStreaming)) {
+      await waitForCompaction(session);
+      if (cancelled()) return;
+    }
+    if (session.isStreaming && msg.delivery) {
+      // Signal Pi and its tools (including detached shells) before the
+      // Host can terminate us. Do not wait on a potentially stuck tool.
+      void handleAbort();
+      // Only this rejection before input hooks permits a single resubmit.
+      send({ type: 'prompt_result', id: msg.id, status: 'busy' });
+      return;
+    }
+    if (session.isStreaming) {
+      await session.prompt(msg.message, promptOptions);
+      return;
+    }
+
+    currentUserMessage = msg.message;
+    currentPromptAttemptState = promptAttemptState;
+    pendingProductRewindBoundary = msg.rewindBoundary ?? null;
+
     // If proxy tools changed since last session creation, dispose and recreate.
-    // This avoids calling _buildRuntime() for dynamic tool updates — instead
-    // we create a fresh session via continueRecent() with all tools known upfront.
+    // Reopen the persisted transcript with all tools known upfront.
     if (toolsChanged && piSession) {
       debugLog('Recreating session due to tool changes');
       if (unsubscribeEvents) {
@@ -390,10 +418,9 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
       }
       piSession.dispose();
       piSession = null;
+      session = await prepareSession();
+      if (cancelled()) return;
     }
-
-    const session = await prepareSession();
-    if (cancelled()) return;
 
     systemPromptOverride?.set(msg.systemPrompt, msg.turnPolicy, msg.turnContext);
 
@@ -405,7 +432,11 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
       `Active Pi Extension commands: ${session.extensionRunner.getRegisteredCommands().map(command => command.invocationName).join(', ') || '(none)'}`,
     );
 
-    // Wire up event handler
+    // Pi 1.7.0 may run another prompt requested by an agent_settled
+    // extension before the original prompt promise resolves. Publish only
+    // its last settlement, while still forwarding all messages and tools.
+    let prompting = true;
+
     if (unsubscribeEvents) {
       unsubscribeEvents();
     }
@@ -432,8 +463,11 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
         );
       }
       const forward = () => {
-        if (event.type === 'agent_settled') sawAgentSettled = true;
-        handleSessionEvent(event);
+        if (event.type === 'agent_settled' && prompting) {
+          settlement = event;
+          return;
+        }
+        handleSessionEvent(event, msg.id);
       };
 
       // Pi persists assistant messages immediately after notifying subscribers.
@@ -445,22 +479,18 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
       }
     });
 
-    // Wait for any in-flight auto-compaction to avoid race (craft-agents-oss#464)
-    await waitForCompaction(session);
-    if (cancelled()) return;
-
-    // Fire prompt — use followUp when session is already streaming so the
-    // message is queued instead of throwing "Agent is already processing".
-    await session.prompt(msg.message, {
-      images: msg.images && msg.images.length > 0 ? msg.images : undefined,
-      streamingBehavior: 'followUp',
-    });
-
-    if (cancelled()) return;
+    try {
+      submitted = true;
+      await session.prompt(msg.message, promptOptions);
+    } finally {
+      prompting = false;
+      if (settlement) handleSessionEvent(settlement, msg.id);
+    }
+    if (settlement || cancelled()) return;
 
     // Extension commands can finish without starting an agent turn. Complete
     // the correlated host command without manufacturing a Pi lifecycle event.
-    if (!sawAgentSettled && session.isIdle) {
+    if (session.isIdle) {
       send({ type: 'prompt_result', id: msg.id, status: 'completed_without_agent' });
     }
   } catch (error) {
@@ -477,16 +507,19 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
     // reaches the UI.
 
     debugLog(`Prompt failed: ${errorMsg}`);
-    send({ type: 'error', message: errorMsg, code: 'prompt_error' });
+    const message = msg.delivery === 'recovery' && !submitted
+      ? '无法重新打开对话记录，请检查文件是否可读后重试。若仍失败，请联系支持。'
+      : errorMsg;
+    send({ type: 'error', message, code: 'prompt_error' });
     // Prompt preflight/Extension failures may not start a Pi run.
-    if (!sawAgentSettled) {
+    if (!settlement) {
       send({ type: 'prompt_result', id: msg.id, status: 'failed' });
     }
   } finally {
     if (currentPromptAttemptState === promptAttemptState) {
       currentPromptAttemptState = null;
+      pendingProductRewindBoundary = null;
     }
-    pendingProductRewindBoundary = null;
   }
 }
 
