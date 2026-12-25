@@ -1059,3 +1059,82 @@ test('respects a rewrite of the recovered reply during a tool continuation', asy
     return responsesLength(model, { text: 'DONE' }, 'completed');
   }, undefined, { api: 'openai-responses', tools: [rewrite] });
 });
+
+test('keeps retained truncation when the next threshold compaction is stopped', async () => {
+  let session: AgentSession;
+  let summaries = 0;
+  await fixture(async f => {
+    session = f.session;
+    const compactions = observeCompactions(session);
+    session.subscribe(event => {
+      if (event.type === 'compaction_start' && compactions.length === 2) void session.abort();
+    });
+    await session.prompt(`HISTORY-ASK ${'old '.repeat(30_000)}`);
+    await session.waitForIdle();
+    await session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await session.waitForIdle();
+    expect(compactions).toEqual(['failed', 'threshold', 'aborted']);
+    const beforeStop = JSON.stringify(f.requests.at(-1)!.body);
+    expect(beforeStop).toContain('HISTORY-SUMMARY');
+    expectRecoveryPosition(beforeStop, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+
+    const reopened = await f.reopenSession();
+    reopened.setAutoCompactionEnabled(false);
+    await reopened.prompt('AFTER-STOP');
+    await reopened.waitForIdle();
+    const afterStop = JSON.stringify(f.requests.at(-1)!.body);
+    expect(afterStop).toContain('AFTER-STOP');
+    expectRecoveryPosition(afterStop, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'HISTORY-DONE', 'stop');
+    if (index === 2) return completion(model, 'PARTIAL-ONE', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) {
+      if (++summaries === 1) {
+        await session.steer('QUEUED-ASK');
+        return compactionFailure();
+      }
+      await session.steer(`SECOND-QUEUED ${'xyz '.repeat(25_000)}`);
+      return completion(model, 'HISTORY-SUMMARY', 'stop');
+    }
+    return completion(model, 'QUEUED-DONE', 'stop', 1, 55_000);
+  }, pi => {
+    // Pi ignores replies timestamped at or before the compaction millisecond.
+    pi.on('session_compact', async () => { await Bun.sleep(2); });
+  }, { persistent: true, contextWindow: 65_000, maxRetries: 0 });
+});
+
+test('summarizes the marked reply when Pi retries an older assistant message after reopening', async () => {
+  await fixture(async f => {
+    const compactions = observeCompactions(f.session);
+    await f.session.prompt(`FIRST-USER ${'abc '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start') void f.session.abort();
+    });
+    await f.session.prompt(`SECOND-USER ${'def '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    expect(compactions.at(-1)).toBe('aborted');
+
+    // Simulate exit after two user messages were persisted but before the reply.
+    for (const content of ['THIRD-USER', 'xyz '.repeat(25_000)]) {
+      f.session.sessionManager.appendMessage({ role: 'user', content, timestamp: Date.now() });
+    }
+    const reopened = await f.reopenSession();
+    const retries = observeCompactions(reopened);
+    const before = f.requests.length;
+    await reopened.prompt('AFTER-REOPEN');
+    await reopened.waitForIdle();
+    expect(retries).toEqual(['overflow retry']);
+    const bodies = f.requests.slice(before).map(request => JSON.stringify(request.body));
+    const summaries = bodies.filter(body => body.includes('context summarization assistant'));
+    expect(occurrences(summaries.join('\n'), 'SECOND-PARTIAL')).toBe(1);
+    expect(bodies.at(-1)).toContain('REOPEN-SUMMARY');
+    expect(bodies.at(-1)).not.toContain('SECOND-PARTIAL');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'FIRST-PARTIAL', 'length');
+    if (index === 2) return compactionFailure();
+    if (index === 3) return completion(model, 'SECOND-PARTIAL', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'REOPEN-SUMMARY', 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, maxRetries: 0 });
+});

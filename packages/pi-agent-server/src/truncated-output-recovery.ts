@@ -195,17 +195,16 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 }
 
-// Pi omits the final assistant attempt before retrying. An overflow error
-// has no pending length response of its own, and may follow an earlier one.
+// After reopening, Pi can retry an older assistant message if later replies
+// are omitted from the projected context. Follow the removal in edit order.
 function retryTargetId(branch: SessionEntry[], willRetry: boolean): string | undefined {
   if (!willRetry) return undefined;
-  const omitted = new Set<string>();
+  const entriesById = new Map(branch.map(entry => [entry.id, entry]));
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
-    if (entry?.type === 'context_edit' && entry.replacement === null) omitted.add(entry.targetId);
-    if (entry?.type === 'message' && isAssistant(entry.message)) {
-      return omitted.has(entry.id) ? entry.id : undefined;
-    }
+    if (entry?.type !== 'context_edit' || entry.replacement !== null) continue;
+    const target = entriesById.get(entry.targetId);
+    if (target?.type === 'message' && isAssistant(target.message)) return entry.targetId;
   }
   return undefined;
 }
@@ -228,11 +227,11 @@ function readRecoveryMarkers(branch: SessionEntry[]) {
     const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
     const target = entriesById.get(marker.targetId);
     if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
-    const entriesAfterMarker = branch.slice(index + 1);
-    // A later compaction or edit means the user or Pi changed the projection
-    // after the stop. Do not resurrect content from before that change.
-    if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
-    if (entriesAfterMarker.some(entry =>
+    // A retained reply can receive its marker after a successful compaction.
+    if (branch.slice(targetIndex + 1, index).some(entry =>
+      entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry),
+    )) continue;
+    if (branch.slice(index + 1).some(entry =>
       (entry.type === 'context_edit' && entry.targetId === marker.targetId) ||
       (entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry)),
     )) continue;
