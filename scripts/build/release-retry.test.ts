@@ -67,6 +67,10 @@ test('only allocation checks read Actions and all retries share the same build s
     expect(jobs[check].steps).toBe(jobs['check-allocation-1'].steps);
   }
   expect(jobs['build-arm64-5']).toBeUndefined();
+  for (const name of ['build-arm64-1', 'build-arm64-2', 'build-arm64-3', 'build-arm64-4']) {
+    // An empty `env:` parses as null and makes the workflow invalid. Omitted env is valid.
+    expect(jobs[name].env).not.toBe(null);
+  }
   expect(gate.permissions).toEqual({});
   expect(gate.outputs).toEqual({ attempt: '${{ github.run_attempt }}' });
   expect(jobs['verify-release'].needs).toContain('check-packages');
@@ -152,7 +156,7 @@ function writeStep(script: string, draft: string, profile = 'full') {
     touch apps/electron/release/Storyflow-x64.exe
     python3() { :; }
     mktemp() { echo "$RUNNER_TEMP"; }
-  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile, MAC_ARCH: 'arm64' });
+  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile });
 }
 
 test('every metadata edit and clobber checks the live draft state, including after creation', () => {

@@ -213,7 +213,6 @@ jobs:
     if: &build-mac ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
     runs-on: macos-latest
     timeout-minutes: 360
-    env: &arm-env
     outputs: &package-outputs
       build: ${{ steps.upload.outputs.build }}
 
@@ -365,7 +364,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-1.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -383,7 +381,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-2.result == 'success' }}
     runs-on: macos-latest
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -401,7 +398,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-3.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
