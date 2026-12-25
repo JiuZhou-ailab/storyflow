@@ -291,16 +291,8 @@ export class SessionManager implements ISessionManager {
   }
 
   private async waitForStopDrain(managed: ManagedSession): Promise<void> {
-    while (managed.stopRequested || managed.drainingStop) {
-      const waiter = this.stopDrainWaiters.get(managed)
-      if (waiter) {
-        await waiter.promise
-        return
-      }
-      // A stop request installs its waiter synchronously. Yield once for the
-      // watchdog path so a concurrent request cannot be observed in between.
-      await new Promise<void>(resolve => setTimeout(resolve, 0))
-    }
+    const waiter = this.stopDrainWaiters.get(managed)
+    if (waiter) await waiter.promise
   }
 
   private resolveStopDrainWaiter(managed: ManagedSession, generation: number): void {
@@ -3184,6 +3176,7 @@ export class SessionManager implements ISessionManager {
       // snapshot while deletion waited for its lease.
       sessionPersistenceQueue.cancel(sessionId)
       await sessionPersistenceQueue.flush(sessionId)
+      this.resolveStopDrainWaiter(claimedSession, claimedSession.processingGeneration)
 
       await this.projectLifecycle.withProjectLifecycleLock(projectId, async () => {
         if (!ownsDeletion()) throw new Error(`Session ${sessionId} deletion was superseded`)
@@ -3205,6 +3198,7 @@ export class SessionManager implements ISessionManager {
         }
       })
     } catch (error) {
+      this.resolveStopDrainWaiter(claimedSession, claimedSession.processingGeneration)
       if (ownsDeletion()) claimedSession.runtimeState = undefined
       throw error
     }
@@ -5719,6 +5713,7 @@ export class SessionManager implements ISessionManager {
     for (const { managed, epoch } of shutdownSessions) {
       managed.runtimeState = 'invalidating'
       managed.runtimeEpoch = epoch
+      this.ensureStopDrainWaiter(managed, managed.processingGeneration)
       managed.stopRequested = true
     }
     const results = await Promise.allSettled([
@@ -5732,6 +5727,9 @@ export class SessionManager implements ISessionManager {
       }),
     ])
     await requestsDrained
+    for (const { managed } of shutdownSessions) {
+      this.resolveStopDrainWaiter(managed, managed.processingGeneration)
+    }
     results.push(...await Promise.allSettled(shutdownSessions.map(async ({ managed, epoch }) => {
       if (this.sessions.get(managed.id) === managed && managed.runtimeState === 'invalidating' && managed.runtimeEpoch === epoch) {
         // Only persist writes deferred during this drain; leave untouched history on disk.
@@ -5749,6 +5747,10 @@ export class SessionManager implements ISessionManager {
    */
   cleanup(): void {
     for (const managed of this.stopTimers.keys()) this.clearStopTimer(managed)
+    for (const [managed, waiter] of this.stopDrainWaiters) {
+      this.stopDrainWaiters.delete(managed)
+      waiter.resolve()
+    }
     getSessionLog().info('Cleaning up resources...')
     const configWatcherCount = this.configWatchers.size
     const automationSystemCount = this.automationSystems.size

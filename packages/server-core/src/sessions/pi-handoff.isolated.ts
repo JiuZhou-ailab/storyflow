@@ -28,7 +28,7 @@ const { getSessionFilePath, getSessionPath, getSessionPlansPath } = await import
 
 const { getLastApiError, setStoredError } = await import('../../../shared/src/provider-diagnostics.ts');
 
-type Scenario = 'handoff' | 'extension' | 'host' | 'watchdog' | 'approve' | 'reject' | 'send';
+type Scenario = 'handoff' | 'extension' | 'host' | 'watchdog' | 'rewind' | 'delete' | 'exit' | 'approve' | 'reject' | 'send';
 async function runScenario(scenario: Scenario) {
   const planDecision = scenario === 'approve' || scenario === 'reject' || scenario === 'send';
   const configDir = process.env.CRAFT_CONFIG_DIR!;
@@ -69,7 +69,7 @@ async function runScenario(scenario: Scenario) {
     const { model, messages } = JSON.parse(raw);
     const latest = JSON.stringify(messages.at(-1).content);
     inputs.push(latest);
-    if (call === 1 && (scenario === 'host' || scenario === 'watchdog')) {
+    if (call === 1 && (scenario === 'host' || scenario === 'watchdog' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit')) {
       // Keep the real Pi tool IPC pending at the host dispatch boundary.
       runtimeSession().agent.routeToolCall = () => {
         entered.resolve();
@@ -175,7 +175,7 @@ async function runScenario(scenario: Scenario) {
         });
       `);
     }
-    if (scenario === 'host' || scenario === 'watchdog' || scenario === 'extension') {
+    if (scenario === 'host' || scenario === 'watchdog' || scenario === 'extension' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit') {
       const running = manager.sendMessage(sessionId, 'HANG');
       await Promise.race([entered.promise, running.then(() => { throw new Error('Tool did not block'); })]);
       oldChild = runtimeSession().agent.subprocess;
@@ -185,6 +185,29 @@ async function runScenario(scenario: Scenario) {
           .handleTurnWatchdogTimeout(sessionId, runtimeSession().processingGeneration, { reason: 'hard', elapsedMs: 43200000 })
         : manager.cancelProcessing(sessionId);
       await Bun.sleep(300);
+      const stillRunning = oldChild.exitCode === null && oldChild.signalCode === null;
+      if (scenario === 'host') await manager.cancelProcessing(sessionId);
+      if (scenario === 'delete') {
+        await manager.deleteSession(sessionId);
+        expect(await manager.getSession(sessionId)).toBeNull();
+        return;
+      }
+      if (scenario === 'exit') {
+        await manager.shutdown();
+        expect(true).toBe(true);
+        return;
+      }
+      if (scenario === 'rewind') {
+        const firstUserMessageId = (await manager.getSession(sessionId))?.messages
+          .find(message => message.role === 'user')?.id;
+        expect(firstUserMessageId).toBeDefined();
+        // Start rewind while the real stop is still waiting for Pi's native
+        // settlement. It must wait outside the runtime lock and then succeed.
+        await manager.rewindUserMessage(sessionId, firstUserMessageId!);
+        expect(stillRunning).toBe(true);
+        expect((await manager.getSession(sessionId))?.isProcessing).toBe(false);
+        return;
+      }
       const sent = Date.now();
       let ack = 0;
       const accepted = Promise.withResolvers<void>();
@@ -195,7 +218,6 @@ async function runScenario(scenario: Scenario) {
       await accepted.promise;
       const file = getSessionFilePath(project, sessionId);
       const snapshot = await readFile(file, 'utf8');
-      const stillRunning = oldChild.exitCode === null && oldChild.signalCode === null;
       const sessionAtAck = await manager.getSession(sessionId);
       // getSession shares the live message objects. Capture before replay mutates isQueued.
       const queuedAtAck = sessionAtAck?.messages.find(m => m.content === 'AFTER_STOP')?.isQueued;
@@ -333,3 +355,5 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', () 
 test.each(['approve', 'reject', 'send'] as const)('holds the queue for a plan decision and ignores stale 400s: %s',
   scenario => runScenario(scenario), 60_000);
 test.each(['extension', 'host', 'watchdog'] as const)('hung tool %s', scenario => runScenario(scenario), 60_000);
+test('rewind during a real stop waits for Pi settlement', () => runScenario('rewind'), 60_000);
+test.each(['delete', 'exit'] as const)('lifecycle transition during a real stop does not deadlock: %s', scenario => runScenario(scenario), 60_000);

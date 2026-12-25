@@ -96,33 +96,95 @@ it('manual rewind refuses active work without clearing the queue', async () => {
   }
 })
 
-it('waits for stop cleanup before rewinding a message', async () => {
+async function startRealStopAndRewind(
+  manager: SessionManager,
+  managed: ReturnType<typeof createManagedSession>,
+  rootPath: string,
+  nativeSettlementMs: number,
+) {
+  const rewindUserMessage = jest.fn().mockResolvedValue(undefined)
+  const nativeTurn = Promise.withResolvers<void>()
+  managed.isProcessing = true
+  managed.agent = {
+    isProcessing: () => true,
+    forceAbort: jest.fn(),
+    waitForNativeTurn: () => nativeTurn.promise,
+    rewindUserMessage,
+  } as never
+  const piSessionsPath = join(rootPath, '.craft-agent', 'sessions', managed.id, '.pi-sessions')
+  mkdirSync(piSessionsPath, { recursive: true })
+  writeFileSync(join(piSessionsPath, 'session.jsonl'), '{}\n')
+
+  jest.useFakeTimers()
+  try {
+    // Enter through the public Stop path. Its five-second fallback starts the
+    // real onProcessingStopped cleanup, which remains blocked by Pi settlement.
+    await manager.cancelProcessing(managed.id)
+    const rewind = manager.rewindUserMessage(managed.id, 'user-2')
+    jest.advanceTimersByTime(nativeSettlementMs)
+    nativeTurn.resolve()
+    await expect(rewind).resolves.toEqual({ draftText: 'second' })
+    expect(rewindUserMessage).toHaveBeenCalledWith('user-2')
+  } finally {
+    jest.useRealTimers()
+  }
+}
+
+it.each([5000, 10000])(
+  'uses the real stop path before rewinding when Pi settles after %d ms',
+  async nativeSettlementMs => {
+    const { rootPath, manager, managed } = createHarness()
+    try {
+      await startRealStopAndRewind(manager, managed, rootPath, nativeSettlementMs)
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each([
+  ['a new turn has started', 'processing'] as const,
+  ['a message is queued', 'queued'] as const,
+])('rechecks state after stop cleanup before rewinding when %s', async (_label, state) => {
   const { rootPath, manager, managed } = createHarness()
   try {
-    const rewindUserMessage = jest.fn().mockResolvedValue(undefined)
-    managed.agent = { isProcessing: () => false, rewindUserMessage } as never
+    const nativeTurn = Promise.withResolvers<void>()
+    managed.isProcessing = true
+    managed.agent = {
+      isProcessing: () => managed.isProcessing,
+      forceAbort: jest.fn(),
+      waitForNativeTurn: () => nativeTurn.promise,
+      rewindUserMessage: jest.fn(),
+    } as never
     const piSessionsPath = join(rootPath, '.craft-agent', 'sessions', managed.id, '.pi-sessions')
     mkdirSync(piSessionsPath, { recursive: true })
     writeFileSync(join(piSessionsPath, 'session.jsonl'), '{}\n')
 
-    const stop = Promise.withResolvers<void>()
-    managed.stopRequested = true
-    managed.drainingStop = true
-    ;(manager as any).stopDrainWaiters.set(managed, {
-      generation: managed.processingGeneration,
-      promise: stop.promise,
-      resolve: stop.resolve,
-    })
-
-    const rewind = manager.rewindUserMessage(managed.id, 'user-2')
-    await Promise.resolve()
-    expect(rewindUserMessage).not.toHaveBeenCalled()
-
-    managed.stopRequested = false
-    managed.drainingStop = false
-    stop.resolve()
-    await expect(rewind).resolves.toEqual({ draftText: 'second' })
-    expect(rewindUserMessage).toHaveBeenCalledWith('user-2')
+    jest.useFakeTimers()
+    const internal = manager as any
+    const originalOnProcessingStopped = internal.onProcessingStopped.bind(manager)
+    const cleanups: Promise<unknown>[] = []
+    internal.onProcessingStopped = (...args: unknown[]) => {
+      const cleanup = originalOnProcessingStopped(...args)
+      cleanups.push(cleanup)
+      return cleanup
+    }
+    try {
+      await manager.cancelProcessing(managed.id)
+      jest.advanceTimersByTime(5000)
+      nativeTurn.resolve()
+      await Promise.all(cleanups)
+      if (state === 'processing') managed.isProcessing = true
+      else {
+        managed.awaitingPlanDecision = true
+        managed.messageQueue.push({ message: 'queued after stop', messageId: 'queued-after-stop' })
+      }
+      const rewind = manager.rewindUserMessage(managed.id, 'user-2')
+      await expect(rewind).rejects.toThrow('Cannot rewind while this conversation is processing or has queued messages')
+    } finally {
+      internal.onProcessingStopped = originalOnProcessingStopped
+      jest.useRealTimers()
+    }
   } finally {
     rmSync(rootPath, { recursive: true, force: true })
   }
