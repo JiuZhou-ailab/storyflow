@@ -84,7 +84,7 @@ interface RenderState {
   finalBuffer: string
   /** Progress: id of the single evolving message for this run (null before first activity). */
   progressMessageId: string | null
-  /** Progress: last status label written to the bubble, to avoid redundant edits. */
+  /** Progress: last status label attempted, to avoid redundant edits. */
   progressStatus: string | null
   placeholderTimedOut: boolean
   /** After a preview timeout, buffer until the segment ends. Avoid replaying identical text. */
@@ -259,11 +259,8 @@ export class Renderer {
       }
 
       case 'tool_start': {
-        if (state.timedOutPreview !== null) return
-        if (binding.config.showToolActivity && state.streamingMessageId && state.textBuffer.trim()) {
-          this.cancelEditTimer(state)
-          await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
-          this.resetStreamingSegment(state)
+        if (binding.config.showToolActivity) {
+          await this.flushStreamingPreview(state, binding, adapter)
         }
         try {
           if (binding.config.showToolActivity) {
@@ -275,7 +272,7 @@ export class Renderer {
             await adapter.sendTyping(binding.channelId, bindingOpts(binding))
           }
         } catch (err) {
-          if (isOutboundTimeout(err)) this.stopStreamingPreview(state, '')
+          if (isOutboundTimeout(err)) this.stopStreamingPreview(state, state.timedOutPreview ?? '')
           else if (!binding.config.showToolActivity) return // Typing is best effort.
           throw err
         }
@@ -305,6 +302,23 @@ export class Renderer {
       return
     }
     // Subsequent chunks: edit timer handles batched updates
+  }
+
+  /** A preview failure must never suppress the prompt that follows it. */
+  private async flushStreamingPreview(
+    state: RenderState,
+    binding: ChannelBinding,
+    adapter: OutboundAdapter,
+  ): Promise<void> {
+    if (!state.streamingMessageId || !state.textBuffer.trim()) return
+    this.cancelEditTimer(state)
+    try {
+      await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+      this.resetStreamingSegment(state)
+    } catch (err) {
+      // Keep the buffered segment and timed-out text for final delivery.
+      console.error('Streaming preview edit failed', binding.id, err)
+    }
   }
 
   private async editStreamingPreview(
@@ -463,7 +477,14 @@ export class Renderer {
     adapter: OutboundAdapter,
     status: string,
   ): Promise<void> {
-    if (state.placeholderTimedOut) return
+    if (state.placeholderTimedOut) {
+      // The original bubble may exist without a receipt. Send distinct tool
+      // hints separately and leave the final answer on the fresh-send path.
+      if (status === THINKING_LABEL || status === state.progressStatus) return
+      state.progressStatus = status
+      await adapter.sendText(binding.channelId, status, bindingOpts(binding))
+      return
+    }
     if (!state.progressMessageId) {
       try {
         const sent = await adapter.sendText(binding.channelId, status, bindingOpts(binding))
@@ -473,6 +494,7 @@ export class Renderer {
         if (isOutboundTimeout(err)) {
           // Never replay the placeholder. The answer is a distinct send.
           state.placeholderTimedOut = true
+          state.progressStatus = status
           throw err
         }
         // If posting fails, we'll try again on the next event.
@@ -481,8 +503,9 @@ export class Renderer {
     }
     if (!adapter.capabilities.messageEditing) return
     if (state.progressStatus === status) return
-    await this.tryEditMessage(adapter, binding, state.progressMessageId, status, state)
+    // Even a timed-out edit may have replaced the previous tool label.
     state.progressStatus = status
+    await this.tryEditMessage(adapter, binding, state.progressMessageId, status, state)
   }
 
   // ---------------------------------------------------------------------------
@@ -534,13 +557,7 @@ export class Renderer {
     const request = event.request as PermissionRequest | undefined
     if (!request?.requestId) return
 
-    // Flush any streaming state first so the prompt lands as a distinct
-    // message (progress-mode bubble stays in place as a separate message).
-    if (state.streamingMessageId && state.textBuffer.trim()) {
-      this.cancelEditTimer(state)
-      await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
-      this.resetStreamingSegment(state)
-    }
+    await this.flushStreamingPreview(state, binding, adapter)
 
     if (binding.platform === 'whatsapp') {
       await adapter.sendText(

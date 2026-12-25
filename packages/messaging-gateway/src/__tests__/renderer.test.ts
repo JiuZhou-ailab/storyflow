@@ -685,20 +685,88 @@ describe('Renderer — outbound deadlines', () => {
     ])
   })
 
-  for (const blocked of ['edit', 'tool', 'typing']) {
+  for (const prompt of ['buttons', 'text', 'tool']) {
+    it(`delivers ${prompt} after a streaming preview edit timeout and sends later segments once`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ responseMode: 'streaming', showToolActivity: true, approvalChannel: 'chat' })
+      const adapter = makeAdapter({ inlineButtons: prompt !== 'text' })
+      const edit = adapter.editMessage
+      adapter.editMessage = async (...args) => {
+        adapter.editMessage = edit
+        await edit(...args)
+        return new Promise<never>(() => {})
+      }
+      await play(renderer, binding, adapter, [ev.delta('par'), ev.delta('t')])
+      await renderer.handle(prompt === 'tool' ? ev.toolStart('Read') : permission, binding, adapter)
+      expect(adapter.calls.map(c => c.kind)).toEqual([
+        'sendText', 'editMessage', prompt === 'buttons' ? 'sendButtons' : 'sendText',
+      ])
+      expect(adapter.calls[2]?.text).toContain(prompt === 'tool' ? 'Read' : 'run tests')
+      await play(renderer, binding, adapter, [
+        ev.delta(' more'), ev.final('part more!'), ev.delta('next'), ev.final('next answer'), ev.complete(),
+      ])
+      expect(adapter.calls.slice(3).map(c => [c.kind, c.messageId, c.text])).toEqual([
+        ['sendText', '3', 'part more!'], ['sendText', '4', 'next'], ['editMessage', '4', 'next answer'],
+      ])
+    })
+  }
+
+  for (const responseMode of ['streaming', 'progress'] as const) {
+    it(`delivers a new tool hint after a ${responseMode} preview send timeout`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ responseMode, showToolActivity: true })
+      const adapter = makeAdapter()
+      const send = adapter.sendText
+      adapter.sendText = async (...args) => {
+        adapter.sendText = send
+        await send(...args)
+        return new Promise<never>(() => {})
+      }
+      const first = responseMode === 'streaming' ? ev.delta('part') : ev.intermediate('part')
+      await expect(renderer.handle(first, binding, adapter)).rejects.toThrow('timed out')
+      await play(renderer, binding, adapter, [ev.toolStart('Read'), ev.final('answer'), ev.complete()])
+      expect(adapter.calls[1]?.text).toContain('Read')
+      expect(adapter.calls.filter(c => c.text === 'answer')).toHaveLength(1)
+    })
+  }
+
+  it('reports the approval send failure even after a preview timeout', async () => {
+    const renderer = new Renderer()
+    const binding = makeBinding({ responseMode: 'streaming', approvalChannel: 'chat' })
+    const adapter = makeAdapter()
+    adapter.editMessage = async () => { throw new Error('edit timed out') }
+    adapter.sendButtons = async () => { throw new Error('approval failed') }
+    await renderer.handle(ev.delta('part'), binding, adapter)
+    await expect(renderer.handle(permission, binding, adapter)).rejects.toThrow('approval failed')
+    await play(renderer, binding, adapter, [ev.final('part'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['part'])
+  })
+
+  it('shows a repeated tool after a progress status edit timeout', async () => {
+    const renderer = new Renderer()
+    const binding = makeBinding({ responseMode: 'progress' })
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    adapter.editMessage = async (...args) => {
+      adapter.editMessage = edit
+      await edit(...args)
+      throw new Error('edit timed out')
+    }
+    await renderer.handle(ev.toolStart('Read'), binding, adapter)
+    await expect(renderer.handle(ev.toolResult(), binding, adapter)).rejects.toThrow('timed out')
+    await play(renderer, binding, adapter, [ev.toolStart('Read'), ev.final('answer'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual([
+      '🔧 Read…', '💭 thinking…', '🔧 Read…', '💭 thinking…', 'answer',
+    ])
+  })
+
+  for (const blocked of ['tool', 'typing']) {
     it(`sends the full streaming answer once after a mid-stream ${blocked} timeout`, async () => {
       const renderer = new Renderer({ requestTimeoutMs: 30 })
       const binding = makeBinding({ responseMode: 'streaming', showToolActivity: blocked !== 'typing' })
       const adapter = makeAdapter()
       const never = new Promise<never>(() => {})
-      if (blocked === 'edit') {
-        await play(renderer, binding, adapter, [ev.delta('part'), ev.delta('ial')])
-        const edit = adapter.editMessage
-        adapter.editMessage = async (...args) => {
-          await edit(...args)
-          return never
-        }
-      } else if (blocked === 'tool') {
+      if (blocked === 'tool') {
         const send = adapter.sendText
         adapter.sendText = async (...args) => {
           adapter.sendText = send
