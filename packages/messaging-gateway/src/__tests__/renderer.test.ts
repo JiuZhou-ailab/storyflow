@@ -1141,6 +1141,14 @@ describe('Renderer send backoff and confirmed previews', () => {
     expect(adapter.calls.map(c => c.text)).toEqual(['head ', ' TAI', 'L'])
   })
 
+  it('does not duplicate a newline-terminated confirmed first chunk', async () => {
+    const adapter = makeAdapter({ maxMessageLength: 8 })
+    adapter.editMessage = async () => { throw rejected }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming' }), adapter,
+      [ev.delta('ANSWER\n'), ev.final('ANSWER\nTAIL'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['ANSWER\n', '\nTAIL'])
+  })
+
   it('keeps the previous confirmed text when a preview edit times out', async () => {
     const adapter = makeAdapter()
     let attempts = 0
