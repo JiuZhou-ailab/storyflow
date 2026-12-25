@@ -13,7 +13,7 @@ import { describe, expect, it, spyOn } from 'bun:test'
 import * as lark from '@larksuiteoapi/node-sdk'
 import { EditRejectedError } from '../types'
 import { parseLarkCredentials, LarkAdapter } from '../adapters/lark/index'
-import { boundedAdapter } from '../outbound-request'
+import { boundedAdapter, OutboundTimeout } from '../outbound-request'
 
 describe('parseLarkCredentials', () => {
   it('parses a valid JSON-encoded credential blob', () => {
@@ -398,3 +398,101 @@ describe('LarkAdapter — definite card delivery failures', () => {
     }
   })
 })
+
+type CardMatrixCase = {
+  label: string
+  error?: unknown
+  tokenFailure?: unknown
+}
+
+const cardMatrixCases: CardMatrixCase[] = [
+  { label: '400', error: { response: { status: 400 } } },
+  { label: '401', error: { response: { status: 401 } } },
+  { label: '403', error: { response: { status: 403 } } },
+  { label: '404', error: { response: { status: 404 } } },
+  { label: '408', error: { response: { status: 408 } } },
+  { label: '413', error: { response: { status: 413 } } },
+  { label: '429-window', error: { response: { status: 429, headers: { 'Retry-After': '0' } } } },
+  { label: '429-over-limit', error: { response: { status: 429, headers: { 'Retry-After': '11' } } } },
+  { label: '429-date', error: { response: { status: 429, headers: { 'Retry-After': 'Wed, 21 Oct 2015 07:28:00 GMT' } } } },
+  { label: '500', error: { response: { status: 500 } } },
+  { label: 'ECONNREFUSED', error: Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }) },
+  { label: 'ENOTFOUND', error: Object.assign(new Error('lookup failed'), { code: 'ENOTFOUND' }) },
+  { label: 'EAI_AGAIN', error: Object.assign(new Error('lookup failed'), { code: 'EAI_AGAIN' }) },
+  { label: 'ECONNRESET', error: Object.assign(new Error('socket closed'), { code: 'ECONNRESET' }) },
+  { label: 'timeout', error: new OutboundTimeout('card create timed out') },
+  { label: 'token failure', tokenFailure: Object.assign(new Error('token refused'), { code: 'ECONNREFUSED' }) },
+]
+
+function expectedCardMatrixCalls(testCase: CardMatrixCase, cardAlwaysFails: boolean): string[] {
+  if (testCase.tokenFailure) return ['text']
+  if (testCase.label === '400' || testCase.label === '404' || testCase.label === '429-window') {
+    return cardAlwaysFails ? ['interactive', 'interactive', 'text'] : ['interactive', 'interactive', 'patch']
+  }
+  if (['401', '403', '413', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', '429-over-limit', '429-date']
+    .includes(testCase.label)) return ['interactive', 'text']
+  return ['interactive']
+}
+
+let cardMatrixRun = 0
+for (const testCase of cardMatrixCases) {
+  for (const cardAlwaysFails of [false, true]) {
+    it(`card matrix ${testCase.label}, ${cardAlwaysFails ? 'card always fails' : 'next card succeeds'}`, async () => {
+      const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+      let tokenCalls = 0
+      const token = spyOn(lark.defaultHttpInstance, 'post').mockImplementation(async () => {
+        tokenCalls++
+        if (testCase.tokenFailure && tokenCalls === 1) throw testCase.tokenFailure
+        return { tenant_access_token: 'fake', expire: 3600 } as never
+      })
+      let cardAttempts = 0
+      const calls: string[] = []
+      const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+        const method = String(opts.method).toUpperCase()
+        if (method === 'PATCH') {
+          calls.push('patch')
+          return { code: 0 } as never
+        }
+        const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+        calls.push(type)
+        if (type === 'interactive') {
+          cardAttempts++
+          const shouldFail = Boolean(testCase.error)
+            && (cardAlwaysFails || cardAttempts === 1)
+          if (shouldFail) throw testCase.error
+          return { code: 0, data: { message_id: 'card' } } as never
+        }
+        return { code: 0, data: { message_id: 'text' } } as never
+      })
+      const adapter = new LarkAdapter()
+      try {
+        const appId = `card-matrix-${cardMatrixRun++}`
+        await adapter.initialize({
+          token: JSON.stringify({ appId, appSecret: 'fake', domain: 'feishu' }),
+        })
+        const result = boundedAdapter(adapter, 120).sendButtons(
+          'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+        )
+        if (testCase.label === '400' || testCase.label === '404' || testCase.label === '429-window') {
+          if (cardAlwaysFails) await expect(result).rejects.toBeDefined()
+          else await result
+        } else {
+          await expect(result).rejects.toBeDefined()
+        }
+        expect(calls).toEqual(expectedCardMatrixCalls(testCase, cardAlwaysFails))
+        const cardDelivered = calls.includes('patch')
+        const textDelivered = calls.includes('text')
+        expect(Number(cardDelivered) + Number(textDelivered)).toBeLessThanOrEqual(1)
+        if (testCase.tokenFailure || ['401', '403', '413', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN',
+          '429-over-limit', '429-date'].includes(testCase.label)) {
+          expect(cardDelivered || textDelivered).toBe(true)
+        }
+      } finally {
+        await adapter.destroy()
+        request.mockRestore()
+        token.mockRestore()
+        start.mockRestore()
+      }
+    })
+  }
+}

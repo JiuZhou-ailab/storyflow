@@ -109,7 +109,10 @@ export function skipCardFallback(error: unknown): boolean {
   // A timeout or ordinary disconnect leaves delivery unknown. Connection
   // failures that prove no socket was established are card-specific definite
   // failures and may safely use the plain-text fallback.
-  if (definitelyUndelivered) return false
+  // A card-specific definite failure only overrides the generic policy when
+  // the shared classifier has no delivery outcome. Existing rejected,
+  // forbidden and rate-limited paths keep their one-retry/fallback semantics.
+  if (outcome.kind === 'unknown' && definitelyUndelivered) return false
   if (isOutboundTimeout(error) || outcome.kind === 'unknown') return true
   if (outcome.kind === 'rate-limited' && !canWaitForRetry(outcome.retryAfterMs, DEFAULT_EDIT_INTERVAL_MS)) {
     return false

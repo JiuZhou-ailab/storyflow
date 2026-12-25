@@ -10,7 +10,8 @@
  *   - recordPlanMessage callback fires for both Telegram and Lark
  */
 
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
+import * as lark from '@larksuiteoapi/node-sdk'
 import { Renderer, type SessionEvent } from '../renderer'
 import { PlanTokenRegistry } from '../plan-tokens'
 import { LarkAdapter } from '../adapters/lark'
@@ -199,6 +200,46 @@ describe('Renderer — plan_submitted', () => {
     expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:compact:/)
     expect(adapter.calls.some((c) => c.kind === 'sendFile')).toBe(false)
   })
+
+  for (const [label, status] of [['400', 400], ['401', 401]] as const) {
+    it(`Lark plan card ${label} follows card fallback classification`, async () => {
+      const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+      const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+        tenant_access_token: 'fake', expire: 3600,
+      })
+      const calls: string[] = []
+      let cardAttempts = 0
+      const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+        const method = String(opts.method).toUpperCase()
+        if (method === 'PATCH') {
+          calls.push('patch')
+          return { code: 0 } as never
+        }
+        const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+        calls.push(type)
+        if (type === 'interactive' && ++cardAttempts === 1) throw { response: { status } }
+        return { code: 0, data: { message_id: type === 'interactive' ? 'card' : 'text' } } as never
+      })
+      const adapter = new LarkAdapter()
+      const renderer = new Renderer({ planTokens: new PlanTokenRegistry() })
+      try {
+        await adapter.initialize({
+          token: JSON.stringify({ appId: `plan-card-${label}`, appSecret: 'fake', domain: 'feishu' }),
+        })
+        const result = renderer.handle(planEvent('# Plan\n\nStep 1'), makeBinding('lark'), adapter)
+        if (status === 400) await result
+        else await expect(result).rejects.toBeDefined()
+        expect(calls).toEqual(status === 400
+          ? ['interactive', 'interactive', 'patch']
+          : ['interactive', 'post', 'text'])
+      } finally {
+        await adapter.destroy()
+        request.mockRestore()
+        token.mockRestore()
+        start.mockRestore()
+      }
+    })
+  }
 
   it('Lark long plan: sends buttons + attached file', async () => {
     const tokens = new PlanTokenRegistry()
