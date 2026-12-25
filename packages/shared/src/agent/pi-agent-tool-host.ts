@@ -705,55 +705,55 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
   protected handleSubprocessExit(code: number | null, signal: string | null): void {
     this.debug(`Pi subprocess exited: code=${code}, signal=${signal}`);
 
+    const recovering = this.busyPromptId !== null && this.busyPromptId === this.activePromptId;
     this.subprocess = null;
-    this.activePromptId = null;
+    this.finishNativeTurn();
     this.stopReadingStdout?.();
     this.stopReadingStdout = null;
     this.resetSubprocessErrorDedup();
     this.subprocessReady = null;
     this.subprocessReadyResolve = null;
 
-    // If we were processing, emit error + complete
-    if (this._isProcessing) {
-      const exitReason = signal ? `signal ${signal}` : `code ${code}`;
-      this.eventQueue.enqueue({
-        type: 'error',
-        message: `Pi subprocess exited unexpectedly (${exitReason})`,
-      });
-      this.eventQueue.complete();
-    }
-
+    const expected = recovering || this.isExpectedExit;
     const exitReason = signal ? `signal ${signal}` : `code ${code}`;
+    const error = expected
+      ? new DOMException('任务已停止。', 'AbortError')
+      : new Error(`Pi subprocess exited unexpectedly (${exitReason})`);
+    if (!expected && this._isProcessing) {
+      this.eventQueue.enqueue({ type: 'error', message: error.message });
+    }
+    if (expected || this._isProcessing) this.eventQueue.complete();
+
     // Reject pending llm_query calls (call_llm in-flight during subprocess crash)
     for (const [, pending] of this.pendingLlmQueries) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingLlmQueries.clear();
 
     // Reject pending ensure_session_ready requests
     for (const [, pending] of this.pendingEnsureSessionReady) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingEnsureSessionReady.clear();
 
     // Reject pending compact requests
     for (const [, pending] of this.pendingCompactions) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingCompactions.clear();
 
     for (const [, pending] of this.pendingRewindUserMessages) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingRewindUserMessages.clear();
 
     for (const [, pending] of this.pendingRuntimeConfigUpdates) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingRuntimeConfigUpdates.clear();
 
     for (const [, pending] of this.pendingCredentialUpdates) {
-      pending.reject(new Error(`Pi subprocess exited unexpectedly (${exitReason})`));
+      pending.reject(error);
     }
     this.pendingCredentialUpdates.clear();
 

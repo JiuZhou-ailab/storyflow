@@ -2,6 +2,8 @@ import { describe, expect, it } from 'bun:test'
 import { FREE_CONVERSATION_WORKSPACE_ID, type Session, type TransportConnectionState } from '../../../shared/types'
 import {
   deriveSessionMessagesLoadState,
+  trackSessionMessagesLoad,
+  type SessionLoadAttempt,
   formatSessionLoadFailure,
   resolveProjectHubSessionLoadError,
   shouldApplyCreatedSessionSnapshot,
@@ -31,6 +33,54 @@ function createSession(overrides?: Partial<Session>): Session {
     ...overrides,
   }
 }
+
+describe('ChatPage message load attempts', () => {
+  function panel() {
+    let state: SessionLoadAttempt | null = null
+    function start(id: string, retrying = true) {
+      const request = Promise.withResolvers<Session | null>()
+      const done = trackSessionMessagesLoad(id, request.promise, 'unavailable', retrying, update => {
+        state = typeof update === 'function' ? update(state) : update
+      })
+      return { ...request, done }
+    }
+    return { start, read: () => state }
+  }
+
+  for (const outcome of ['success', 'failure']) {
+    it(`keeps B's error after A's late retry ${outcome}`, async () => {
+      const { start, read } = panel()
+      const a = start('A')
+      const b = start('B', false)
+      b.reject(new Error('B failed'))
+      await b.done
+      if (outcome === 'success') a.resolve(createSession({ id: 'A' }))
+      else a.reject(new Error('A failed'))
+      await a.done
+      expect(read()).toEqual({ sessionId: 'B', error: 'B failed', retrying: false })
+    })
+  }
+
+  for (const scenario of ['switch to B', 'return to A', 'retry A twice']) {
+    it(`keeps the latest retry pending on ${scenario}`, async () => {
+      const { start, read } = panel()
+      const first = start('A')
+      if (scenario === 'return to A') {
+        const b = start('B', false)
+        b.resolve(null)
+        await b.done
+      }
+      const sessionId = scenario === 'switch to B' ? 'B' : 'A'
+      const latest = start(sessionId)
+      first.reject(new Error('old'))
+      await first.done
+      expect(read()).toEqual({ sessionId, error: null, retrying: true })
+      latest.reject(new Error('latest'))
+      await latest.done
+      expect(read()).toEqual({ sessionId, error: 'latest', retrying: false })
+    })
+  }
+})
 
 describe('deriveSessionMessagesLoadState', () => {
   it('loads metadata-only sessions that are not marked loaded', () => {

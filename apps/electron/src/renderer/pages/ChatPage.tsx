@@ -26,7 +26,7 @@ import { usePendingPermission, usePendingCredential, usePendingUserQuestion, use
 import { rendererPerf } from '@/lib/perf'
 import { resolveFileLinkTarget } from '@/lib/platform'
 import { coerceInputText } from '@/lib/input-text'
-import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
+import { deriveSessionMessagesLoadState, trackSessionMessagesLoad, type SessionLoadAttempt } from '@/lib/session-load'
 import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, sessionMessagesLoadedAtomFamily, sessionMetaAtomFamily, updateSessionAtom } from '@/atoms/sessions'
 import { activeSessionListSearchQueryAtom, sessionListSearchActiveAtom, sessionSearchTargetAtom } from '@/atoms/session-list-search'
 import { llmConnectionsAtom, refreshLlmConnectionsAtom, workspaceDefaultLlmConnectionAtom } from '@/atoms/llm-connections'
@@ -141,8 +141,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   // Fallback: ensure messages are loaded when session is viewed
   const ensureMessagesLoaded = useSetAtom(ensureSessionMessagesLoadedAtom)
   const forceMessagesReload = useSetAtom(forceSessionMessagesReloadAtom)
-  const [messagesLoadError, setMessagesLoadError] = React.useState<string | null>(null)
-  const [messagesRetrying, setMessagesRetrying] = React.useState(false)
+  const [attempt, setAttempt] = React.useState<SessionLoadAttempt | null>(null)
+  const currentAttempt = attempt?.sessionId === sessionId ? attempt : null
+  const messagesLoadError = currentAttempt?.error ?? null
+  const messagesRetrying = currentAttempt?.retrying ?? false
   const autoForcedReloadSessionRef = React.useRef<string | null>(null)
   const shouldForceInitialMessagesReload = React.useMemo(() => {
     const expectedMessageCount = session?.messageCount ?? sessionMeta?.messageCount ?? 0
@@ -153,57 +155,23 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   }, [messagesLoaded, session, sessionMeta])
 
   React.useEffect(() => {
-    let cancelled = false
-    setMessagesLoadError(null)
-    setMessagesRetrying(false)
-
+    const unavailable = t('chat.sessionMessagesUnavailable')
     if (shouldForceInitialMessagesReload && autoForcedReloadSessionRef.current === sessionId) {
-      setMessagesLoadError(t('chat.sessionMessagesUnavailable'))
-      return () => {
-        cancelled = true
-      }
+      setAttempt({ sessionId, error: unavailable, retrying: false })
+      return
     }
 
-    const useForceReload = shouldForceInitialMessagesReload
-    if (useForceReload) {
-      autoForcedReloadSessionRef.current = sessionId
-    }
-
-    const loadPromise = useForceReload
+    if (shouldForceInitialMessagesReload) autoForcedReloadSessionRef.current = sessionId
+    const request = shouldForceInitialMessagesReload
       ? forceMessagesReload(sessionId)
       : ensureMessagesLoaded(sessionId)
-
-    loadPromise
-      .then((loadedSession) => {
-        if (!cancelled && !loadedSession) {
-          setMessagesLoadError(t('chat.sessionMessagesUnavailable'))
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setMessagesLoadError(formatSessionLoadFailure(error))
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
+    void trackSessionMessagesLoad(sessionId, request, unavailable, false, setAttempt)
   }, [sessionId, ensureMessagesLoaded, forceMessagesReload, shouldForceInitialMessagesReload, t])
 
-  const handleRetryMessagesLoad = React.useCallback(async () => {
-    setMessagesLoadError(null)
-    setMessagesRetrying(true)
-
-    try {
-      const loadedSession = await forceMessagesReload(sessionId)
-      if (!loadedSession) {
-        setMessagesLoadError(t('chat.sessionMessagesUnavailable'))
-      }
-    } catch (error) {
-      setMessagesLoadError(formatSessionLoadFailure(error))
-    } finally {
-      setMessagesRetrying(false)
-    }
+  const handleRetryMessagesLoad = React.useCallback(() => {
+    return trackSessionMessagesLoad(
+      sessionId, forceMessagesReload(sessionId), t('chat.sessionMessagesUnavailable'), true, setAttempt,
+    )
   }, [forceMessagesReload, sessionId, t])
 
   const messageLoadState = React.useMemo(() => deriveSessionMessagesLoadState({

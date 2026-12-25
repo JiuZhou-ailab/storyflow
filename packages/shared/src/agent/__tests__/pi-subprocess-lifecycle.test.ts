@@ -127,7 +127,7 @@ describe('Pi abort settlement deadline', () => {
       const stuck = await startChat(agent, 'cancel me');
       if (method === 'abort') await agent.abort();
       else agent.forceAbort(AbortReason.UserStop);
-      expect(await within(stuck.finished, 3_000)).toContainEqual(exited);
+      expect(await within(stuck.finished, 3_000)).not.toContainEqual(exited);
       // The turn closes from the child's exit, so no process is left on the session.
       expect(isAlive(stuck.pid)).toBe(false);
       expect(agent.isIdle()).toBe(true);
@@ -139,6 +139,34 @@ describe('Pi abort settlement deadline', () => {
     } finally { agent.destroy(); }
   });
 
+  it('still reports an unexpected exit during an active prompt', async () => {
+    const server = join(fixtureDir, 'unexpected-exit.js');
+    writeFileSync(server, turnServer('', ''));
+    const agent = new PiAgent(createConfig(server), deadlines);
+    try {
+      const active = await startChat(agent, 'crash');
+      process.kill(active.pid, 'SIGKILL');
+      expect(await within(active.finished, 3_000)).toContainEqual(exited);
+    } finally { agent.destroy(); }
+  });
+
+  it('settles the old prompt before reconnect replaces its generation', async () => {
+    const server = join(fixtureDir, 'reconnect.js');
+    writeFileSync(server, turnServer('setTimeout(() => process.exit(0), 100);', ''));
+    const agent = new PiAgent(createConfig(server), deadlines);
+    try {
+      const active = await startChat(agent, 'reconnect');
+      const settlement = agent.waitForNativeTurn();
+      await agent.reconnect();
+      expect(isAlive(active.pid)).toBe(false);
+      expect(await within(settlement!, 500)).toBeUndefined();
+      expect(await within(active.finished, 500)).toEqual([]);
+      writeFileSync(server, settlingServer);
+      const next = await startChat(agent, 'next');
+      expect(await within(next.finished, 3_000)).toContainEqual(complete);
+    } finally { agent.destroy(); }
+  });
+
   it('kills a child that also ignores shutdown', async () => {
     const server = join(fixtureDir, 'ignores-abort-and-shutdown.js');
     writeFileSync(server, turnServer('', ''));
@@ -146,7 +174,7 @@ describe('Pi abort settlement deadline', () => {
     try {
       const stuck = await startChat(agent, 'cancel me');
       agent.forceAbort(AbortReason.UserStop);
-      expect(await within(stuck.finished, 3_000)).toContainEqual(exited);
+      expect(await within(stuck.finished, 3_000)).not.toContainEqual(exited);
       // Closed by the reported exit, not by sending the signal: the killed child
       // is already reaped, so it cannot overlap the replacement on the session.
       expect(isAlive(stuck.pid)).toBe(false);
@@ -169,7 +197,7 @@ describe('Pi abort settlement deadline', () => {
       const stuck = await startChat(agent, 'cancel me');
       agent.forceAbort(AbortReason.UserStop);
       const events = await within(stuck.finished, 5_000);
-      expect(events).toContainEqual(exited);
+      expect(events).not.toContainEqual(exited);
       expect(events).not.toContainEqual(complete);
       expect(isAlive(stuck.pid)).toBe(false);
 
@@ -191,6 +219,40 @@ describe('Pi abort settlement deadline', () => {
       await new Promise(resolve => setTimeout(resolve, 800));
       expect(isAlive(turn.pid)).toBe(true);
       expect((agent as any).subprocess?.pid).toBe(turn.pid);
+    } finally { agent.destroy(); }
+  });
+});
+
+describe('Pi orphan recovery', () => {
+  const busyServer = join(fixtureDir, 'busy.js');
+  const prompts = join(fixtureDir, 'received');
+  writeFileSync(busyServer, turnServer('setTimeout(() => process.exit(0), 50);', `
+    if (msg.type === 'prompt') {
+      require('node:fs').appendFileSync(${JSON.stringify(prompts)}, msg.message + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'prompt_result', id: msg.id, status: 'busy' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'event', promptId: 'old', event: { type: 'agent_settled' } }) + '\\n');
+    }
+  `));
+
+  it('retries a rejected prompt only once and explains a second refusal in Chinese', async () => {
+    const agent = new PiAgent(createConfig(busyServer));
+    try {
+      const turn = await startChat(agent, 'recover');
+      const events = await within(turn.finished, 3_000);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('重新发送') }));
+      expect(readFileSync(prompts, 'utf8').split('\n').filter(s => s === 'recover')).toHaveLength(2);
+      expect(isAlive(turn.pid)).toBe(false);
+    } finally { agent.destroy(); }
+  });
+
+  it('does not resubmit a message stopped during recovery', async () => {
+    const agent = new PiAgent(createConfig(busyServer));
+    try {
+      const turn = await startChat(agent, 'stop');
+      agent.forceAbort(AbortReason.UserStop);
+      expect(await within(turn.finished, 3_000)).toEqual([]);
+      expect(readFileSync(prompts, 'utf8').split('\n').filter(s => s === 'stop')).toHaveLength(1);
+      expect(isAlive(turn.pid)).toBe(false);
     } finally { agent.destroy(); }
   });
 });
