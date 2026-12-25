@@ -275,10 +275,6 @@ test('30 prompts share one tab stop and selection focuses the message', () => {
   expect(results['cards: toc']).toEqual({ count: 30, stops: 1, skipped: true, stable: true, closed: true, target: 'Question 1' })
 })
 
-test('a partial raw error detail does not hide the full redacted diagnostic', () => {
-  expect(results['cards: error']).toEqual({ collapsed: true, open: true, tail: true, secret: false })
-})
-
 test('admin approval locks while pending and resets the next request', () => {
   expect(results['cards: admin']).toEqual({ calls: ['old', 'live'], busy: true, reset: true })
 })

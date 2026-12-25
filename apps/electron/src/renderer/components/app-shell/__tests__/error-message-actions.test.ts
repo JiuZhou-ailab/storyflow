@@ -2,77 +2,10 @@ import { describe, expect, it, mock } from 'bun:test'
 import {
   findRetryTargetUserMessage,
   runRetry,
-  redactErrorDetails,
   getErrorMessageBody,
   handleErrorMessageAction,
   type ErrorMessageAction,
 } from '../error-message-actions'
-
-it('keeps the diagnostic tail and removes credentials before previewing long errors', () => {
-  const raw = 'x'.repeat(190) + ' Authorization: Bearer confidential\n{"api_key":"private key"} ?token=abc&code=tail'
-  const safe = redactErrorDetails(raw)
-  expect(safe).not.toContain('confidential')
-  expect(safe).not.toContain('private key')
-  expect(safe).not.toContain('abc')
-  expect(safe).toEndWith('code=tail')
-})
-
-it('masks credentials in diagnostic text before rendering', () => {
-  const fake = 'FAKE_TEST_ONLY'
-  const samples = [
-    ...['accessToken', 'refresh_token', 'id_token', 'session_token', 'clientSecret', 'secret_key',
-      'aws_secret_access_key', 'FAKE_API_KEY', 'passwd', 'pwd', 'password'].map(key => key + '=' + fake),
-    ...['Authorization: Token ', 'Bearer ', 'API key: ', 'Incorrect API key provided: ',
-      'x-goog-api-key: ', 'https://example.invalid/?key=', 'sk-', 'sf-', 'ghp_', 'AIza', 'AKIA',
-      'eyJfake.fake.'].map(prefix => prefix + fake),
-    JSON.stringify({ Authorization: 'Bearer ' + fake, apiKey: fake }),
-    JSON.stringify({ error: JSON.stringify({ token: fake, api_key: fake }) }),
-    'Set-Cookie: name=' + fake + '; extra=' + fake,
-    'postgres://fake:' + fake + '@example.invalid/db',
-  ]
-  for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(fake)
-})
-
-it('keeps legacy prefixed credential fields redacted without backtracking', () => {
-  const secret = 'ZZSECRETZZ'
-  const samples = [
-    `MY_OPENAI_API_KEY=${secret}`,
-    `my_openai_api_key: ${secret}`,
-    `x-my-corp-api-key: ${secret}`,
-    `"2nd_api_key":"${secret}"`,
-    `${'a'.repeat(45)}_api_key=${secret}`,
-    `MY_ACCESS_TOKEN=${secret}`,
-    `APP_CLIENT_SECRET=${secret}`,
-    `https://user:${'p'.repeat(260)}${secret}@host.example/path`,
-  ]
-  for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(secret)
-})
-
-it('preserves parser, context limit and authentication diagnostics', () => {
-  const text = [
-    'Invalid token: expected string at line 8',
-    'Unexpected token < in JSON',
-    'Unexpected key: temperature in request body',
-    'Unrecognized key: "max_tokens"',
-    '{"key":"model","message":"unsupported"}',
-    'max_tokens: 800 exceeds limit 400',
-    'Model context is 1000 tokens. prompt_tokens: 1200',
-    'Your basic plan expired. Bearer authentication is required.',
-    'secret: missing', 'token: expired at 09:00',
-    'task-1234567890 https://example.invalid/image@2.png',
-  ].join('\n')
-  expect(redactErrorDetails(text)).toBe(text)
-})
-
-it('redacts secrets across the preview boundary without slowing on hyphen-heavy errors', () => {
-  const secret = 'cross-boundary-secret'
-  const text = `${'segment-'.repeat(25_000)} api_key=${secret} ${'tail-'.repeat(25_000)}`
-  const started = performance.now()
-  const safe = redactErrorDetails(text)
-  const elapsed = performance.now() - started
-  expect(safe).not.toContain(secret)
-  expect(elapsed).toBeLessThan(2_000)
-})
 
 describe('getErrorMessageBody', () => {
   it('strips one exact legacy title prefix', () => {

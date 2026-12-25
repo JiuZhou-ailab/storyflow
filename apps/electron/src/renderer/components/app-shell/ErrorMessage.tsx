@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { AnimatedCollapsibleContent } from '@/components/ui/collapsible'
 import type { Message } from '../../../shared/types'
-import { getErrorMessageBody, handleErrorMessageAction, redactErrorDetails, runRetry } from './error-message-actions'
+import { getErrorMessageBody, handleErrorMessageAction, runRetry } from './error-message-actions'
 
 export function ErrorMessage({
   message,
@@ -23,8 +23,6 @@ export function ErrorMessage({
   const { t } = useTranslation()
   const hasDetails = (message.errorDetails && message.errorDetails.length > 0) || message.errorOriginal
   const body = getErrorMessageBody(message)
-  const original = message.errorOriginal && redactErrorDetails(message.errorOriginal)
-  const details = message.errorDetails?.map(redactErrorDetails)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const [retrying, setRetrying] = React.useState(false)
   const actions = message.errorActions?.filter(a => {
@@ -85,20 +83,11 @@ export function ErrorMessage({
 
             <AnimatedCollapsibleContent isOpen={detailsOpen} className="overflow-hidden">
               <div className="mt-2 pt-2 border-t border-destructive/20 text-xs text-destructive/60 font-mono space-y-0.5">
-                {details?.map((detail, i) => (
+                {message.errorDetails?.map((detail, i) => (
                   <div key={i}>{detail}</div>
                 ))}
-                {original && !details?.some(detail => detail.includes('Raw error:') && detail.includes(original)) && (
-                  original.length <= 200 ? (
-                    <div className="mt-1 select-text">{t('chat.rawError')} {original}</div>
-                  ) : (
-                    <details className="group/raw mt-1">
-                      <summary className="cursor-pointer">
-                        {t('chat.rawError')} <span className="group-open/raw:hidden">{original.slice(0, 200)}…</span>
-                      </summary>
-                      <pre className="max-h-64 select-text overflow-y-auto whitespace-pre-wrap break-all">{original}</pre>
-                    </details>
-                  )
+                {message.errorOriginal && !message.errorDetails?.some(d => d.includes('Raw error:')) && (
+                  <div className="mt-1">{t('chat.rawError')} {message.errorOriginal.slice(0, 200)}{message.errorOriginal.length > 200 ? '...' : ''}</div>
                 )}
               </div>
             </AnimatedCollapsibleContent>

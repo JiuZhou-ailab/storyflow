@@ -575,21 +575,6 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     return sent[0]?.text
   },
 
-  async 'cards: error'() {
-    emit({ type: 'typed_error', sessionId: 'chat', error: {
-      code: 'service_error', title: 'Service Error', message: 'Test error', canRetry: true, actions: [],
-      originalError: 'x'.repeat(220) + ' Bearer confidential diagnostic-tail',
-      details: ['Raw error: truncated…'],
-    } })
-    await click('Show technical details')
-    await settle()
-    const details = document.querySelector<HTMLDetailsElement>('details:has(pre)')
-    const collapsed = details?.open === false
-    details?.querySelector('summary')?.click()
-    const raw = details?.querySelector('pre')?.textContent
-    return { collapsed, open: details?.open, tail: raw?.endsWith('diagnostic-tail'), secret: raw?.includes('confidential') }
-  },
-
   async 'cards: history'() {
     const attachment = document.querySelector('button[aria-label*="old.txt"]')
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('denied') } } })
