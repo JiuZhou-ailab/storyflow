@@ -503,7 +503,13 @@ it.each(['quit', 'update'] as const)(
           secondWin.destroy();
           if (!secondWin.isDestroyed()) throw new Error('Expected second window to be destroyed');
 
-          await firstWin.webContents.executeJavaScript('window.__resolveLeave(true); true;');
+          // Approval closes this window, which rejects any script result still in flight.
+          // Return first and approve in the next task, so every rejection here is a real failure.
+          await firstWin.webContents.executeJavaScript(\`
+            if (typeof window.__resolveLeave !== 'function') throw new Error('Leave resolver is missing');
+            setTimeout(() => window.__resolveLeave(true), 0);
+            true;
+          \`);
           await runFlow;
         }).catch((error) => {
           console.error(error);

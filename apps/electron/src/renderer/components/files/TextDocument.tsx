@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { DocumentSearchTarget } from '@craft-agent/ui'
+import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
 import { TextSource } from './TextSource'
 import { documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
@@ -94,7 +95,7 @@ export function TextDocumentSource({ model, state, searchTarget }: { model: Docu
   const { t } = useTranslation()
   return state.loading
     ? <div role="status">{t('fileViewer.loadingContent')}</div>
-    : <TextSource label={model.target.path} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />
+    : <TextSource label={model.target.path} wrap={classifyFile(model.target.path).type === 'markdown'} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />
 }
 
 export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarget, leading }: {

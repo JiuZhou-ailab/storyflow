@@ -161,6 +161,7 @@ export function SourcesListPanel({
     event.stopPropagation()
     dragDepthRef.current = 0
     setIsDraggingFiles(false)
+    if (!event.currentTarget.contains(event.target as Node)) return
 
     if (!workspaceId) return
 

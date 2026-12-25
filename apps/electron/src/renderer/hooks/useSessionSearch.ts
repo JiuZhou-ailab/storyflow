@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from "react"
 import { startOfDay } from "date-fns"
 
+import { cancelSearch } from "@/lib/cancel-search"
 import { searchLog } from "@/lib/logger"
 import { parseLabelEntry } from "@craft-agent/shared/labels"
 import { fuzzyScore } from "@craft-agent/shared/search"
@@ -16,6 +17,9 @@ import type { SessionFilter } from "@/contexts/NavigationContext"
 const INITIAL_DISPLAY_LIMIT = 50
 const BATCH_SIZE = 50
 const MAX_SEARCH_RESULTS = 100
+
+// Not crypto.randomUUID(): the WebUI may be served over plain HTTP, where it is missing.
+let searchSequence = 0
 
 // ---------------------------------------------------------------------------
 // Types
@@ -359,10 +363,11 @@ export function useSessionSearch({
       return
     }
 
-    const searchId = Date.now().toString(36)
+    const searchId = `${Date.now().toString(36)}-${++searchSequence}`
     searchLog.info('query:change', { searchId, query: searchQuery })
 
     let cancelled = false
+    let pending = false
     setIsSearchingContent(true)
     setIsSearchUnavailable(false)
 
@@ -370,7 +375,7 @@ export function useSessionSearch({
       try {
         searchLog.info('ipc:call', { searchId })
         const ipcStart = performance.now()
-
+        pending = true
         const results = await window.electronAPI.searchSessionContent(workspaceId, searchQuery, searchId)
 
         if (cancelled) return
@@ -405,6 +410,7 @@ export function useSessionSearch({
         }
         clearContentSearchResults()
       } finally {
+        pending = false
         if (!cancelled) {
           setIsSearchingContent(false)
         }
@@ -414,6 +420,7 @@ export function useSessionSearch({
     return () => {
       cancelled = true
       clearTimeout(timer)
+      if (pending) cancelSearch(searchId)
       setIsSearchingContent(false)
     }
   }, [workspaceId, isSearchMode, searchQuery, clearContentSearchResults])

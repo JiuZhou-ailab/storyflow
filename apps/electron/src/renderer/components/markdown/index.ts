@@ -9,6 +9,8 @@ export {
   CodeBlock,
   InlineCode,
   TiptapMarkdownEditor,
+  requiresSourceView,
+  splitFrontmatter,
   type MarkdownProps,
   type RenderMode,
   type TiptapMarkdownEditorHandle,

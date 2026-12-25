@@ -606,6 +606,7 @@ export interface SessionSearchResult {
 }
 
 export interface WorkspaceSearchRequest {
+  documentOffset?: number
   query: string
   requestId?: string
 }
@@ -629,6 +630,8 @@ export interface WorkspaceDocumentSearchHit {
 export type WorkspaceSearchHit = WorkspaceSessionSearchHit | WorkspaceDocumentSearchHit
 
 export interface WorkspaceSearchResponse {
+  remainingDocuments?: number
+  skippedDocuments?: string[]
   status: 'complete' | 'unavailable' | 'cancelled'
   hits: WorkspaceSearchHit[]
   message?: string
