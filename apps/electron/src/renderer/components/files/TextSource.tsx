@@ -23,6 +23,8 @@ export function searchNotice(content: string, location?: DocumentSearchLocation,
   // The owning document state advances this result through every content
   // change. Its status is the source of truth across remounts.
   if (result.status === 'missing' || result.status === 'not-visible') return result.status
+  if (result.match !== undefined && location?.from !== undefined && location.to !== undefined
+    && content.slice(location.from, location.to) === result.match) return 'located'
   if (result.match !== undefined && result.from !== undefined && result.to !== undefined
     && content.slice(result.from, result.to) !== result.match) return 'missing'
   return 'located'
