@@ -3,7 +3,7 @@
 // pos: Pi extension compensation for truncated responses that cannot be retried
 
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent';
 
 const RECOVERY_MARKER = 'storyflow-truncated-output-recovery';
 
@@ -15,6 +15,12 @@ type PendingRecovery = {
   message?: AssistantMessage;
   targetId?: string;
   text?: string;
+};
+
+type ResolvedRecovery = {
+  message: AssistantMessage;
+  targetId: string;
+  text: string;
 };
 
 const isAssistant = (message: unknown): message is AssistantMessage =>
@@ -40,27 +46,7 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   pi.on('before_agent_start', (_event, context) => {
     pending = [];
     if (!context?.sessionManager) return;
-    const branch = context.sessionManager.getBranch();
-    const entriesById = new Map(branch.map(entry => [entry.id, entry]));
-    for (let index = 0; index < branch.length; index++) {
-      const markerEntry = branch[index];
-      if (!markerEntry) continue;
-      if (markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
-      const marker = markerEntry.data;
-      if (!isRecoveryMarker(marker)) continue;
-
-      const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
-      const target = entriesById.get(marker.targetId);
-      if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
-      const text = visibleText(target.message);
-      if (!text) continue;
-      const entriesAfterMarker = branch.slice(index + 1);
-      // A later compaction or edit means the user or Pi changed the projection
-      // after the stop. Do not resurrect content from before that change.
-      if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
-      if (entriesAfterMarker.some(entry => entry.type === 'compaction' || (entry.type === 'context_edit' && entry.targetId === marker.targetId))) continue;
-      pending.push({ targetId: marker.targetId, text });
-    }
+    pending = readDurableRecoveries(context.sessionManager.getBranch());
   });
 
   pi.on('message_end', event => {
@@ -74,24 +60,44 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     pending = [];
   });
 
+  pi.on('session_before_compact', (event, context) => {
+    const branch = context.sessionManager.getBranch();
+    const durable = readDurableRecoveries(branch);
+    const markerTargets = new Set(
+      branch.flatMap(entry =>
+        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
+          ? [entry.data.targetId]
+          : [],
+      ),
+    );
+    const candidates = [...pending, ...durable];
+    const included = new Set<string>();
+    for (const candidate of candidates) {
+      const recovery = resolveOmittedRecovery(branch, candidate);
+      if (!recovery || included.has(recovery.targetId)) continue;
+      // A marker is authoritative after reload. If it became stale through a
+      // later edit, do not let the in-memory message resurrect it.
+      if (!candidate.targetId && markerTargets.has(recovery.targetId)) continue;
+      included.add(recovery.targetId);
+      const alreadySummarized = [
+        ...event.preparation.messagesToSummarize,
+        ...event.preparation.turnPrefixMessages,
+      ].some(message => isAssistant(message) && message.timestamp === recovery.message.timestamp);
+      if (alreadySummarized) continue;
+      event.preparation.messagesToSummarize.push({
+        ...recovery.message,
+        content: [{ type: 'text' as const, text: recovery.text }],
+      });
+    }
+  });
+
   pi.on('session_compact_failed', (event, context) => {
     if (!event.aborted || !context?.sessionManager) return;
     const branch = context.sessionManager.getBranch();
     for (const message of pending) {
-      const original = message.message;
-      if (!original) continue;
-      const targetIndex = branch.findIndex(entry =>
-        entry.type === 'message' &&
-        isAssistant(entry.message) &&
-        entry.message.timestamp === original.timestamp,
-      );
-      if (targetIndex < 0) continue;
-      const target = branch[targetIndex];
-      if (!target || target.type !== 'message' || !isAssistant(target.message)) continue;
-      const edit = [...branch.slice(targetIndex + 1)].reverse().find(entry => entry.type === 'context_edit' && entry.targetId === target.id);
-      const text = visibleText(original);
-      if (!edit || edit.type !== 'context_edit' || edit.replacement !== null || !text) continue;
-      pi.appendEntry(RECOVERY_MARKER, { targetId: target.id } satisfies RecoveryMarker);
+      const recovery = resolveOmittedRecovery(branch, message);
+      if (!recovery) continue;
+      pi.appendEntry(RECOVERY_MARKER, { targetId: recovery.targetId } satisfies RecoveryMarker);
     }
   });
 
@@ -147,4 +153,40 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
 function isRecoveryMarker(value: unknown): value is RecoveryMarker {
   return typeof value === 'object' && value !== null &&
     typeof (value as { targetId?: unknown }).targetId === 'string';
+}
+
+function readDurableRecoveries(branch: SessionEntry[]): PendingRecovery[] {
+  const recoveries: PendingRecovery[] = [];
+  const entriesById = new Map(branch.map(entry => [entry.id, entry]));
+  for (let index = 0; index < branch.length; index++) {
+    const markerEntry = branch[index];
+    if (!markerEntry || markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
+    const marker = markerEntry.data;
+    if (!isRecoveryMarker(marker)) continue;
+    const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
+    const target = entriesById.get(marker.targetId);
+    if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
+    const entriesAfterMarker = branch.slice(index + 1);
+    // A later compaction or edit means the user or Pi changed the projection
+    // after the stop. Do not resurrect content from before that change.
+    if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
+    if (entriesAfterMarker.some(entry => entry.type === 'compaction' || (entry.type === 'context_edit' && entry.targetId === marker.targetId))) continue;
+    const text = visibleText(target.message);
+    if (text) recoveries.push({ message: target.message, targetId: target.id, text });
+  }
+  return recoveries;
+}
+
+function resolveOmittedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
+  const targetIndex = branch.findIndex(entry =>
+    entry.type === 'message' &&
+    isAssistant(entry.message) &&
+    (entry.id === candidate.targetId || entry.message.timestamp === candidate.message?.timestamp),
+  );
+  const target = targetIndex < 0 ? undefined : branch[targetIndex];
+  if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) return undefined;
+  const edit = [...branch.slice(targetIndex + 1)].reverse().find(entry => entry.type === 'context_edit' && entry.targetId === target.id);
+  if (!edit || edit.type !== 'context_edit' || edit.replacement !== null) return undefined;
+  const text = candidate.text ?? visibleText(target.message);
+  return text ? { message: target.message, targetId: target.id, text } : undefined;
 }

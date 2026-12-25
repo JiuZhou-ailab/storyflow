@@ -172,6 +172,101 @@ test('keeps a truncated tool-call response structurally valid', async () => {
   ), undefined, { api: 'openai-responses', tools: [lookup] });
 });
 
+test('restores stopped truncation before a continuation with tool calls in every request', async () => {
+  const lookup = defineTool({
+    name: 'lookup',
+    label: 'lookup',
+    description: 'Fixture lookup',
+    parameters: Type.Object({}),
+    execute: async () => ({ content: [{ type: 'text', text: 'LOOKUP' }], details: {} }),
+  });
+  let stopped = false;
+  let continuationResponses = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('ORIGINAL-USER '.concat('Earlier context '.repeat(12_000)));
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+
+    await f.session.reload();
+    const beforeContinuation = f.requests.length;
+    await f.session.prompt('Continue with tool');
+    await f.session.waitForIdle();
+    const continuationRequests = f.requests.slice(beforeContinuation);
+    expect(continuationRequests.length).toBeGreaterThanOrEqual(2);
+    for (const request of continuationRequests) {
+      const body = JSON.stringify(request.body);
+      expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+      const originalUser = body.indexOf('ORIGINAL-USER');
+      const restored = body.indexOf('VISIBLE-PARTIAL');
+      const continuation = body.indexOf('Continue with tool');
+      expect(originalUser).toBeGreaterThanOrEqual(0);
+      expect(originalUser).toBeLessThan(restored);
+      expect(restored).toBeLessThan(continuation);
+    }
+  }, async (model, index, body) => {
+    const serialized = JSON.stringify(body);
+    if (index === 1) return responsesLength(model, { text: 'VISIBLE-PARTIAL' });
+    if (serialized.includes('context summarization assistant')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return responsesLength(model, { text: 'COMPACTION-SUMMARY' }, 'completed');
+    }
+    continuationResponses++;
+    return continuationResponses === 1
+      ? responsesLength(model, { call: { id: 'call-tool', name: 'lookup' }, text: 'TOOL-ANSWER' }, 'completed')
+      : responsesLength(model, { text: 'DONE' }, 'completed');
+  }, undefined, { api: 'openai-responses', tools: [lookup], persistent: true });
+});
+
+test('keeps both stopped truncations exactly once after continuing and stopping again', async () => {
+  let stopCount = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && stopCount < 2) {
+        stopCount++;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('ORIGINAL-USER '.concat('Earlier context '.repeat(12_000)));
+    await f.session.waitForIdle();
+    expect(stopCount).toBe(1);
+
+    await f.session.reload();
+    await f.session.prompt('Continue once');
+    await f.session.waitForIdle();
+    await f.session.prompt('Continue twice '.concat('Additional context '.repeat(12_000)));
+    await f.session.waitForIdle();
+    expect(stopCount).toBe(2);
+    const padding = [...f.session.sessionManager.getBranch()].reverse().find(entry =>
+      entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message).includes('Additional context'),
+    );
+    if (padding?.type === 'message') f.session.sessionManager.appendContextEdit(padding.id, null);
+
+    await f.session.reload();
+    await f.session.prompt('Final continue');
+    await f.session.waitForIdle();
+    const body = JSON.stringify(f.requests.at(-1)!.body);
+    expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+    expect(body.match(/SECOND-PARTIAL/g)).toHaveLength(1);
+  }, async (model, index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (index === 2 || index === 5) await new Promise(resolve => setTimeout(resolve, 100));
+    if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    if (body.includes('context summarization assistant')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return completion(model, 'COMPACTION-SUMMARY', 'stop');
+    }
+    if (body.includes('Continue twice')) return completion(model, 'SECOND-PARTIAL', 'length');
+    if (body.includes('Continue once')) return completion(model, 'FIRST-DONE', 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true });
+});
+
 test('drops a thinking-only truncated response without creating an invalid request', async () => {
   await fixture(async f => {
     await f.session.prompt('Thinking truncation');
@@ -232,6 +327,8 @@ test('does not resurrect an aborted truncated response after manual compaction',
     expect(stopped).toBe(true);
 
     await f.session.compact();
+    const compactionBodies = f.requests.slice(1).map(request => JSON.stringify(request.body));
+    expect(compactionBodies.some(body => body.includes('VISIBLE-PARTIAL'))).toBe(true);
     await f.session.prompt('After manual compaction');
     await f.session.waitForIdle();
     expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toBeNull();
