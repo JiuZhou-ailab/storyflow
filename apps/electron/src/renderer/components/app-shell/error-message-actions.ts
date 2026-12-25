@@ -20,15 +20,36 @@ export function findRetryTargetUserMessage(
 }
 
 // Match the whole quoted value, including values inside a serialized JSON string.
-// Keep the field-name grammar bounded. The previous `([\\w-]+[-_])?` prefix
-// could backtrack quadratically on long hyphen-delimited diagnostics.
-const credentialField = /(?:\b(?:authorization|(?:[A-Za-z][A-Za-z0-9]{0,40}[-_])?api[-_ ]?key(?: provided)?|(?:access|refresh|id|session|auth)[-_]?token|token|(?:client[-_]?)?secret|passw(?:or)?d|pwd|(?:aws[-_]?)?secret[-_]?(?:access[-_]?)?key|cookie)|[?&](?:key|token|secret))\\?["']?\s*[:=]\s*/gi
+// Match a stable credential core instead of an unbounded, backtracking prefix.
+// The one-character lookbehind still covers names such as MY_API_KEY and
+// 2nd_api_key while leaving ordinary prose readable.
+const credentialField = /(?<![A-Za-z])(?:authorization|api[-_ ]?key(?: provided)?|(?:access|refresh|id|session|auth)[-_]?token|token|(?:client[-_]?)?secret(?:[-_](?:access[-_])?key)?|passw(?:or)?d|pwd|cookie|key)\\?["']?\s*[:=]\s*/gi
 const credentialValue = /\\"(?:[^"\\]|\\(?!"))*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"']+/y
+
+function redactUrlCredentials(text: string): string {
+  const scheme = /\b[a-z][\w+.-]{1,30}:\/\//gi
+  let result = ''
+  let end = 0
+  for (const match of text.matchAll(scheme)) {
+    const start = match.index + match[0].length
+    let cursor = start
+    while (cursor < text.length) {
+      const char = text[cursor]
+      if (char === '@') {
+        result += text.slice(end, start) + '[redacted]@'
+        end = cursor + 1
+        break
+      }
+      if (char === '/' || char === '?' || char === '#' || /\s/.test(char)) break
+      cursor++
+    }
+  }
+  return result + text.slice(end)
+}
 
 /** Redact before truncating so a secret crossing the preview boundary stays hidden. */
 export function redactErrorDetails(text: string): string {
-  const safe = text
-    .replace(/(\b[a-z][\w+.-]{1,30}:\/\/)[^/\s@?#]{1,256}@/gi, '$1[redacted]@')
+  const safe = redactUrlCredentials(text)
     .replace(/(\bcookie\s*:\s*)[^\r\n]+/gi, '$1[redacted]')
     .replace(/(\b(?:bearer|basic)[ \t]+)(?!authentication\b|plan\b)[^\s"'\\,;]+/gi, '$1[redacted]')
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, '[redacted]')

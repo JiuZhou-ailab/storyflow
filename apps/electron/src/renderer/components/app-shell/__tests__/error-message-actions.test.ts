@@ -33,6 +33,21 @@ it('masks credentials in diagnostic text before rendering', () => {
   for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(fake)
 })
 
+it('keeps legacy prefixed credential fields redacted without backtracking', () => {
+  const secret = 'ZZSECRETZZ'
+  const samples = [
+    `MY_OPENAI_API_KEY=${secret}`,
+    `my_openai_api_key: ${secret}`,
+    `x-my-corp-api-key: ${secret}`,
+    `"2nd_api_key":"${secret}"`,
+    `${'a'.repeat(45)}_api_key=${secret}`,
+    `MY_ACCESS_TOKEN=${secret}`,
+    `APP_CLIENT_SECRET=${secret}`,
+    `https://user:${'p'.repeat(260)}${secret}@host.example/path`,
+  ]
+  for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(secret)
+})
+
 it('preserves parser, context limit and authentication diagnostics', () => {
   const text = [
     'Invalid token: expected string at line 8',
