@@ -27,7 +27,7 @@ it('settles incomplete output with a usable error and usage in a fresh headless 
   const child = Bun.spawnSync([process.execPath, '--eval', script]);
   expect(child.exitCode).toBe(0);
   const events = JSON.parse(child.stdout.toString());
-  expect(events[0]).toMatchObject({ type: 'error', message: expect.stringContaining('incomplete') });
+  expect(events[0]).toMatchObject({ type: 'error', message: expect.stringContaining('output limit') });
   expect(events[1]).toMatchObject({ type: 'complete', status: 'incomplete',
     usage: { inputTokens: 13, outputTokens: 7, costUsd: 0.42 } });
 });
@@ -1515,5 +1515,27 @@ describe('settled output integrity', () => {
     adapter.startTurn();
     collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([{ type: 'error' }, { type: 'complete', status: 'incomplete', stopReason: 'length' }]);
+    for (const content of [[], [{ type: 'thinking', thinking: 'only reasoning' }], [{ type: 'text', text: '' }]]) {
+      adapter.startTurn();
+      collect(adapter.adaptEvent(message('stop', content)));
+      expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+        { type: 'error', message: expect.stringContaining('no content') },
+        { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+      ]);
+    }
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-1', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: expect.stringContaining('Previous steps') },
+      { type: 'complete', status: 'incomplete' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('stop', [{ type: 'text', text: 'normal reply' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toEqual([
+      { type: 'complete', status: 'completed', stopReason: 'stop', model: 'fixture' },
+    ]);
   });
 });

@@ -12,6 +12,44 @@ import { installEncryptedReasoningRecovery } from './encrypted-reasoning-recover
 
 const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
 
+const MAX_GEMINI_THINKING_BLOCKS = 100;
+const MAX_GEMINI_THINKING_CHARS = 1_000_000;
+
+type GeminiLogMessage = {
+  content?: string | Array<{ type?: string; text?: string; thinking?: string }>;
+  stopReason?: string;
+  errorMessage?: string;
+};
+
+function geminiStreamDiagnostics(message: GeminiLogMessage): Record<string, unknown> {
+  const blocks = Array.isArray(message.content) ? message.content : [];
+  let thinkingBlocks = 0;
+  let thinkingChars = 0;
+  let toolCalls = 0;
+  for (const block of blocks) {
+    if (block.type === 'thinking') {
+      thinkingBlocks = Math.min(MAX_GEMINI_THINKING_BLOCKS, thinkingBlocks + 1);
+      thinkingChars = Math.min(MAX_GEMINI_THINKING_CHARS, thinkingChars + (typeof block.thinking === 'string' ? block.thinking.length : typeof block.text === 'string' ? block.text.length : 0));
+    }
+    if (block.type === 'toolCall') toolCalls = Math.min(MAX_GEMINI_THINKING_BLOCKS, toolCalls + 1);
+  }
+
+  const error = message.errorMessage ?? '';
+  const blockReason = /\bSAFETY\b/i.test(error)
+    ? 'safety'
+    : /\bRECITATION\b/i.test(error)
+      ? 'recitation'
+      : message.stopReason === 'error'
+        ? 'unknown'
+        : 'none';
+  return {
+    gemini_thinking_blocks: thinkingBlocks,
+    gemini_thinking_chars: thinkingChars,
+    gemini_tool_call_count: toolCalls,
+    gemini_block_reason: blockReason,
+  };
+}
+
 function setAnthropicBeta(headers: ProviderHeaders, beta: string, enabled: boolean): void {
   const key = Object.keys(headers).find(name => name.toLowerCase() === 'anthropic-beta') ?? 'anthropic-beta';
   const values = (headers[key] ?? '').split(',').map(value => value.trim()).filter(Boolean);
@@ -27,7 +65,7 @@ export function createProviderHooks(options: { enable1MContext: boolean; fallbac
     name: 'storyflow-provider-hooks',
     factory(pi) {
       pi.on('cache_warming_decision', () => ({ action: 'stop' }));
-      let activeModelCall: { id: string; attempt: number; requestedModel?: string; startedAt: number; firstContent: boolean } | undefined;
+      let activeModelCall: { id: string; attempt: number; requestedModel?: string; api?: string; startedAt: number; firstContent: boolean } | undefined;
 
       let requestedModel: string | undefined;
       const log = options.fallback?.diagnostic;
@@ -43,7 +81,7 @@ export function createProviderHooks(options: { enable1MContext: boolean; fallbac
       pi.on('before_provider_headers', (event, context) => {
         activeModelCall = activeModelCall
           ? { ...activeModelCall, attempt: activeModelCall.attempt + 1, firstContent: false }
-          : { id: randomUUID(), attempt: 0, requestedModel: requestedModel ?? context.model?.id, startedAt: Date.now(), firstContent: false };
+          : { id: randomUUID(), attempt: 0, requestedModel: requestedModel ?? context.model?.id, api: context.model?.api, startedAt: Date.now(), firstContent: false };
         event.headers['x-storyflow-model-call-id'] = activeModelCall.id;
         event.headers['x-storyflow-attempt'] = String(activeModelCall.attempt);
         event.headers['x-storyflow-correlation-version'] = '2';
@@ -65,7 +103,7 @@ export function createProviderHooks(options: { enable1MContext: boolean; fallbac
       pi.on('message_end', (event) => {
         if (event.message.role === 'assistant' && activeModelCall) {
           const message = event.message;
-          log?.({ event: 'model_stream_end', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, effective_model: message.model, stop_reason: message.stopReason, outcome: message.stopReason === 'error' ? 'error' : message.stopReason === 'aborted' ? 'aborted' : message.stopReason === 'length' ? 'incomplete' : 'completed', usage: message.usage?.totalTokens > 0 ? { input: message.usage.input, output: message.usage.output, cache_read: message.usage.cacheRead, cache_write: message.usage.cacheWrite } : null, cost: null });
+          log?.({ event: 'model_stream_end', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, effective_model: message.model, stop_reason: message.stopReason, outcome: message.stopReason === 'error' ? 'error' : message.stopReason === 'aborted' ? 'aborted' : message.stopReason === 'length' ? 'incomplete' : 'completed', usage: message.usage?.totalTokens > 0 ? { input: message.usage.input, output: message.usage.output, cache_read: message.usage.cacheRead, cache_write: message.usage.cacheWrite } : null, cost: null, ...(activeModelCall.api === 'google-generative-ai' ? geminiStreamDiagnostics(message) : {}) });
         }
         if (event.message.role === 'assistant' && event.message.stopReason !== 'error') activeModelCall = undefined;
       });
