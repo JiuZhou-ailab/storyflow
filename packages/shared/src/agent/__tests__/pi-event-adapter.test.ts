@@ -1072,6 +1072,35 @@ describe('PiEventAdapter', () => {
       expect(finish('').result).toBe('ABC');
     });
 
+    it('uses the latest extension-tool snapshot when final text is missing', () => {
+      const finish = startWithUpdates('extension_tool', ['A', 'AB', 'ABC']);
+      expect(finish('').result).toBe('ABC');
+    });
+
+    it('uses accumulated extension-tool deltas when final text is missing', () => {
+      const finish = startWithUpdates('extension_tool', ['A', 'B', 'C']);
+      expect(finish('').result).toBe('ABC');
+    });
+
+    it('uses tool as the fallback name when Pi sends an empty tool name', () => {
+      const start = collect(adapter.adaptEvent({
+        type: 'tool_execution_start',
+        toolCallId: 'empty-name',
+        toolName: '',
+        args: {},
+      } as any));
+      expect(start[0]).toMatchObject({ type: 'tool_start', toolName: 'tool' });
+
+      const end = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: 'empty-name',
+        toolName: '',
+        result: { content: [{ type: 'text', text: 'done' }] },
+        isError: false,
+      } as any));
+      expect(end[0]).toMatchObject({ type: 'tool_result', toolName: 'tool', result: 'done' });
+    });
+
     it('keeps the final Bash tail, truncation notice and exit status', () => {
       const finish = startWithUpdates('bash', ['first', 'last']);
       const result = 'last\ntail\n\n[Showing lines 2-2001 of 2001. Full output: /tmp/out]\n\nCommand exited with code 1';
@@ -1084,9 +1113,9 @@ describe('PiEventAdapter', () => {
       expect(finish('failed', true).result).toBe('blocked');
     });
 
-    it('appends deltas even when one starts with the previous text', () => {
+    it('prefers the final result even when progress looks cumulative', () => {
       const finish = startWithUpdates('delta_tool', ['A', 'AB', 'ABC']);
-      expect(finish('done').result).toBe('AABABC');
+      expect(finish('done').result).toBe('done');
     });
 
     it('should preserve the final result of an atomic subagent call', () => {

@@ -67,6 +67,7 @@ export class PiEventAdapter {
   private turnIndex = 0;
   private currentTurnId: string | null = null;
   private commandOutput = new Map<string, string>();
+  private progressMode = new Map<string, 'snapshot' | 'delta'>();
   private readCommands = new Map<string, ReadCommandInfo>();
   private blockReasons = new Map<string, string>();
 
@@ -115,6 +116,7 @@ export class PiEventAdapter {
     this.outcome = { status: 'completed' };
     this.turnIndex++;
     this.commandOutput.clear();
+    this.progressMode.clear();
     this.readCommands.clear();
     this.blockReasons.clear();
     this.currentTurnId = turnId || null;
@@ -152,6 +154,7 @@ export class PiEventAdapter {
   private consumeOutput(id: string): string | undefined {
     const output = this.commandOutput.get(id);
     if (output !== undefined) this.commandOutput.delete(id);
+    this.progressMode.delete(id);
     return output;
   }
 
@@ -550,11 +553,22 @@ export class PiEventAdapter {
         const text = this.extractContentText(partialResult);
         if (!text) break;
 
-        // Pi Bash sends a snapshot of the current output window, which can
-        // shift after truncation. Other tools retain the delta contract.
+        // Pi tools may send either a replacement snapshot or an appended delta.
+        // Bash is known to send snapshots. For other tools, a growing prefix
+        // identifies snapshots while unrelated chunks retain the delta contract.
         const toolName = this.toolNames.get(toolCallId) ?? this.resolveToolName(event.toolName);
-        const previous = toolName === 'Bash' ? '' : this.commandOutput.get(toolCallId) ?? '';
-        this.commandOutput.set(toolCallId, previous + text);
+        const previous = this.commandOutput.get(toolCallId);
+        if (toolName === 'Bash') {
+          this.progressMode.set(toolCallId, 'snapshot');
+          this.commandOutput.set(toolCallId, text);
+        } else if (this.progressMode.get(toolCallId) === 'snapshot' ||
+          (previous !== undefined && text.startsWith(previous))) {
+          this.progressMode.set(toolCallId, 'snapshot');
+          this.commandOutput.set(toolCallId, text);
+        } else {
+          this.progressMode.set(toolCallId, 'delta');
+          this.commandOutput.set(toolCallId, (previous ?? '') + text);
+        }
         break;
       }
 
@@ -586,11 +600,12 @@ export class PiEventAdapter {
           result = blockReason;
         } else if (isSubagentResult) {
           result = this.extractToolResult(event.result, isError);
-        } else if (resolvedToolName === 'Bash') {
-          // Only the final result includes exit status and truncation notices.
-          result = this.extractToolResult(event.result, isError, progress);
         } else {
-          result = progress ?? this.extractToolResult(event.result, isError);
+          const finalResult = this.extractToolResult(event.result, isError);
+          // Pi progress is optional and may be stale or incomplete. Prefer the
+          // tool's final text whenever it provides one, then fall back to the
+          // progress stream for tools that omit final content.
+          result = this.hasToolResultText(event.result) ? finalResult : progress ?? finalResult;
         }
 
         // After tool completion, the assistant may generate new text
@@ -772,7 +787,17 @@ export class PiEventAdapter {
    * Pi tools use lowercase names (read, write, edit, bash, grep, find, ls).
    */
   private resolveToolName(rawName: string): string {
-    return PI_TOOL_NAME_MAP[rawName] || rawName;
+    return PI_TOOL_NAME_MAP[rawName] || rawName || 'tool';
+  }
+
+  private hasToolResultText(result: unknown): boolean {
+    if (typeof result === 'string') return result.trim().length > 0;
+    if (!result || typeof result !== 'object') return false;
+    const content = (result as { content?: unknown }).content;
+    return Array.isArray(content) && content.some((item) =>
+      item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string' &&
+      (item as { text: string }).text.trim().length > 0,
+    );
   }
 
   /**
