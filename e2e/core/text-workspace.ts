@@ -264,43 +264,10 @@ try {
     assert.equal(await evalOn(live, `${source}.value`), initial)
     await evalOn(live, `${hit}.click()`)
     await waitFor(live, `${source}?.value === ${JSON.stringify(next)}`)
-    assert.equal(await evalOn(live, searchState), removed ? 'missing' : 'located', name)
-    assert.equal(await evalOn(live, `${doc}.querySelector('[data-document-search-state] [role="status"]')?.textContent ?? ''`),
-      removed ? '文件内容已变化，原搜索命中已失效。' : '', name)
+    assert.equal(await evalOn(live, searchState), undefined, name)
+    assert.equal(await evalOn(live, `${doc}.querySelector('[data-document-search-state] [role="status"]')?.textContent ?? ''`), '', name)
     await capturePosition(name + '-after')
     console.log('PASS: current search notice after disk edit in ' + name)
-  }
-  for (const name of ['writing.md', 'miss.md', 'miss.txt']) {
-    const file = join(project.rootPath, name)
-    const writing = name === 'writing.md'
-    if (name === 'miss.md') {
-      await clickProjectFile(name)
-      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
-      await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
-      await clickProjectFile('editor-acceptance.txt')
-      await waitFor(live, `${source}?.value.includes('Project')`)
-    }
-    const hit = await findHit(name)
-    writeFileSync(file, '开头')
-    await evalOn(live, `${hit}.click()`)
-    await waitFor(live, `${searchState} === 'missing' && ${writing ? writingEditor : source}`)
-    await evalOn(live, writing
-      ? `${writingEditor}.editor.commands.setTextSelection(1); ${writingEditor}.editor.view.focus()`
-      : `${source}.focus(); ${source}.setSelectionRange(0,0)`)
-    await live.cdp.send('Input.insertText', { text: '写到春风' }, live.sid)
-    await waitDisk(file, '写到春风开头')
-    if (writing) {
-      await visitFreeChat()
-      await waitFor(live, `${writingEditor}?.textContent === '写到春风开头' && ${searchState} && ${searchState} !== 'pending'`)
-      await evalOn(live, `${writingEditor}.editor.view.focus()`)
-    }
-    const selection = writing
-      ? `[${writingEditor}.editor.state.selection.from, ${writingEditor}.editor.state.selection.to]`
-      : `[${source}.selectionStart, ${source}.selectionEnd]`
-    assert.deepEqual(await evalOn(live, selection), writing ? [5, 5] : [4, 4], name)
-    await live.cdp.send('Input.insertText', { text: '又绿' }, live.sid)
-    await waitDisk(file, '写到春风又绿开头')
-    console.log('PASS: typing after a missing search saves every character in ' + name)
   }
   await clickProjectFile('editor-acceptance.txt')
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === ${JSON.stringify('# Project 原文\n')}`).catch(async error => { console.log(await evalOn(live, 'document.body.innerText')); throw error })
@@ -442,6 +409,7 @@ try {
       : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风' && ${source}.scrollTop > 1000`, 5000)
   }
   const switchView = async (label: string) => {
+    await waitFor(live, `${doc} && Array.from(${doc}.querySelectorAll('[role="radio"]')).some(e=>e.textContent==='${label}')`)
     await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='${label}').click()`)
     await waitFor(live, label === '写作' ? longChapter : `${source}?.value.startsWith('长章节')`)
   }
@@ -480,108 +448,40 @@ try {
     console.log('PASS: one jump per search and safe typing after return in ' + view)
   }
 
-  // A selected occurrence is tracked by its edit history. Edits before, after,
-  // or on another paragraph keep it valid, while deleting that occurrence is
-  // missing even when another copy of the query remains. Undo restores it.
-  const tracked = '上方段落\n这里有春风吹过。\n下方也有春风\n'
-  const trackedFiles = {
-    '写作': 'tracked-writing.md',
-    '原文': 'tracked-source.md',
-    txt: 'tracked.txt',
+  // Search status is a snapshot of the jump. Any later edit hides it without
+  // changing the selection or the document content. Keep one real check per view.
+  const snapshotFiles = {
+    '写作': 'long.md',
+    '原文': 'long.md',
+    txt: 'long.txt',
   } as const
-  for (const name of Object.values(trackedFiles)) writeFileSync(join(project.rootPath, name), tracked)
-  await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
-  await waitFor(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).some(e=>e.textContent.includes('tracked-writing.md'))`)
-  const trackedText = (writing: boolean) => writing ? `${writingEditor}.textContent` : `${source}.value`
-  const trackedSearch = async (name: string, writing: boolean) => {
+  for (const view of ['写作', '原文', 'txt'] as const) {
+    const writing = view === '写作'
+    const name = snapshotFiles[view]
+    await clickProjectFile(name)
+    if (view === '写作') {
+      await switchView('写作')
+    } else if (view === '原文') {
+      await switchView('原文')
+    }
+    await waitFor(live, writing ? longChapter : `${source}?.value.startsWith('长章节')`)
     const hit = await findHit(name)
     await evalOn(live, `${hit}.click()`)
-    if (!writing && name.endsWith('.md')) {
-      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
-      await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
-      await waitFor(live, `${source}?.getAttribute('aria-label').endsWith('/${name}') && ${source}?.value.includes('春风')`)
-      await evalOn(live, `(() => { const e=${source}; const p=e.value.indexOf('春风'); e.focus(); e.setSelectionRange(p,p+2) })()`)
-    }
     await waitFor(live, writing
       ? `((state) => state && state.doc.textBetween(state.selection.from, state.selection.to) === '春风')(${writingEditor}?.editor.state)`
-      : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风'`, 5000)
-  }
-  const waitTrackedStatus = async (expected: 'located' | 'missing') => {
-    const deadline = Date.now() + 5000
-    for (;;) {
-      const state = await evalOn<string | undefined>(live, searchState)
-      if (state === expected) return
-      if (Date.now() > deadline) throw new Error(`tracked search state expected ${expected}, got ${state}`)
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-  }
-  for (const view of ['写作', '原文', 'txt']) {
-    const writing = view === '写作'
-    const name = trackedFiles[view as keyof typeof trackedFiles]
-    writeFileSync(join(project.rootPath, name), tracked)
-    await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
-    await clickProjectFile(name)
-    if (view === '原文') {
-      await waitFor(live, `${writingEditor}?.textContent.includes('春风')`)
-      await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
-      await waitFor(live, `${source}?.getAttribute('aria-label').endsWith('/${name}') && ${source}?.value.includes('春风')`)
-    }
-    await waitFor(live, `${trackedText(writing)}?.includes('春风')`)
-    await trackedSearch(name, writing)
-    const insertBefore = writing
-      ? `${writingEditor}.editor.commands.insertContentAt(${writingEditor}.editor.state.selection.from, '前')`
-      : `(() => { const e=${source}; e.setSelectionRange(e.selectionStart,e.selectionStart); e.focus() })()`
-    if (writing) await evalOn(live, insertBefore)
-    else await live.cdp.send('Input.insertText', { text: '前' }, live.sid)
-    await waitFor(live, `${trackedText(writing)}?.includes('前春风')`)
-    await waitTrackedStatus('located')
-    await new Promise(resolve => setTimeout(resolve, 250))
-
+      : `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风'`)
+    assert.equal(await evalOn(live, searchState), 'located', view)
     if (writing) {
-      await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(1); ${writingEditor}.editor.commands.insertContent('新增行\\n')`)
-      await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(${writingEditor}.editor.state.doc.content.size - 1); ${writingEditor}.editor.commands.insertContent('后段改字')`)
+      await evalOn(live, `${writingEditor}.editor.commands.insertContentAt(${writingEditor}.editor.state.doc.content.size - 1, '字')`)
     } else {
-      await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(0,0) })()`)
-      await live.cdp.send('Input.insertText', { text: '新增行\n' }, live.sid)
       await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(e.value.length,e.value.length) })()`)
-      await live.cdp.send('Input.insertText', { text: '后段改字' }, live.sid)
+      await live.cdp.send('Input.insertText', { text: '字' }, live.sid)
     }
-    await waitFor(live, `${trackedText(writing)}?.includes('后段改字')`)
-    await waitTrackedStatus('located')
-    await new Promise(resolve => setTimeout(resolve, 250))
-
-    if (writing) {
-      await evalOn(live, `(() => { const e=${writingEditor}.editor; let from; e.state.doc.descendants((node,pos) => { if (from === undefined && node.isText) { const p=node.text.indexOf('春风'); if (p >= 0) from=pos+p } }); if (from === undefined) throw new Error('tracked hit not found'); e.view.dispatch(e.state.tr.delete(from,from+2)) })()`)
-    } else {
-      await evalOn(live, `(() => { const e=${source}; const p=e.value.indexOf('春风'); e.focus(); e.setSelectionRange(p,p+2) })()`)
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }, live.sid)
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }, live.sid)
-    }
-    await waitTrackedStatus('missing')
-    if (writing) {
-      await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(1); ${writingEditor}.editor.commands.insertContent('春风')`)
-    } else {
-      await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(0,0) })()`)
-      await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
-    }
-    await waitTrackedStatus('missing')
-    if (writing) {
-      await evalOn(live, `${writingEditor}.editor.commands.undo()`)
-    } else {
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
-    }
-    await waitTrackedStatus('missing')
-    if (writing) {
-      await evalOn(live, `${writingEditor}.editor.commands.undo()`)
-    } else {
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
-      await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 }, live.sid)
-    }
-    await waitFor(live, `${trackedText(writing)}?.includes('春风')`)
-    await waitTrackedStatus('located')
-    await new Promise(resolve => setTimeout(resolve, 250))
-    console.log('PASS: tracked hit survives outside edits and undo in ' + view)
+    await waitFor(live, writing ? `${writingEditor}?.textContent.includes('字')` : `${source}?.value.endsWith('字')`)
+    assert.equal(await evalOn(live, searchState), undefined, view + ' hides notice after edit')
+    const body = writing ? `${writingEditor}?.textContent` : `${source}?.value`
+    assert.equal(await evalOn(live, `${body}.includes('春风')`), true, view + ' keeps text')
+    console.log('PASS: search notice snapshot hides after an edit in ' + view)
   }
 
 } finally {

@@ -1,5 +1,5 @@
 // input: Source-line Search Hit, current source, and the editor's own Markdown parser
-// output: Verified ProseMirror selection or an explicit stale/non-visible result
+// output: One-time search location and the status snapshot from that jump
 // pos: Translates source coordinates at the document representation boundary
 
 import type { Node } from '@tiptap/pm/model'
@@ -11,69 +11,21 @@ export interface DocumentSearchTarget {
   lineNumber: number
   query: string
   snippet: string
+  result?: DocumentSearchLocation
 }
 
 export interface DocumentSearchLocation {
   status: 'located' | 'relocated' | 'missing' | 'not-visible'
   from?: number
   to?: number
-  /** The exact selected text, retained while the occurrence is temporarily missing. */
-  match?: string
+  /** Source text used for the one search jump. */
+  source?: string
 }
 
-/** Carry a selected source range through one content change. */
-export function mapSearchLocation(
-  previous: string,
-  next: string,
-  location?: DocumentSearchLocation,
-): DocumentSearchLocation | undefined {
-  if (!location || location.status === 'not-visible') return location
-  // A missed search has no tracked occurrence and must never be revived by
-  // later typing. A previously selected occurrence keeps its range while it is
-  // missing so an undo that restores that exact range can restore the status.
-  if (location.status === 'missing' && (!location.match || location.from === undefined || location.to === undefined)) return location
-  if (location.from === undefined || location.to === undefined || previous === next) return location
-  // A late duplicate callback can carry an older previous snapshot. Mapping a
-  // range that no longer contains its selected text would move it a second
-  // time, so leave the tracked state unchanged when the source is stale.
-  if (location.status !== 'missing' && location.match !== undefined
-    && previous.slice(location.from, location.to) !== location.match) return location
-  if (location.status !== 'missing' && location.match !== undefined
-    && next.slice(location.from, location.to) === location.match) return location
-
-  let prefix = 0
-  const commonLength = Math.min(previous.length, next.length)
-  while (prefix < commonLength && previous[prefix] === next[prefix]) prefix += 1
-  let suffix = 0
-  while (
-    suffix < previous.length - prefix
-    && suffix < next.length - prefix
-    && previous[previous.length - suffix - 1] === next[next.length - suffix - 1]
-  ) suffix += 1
-
-  const oldEnd = previous.length - suffix
-  const newEnd = next.length - suffix
-  const oldChangedLength = oldEnd - prefix
-  const delta = (newEnd - prefix) - oldChangedLength
-  const { from, to } = location
-
-  // An insertion at either edge is outside the hit. Any replacement or
-  // deletion touching a matched character invalidates this exact occurrence.
-  // A missing selected hit is represented by a zero-width marker at its last
-  // mapped position. Restore only when the exact text is inserted at that
-  // marker. Text inserted elsewhere must not revive the old search.
-  if (location.status === 'missing' && location.match && from === to
-    && prefix === from && next.slice(prefix, prefix + location.match.length) === location.match) {
-    return { ...location, status: 'located', to: prefix + location.match.length }
-  }
-  if (oldChangedLength === 0) {
-    if (prefix <= from) return { ...location, from: from + delta, to: to + delta }
-    if (prefix >= to) return location
-    return { ...location, status: 'missing', from: prefix, to: prefix }
-  }
-  if (oldEnd <= from) return { ...location, from: from + delta, to: to + delta }
-  if (prefix >= to) return location
-  return { ...location, status: 'missing', from: prefix, to: prefix }
+/** Show the status from the jump while the document still matches its snapshot. */
+export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+  if (result?.source !== undefined && result.source !== content) return undefined
+  return result?.status ?? location?.status
 }
 
 export function locateSourceSearch(source: string, target: DocumentSearchTarget): DocumentSearchLocation {
@@ -96,7 +48,6 @@ export function locateSourceSearch(source: string, target: DocumentSearchTarget)
     status: original ? 'located' : 'relocated',
     from: match.index!,
     to: match.index! + match[0].length,
-    match: source.slice(match.index!, match.index! + match[0].length),
   }
 
 }

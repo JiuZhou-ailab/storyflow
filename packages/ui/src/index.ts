@@ -283,4 +283,4 @@ export {
 } from './components/icons'
 
 export type { DocumentSearchTarget, DocumentSearchLocation } from './components/markdown/document-search'
-export { locateSourceSearch, mapSearchLocation } from './components/markdown/document-search'
+export { locateSourceSearch, searchNotice } from './components/markdown/document-search'

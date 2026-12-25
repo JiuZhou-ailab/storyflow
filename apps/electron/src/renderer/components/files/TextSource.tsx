@@ -3,32 +3,20 @@
 // pos: File view only; content ownership and persistence belong to its caller
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
+import { locateSourceSearch, searchNotice, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
 // The first attempt consumes the jump, even on a miss. A hidden Markdown
 // match still needs its first attempt in source view. Keep offsets in source units.
 export type DocumentSearchRequest = DocumentSearchTarget & {
-  result?: DocumentSearchLocation
-  onResult: (result: DocumentSearchLocation) => void
-  onContentChange?: (previous: string, next: string) => void
+  onResult: (result: DocumentSearchLocation, source?: string) => void
 }
 
 export function useSourceSearch(content: string, target?: DocumentSearchRequest) {
   return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
 }
 
-export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
-  if (!result) return location?.status
-  // The owning document state advances this result through every content
-  // change. Its status is the source of truth across remounts.
-  if (result.status === 'missing' || result.status === 'not-visible') return result.status
-  if (result.match !== undefined && location?.from !== undefined && location.to !== undefined
-    && content.slice(location.from, location.to) === result.match) return 'located'
-  if (result.match !== undefined && result.from !== undefined && result.to !== undefined
-    && content.slice(result.from, result.to) !== result.match) return 'missing'
-  return 'located'
-}
+export { searchNotice } from '@craft-agent/ui'
 
 export type SourcePositions = Map<string, {
   start: number
@@ -50,13 +38,6 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
   const gutter = useRef<HTMLDivElement>(null)
-  const previousContent = useRef(content)
-  useEffect(() => {
-    if (previousContent.current !== content) {
-      searchTarget?.onContentChange?.(previousContent.current, content)
-      previousContent.current = content
-    }
-  }, [content, searchTarget])
   // The document key remounts the textarea before React can overwrite its selection.
   // Restore without focus, before any explicit search request below.
   useLayoutEffect(() => {
@@ -84,8 +65,11 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const location = useSourceSearch(content, searchTarget)
   useEffect(() => {
     if (!searchTarget || !location || !input.current) return
-    if (searchTarget.result && searchTarget.result.status !== 'not-visible') return
-    searchTarget.onResult(location)
+    if (searchTarget.result && (
+      searchTarget.result.status !== 'not-visible'
+      || (searchTarget.result.source !== undefined && searchTarget.result.source !== content)
+    )) return
+    searchTarget.onResult(location, content)
     if (location.from === undefined || location.to === undefined) return
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
@@ -100,7 +84,7 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
     }
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
-  }, [searchTarget, location])
+  }, [content, location, searchTarget, wrap])
   const status = searchNotice(content, location, searchTarget?.result)
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.

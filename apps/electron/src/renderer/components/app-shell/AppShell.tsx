@@ -3,7 +3,7 @@ import { requestDocumentLeave } from '../files/text-document-state'
 // output: Responsive shell with project writing panels, compact project editor, and Free Conversation file docks
 // pos: Top-level renderer layout coordinator for workspace navigation
 
-import { mapSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
+import type { DocumentSearchTarget } from '@craft-agent/ui'
 import * as React from "react"
 import { useTranslation, Trans } from "react-i18next"
 import { useRef, useEffect, useCallback, useMemo } from "react"
@@ -2593,27 +2593,14 @@ function AppShellContent({
       setNovelDocumentReloadVersion(version => version + 1)
     }
     if (selected) {
-      let lastMappedPrevious: string | undefined
-      let lastMappedNext: string | undefined
       setNovelSearchTarget(target ? {
         ...target,
         path: filePath,
         // Completion belongs to this search across editor remounts and view changes.
-        onResult: result => setNovelSearchTarget(current => {
+        onResult: (result, source) => setNovelSearchTarget(current => {
           if (current?.requestId !== target.requestId) return current
-          return { ...current, result }
+          return { ...current, result: { ...result, source } }
         }),
-        onContentChange: (previous, next) => {
-          if (lastMappedNext !== undefined && previous !== lastMappedNext) return
-          if (previous === lastMappedPrevious && next === lastMappedNext) return
-          lastMappedPrevious = previous
-          lastMappedNext = next
-          setNovelSearchTarget(current => {
-            if (current?.requestId !== target.requestId || !current.result) return current
-            const result = mapSearchLocation(previous, next, current.result)
-            return result === current.result ? current : { ...current, result }
-          })
-        },
       } : null)
     }
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {

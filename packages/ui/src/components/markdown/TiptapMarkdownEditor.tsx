@@ -649,7 +649,7 @@ async function handleDroppedOrPastedFiles(
 
 export interface TiptapMarkdownEditorProps {
   searchTarget?: DocumentSearchTarget
-  onSearchLocation?: (location: DocumentSearchLocation) => void
+  onSearchLocation?: (location: DocumentSearchLocation, source?: string) => void
   /** Markdown string content */
   content: string
   /** Optional owning document identity for observable content synchronization. */
@@ -661,6 +661,8 @@ export interface TiptapMarkdownEditorProps {
   onUpdate?: (markdown: string) => void
   /** Called when the document changes without forcing a Markdown snapshot. */
   onDocumentChanged?: () => void
+  /** Reports the current Markdown snapshot for view-local status surfaces. */
+  onSearchContentChanged?: (markdown: string) => void
   onSyncedText?: (text: string) => void
   /** Placeholder text when empty */
   placeholder?: string
@@ -693,6 +695,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   onSearchLocation,
   onUpdate,
   onDocumentChanged,
+  onSearchContentChanged,
   onSyncedText,
   placeholder = 'Write something...',
   className,
@@ -712,6 +715,8 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   onUpdateRef.current = onUpdate
   const onDocumentChangedRef = React.useRef(onDocumentChanged)
   onDocumentChangedRef.current = onDocumentChanged
+  const onSearchContentChangedRef = React.useRef(onSearchContentChanged)
+  onSearchContentChangedRef.current = onSearchContentChanged
   const lastEmittedMarkdownRef = React.useRef<string | null>(null)
   const hasLocalEditsRef = React.useRef(false)
   const handledSearchRef = React.useRef<string | null>(null)
@@ -844,12 +849,11 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     onUpdate: ({ editor, transaction }) => {
       if (isApplyingExternalContentRef.current || !transaction.docChanged || !editor.isEditable) return
       hasLocalEditsRef.current = true
-      if (onUpdateRef.current) {
-        const md = getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
-        if (md !== null) {
-          lastEmittedMarkdownRef.current = md
-          onUpdateRef.current(md)
-        }
+      const md = getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
+      if (md !== null) {
+        lastEmittedMarkdownRef.current = md
+        onUpdateRef.current?.(md)
+        onSearchContentChangedRef.current?.(md)
       }
       onDocumentChangedRef.current?.()
     },
@@ -981,7 +985,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       : content
     handledSearchRef.current = searchTarget.requestId
     if (source === null) {
-      onSearchLocation?.({ status: 'not-visible' })
+      onSearchLocation?.({ status: 'not-visible' }, source ?? undefined)
       return
     }
     const location = locateDocumentSearch(source, searchTarget, editor.state.doc, value =>
@@ -996,7 +1000,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         editor.view.dom.ownerDocument.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
       }
     }
-    onSearchLocation?.(location)
+    onSearchLocation?.(location, source ?? undefined)
   }, [editor, searchTarget, content, onSearchLocation])
 
 

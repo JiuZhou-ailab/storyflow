@@ -71,22 +71,16 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
 }, ref) {
   const { t } = useTranslation()
   const sourceLocation = useSourceSearch(content, searchTarget)
-  const previousContent = React.useRef(content)
-  React.useEffect(() => {
-    if (previousContent.current !== content) {
-      searchTarget?.onContentChange?.(previousContent.current, content)
-      previousContent.current = content
-    }
-  }, [content, searchTarget])
-  const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
+  const [searchContent, setSearchContent] = React.useState(content)
+  React.useEffect(() => setSearchContent(content), [content])
+  const handleSearchLocation = React.useCallback((location: DocumentSearchLocation, source?: string) => {
     if (!searchTarget || !sourceLocation) return
     // Persist source offsets. TipTap's location uses ProseMirror positions,
     // which cannot be mapped through a later Markdown serialization.
-    searchTarget.onResult(location.status === 'not-visible' ? location : sourceLocation)
-  }, [searchTarget, sourceLocation])
+    searchTarget.onResult(location.status === 'not-visible' ? location : sourceLocation, source ?? content)
+  }, [content, searchTarget, sourceLocation])
   const result = searchTarget?.result
-  const searchStatus = result?.status === 'not-visible' ? result.status
-    : result && searchNotice(content, sourceLocation, result)
+  const searchStatus = result && searchNotice(searchContent, sourceLocation, result)
   // Decided when text is loaded or changed outside. This editor's own snapshot coming
   // back as `content` must not lock the view while the author is typing.
   const emittedSnapshot = React.useRef<string | null>(null)
@@ -157,7 +151,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     <div className={cn('flex h-full min-w-0 flex-col bg-background', className)}
       data-document-path={file.path}
       data-document-loading={loading ? 'true' : 'false'}
-      data-document-search-state={searchStatus ?? (searchTarget ? 'pending' : undefined)}>
+      data-document-search-state={searchStatus ?? (!result && searchTarget ? 'pending' : undefined)}>
       {searchStatus && searchStatus !== 'located' ? (
         <div role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">
           {t(`globalSearch.location.${searchStatus}`)}
@@ -201,6 +195,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             positions={positions}
             searchTarget={loading || result ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
+            onSearchContentChanged={setSearchContent}
             onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}
             placeholder={t('writing.emptySection')}
