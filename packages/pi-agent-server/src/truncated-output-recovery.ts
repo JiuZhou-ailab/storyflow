@@ -78,12 +78,20 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 
   pi.on('session_before_compact', (event, context) => {
-    const branch = context.sessionManager.getBranch();
+    let branch = context.sessionManager.getBranch();
     const projection = context.sessionManager.buildSessionProjection();
     const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
     if (firstKeptIndex < 0) return;
+    let retryId = retryTargetId(branch, event.willRetry);
+    // Before a new prompt Pi may omit an already restored length reply again.
+    // The new prompt replaces that retry. Keep the reply available to both
+    // this summary and before_agent_start if it survives in the retained tail.
+    if (retryId && wasRestoredBeforeOmission(branch, retryId)) {
+      pi.appendEntry(RECOVERY_MARKER, { targetId: retryId } satisfies RecoveryMarker);
+      branch = context.sessionManager.getBranch();
+      retryId = undefined;
+    }
     const { recoveries, staleTargets } = readRecoveryMarkers(branch);
-    const retryId = retryTargetId(branch, event.willRetry);
     const included = new Set<string>();
     const insertedByMessages = new Map<typeof event.preparation.messagesToSummarize, number>();
     for (const candidate of [...pending, ...recoveries]) {
@@ -117,11 +125,7 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     }
   });
 
-  pi.on('session_compact_failed', (event, context) => {
-    // An aborted compaction leaves the visible answer recoverable, so persist
-    // its marker for the next run.
-    if (!event.aborted || !context?.sessionManager) return;
-    const branch = context.sessionManager.getBranch();
+  function persistPending(branch: SessionEntry[]) {
     const markerTargets = new Set(
       branch.flatMap(entry =>
         entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
@@ -136,6 +140,16 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       pi.appendEntry(RECOVERY_MARKER, { targetId: recovery.targetId } satisfies RecoveryMarker);
       markerTargets.add(recovery.targetId);
     }
+  }
+
+  pi.on('session_compact_failed', (event, context) => {
+    if (event.aborted && pending.length && context?.sessionManager) persistPending(context.sessionManager.getBranch());
+  });
+
+  // Stopping a queued request skips agent_before_settle even outside compaction.
+  pi.on('agent_settled', (event, context) => {
+    if (event.aborted && pending.length && context?.sessionManager) persistPending(context.sessionManager.getBranch());
+    pending = [];
   });
 
   pi.on('context', (event, context) => {
@@ -191,7 +205,8 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
         replacement: { content: [{ type: 'text' as const, text }] },
       });
     }
-    return entries.length > 0 ? { entries } : undefined;
+    // Pi replaces the entire draft list, including any encrypted-reasoning resend.
+    return entries.length > 0 ? { entries: [...event.entries, ...entries] } : undefined;
   });
 }
 
@@ -209,6 +224,19 @@ function retryTargetId(branch: SessionEntry[], willRetry: boolean): string | und
   return undefined;
 }
 
+function wasRestoredBeforeOmission(branch: SessionEntry[], targetId: string): boolean {
+  const target = branch.find(entry => entry.id === targetId);
+  if (target?.type !== 'message' || !isAssistant(target.message) || target.message.stopReason !== 'length') return false;
+  // Match only our omit → visible text → omit sequence. A rewrite is authoritative.
+  const edits = branch.flatMap(entry =>
+    entry.type === 'context_edit' && entry.targetId === targetId ? [entry.replacement] : [],
+  );
+  if (edits.at(-3) !== null || edits.at(-1) !== null) return false;
+  const content = edits.at(-2)?.content;
+  return Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' &&
+    content[0].text === visibleText(target.message);
+}
+
 function isRecoveryMarker(value: unknown): value is RecoveryMarker {
   return typeof value === 'object' && value !== null &&
     typeof (value as { targetId?: unknown }).targetId === 'string';
@@ -217,16 +245,17 @@ function isRecoveryMarker(value: unknown): value is RecoveryMarker {
 function readRecoveryMarkers(branch: SessionEntry[]) {
   const recoveries: ResolvedRecovery[] = [];
   const staleTargets = new Set<string>();
-  const entriesById = new Map(branch.map(entry => [entry.id, entry]));
+  const indices = new Map(branch.map((entry, index) => [entry.id, index]));
   for (let index = 0; index < branch.length; index++) {
     const markerEntry = branch[index];
     if (!markerEntry || markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
     const marker = markerEntry.data;
     if (!isRecoveryMarker(marker)) continue;
     staleTargets.add(marker.targetId);
-    const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
-    const target = entriesById.get(marker.targetId);
-    if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
+    const targetIndex = indices.get(marker.targetId);
+    if (targetIndex === undefined) continue;
+    const target = branch[targetIndex];
+    if (target?.type !== 'message' || !isAssistant(target.message)) continue;
     // A retained reply can receive its marker after a successful compaction.
     if (branch.slice(targetIndex + 1, index).some(entry =>
       entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry),
@@ -238,6 +267,8 @@ function readRecoveryMarkers(branch: SessionEntry[]) {
     const text = visibleText(target.message);
     if (text) recoveries.push({ message: target.message, targetId: target.id, text });
   }
+  // A reopened reply can receive its marker after more recent replies.
+  recoveries.sort((a, b) => indices.get(a.targetId)! - indices.get(b.targetId)!);
   for (const recovery of recoveries) staleTargets.delete(recovery.targetId);
   return { recoveries, staleTargets };
 }
