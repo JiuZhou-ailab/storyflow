@@ -29,7 +29,7 @@ import { Button } from '@/components/ui/button'
 import { CrossfadeAvatar } from '@/components/ui/avatar'
 import { useWorkspaceIcons } from '@/hooks/useWorkspaceIcon'
 import { cn } from '@/lib/utils'
-import type { Workspace, ExportResourcesOptions, ResourceImportMode } from '../../../shared/types'
+import type { Workspace, ExportResourcesOptions, ResourceImportMode, ResourceImportResult } from '../../../shared/types'
 
 export type SendResourceType = 'source' | 'skill' | 'automation'
 
@@ -73,6 +73,7 @@ function SendResourceToWorkspaceDialogContent({
   const { t } = useTranslation()
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
   const workspaceIconMap = useWorkspaceIcons(workspaces)
 
   // Health check results for remote workspaces
@@ -125,6 +126,7 @@ function SendResourceToWorkspaceDialogContent({
     const targetWorkspace = workspaces.find(w => w.id === selectedWorkspaceId)
     if (!targetWorkspace) return
 
+    setSendError(null)
     setIsSending(true)
     const targetName = targetWorkspace.name
     const { singular, plural } = RESOURCE_TYPE_LABELS[resourceType]
@@ -147,7 +149,7 @@ function SendResourceToWorkspaceDialogContent({
       )
 
       // 2. Import into target workspace
-      let importResult
+      let importResult: ResourceImportResult
       if (targetWorkspace.remoteServer) {
         // Remote target — use invokeOnServer
         const { url, credentialRef, remoteWorkspaceId } = targetWorkspace.remoteServer
@@ -168,9 +170,20 @@ function SendResourceToWorkspaceDialogContent({
       }
 
       // 3. Report result
-      const bucket = importResult[`${resourceType}s`] ?? importResult[resourceType + 's']
+      const bucket = importResult[`${resourceType}s`]
       const imported = bucket?.imported?.length ?? 0
       const skipped = bucket?.skipped?.length ?? 0
+
+      if (resourceType === 'source') {
+        const failures = (bucket?.failed ?? []).map(({ id, error }) => `${id}: ${error}`)
+        const warnings = [...exportWarnings, ...(bucket?.warnings ?? [])]
+        if (failures.length || (!imported && !skipped)) {
+          toast.dismiss(toastId)
+          setSendError([t('dialog.sendResourceToWorkspace.failed', { target: targetName }), ...failures, ...warnings].join('\n'))
+          return
+        }
+        if (warnings.length) toast.warning(warnings.join('\n'))
+      }
 
       if (imported > 0 && skipped === 0) {
         toast.success(`Sent ${resourceLabel} to ${targetName}`, { id: toastId })
@@ -199,7 +212,7 @@ function SendResourceToWorkspaceDialogContent({
     } finally {
       setIsSending(false)
     }
-  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete])
+  }, [selectedWorkspaceId, activeWorkspaceId, resourceIds, resourceType, resourceLabel, workspaces, onOpenChange, onTransferComplete, t])
 
 
   return (
@@ -239,7 +252,7 @@ function SendResourceToWorkspaceDialogContent({
                   key={workspace.id}
                   type="button"
                   disabled={isSending || isDisconnected}
-                  onClick={() => setSelectedWorkspaceId(workspace.id)}
+                  onClick={() => { setSendError(null); setSelectedWorkspaceId(workspace.id) }}
                   className={cn(
                     'flex items-center gap-2 w-full px-2 py-2 rounded-md text-left text-sm transition-colors',
                     'hover:bg-foreground/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -272,6 +285,12 @@ function SendResourceToWorkspaceDialogContent({
             })
           )}
         </div>
+
+        {sendError && (
+          <p role="alert" className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm text-destructive">
+            {sendError}
+          </p>
+        )}
 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button

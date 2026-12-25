@@ -732,6 +732,20 @@ export type TestAutomationAction =
   | { type: 'prompt'; prompt: string; llmConnection?: string; model?: string; thinkingLevel?: ThinkingLevel }
   | { type: 'webhook'; url: string; method?: string; headers?: Record<string, string>; bodyFormat?: 'json' | 'form' | 'raw'; body?: unknown; captureResponse?: boolean; auth?: { type: 'basic'; username: string; password: string } | { type: 'bearer'; token: string } }
 
+/** Compare the selected matcher with the current file without persisting a revision. */
+export interface AutomationTarget {
+  event: string
+  /** Only deletion can use an ID-less snapshot. */
+  id?: string
+  snapshot: string
+}
+
+export interface WebhookReplayTarget {
+  ts: number
+  method: string
+  url: string
+}
+
 export interface TestAutomationPayload {
   sessionId?: string
   workspaceId: string
