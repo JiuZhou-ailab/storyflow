@@ -34,10 +34,22 @@ interface FocusZone {
   focusFirst?: () => void // Optional: custom focus behavior
 }
 
-function getMountedZoneIds(zones: ReadonlyMap<FocusZoneId, FocusZone>): FocusZoneId[] {
+function hasRequest(zones: ReadonlyMap<FocusZoneId, FocusZone>) {
+  return !!zones.get('chat')?.ref.current?.querySelector('[data-structured-input]')
+}
+
+function isReachable(element: HTMLElement) {
+  return !element.closest('[inert], [aria-hidden="true"]')
+    && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+}
+
+function getNavigationZoneIds(zones: ReadonlyMap<FocusZoneId, FocusZone>): FocusZoneId[] {
+  // Preserve ordinary composer navigation. A request can coexist with
+  // mounted but collapsed lists and inactive workspace tabs.
+  const pending = hasRequest(zones)
   return ZONE_ORDER.filter((id) => {
-    const zone = zones.get(id)
-    return Boolean(zone?.ref.current?.isConnected)
+    const element = zones.get(id)?.ref.current
+    return element?.isConnected && (!pending || isReachable(element))
   })
 }
 
@@ -46,14 +58,14 @@ function getAdjacentZoneId(
   direction: 1 | -1,
   zones: ReadonlyMap<FocusZoneId, FocusZone>,
 ): FocusZoneId | null {
-  const mountedZones = getMountedZoneIds(zones)
-  if (mountedZones.length === 0) return null
+  const zoneIds = getNavigationZoneIds(zones)
+  if (zoneIds.length === 0) return null
 
-  const currentIndex = mountedZones.indexOf(currentZone as FocusZoneId)
+  const currentIndex = zoneIds.indexOf(currentZone as FocusZoneId)
   const baseIndex = currentIndex === -1
-    ? direction === 1 ? 0 : mountedZones.length - 1
+    ? direction === 1 ? 0 : zoneIds.length - 1
     : currentIndex + direction
-  return mountedZones[(baseIndex + mountedZones.length) % mountedZones.length] ?? null
+  return zoneIds[(baseIndex + zoneIds.length) % zoneIds.length] ?? null
 }
 
 function getDomFocusZone(): FocusZoneId | null {
@@ -91,6 +103,7 @@ interface FocusContextValue {
 }
 
 interface FocusActionsContextValue {
+  canCycleZones: () => boolean
   /** Register a zone (call on mount) */
   registerZone: (zone: FocusZone) => void
   /** Unregister a zone (call on unmount) */
@@ -128,6 +141,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     const zone = zonesRef.current.get(id)
     if (!zone?.ref.current?.isConnected) return
 
+    if (options?.intent === 'keyboard' && hasRequest(zonesRef.current) && !isReachable(zone.ref.current)) return
+
     const intent = options?.intent ?? 'programmatic'
     // Default behavior: keyboard navigation moves focus, clicks don't
     const shouldMoveFocus = options?.moveFocus ?? (intent === 'keyboard' || intent === 'programmatic')
@@ -163,12 +178,18 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
+  // Decline the action before the registry prevents native Tab at a card edge.
+  const canCycleZones = useCallback(() => {
+    if (!document.activeElement?.closest('[data-structured-input]')) return true
+    return getNavigationZoneIds(zonesRef.current).some(id => id !== 'chat')
+  }, [])
+
   const focusNextZone = useCallback(() => {
     const currentZone = getDomFocusZone() ?? focusStateRef.current.zone
     // Replacing the composer unmounts the focused editor. Wait for Tab
     // before moving focus, and only look inside the registered chat panel.
     if (document.activeElement === document.body
-      && zonesRef.current.get('chat')?.ref.current?.querySelector('[data-structured-input]')) {
+      && hasRequest(zonesRef.current)) {
       focusZone('chat', { intent: 'keyboard' })
       return
     }
@@ -197,12 +218,14 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   // the effect dependency instead of isFocused.
 
   const actionsValue = useMemo<FocusActionsContextValue>(() => ({
+    canCycleZones,
     registerZone,
     unregisterZone,
     focusZone,
     focusNextZone,
     focusPreviousZone,
   }), [
+    canCycleZones,
     registerZone,
     unregisterZone,
     focusZone,

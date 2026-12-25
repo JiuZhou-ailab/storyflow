@@ -4,6 +4,7 @@ import { runAppWindow } from './run-app-window'
 
 const outcomes = { permission: 'false', admin: 'false', credential: 'x', question: 'A' }
 const starts = ['composer', 'list']
+const layouts = ['browser', 'diff', 'shrink', 'narrow']
 const mainScript = (dir: string) => `
 const { app, BrowserWindow } = require('electron')
 const assert = require('node:assert/strict')
@@ -13,7 +14,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const mod = process.platform === 'darwin' ? 'meta' : 'control'
 
 async function check(kind, start) {
-  const win = new BrowserWindow({ show: false, width: 1300, height: 840,
+  const win = new BrowserWindow({ show: false, width: start === 'narrow' ? 640 : 1300, height: 840,
     webPreferences: { sandbox: true, backgroundThrottling: false, partition: kind + start } })
   const wc = win.webContents
   const read = code => wc.executeJavaScript(code)
@@ -41,10 +42,50 @@ async function check(kind, start) {
     })
     // The shared App harness omits styles. Chromium includes scrollable
     // previews in Tab order, so exercise a real overflow box here.
-    await wc.insertCSS('.invisible {visibility:hidden} .overflow-y-auto {overflow-y:auto} .max-h-24 {max-height:12px}')
+    await wc.insertCSS('.hidden {display:none} .invisible {visibility:hidden} .overflow-y-auto {overflow-y:auto} .max-h-24 {max-height:12px}')
     wc.debugger.attach()
     await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+    const wide = start === 'browser' || start === 'diff'
+    if (wide) await read('prepareWorkspace()')
     await read("runScenario('keyboard')")
+    if (start === 'fade') {
+      assert.equal(await key('3', mod), 'composer')
+      return await read(\`new Promise((resolve, reject) => {
+        const editor = document.activeElement
+        const box = editor.closest('.input-container')
+        const observer = new MutationObserver(() => {
+          observer.disconnect()
+          box.focus()
+          editor.focus()
+          resolve(editor.isConnected && document.activeElement === box)
+        })
+        observer.observe(box, { attributes: true, attributeFilter: ['data-structured-input'] })
+        showRequest('admin').catch(reject)
+      })\`)
+    }
+    if (${JSON.stringify(layouts)}.includes(start)) {
+      if (wide) await read('switchWorkspaceTab(' + JSON.stringify(start) + ')')
+      await read("showRequest('permission')")
+      if (start === 'shrink') win.setSize(640, 840)
+      if (!wide) await read('waitForCompactChat()')
+      const exit = async backwards => {
+        assert.equal(await key('3', mod), 'card')
+        assert.equal(await key('Tab'), 'Allow')
+        if (!backwards) {
+          assert.equal(await key('Tab'), 'Allow All')
+          assert.equal(await key('Tab'), 'Deny')
+        }
+        await read("window.addEventListener('keydown', e => window.lastKey = e, {capture:true, once:true})")
+        const destination = await key('Tab', ...(backwards ? ['shift'] : []))
+        if (wide) {
+          assert.equal(await read('document.activeElement.checkVisibility({opacityProperty:true, visibilityProperty:true})'), true)
+          return destination
+        }
+        return read(\`!lastKey.defaultPrevented && !document.activeElement.closest('[data-structured-input], [data-panel-role=navigator]')
+          && document.activeElement.checkVisibility({opacityProperty:true, visibilityProperty:true})\`)
+      }
+      return [await exit(false), await exit(true)]
+    }
     if (start === 'split') {
       await read('openSecondPanel()')
       assert.equal(await key('3', mod), 'composer')
@@ -100,7 +141,9 @@ async function check(kind, start) {
 }
 
 app.whenReady().then(async () => {
-  const results = { split: await check('admin', 'split') }
+  const results = { fade: await check('admin', 'fade') }
+  for (const layout of ${JSON.stringify(layouts)}) results[layout] = await check('permission', layout)
+  results.split = await check('admin', 'split')
   for (const kind of ${JSON.stringify(Object.keys(outcomes))}) {
     for (const start of ${JSON.stringify(starts)}) results[kind + start] = await check(kind, start)
   }
@@ -122,4 +165,12 @@ for (const [kind, outcome] of Object.entries(outcomes)) {
 
 test('a background request spares the active editor and only the active panel gets keyboard entry', () => {
   expect(results.split).toBe('Approve')
+})
+
+test.each(layouts)('keyboard exit in both directions in %s layout', layout => {
+  expect(results[layout]).toEqual(layout === 'browser' || layout === 'diff' ? ['list', 'list'] : [true, true])
+})
+
+test('the outgoing editor cannot take focus during the fade', () => {
+  expect(results.fade).toBe(true)
 })

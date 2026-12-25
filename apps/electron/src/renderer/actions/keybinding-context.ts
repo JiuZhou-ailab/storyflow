@@ -68,12 +68,9 @@ if (typeof document !== 'undefined') {
 // Chromium owns traversal inside a card (including radio groups and Radix
 // tabs). Only intercept the two edges to resume the desktop zone order.
 function leavesRequest(request: HTMLElement, target: HTMLElement, backwards: boolean) {
-  // With the rail collapsed there may be no other zone. Let Chromium
-  // move out of the card instead of cycling straight back into it.
-  if (!document.querySelector('[data-focus-zone="navigator"], [data-focus-zone="sidebar"]')) return false
   if (target === request && backwards) return true
   const controls = Array.from(request.querySelectorAll<HTMLElement>('button, input, [tabindex]'))
-    .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.checkVisibility())
+    .filter(el => el.tabIndex >= 0 && !el.closest('[inert]') && !el.matches(':disabled') && el.checkVisibility())
   if (!controls.length) return true
   const edge = backwards ? controls[0] : controls.at(-1)
   return target === edge || !!edge?.contains(target)

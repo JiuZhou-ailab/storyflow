@@ -4,7 +4,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { motion, AnimatePresence, useMotionValue, useMotionValueEvent, animate } from 'motion/react'
+import { motion, AnimatePresence, useIsPresent, useMotionValue, useMotionValueEvent, animate } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { FreeFormInput, type FreeFormInputProps } from './FreeFormInput'
 import { StructuredInput } from './StructuredInput'
@@ -35,6 +35,29 @@ const requestLabels = {
 // Animation timing - synced across height and opacity
 const TRANSITION_DURATION = 0.25
 const TRANSITION_EASE = [0.4, 0, 0.2, 1] as const
+
+// AnimatePresence retains the previous child for the crossfade. Remove it
+// from keyboard and pointer navigation as soon as the replacement mounts.
+function InputLayer({ freeform, children }: { freeform: boolean; children: React.ReactNode }) {
+  const present = useIsPresent()
+  const layer = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    if (layer.current) layer.current.inert = !present
+  }, [present])
+
+  return (
+    <motion.div
+      ref={layer}
+      className={freeform ? "absolute bottom-0 left-0 right-0" : "absolute inset-0"}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: TRANSITION_DURATION, ease: TRANSITION_EASE }}
+    >
+      {children}
+    </motion.div>
+  )
+}
 
 // Fallback heights (used on first render before measurement)
 const FALLBACK_HEIGHTS: Record<InputMode | string, number> = {
@@ -268,16 +291,9 @@ export function InputContainer({
       >
         {/* Crossfading content - freeform anchored to bottom (for auto-grow), others fill */}
         <AnimatePresence mode="sync" initial={false}>
-          <motion.div
-            key={contentKey}
-            className={mode === 'freeform' ? "absolute bottom-0 left-0 right-0" : "absolute inset-0"}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: TRANSITION_DURATION, ease: TRANSITION_EASE }}
-          >
+          <InputLayer key={contentKey} freeform={mode === 'freeform'}>
             {renderContent(false)}
-          </motion.div>
+          </InputLayer>
         </AnimatePresence>
       </motion.div>
     </div>
