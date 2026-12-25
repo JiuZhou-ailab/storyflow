@@ -576,10 +576,22 @@ export const applyCreatedSessionAtom = atom(
     const currentSession = get(sessionAtomFamily(sessionId))
     if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) {
       // Finish any joined load without replacing live messages or their final ID.
-      const snapshot = currentSession?.messages.length
-        ? { ...createdSession, messages: currentSession.messages, lastFinalMessageId: currentSession.lastFinalMessageId }
+      const currentMeta = get(sessionMetaMapAtom).get(sessionId)
+      const expectedMessageCount = Math.max(
+        currentSession?.messageCount ?? 0,
+        currentMeta?.messageCount ?? 0,
+      )
+      const hasIncompleteHistory = !!currentSession && currentSession.messages.length < expectedMessageCount
+      const snapshot = currentSession
+        ? {
+            ...createdSession,
+            ...(currentSession.messages.length
+              ? { messages: currentSession.messages, lastFinalMessageId: currentSession.lastFinalMessageId }
+              : {}),
+            tokenUsage: currentSession.tokenUsage ?? createdSession.tokenUsage,
+          }
         : createdSession
-      return set(mergeLoadedSessionAtom, snapshot)
+      return set(mergeLoadedSessionAtom, snapshot, { markLoaded: !hasIncompleteHistory })
     }
     if (get(sessionMetaMapAtom).has(sessionId)) {
       set(replaceLoadedSessionAtom, createdSession)
@@ -606,6 +618,10 @@ export const refreshSessionFromServerAtom = atom(
         next = { ...fresh, messages }
       }
       set(replaceLoadedSessionAtom, next)
+      if (!next.isProcessing) {
+        const drafts = get(sessionDraftsAtom)
+        if (typeof drafts?.abandonCompaction === 'function') drafts.abandonCompaction(sessionId)
+      }
       onRefresh(next)
       return next
     })
@@ -655,7 +671,7 @@ async function loadSessionMessages(
 
 const mergeLoadedSessionAtom = atom(
   null,
-  (get, set, loadedSession: Session) => {
+  (get, set, loadedSession: Session, options?: { markLoaded?: boolean }) => {
     const sessionId = loadedSession.id
     set(restoreUserQuestionsAtom, loadedSession)
 
@@ -709,11 +725,18 @@ const mergeLoadedSessionAtom = atom(
     // Mark as loaded only when we received a fresh payload.
     // If we had to preserve stale in-memory messages because the backend returned
     // an empty array during lazy-load recovery, keep the session reloadable.
-    if (!preservedStaleMessages) {
+    if (!preservedStaleMessages && options?.markLoaded !== false) {
       const newLoadedSessions = new Set(get(loadedSessionsAtom))
       newLoadedSessions.add(sessionId)
       set(loadedSessionsAtom, newLoadedSessions)
       reconcileLoadedSessionTranscripts(get, set)
+    } else if (options?.markLoaded === false) {
+      const loadedSessions = get(loadedSessionsAtom)
+      if (loadedSessions.has(sessionId)) {
+        const newLoadedSessions = new Set(loadedSessions)
+        newLoadedSessions.delete(sessionId)
+        set(loadedSessionsAtom, newLoadedSessions)
+      }
     }
 
     return mergedSession

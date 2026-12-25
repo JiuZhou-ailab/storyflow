@@ -643,6 +643,34 @@ describe('session message loading atoms', () => {
     expect(store.get(loadedSessionsAtom)).toBe(loaded)
   })
 
+  it('abandons compaction after reconnect adopts an idle session', async () => {
+    const { store, id, requests } = setupLoads()
+    const abandoned: string[] = []
+    store.set(sessionDraftsAtom, {
+      confirmSnapshot: () => {},
+      abandonCompaction: (sessionId: string) => abandoned.push(sessionId),
+    } as never)
+    const refresh = store.set(refreshSessionFromServerAtom, id, () => {})
+    requests[0].resolve(makeSession({ id, isProcessing: false }))
+
+    expect(await refresh).toBe('refreshed')
+    expect(abandoned).toEqual([id])
+  })
+
+  it('keeps compaction held after reconnect adopts a processing session', async () => {
+    const { store, id, requests } = setupLoads()
+    const abandoned: string[] = []
+    store.set(sessionDraftsAtom, {
+      confirmSnapshot: () => {},
+      abandonCompaction: (sessionId: string) => abandoned.push(sessionId),
+    } as never)
+    const refresh = store.set(refreshSessionFromServerAtom, id, () => {})
+    requests[0].resolve(makeSession({ id, isProcessing: true }))
+
+    expect(await refresh).toBe('refreshed')
+    expect(abandoned).toEqual([])
+  })
+
   for (const hasLiveMessages of [true, false]) {
     it(`finishes a joined load when the created snapshot trails metadata (live messages: ${hasLiveMessages})`, async () => {
       const { store, id, requests } = setupLoads()
@@ -660,7 +688,7 @@ describe('session message loading atoms', () => {
       const result = await initial
       expect(await created).toBe(result)
       expect(await sessionMessagesLoadError(initial, 'unavailable')).toBeNull()
-      expect(store.get(loadedSessionsAtom).has(id)).toBe(true)
+      expect(store.get(loadedSessionsAtom).has(id)).toBe(hasLiveMessages)
       expect(result?.sessionFolderPath).toBe('/session')
       expect(result?.messages).toBe(hasLiveMessages ? live : history)
       expect(store.get(sessionAtomFamily(id))).toBe(result)
@@ -668,6 +696,64 @@ describe('session message loading atoms', () => {
       requests[0].resolve(null)
     })
   }
+
+  it('keeps an incomplete rejected creation snapshot reloadable', () => {
+    const store = createStore()
+    const id = 'created-incomplete'
+    const current = makeSession({
+      id,
+      messageCount: 10,
+      messages: [msg('latest', 'assistant')],
+    })
+    store.set(sessionAtomFamily(id), current)
+    store.set(sessionMetaMapAtom, new Map([[id, {
+      id,
+      workspaceId: current.workspaceId,
+      messageCount: 10,
+    }]]))
+
+    store.set(applyCreatedSessionAtom, makeSession({
+      id,
+      messageCount: 9,
+      messages: Array.from({ length: 9 }, (_, index) => msg(`history-${index}`)),
+    }), () => {})
+
+    expect(store.get(sessionMessagesLoadedAtomFamily(id))).toBe(false)
+    expect(store.get(sessionAtomFamily(id))?.messages).toEqual(current.messages)
+  })
+
+  it('preserves newer in-memory token usage when rejecting a creation snapshot', () => {
+    const store = createStore()
+    const id = 'created-token-usage'
+    const current = makeSession({
+      id,
+      messageCount: 2,
+      messages: [msg('first'), msg('latest', 'assistant')],
+      tokenUsage: {
+        inputTokens: 99,
+        outputTokens: 99,
+        totalTokens: 198,
+        costUsd: 9.9,
+        contextTokens: 99,
+      },
+    })
+    store.set(sessionAtomFamily(id), current)
+
+    store.set(applyCreatedSessionAtom, makeSession({
+      id,
+      messageCount: 1,
+      messages: [msg('first')],
+      tokenUsage: {
+        inputTokens: 5,
+        outputTokens: 5,
+        totalTokens: 10,
+        costUsd: 0.5,
+        contextTokens: 5,
+      },
+    }), () => {})
+
+    expect(store.get(sessionAtomFamily(id))?.tokenUsage).toEqual(current.tokenUsage)
+  })
 
   it('skips stale reconnect and session_created side effects after a force reload', async () => {
     const { store, id, requests } = setupLoads()
