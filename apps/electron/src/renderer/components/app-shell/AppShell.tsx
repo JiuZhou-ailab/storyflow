@@ -78,6 +78,7 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
+import type { SourcePositions } from "@/components/files/TextSource"
 import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
@@ -237,6 +238,21 @@ import { FREE_CONVERSATION_WORKSPACE_ID } from "@craft-agent/shared/protocol"
 // Explicit file operations refresh directly. Passive refreshes retain a bounded replay history
 // and share in-flight keys so repeated notifications cannot trigger duplicate work.
 const novelFileChangeRefreshTracker = createNovelFileChangeRefreshTracker()
+
+// Keep only positions for the renderer lifetime. ProseMirror and source offsets differ.
+const workspacePositions = new Map<string, {
+  writing: Map<string, { head: number; scrollTop: number }>
+  source: SourcePositions
+}>()
+
+function positionsForWorkspace(id: string) {
+  let positions = workspacePositions.get(id)
+  if (!positions) {
+    positions = { writing: new Map(), source: new Map() }
+    workspacePositions.set(id, positions)
+  }
+  return positions
+}
 
 /**
  * AppShellProps - Minimal props interface for AppShell component
@@ -2361,10 +2377,7 @@ function AppShellContent({
     && !novelSourceViewPaths.has(selectedNovelDocumentPath)
     ? 'writing'
     : 'source'
-  const documentPositions = React.useMemo(
-    () => activeWorkspaceId ? new Map<string, { head: number; scrollTop: number }>() : undefined,
-    [activeWorkspaceId],
-  )
+  const documentPositions = activeWorkspaceId ? positionsForWorkspace(activeWorkspaceId) : undefined
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
@@ -3588,7 +3601,7 @@ function AppShellContent({
                   {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
-                      positions={documentPositions}
+                      positions={documentPositions?.writing}
                       className="h-auto min-h-0 flex-1"
                       file={selectedNovelFile}
                       content={selectedNovelDocumentState.content}
@@ -3616,6 +3629,7 @@ function AppShellContent({
                       ) : null}
                       <div className="relative flex min-h-0 flex-1 flex-col">
                         <TextDocumentSource
+                          positions={documentPositions?.source}
                           model={selectedNovelDocumentModel}
                           state={selectedNovelDocumentState}
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}

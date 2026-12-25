@@ -8,7 +8,7 @@ import { splitFrontmatter, type DocumentSearchTarget } from '@craft-agent/ui'
 import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
 import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from './DocumentStatus'
-import { TextSource } from './TextSource'
+import { TextSource, type SourcePositions } from './TextSource'
 import { documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
 
 export function useDocumentState(model: DocumentModel): DocumentState {
@@ -127,7 +127,9 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
 }
 
 /** Original-text view of a document; the bar is supplied by the host when it owns one. */
-export function TextDocumentSource({ model, state, searchTarget }: { model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchTarget }) {
+export function TextDocumentSource({ model, state, searchTarget, positions }: {
+  model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchTarget; positions?: SourcePositions
+}) {
   const { t } = useTranslation()
   const page = state.page
   if (page) return <>
@@ -141,7 +143,7 @@ export function TextDocumentSource({ model, state, searchTarget }: { model: Docu
   </>
   return state.loading
     ? <div role="status">{t('fileViewer.loadingContent')}</div>
-    : <TextSource label={model.target.path} wrap={classifyFile(model.target.path).type === 'markdown'} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />
+    : <TextSource key={positions ? model.key : undefined} positions={positions} label={model.target.path} wrap={classifyFile(model.target.path).type === 'markdown'} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />
 }
 
 export function TextDocument({ path, workspaceId, sessionId, refresh, searchTarget, leading }: {

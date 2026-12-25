@@ -1,12 +1,21 @@
 // input: Source text, edit capability, line wrapping and an optional source Search Hit
 // output: Plain text input with a non-copyable line gutter and source selection
 // pos: File view only; content ownership and persistence belong to its caller
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { locateSourceSearch, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
-export function TextSource({ content, onChange, searchTarget, label, wrap = false }: {
+export type SourcePositions = Map<string, {
+  start: number
+  end: number
+  direction: HTMLTextAreaElement['selectionDirection']
+  scrollTop: number
+  scrollLeft: number
+}>
+
+export function TextSource({ positions, content, onChange, searchTarget, label, wrap = false }: {
+  positions?: SourcePositions
   content: string
   onChange?: (content: string) => void
   searchTarget?: DocumentSearchTarget
@@ -17,6 +26,29 @@ export function TextSource({ content, onChange, searchTarget, label, wrap = fals
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
   const gutter = useRef<HTMLDivElement>(null)
+  // The document key remounts the textarea before React can overwrite its selection.
+  // Restore without focus, before any explicit search request below.
+  useLayoutEffect(() => {
+    const element = input.current
+    if (!positions || !element) return
+    const saved = positions.get(label)
+    if (saved) {
+      element.setSelectionRange(saved.start, saved.end, saved.direction)
+      element.scrollTop = saved.scrollTop
+      element.scrollLeft = saved.scrollLeft
+      if (gutter.current) gutter.current.scrollTop = element.scrollTop
+    }
+    return () => {
+      positions.set(label, {
+        start: element.selectionStart,
+        end: element.selectionEnd,
+        direction: element.selectionDirection,
+        scrollTop: element.scrollTop,
+        scrollLeft: element.scrollLeft,
+      })
+    }
+  }, [positions, label])
+
   const lines = useMemo(() => content.split('\n'), [content])
   const location = useMemo(() => searchTarget ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
   const locatedRequest = useRef<string | undefined>(undefined)

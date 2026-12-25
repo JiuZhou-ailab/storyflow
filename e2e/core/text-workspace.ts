@@ -110,8 +110,8 @@ try {
   const menuPt = await evalOn<{x: number; y: number}>(live, `(() => { const r = document.querySelector('[data-testid="workspace-file-actions-trigger"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
-  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重试')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='重试').click()`)
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重新载入')`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='重新载入').click()`)
   await waitReply()
   await evalOn(live, `(() => {const e=document.querySelector('[data-testid="text-source"]');e.focus();e.setSelectionRange(0,e.value.length)})()`)
   await live.cdp.send('Input.insertText',{text:'保存后的新版本'},live.sid)
@@ -156,6 +156,9 @@ try {
   writeFileSync(projectFile,'# Project 原文\n')
   const chapterFile = join(project.rootPath,'chapter.md')
   writeFileSync(chapterFile,'# 第一章\n\n开头\n')
+  const longText = '长章节正文，记录阅读位置。\n'.repeat(500)
+  writeFileSync(join(project.rootPath, 'long.txt'), longText)
+  writeFileSync(join(project.rootPath, 'long.md'), longText)
   const projectSessions = join(project.rootPath,'.craft-agent','sessions')
   const projectSession = readdirSync(projectSessions)[0]!
   const transcript = join(projectSessions,projectSession,'session.jsonl')
@@ -277,6 +280,42 @@ try {
   await new Promise(resolve => setTimeout(resolve, 2000))
   assert.equal(readFileSync(irregularFile,'utf8'), irregularExternal)
   console.log('PASS: viewing irregular Markdown in either view never rewrites its bytes')
+
+  const source = `${doc}.querySelector('[data-testid="text-source"]')`
+  const openSource = async (name: string) => {
+    await clickProjectFile(name)
+    await waitFor(live, `${source}?.getAttribute('aria-label').endsWith('/${name}') && ${source}.value.startsWith('长章节')`)
+  }
+  const sourcePosition = `[${source}.selectionStart, ${source}.scrollTop]`
+  await clickProjectFile('long.md')
+  await waitFor(live, `${writingEditor}?.textContent.includes('长章节')`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+  await waitFor(live, `${source}?.value.startsWith('长章节')`)
+  await evalOn(live, `${source}.setSelectionRange(2712,2712); ${source}.scrollTop = 4000`)
+  await openSource('long.txt')
+  await evalOn(live, `${source}.setSelectionRange(2095,2095); ${source}.scrollTop = 3000`)
+  await openSource('long.md')
+  const markdownPosition = await evalOn(live, sourcePosition)
+  await openSource('long.txt')
+  const txtPosition = await evalOn(live, sourcePosition)
+  assert.deepEqual({ markdownPosition, txtPosition }, { markdownPosition: [2712, 4000], txtPosition: [2095, 3000] })
+  console.log('PASS: Markdown source and txt independently restore caret and scroll on chapter switches')
+
+  await openSource('long.md')
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()`)
+  const longChapter = `${writingEditor}?.textContent.includes('长章节')`
+  await waitFor(live, longChapter)
+  const scroller = `(${writingEditor}).closest('.tiptap-editor-content')`
+  await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(703); ${scroller}.scrollTop = 3000`)
+  await evalOn(live, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
+  await waitFor(live, `!document.querySelector('[data-testid="chat-project-badge"]') && !${doc}`)
+  await evalOn(live, `document.querySelector('[data-testid="activity-projects"] button[title="新建任务"]').click()`)
+  await waitFor(live, `document.querySelector('[data-testid="chat-project-badge"]')`)
+  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await clickProjectFile('long.md')
+  await waitFor(live, longChapter)
+  assert.deepEqual(await evalOn(live, `[${writingEditor}.editor.state.selection.head, ${scroller}.scrollTop]`), [703, 3000])
+  console.log('PASS: writing caret and scroll survive a trip to free chat')
 
 } finally {
   await app?.close()
