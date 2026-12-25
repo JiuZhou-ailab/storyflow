@@ -138,4 +138,37 @@ describe("upload-r2-release-assets", () => {
     expect(plan.deletedTags).toEqual(["v0.26.14", "v0.26.12"]);
     expect(plan.deleteKeys).toEqual(["releases/v0.26.12/Storyflow-arm64.dmg", "releases/v0.26.14/Storyflow-arm64.dmg"]);
   });
+
+  test.each([
+    {
+      name: "keeps all releases when there are no more than five rolling tags",
+      tags: ["v0.26.10", "v0.26.11", "v0.26.12", "v0.26.13", "v0.26.14"],
+      expectedKept: ["v0.26.14", "v0.26.12", "v0.26.11", "v0.26.10", "v0.26.13"],
+    },
+    {
+      name: "keeps all releases when the protected tag is absent",
+      tags: ["v0.26.14", "v0.26.15"],
+      expectedKept: ["v0.26.15", "v0.26.14"],
+    },
+  ])("$name", ({ tags, expectedKept }) => {
+    const plan = planR2ReleaseRetention({
+      objectKeys: tags.map((tag) => `releases/${tag}/Storyflow-arm64.dmg`),
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+    expect(plan.keptTags).toEqual(expectedKept);
+    expect(plan.deletedTags).toEqual([]);
+    expect(plan.deleteKeys).toEqual([]);
+  });
+
+  test("keeps v0.26.13 when it is the only release directory", () => {
+    const plan = planR2ReleaseRetention({
+      objectKeys: ["releases/v0.26.13/Storyflow-arm64.dmg"],
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+    expect(plan.keptTags).toEqual(["v0.26.13"]);
+    expect(plan.deletedTags).toEqual([]);
+    expect(plan.deleteKeys).toEqual([]);
+  });
 });

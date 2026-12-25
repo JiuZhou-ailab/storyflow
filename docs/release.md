@@ -109,7 +109,7 @@ arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队
 
 - `preflight-release-secrets`、`validate`、`verify-managed-auth` 的各项必要检查、`verify-market-contracts`、`create-release`。
 - `build-windows` 和恰好一个 `build-arm64-N`。此前的 arm64 任务均须为零步骤取消且对应的 `check-allocation-N` 成功，后续补排跳过。
-- `check-packages` 确认 arm64 与 Windows 两个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 合并并核验清单和资产，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
+- `check-packages` 确认 arm64 与 Windows 两个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 核验清单和资产，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
 
 ### 选择重跑方式
 
@@ -160,6 +160,7 @@ HEAD 200 只证明 URL 可达。将 GitHub 和 R2 的两个安装包实际下载
 ```bash
 BAD_TAG=vX.Y.Z
 GOOD_TAG=vA.B.C # 已验证的上一稳定版，不要自动取可能已污染的 latest
+# 若 GOOD_TAG 为 v0.26.12 或更早版本，旧清单可能引用 Intel 文件，而 latest/ 中的 Intel 文件已停在 v0.26.13。此时不要宣称更新器恢复完成，先选择仍包含匹配资产的版本。
 gh run list --repo JiuZhou-ailab/storyflow --workflow release.yml --limit 20
 # 仅当坏版本运行仍 queued/in_progress 时：
 gh run cancel "$BAD_RUN_ID" --repo JiuZhou-ailab/storyflow
@@ -195,7 +196,5 @@ Intel Mac 的最后版本是 **v0.26.13**。需要给 Intel Mac 用户恢复或�
 上传脚本先写 `releases/<GOOD_TAG>/`，再覆盖 arm64 与 Windows 的 latest 安装包、ZIP、blockmap、安装脚本、whats-new 和分架构清单，**最后写 latest-mac.yml/latest.yml**。不要只改 version 字段、只删清单或只覆盖两个 YAML，否则哈希和包字节可能不一致。若过程失败，保留备份和错误，在补齐前保持撤回未完成。
 
 按「确认发布成功」对 GOOD_TAG 重做公开 GET、版本、安装包哈希和客户端检查更新验证。GitHub 与 R2 都指向稳定版才登记撤回完成。已安装坏版本的用户不会自动降级，需告知退出应用、备份数据后手动安装稳定版；不得承诺覆盖安装必然兼容。
-
-如果 GOOD_TAG 回退到 v0.26.12 或更早版本，旧清单可能仍引用 Intel 文件，而 `latest/` 中的 Intel 文件已停在 v0.26.13，二者会不一致。此时不要宣称更新器恢复完成，应改用仍包含匹配资产的版本并重新核对清单。
 
 上述恢复停止默认下载与更新推荐，但坏版 `releases/<BAD_TAG>/` 直链仍存在。若授权要求下架直链，在 latest 恢复后，从上传日志枚举坏版精确 key（包括版本号别名），逐个执行 `bunx wrangler@4.114.0 r2 object delete "$STORYFLOW_R2_BUCKET/$BAD_KEY" --remote`，并验证这些 URL 不再返回包；不要误删 GOOD_TAG 或整个 bucket。immutable 历史资产可能仍有 CDN 缓存，需要运维清理。回报中分别列明 GitHub、R2 latest、坏版历史直链、缓存及已安装用户的处置状态。
