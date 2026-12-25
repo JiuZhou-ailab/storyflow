@@ -53,7 +53,20 @@ gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 
 gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
 ```
 
-只有 probe 和 result 成功且摘要为 PASS 才算通过。仍在排队时没有结论，取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+只有 probe 和 result 都成功且摘要为 PASS 才算通过。取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+
+## 打标签前模型检查
+
+在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册、逐模型生成和 Gemini 直连接口的正向鉴权。Gemini 的 `x-goog-api-key` 正向路径只由这个检查覆盖，Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
+
+```bash
+gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"
+gh run list --repo JiuZhou-ailab/storyflow --workflow model-canary.yml --limit 5 --json databaseId,headSha,status,conclusion
+# 选中 headSha 匹配的 CANARY_ID
+gh run watch "$CANARY_ID" --repo JiuZhou-ailab/storyflow --exit-status
+```
+
+若 canary 失败，先按日志区分模型上游即时响应、Gemini 鉴权或网络故障与目录、原生注册、登录授权、网关契约等确定性故障。前一类不会改变 Release 的确定性门禁结果，但在确认受影响模型不会进入本次版本并得到发布负责人判断前不要继续发版。后一类表示发布依赖的服务或契约异常，必须修复后再跑 Release。canary 失败本身不要求重跑已经通过的 Release 验证。
 
 ## 触发正式发布
 
@@ -84,40 +97,39 @@ dispatch checkout 是触发时该 ref 的 `github.sha`，不是 version 字符�
 gh run list --repo JiuZhou-ailab/storyflow --workflow release.yml --limit 10 \
   --json databaseId,headSha,event,status,conclusion,url
 # 找到 headSha 等于 RELEASE_SHA 的本次运行后填写 RUN_ID
-gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
+gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-arm64-1`、`build-x64`，`build-windows`，`check-packages`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含打包后 core E2E、Pi loader、包内容和体积检查。macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。
 
-完整发版时，arm64 在同一轮内按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮公开 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询失败、已开始执行、构建或验签等失败、人工取消整轮都不会再排。两种平台 hotfix 只补指定平台，每个缺失的架构最多构建一次。
+arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询任务用 `github.token`，仅授予 `actions: read`。限流、查询失败、已执行步骤、构建失败、人工取消整轮都停止补排。两种平台 hotfix 仍只构建指定平台一次，允许更新已有版本。
 
-`check-packages` 要求本轮生成补包计划。已通过来源和 SHA256 校验的平台可跳过构建，其余目标架构必须恰好成功上传一次，运行 ID、尝试次数和提交 SHA 都要匹配。4 次都未分配到机器会明确报错并停止发布。草稿阶段选择 **Re-run all jobs** 重新检查已有包，不能只重跑失败的任务。
+**补排成功后整轮仍会显示失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
+
+- `preflight-release-secrets`、`validate`、`verify-managed-auth` 的各项必要检查、`verify-market-contracts`、`create-release`。
+- `build-x64`、`build-windows` 和恰好一个 `build-arm64-N`。此前的 arm64 任务均须为零步骤取消且对应的 `check-allocation-N` 成功，后续补排跳过。
+- `check-packages` 确认三个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 合并并核验清单和资产，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
 
 ### 选择重跑方式
 
-先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。修复失败原因后再操作。
+先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
 
-- `preflight-release-secrets` 或 `create-release` 失败时，选择 **Re-run all jobs**。
-- `validate`、`verify-managed-auth` 或 `verify-market-contracts` 失败时，选择 **Re-run all jobs**，否则验证会拒绝上一轮的包。
-- `check-allocation-N` 查询失败或限流时，确认读取权限、配额及连接恢复后选择 **Re-run all jobs**。
-- arm64 四次未分到机器、任一平台构建失败或取消、`check-packages` 缺包或轮次不符、`verify-release` 失败时，选择 **Re-run all jobs**。
-- 人工取消整轮且尚未通过验证时，确认可以恢复后选择 **Re-run all jobs**。
-- `verify-release` 已成功，仅 `publish-r2` 失败或取消时，在该次验证所属 run 的 `publish-r2` 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项。
-- 下载文件与验证时的文件名或 SHA-256 不一致时暂停排查。仍是草稿时选择 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖。
+| 失败位置或现象 | 在原 run 中选择 |
+| --- | --- |
+| `preflight-release-secrets` 或 `create-release` | **Re-run all jobs** |
+| `validate`、`verify-managed-auth` 或 `verify-market-contracts` | **Re-run all jobs**，否则验证会拒绝上一轮的包 |
+| `check-allocation-N` 查询失败或限流 | 确认读取权限、配额及连接恢复后 **Re-run all jobs** |
+| arm64 四次未分到机器、任一平台构建失败或取消 | **Re-run all jobs** |
+| `check-packages` 缺包或轮次不符、`verify-release` 失败 | **Re-run all jobs** |
+| 人工取消整轮且尚未通过验证 | 确认可以恢复后 **Re-run all jobs** |
+| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项 |
+| 下载文件与验证时的文件名或 SHA-256 不一致 | 暂停并排查。仍是草稿时 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖 |
+| 补排成功且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
 
 不要用整轮的 **Re-run failed jobs** 恢复补排后的发布，它可能选中之前取消的构建。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
-
-### 失败与恢复
-
-- **模型或鉴权**。登录、令牌交换与权限、网关拒绝非法请求、当前与 v1/v2 目录契约、原生模型注册、工具搜索及市场验证失败仍阻断发布。先修服务或配置，再恢复草稿。逐模型生成和 Gemini 直连网关测试由 [Live model canary](../.github/workflows/model-canary.yml) 独立执行。用 `gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"`，再用 `gh run list --repo JiuZhou-ailab/storyflow --workflow model-canary.yml` 查看结果。请求超时、无文本或线路不可用会使该检查失败，按模型查日志，不需要重跑 Release。部署服务时仍默认检查生成。
-- **草稿缺包或验证中断**。有发布授权的操作员可在原 run 选择 Re-run all jobs，或在原 tag 指向的 SHA 上手动 full/full 恢复同一草稿。未建 tag 的 dispatch 必须确认分支仍指向原 SHA。不要将已发布版本重新用于构建。每个平台通过验收、上传后才写入 `verified-<平台>.json`。计划阶段比对 tag、提交、平台、每个包、blockmap 及分平台清单的 SHA256 与 GitHub digest，仅重建缺失或损坏的平台。缩减模式缺其他平台时改用 full。若验签、公证、E2E 或测试失败，先定位原因。修代码需新提交和新版本，不能移动或复用旧标签。
-- **来源或校验异常**。标签剥离后的 SHA、草稿目标、记录中的 tag 或 SHA 不符时立即停止并核查来源。不得手改记录。下载后会重新计算三个平台文件的 SHA256，并用两份分架构清单重建、逐字节核对合并清单。若文件在计划之后改变，发布前会停止，核查后重新规划草稿。
-- **GitHub 已发布而 R2 或公开校验失败**。不要重开整轮或重建安装包。核实版本仍应发布且没有更新版本上线后，由有权限者只重试失败的 `publish-r2`，按下节重新核验两个渠道。若包本身有误，执行撤回。
-
-main 的 Validate 与 Release 都运行 `bun run validate:ci`，但前者默认浅检出，后者获取完整历史，带发布环境变量且额外执行 `check-version`。尚未证明等价，保留并行的完整验证。按 #599 记录，原正常一轮约 15 分钟，改后估算仍约 15 分钟加哈希和元数据开销（探测另计）。上述新流程时间未经正式发布实测。
 
 ## 确认发布成功
 

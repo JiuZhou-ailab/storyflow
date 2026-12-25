@@ -28,10 +28,6 @@ const success = { result: 'success', outputs: { build: stamp } };
 const skipped = { result: 'skipped' };
 const cancelled = { result: 'cancelled' };
 
-function plan(overrides = {}) {
-  return { result: 'success', outputs: { attempt: '2', arm64: 'true', intel: 'true', windows: 'true', ...overrides } };
-}
-
 function run(script: string, env: Record<string, string>) {
   return spawnSync('bash', ['-ec', script], {
     encoding: 'utf8',
@@ -50,7 +46,6 @@ function run(script: string, env: Record<string, string>) {
 
 function packages(attempt: number, overrides = {}, profile = 'full') {
   const builds = Object.fromEntries((gate.needs as string[]).map(name => {
-    if (name === 'create-release') return [name, plan()];
     if (!name.startsWith('build-arm64-')) return [name, success];
     const n = Number(name.slice(-1));
     return [name, n < attempt ? cancelled : n === attempt ? success : skipped];
@@ -113,10 +108,9 @@ test('first through fourth success can proceed with exactly one current upload p
   for (let n = 1; n <= 4; n++) expect(packages(n).status).toBe(0);
   expect(packages(2, { 'build-arm64-1': success }).status).toBe(1);
   for (const name of gate.needs as string[]) {
-    if (name === 'create-release') continue;
     expect(jobs[name].outputs.build).toBe('${{ steps.upload.outputs.build }}');
     expect(jobs[name].steps.find(step => step.id === 'upload')?.run)
-      .toMatch(/(?:gh release upload|bun scripts\/release-artifacts\.ts upload).*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
+      .toMatch(/gh release upload.*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
   }
   for (const name of ['build-arm64-1', 'build-x64', 'build-windows']) {
     for (const build of ['122/2/abc', '123/1/abc', '123/2/old']) {
@@ -147,30 +141,23 @@ case "$2" in
   *) echo "WRITE $2" ;;
 esac
 `, { mode: 0o755 });
-writeFileSync(join(tmp, 'bun'), `#!/bin/bash
-# Keep workflow writer tests local. The real artifact script is exercised separately.
-exit 0
-`, { mode: 0o755 });
 
 const writers = Object.entries(jobs).flatMap(([name, job]) =>
-  (job.steps ?? []).filter(step => step.run?.includes('require-draft-release.sh')).map(step => ({ name, step })),
+  (job.steps ?? []).filter(step => /--clobber|gh release edit .*--title/.test(step.run)).map(step => ({ name, step })),
 );
 
 function writeStep(script: string, draft: string, profile = 'full') {
   return run(`
     mkdir -p apps/electron/release
     touch apps/electron/release/Storyflow-x64.exe
-    python3() { if [[ "$2" == *merged.yml ]]; then cp latest-mac.yml "$2"; fi; }
+    python3() { :; }
     mktemp() { echo "$RUNNER_TEMP"; }
-  ` + script.replace(/\$\{\{ env\.MAC_ARCH == 'arm64' && 'arm64' \|\| 'intel' \}\}/g, 'arm64'), {
-    DRAFT: draft, RELEASE_PROFILE: profile, MAC_ARCH: 'arm64',
-  });
+  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile, MAC_ARCH: 'arm64' });
 }
 
 test('every metadata edit and clobber checks the live draft state, including after creation', () => {
   expect(writers).toHaveLength(9);
-  for (const { name, step } of writers) {
-    expect(step.run).toContain('require-draft-release.sh');
+  for (const { step } of writers) {
     expect(step.env.RELEASE_PROFILE).toContain('inputs.release_profile');
     for (const draft of ['false', 'unavailable']) {
       const result = writeStep(step.run, draft);
@@ -178,13 +165,9 @@ test('every metadata edit and clobber checks the live draft state, including aft
       expect(result.stdout).not.toMatch(/WRITE (edit|upload)/);
       if (!result.stdout.includes('WRITE create')) expect(result.status).toBe(1);
     }
-    const successful = writeStep(step.run, 'true');
-    if (/gh release (edit|upload)/.test(step.run)) expect(successful.stdout).toMatch(/WRITE (edit|upload)/);
-    else expect(successful.status, `${name}: ${successful.stdout} ${successful.stderr}`).toBe(0);
+    expect(writeStep(step.run, 'true').stdout).toMatch(/WRITE (edit|upload)/);
     for (const profile of ['macos-hotfix', 'windows-hotfix']) {
-      const hotfix = writeStep(step.run, 'false', profile);
-      if (/gh release (edit|upload)/.test(step.run)) expect(hotfix.stdout).toMatch(/WRITE (edit|upload)/);
-      else expect(hotfix.status).toBe(0);
+      expect(writeStep(step.run, 'false', profile).stdout).toMatch(/WRITE (edit|upload)/);
     }
   }
 });
@@ -212,7 +195,6 @@ function redownload(fingerprint: string, verified = '123/abc', change = '') {
     mkdir fixtures
     for file in ${fixtureNames.join(' ')}; do printf original > "fixtures/$file"; done
     ${change}
-    python3() { if [[ "$2" == *merged.yml ]]; then cp latest-mac.yml "$2"; fi; }
   ` + download.run, { VERIFIED: verified, VERIFIED_ASSETS: fingerprint });
 }
 
@@ -222,9 +204,7 @@ test('publication rechecks the exact verified files before either channel, inclu
   expect(download.env.VERIFIED_ASSETS).toBe('${{ needs.verify-release.outputs.assets }}');
   expect(verify.outputs).toEqual({ verified: '${{ github.run_id }}/${{ github.sha }}', assets: '${{ steps.verify.outputs.assets }}' });
   const fingerprint = snapshot();
-  const matching = redownload(fingerprint);
-  if (matching.status !== 0) console.log('matching download failed', matching.status, matching.stdout, matching.stderr);
-  expect(matching.status).toBe(0);
+  expect(redownload(fingerprint).status).toBe(0);
   for (const source of ['122/abc', '123/old', '']) expect(redownload(fingerprint, source).status).toBe(1);
   for (const change of ['rm fixtures/latest.yml', 'touch fixtures/extra', 'echo changed > fixtures/Storyflow-x64.exe']) {
     expect(redownload(fingerprint, '123/abc', change).stdout).toContain('differ');
@@ -234,34 +214,18 @@ test('publication rechecks the exact verified files before either channel, inclu
   expect(alreadyPublic.stdout).not.toContain('WRITE');
 });
 
-test('the current release plan reuses only matching receipts and never writes an already-public release', () => {
-  const missingArm = { 'build-arm64-1': skipped };
-  expect(packages(0, { ...missingArm, 'create-release': plan({ arm64: 'false' }) }).status).toBe(0);
-  expect(packages(0, { ...missingArm, 'create-release': plan({ arm64: 'false', attempt: '1' }) }).status).toBe(1);
-  expect(packages(0, { 'create-release': plan({ windows: 'false' }) }).status).toBe(1);
-  expect(packages(3, {
-    'build-x64': skipped,
-    'build-windows': skipped,
-    'create-release': plan({ intel: 'false', windows: 'false' }),
-  }).status).toBe(0);
-  const publishStep = publish.steps.find(s => s.name === 'Publish GitHub Release')!;
-  const publicRun = run(publishStep.run, { DRAFT: 'false' });
-  expect(publicRun.status).toBe(0);
-  expect(publicRun.stdout).not.toContain('WRITE');
-});
-
-type Outcome = { result: string; outputs?: { build?: string; attempt?: string; verified?: string; assets?: string; arm64?: string; intel?: string; windows?: string } };
+type Outcome = { result: string; outputs?: { build?: string; attempt?: string; verified?: string; assets?: string } };
 type Results = Record<string, Outcome>;
 
 // Job conditions here use only comparisons, booleans and the two status functions.
 // Preserve implicit success() only for expressions without a status function.
-function enabled(job: Job, needs: Results, failed: boolean, stopped: boolean, profile: string, runAttempt: string) {
+function enabled(job: Job, needs: Results, failed: boolean, stopped: boolean, profile: string) {
   const condition = job.if?.trim().slice(3, -2) ?? 'true';
   if (!/failure\(\)|cancelled\(\)/.test(condition) &&
       Object.values(needs).some(value => value.result !== 'success')) return false;
   const expression = condition.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
   return Function('needs', 'failure', 'cancelled', 'github', 'inputs', 'return (' + expression + ')')(
-    needs, () => failed, () => stopped, { event_name: 'workflow_dispatch', run_attempt: runAttempt }, { release_profile: profile },
+    needs, () => failed, () => stopped, { event_name: 'workflow_dispatch', run_attempt: '2' }, { release_profile: profile },
   );
 }
 
@@ -287,7 +251,7 @@ function attempt({
       !only || ['failure', 'cancelled'].includes(previous![name].result) || parents.some(id => scheduled.has(id));
     if (!selected) return results[name] = previous![name];
     scheduled.add(name);
-    if (!enabled(job, needs, inheritedFailure, stopped, profile, round)) return results[name] = skipped;
+    if (!enabled(job, needs, inheritedFailure, stopped, profile)) return results[name] = skipped;
     if (name.startsWith('build-arm64-') && Number(name.slice(-1)) <= missed) return results[name] = cancelled;
     function fail() {
       failed.add(name);
@@ -303,12 +267,6 @@ function attempt({
     }
     const outputs: NonNullable<Outcome['outputs']> = {};
     if (name.startsWith('build-')) outputs.build = '123/' + round + '/abc';
-    if (name === 'create-release') {
-      outputs.attempt = round;
-      outputs.arm64 = 'true';
-      outputs.intel = 'true';
-      outputs.windows = 'true';
-    }
     if (name === 'check-packages') {
       const result = run(gate.steps[0].run, {
         GITHUB_RUN_ATTEMPT: round, BUILDS: JSON.stringify(needs), PROFILE: profile,
@@ -348,17 +306,15 @@ for (const fault of Object.keys(jobs)) {
     for (const only of ['failed', undefined] as const) {
       const next = attempt({ previous: first, only, published });
       const failures = Object.keys(next).filter(id => next[id].result === 'failure');
-      const needsFullRerun = only === 'failed' &&
-        ['validate', 'verify-managed-auth', 'verify-market-contracts', 'verify-release'].includes(fault);
-      if (!failures.length) expect(next['publish-r2'].result).toBe(needsFullRerun ? 'skipped' : 'success');
+      if (!failures.length) expect(next['publish-r2'].result).toBe('success');
       let expectedFailure: string | undefined;
       if (!only && published) expectedFailure = 'create-release';
       if (only && /^(build-|check-)/.test(fault)) expectedFailure = 'check-packages';
-      if (only && !needsFullRerun && ['validate', 'verify-managed-auth', 'verify-market-contracts', 'verify-release'].includes(fault)) {
+      if (only && ['validate', 'verify-managed-auth', 'verify-market-contracts', 'verify-release'].includes(fault)) {
         expectedFailure = 'verify-release';
       }
       expect(failures).toEqual(expectedFailure ? [expectedFailure] : []);
-      expect(next['publish-r2'].result).toBe(expectedFailure || needsFullRerun ? 'skipped' : 'success');
+      expect(next['publish-r2'].result).toBe(expectedFailure ? 'skipped' : 'success');
     }
   });
 }
