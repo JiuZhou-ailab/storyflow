@@ -15,6 +15,7 @@
     "./markdown": "./src/components/markdown/index.ts",
     "./tooltip": "./src/components/tooltip.tsx",
     "./file-classification": "./src/lib/file-classification.ts",
+    "./redact-error-details": "./src/lib/redact-error-details.ts",
     "./styled-dropdown": "./src/components/ui/StyledDropdown.tsx",
     "./dismissible-layer-bridge": "./src/lib/dismissible-layer-bridge.ts",
     "./annotations/follow-up-state": "./src/components/annotations/follow-up-state.ts",

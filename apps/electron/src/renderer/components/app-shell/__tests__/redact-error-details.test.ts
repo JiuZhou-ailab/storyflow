@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
 import { redactErrorDetails } from '../redact-error-details'
 import { redactErrorDetails as early } from './fixtures/redact-568-old'
 import { redactErrorDetails as late } from './fixtures/redact-568-new'
@@ -139,7 +139,7 @@ it('keeps diagnostic words readable across common error contexts', () => {
       }
     }
   }
-  // Only the existing unmatched opening delimiters may still hide more text (#631).
+  // Preserve the original #623 budget across the entire comparison corpus.
   expect(regressions.length, JSON.stringify(regressions)).toBeLessThanOrEqual(4)
 })
 
@@ -171,4 +171,68 @@ it('limits an unmatched quote to its own line', () => {
   const result = redactErrorDetails('apiKey="unfinished' + tail)
   expect(result).not.toContain('unfinished')
   expect(result.endsWith(tail)).toBe(true)
+})
+
+describe('credential boundaries in error messages', () => {
+  const value = 'SampleOnly631'
+  const mask = '[REDACTED]'
+
+  it('covers provider credentials in fields and nested payloads', () => {
+    for (const field of ['AWS_ACCESS_KEY_ID', 'accessKey', 'ssh_passphrase']) {
+      const payload = JSON.stringify({ [field]: [{ data: value }] })
+      expect(redactErrorDetails(payload)).toBe('{"' + field + '":' + mask + '}')
+    }
+    for (const prefix of ['ASIA', 'gsk_', 'hf_', 'xai-', 'csk-', 'glpat-', 'sk_live_', 'sk_test_', 'xapp-']) {
+      expect(redactErrorDetails('failed ' + prefix + value + ', retry')).toBe('failed ' + mask + ', retry')
+    }
+  })
+
+  it('recognizes prefixed authentication schemes with either joiner', () => {
+    for (const scheme of ['Client_Basic', 'Proxy-Bearer', '--service_bearer']) {
+      expect(redactErrorDetails(scheme + ' ' + value)).toBe(scheme + ' ' + mask)
+      for (const description of ['plan', 'authentication']) {
+        const message = scheme + ' ' + description + ' is required'
+        expect(redactErrorDetails(message)).toBe(message)
+      }
+    }
+    expect(redactErrorDetails('token_basic: 3')).toBe('token_basic: 3')
+  })
+
+  it('keeps complete diagnostics but masks subsequent values', () => {
+    for (const phrase of ['Token: missing', 'Secret: expired', 'Token: expected', 'Proxy_Basic plan',
+      'Bearer authentication', '--token is required']) {
+      for (const mark of ['!', '?', '。', '！', '？']) {
+        const message = JSON.stringify({ message: phrase + mark })
+        expect(redactErrorDetails(message)).toBe(message)
+      }
+      for (const suffix of [value, '"' + value + ' other"', '["' + value + '"]', '123']) {
+        expect(redactErrorDetails(phrase + '\t' + suffix)).toBe(phrase + '\t' + mask)
+      }
+    }
+  })
+
+  it('tracks multiline quoted values through nested escaping and trailing backslashes', () => {
+    for (const depth of [0, 1, 2, 3]) {
+      const slash = '\\'.repeat(2 ** depth - 1)
+      const quote = slash + '"'
+      const escaped = '\\'.repeat(2 ** (depth + 1) - 1) + '"'
+      const trailing = '\\'.repeat(2 ** (depth + 1))
+      const input = 'secret=' + quote + 'line' + escaped + '\r\n' + value + trailing + quote + ', ok'
+      expect(redactErrorDetails(input)).toBe('secret=' + mask + ', ok')
+    }
+  })
+
+  it('keeps parser delimiters and continues scanning the stack', () => {
+    for (const open of ['[', '{', '(']) {
+      const message = 'SyntaxError: Unexpected token: ' + open + '\n  at parse\napi_key='
+      expect(redactErrorDetails(message + value)).toBe(message + mask)
+      if (open !== '(') expect(redactErrorDetails('token: ' + open + '\n' + value)).not.toContain(value)
+    }
+  })
+
+  it('limits angle bracket exemptions to short token markers', () => {
+    expect(redactErrorDetails('token: <' + value + '>')).toBe('token: ' + mask)
+    expect(redactErrorDetails('token: <longmarker>')).toBe('token: ' + mask)
+    expect(redactErrorDetails('token: </s>')).toBe('token: </s>')
+  })
 })
