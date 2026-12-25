@@ -516,6 +516,44 @@ try {
     console.log('PASS: search notice snapshot hides after an edit in ' + view)
   }
 
+  // Once a source view declines a stale jump, later edits must not make it
+  // consume that same search and replace the file header.
+  writeFileSync(headFile, '---\ntitle: 春风渡\n---\n正文\n')
+  await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
+  await clickProjectFile('head.md')
+  await waitFor(live, `${doc} && Array.from(${doc}.querySelectorAll('[role="radio"]')).some(e=>e.textContent==='写作')`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()`)
+  await waitFor(live, `${writingEditor}?.textContent.includes('正文')`)
+  const editedHeadHit = await findHit('head.md', '春风渡')
+  await evalOn(live, `${editedHeadHit}.click()`)
+  await waitFor(live, `${searchState} === 'not-visible'`)
+  await evalOn(live, `${writingEditor}.editor.commands.insertContentAt(${writingEditor}.editor.state.doc.content.size - 1, '字')`)
+  await waitFor(live, `${writingEditor}?.textContent.includes('字')`)
+  const editedHeadDeadline = Date.now() + 5000
+  while (!readFileSync(headFile, 'utf8').includes('字')) {
+    if (Date.now() > editedHeadDeadline) throw new Error('edited frontmatter search did not save')
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  await waitFor(live, `${doc} && Array.from(${doc}.querySelectorAll('[role="radio"]')).some(e=>e.textContent==='原文')`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+  await waitFor(live, `${doc}?.dataset.documentView === 'source' && ${source}?.value.includes('字')`)
+  const addedCharacter = await evalOn<number>(live, `${source}.value.indexOf('字')`)
+  await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(${addedCharacter}, ${addedCharacter + 1}) })()`)
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
+  await live.cdp.send('Input.insertText', { text: '续写' }, live.sid)
+  await waitFor(live, `${source}?.value.includes('续写')`)
+  assert.equal(await evalOn(live, `${source}.value.includes('title: 续写')`), false)
+  const editedHeadSaveDeadline = Date.now() + 5000
+  while (!readFileSync(headFile, 'utf8').includes('续写')) {
+    if (Date.now() > editedHeadSaveDeadline) throw new Error('edited frontmatter follow-up did not save')
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  const editedHeadContent = readFileSync(headFile, 'utf8')
+  assert.match(editedHeadContent, /title: 春风渡/)
+  assert.match(editedHeadContent, /续写/)
+  console.log('PASS: stale source search is consumed before an edit can re-jump')
+
 } finally {
   server.stop(true)
   await app?.close()
