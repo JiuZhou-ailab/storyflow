@@ -143,7 +143,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
 
     // Only move DOM focus if explicitly requested
     if (shouldMoveFocus) {
-      if (zone.focusFirst) {
+      // Only explicit keyboard navigation should enter an approval prompt.
+      const request = intent === 'keyboard' && id === 'chat'
+        ? zone.ref.current.querySelector<HTMLElement>('[data-structured-input]')
+        : null
+      if (request) {
+        request.focus()
+      } else if (zone.focusFirst) {
         zone.focusFirst()
       } else if (zone.ref.current) {
         zone.ref.current.focus()
@@ -159,6 +165,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
 
   const focusNextZone = useCallback(() => {
     const currentZone = getDomFocusZone() ?? focusStateRef.current.zone
+    // Replacing the composer unmounts the focused editor. Wait for Tab
+    // before moving focus, and only look inside the registered chat panel.
+    if (document.activeElement === document.body
+      && zonesRef.current.get('chat')?.ref.current?.querySelector('[data-structured-input]')) {
+      focusZone('chat', { intent: 'keyboard' })
+      return
+    }
     const nextZone = getAdjacentZoneId(currentZone, 1, zonesRef.current)
     if (!nextZone) return
     // Tab navigation is explicit keyboard intent - always move focus

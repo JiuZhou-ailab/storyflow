@@ -53,9 +53,8 @@ export function AdminApprovalRequest({
           ? 'border-0'
           : 'border border-info/30 rounded-[8px] shadow-middle'
       )}
-      data-structured-input="admin-approval"
     >
-      <div className="p-4 space-y-3 flex-1 min-h-0 flex flex-col overflow-y-auto">
+      <div tabIndex={-1} className="p-4 space-y-3 flex-1 min-h-0 flex flex-col overflow-y-auto">
         <div className="space-y-2 pb-1">
           <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
             <ShieldAlert className="h-3.5 w-3.5 text-info" />
@@ -78,7 +77,7 @@ export function AdminApprovalRequest({
           </div>
         </div>
 
-        <div className="bg-foreground/5 rounded-md p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
+        <div tabIndex={-1} className="bg-foreground/5 rounded-md p-3 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
           {request.command}
         </div>
       </div>

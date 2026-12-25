@@ -3,6 +3,7 @@
 // pos: Presentation shell around the active chat input mode.
 
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { motion, AnimatePresence, useMotionValue, useMotionValueEvent, animate } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { FreeFormInput, type FreeFormInputProps } from './FreeFormInput'
@@ -23,6 +24,13 @@ interface InputContainerProps extends Omit<FreeFormInputProps, 'inputRef'> {
   /** Whether this input belongs to the currently focused panel. */
   isFocusedPanel?: boolean
 }
+
+const requestLabels = {
+  permission: 'chat.permissionRequired',
+  credential: 'chat.credentialAuthenticationRequired',
+  admin_approval: 'chat.adminApprovalRequired',
+  user_question: 'chat.questionRequired',
+} as const
 
 // Animation timing - synced across height and opacity
 const TRANSITION_DURATION = 0.25
@@ -57,6 +65,7 @@ export function InputContainer({
   isFocusedPanel = true,
   ...freeFormProps
 }: InputContainerProps) {
+  const { t } = useTranslation()
   const mode: InputMode = structuredInput ? 'structured' : 'freeform'
   const measureRef = React.useRef<HTMLDivElement>(null)
   // Separate height states: freeform uses callback, structured uses measuring div
@@ -243,7 +252,12 @@ export function InputContainer({
 
       {/* Visible animated container */}
       <motion.div
+        data-structured-input={structuredInput?.type}
+        role={structuredInput ? 'group' : undefined}
+        aria-label={structuredInput ? t(requestLabels[structuredInput.type]) : undefined}
+        tabIndex={structuredInput ? -1 : undefined}
         className={cn(
+          structuredInput && "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
           "input-container relative rounded-[12px] overflow-hidden border border-foreground/[0.07] transition-colors focus-within:border-foreground/[0.12]",
           "bg-foreground/[0.025]"
         )}

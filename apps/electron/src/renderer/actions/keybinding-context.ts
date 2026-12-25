@@ -20,6 +20,8 @@ export interface KeybindingContext {
   inputFocus: boolean
   /** A control inside a pending structured chat request has focus */
   structuredInputFocus: boolean
+  /** Tab is leaving the first or last control of a request. */
+  leavingRequest: boolean
   /** Text is selected within a focused input */
   hasSelection: boolean
   /** Chat focus zone is active */
@@ -63,12 +65,27 @@ if (typeof document !== 'undefined') {
 // Context snapshot
 // ─────────────────────────────────────────────
 
+// Chromium owns traversal inside a card (including radio groups and Radix
+// tabs). Only intercept the two edges to resume the desktop zone order.
+function leavesRequest(request: HTMLElement, target: HTMLElement, backwards: boolean) {
+  // With the rail collapsed there may be no other zone. Let Chromium
+  // move out of the card instead of cycling straight back into it.
+  if (!document.querySelector('[data-focus-zone="navigator"], [data-focus-zone="sidebar"]')) return false
+  if (target === request && backwards) return true
+  const controls = Array.from(request.querySelectorAll<HTMLElement>('button, input, [tabindex]'))
+    .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.checkVisibility())
+  if (!controls.length) return true
+  const edge = backwards ? controls[0] : controls.at(-1)
+  return target === edge || !!edge?.contains(target)
+}
+
 /**
  * Build a context snapshot from DOM state at event time.
  * Called synchronously in the keyboard handler's capture phase.
  */
 export function getKeybindingContext(e: KeyboardEvent): KeybindingContext {
   const target = e.target as HTMLElement
+  const request = target.closest?.<HTMLElement>('[data-structured-input]')
   const isInput =
     target.tagName === 'INPUT' ||
     target.tagName === 'TEXTAREA' ||
@@ -97,8 +114,8 @@ export function getKeybindingContext(e: KeyboardEvent): KeybindingContext {
 
   return {
     inputFocus: isInput,
-    structuredInputFocus: typeof target.closest === 'function'
-      && Boolean(target.closest('[data-structured-input]')),
+    structuredInputFocus: !!request,
+    leavingRequest: !!request && e.key === 'Tab' && leavesRequest(request, target, e.shiftKey),
     hasSelection,
     chatFocus: _currentZone === 'chat',
     navigatorFocus: _currentZone === 'navigator',

@@ -869,11 +869,45 @@ setupI18n([LanguageDetector, initReactI18next])
 Object.assign(window, {
   scenarioNames: Object.keys(scenarios),
   async runScenario(name: string) {
+    if (name === 'keyboard') overrides.getRuntimeEnvironment = () => 'electron'
     createRoot(document.getElementById('root')!).render(
       <Provider><ThemeProvider activeWorkspaceId={workspace.id}><UpdateCheckerProvider><App /><Toaster /></UpdateCheckerProvider></ThemeProvider></Provider>,
     )
     await open('chat')
     await settle()
+    if (name === 'keyboard') return
     return scenarios[name]!()
+  },
+})
+
+const replies: string[] = []
+Object.assign(window, {
+  replies,
+  async openSecondPanel() {
+    navigate(routes.view.allSessions('elsewhere'), { newPanel: true })
+    await until('second composer', () => textboxes().length === 2)
+    await settle()
+  },
+  async showRequest(kind: string, sessionId = 'chat') {
+    const request = { sessionId, requestId: kind }
+    overrides.respondToPermission = async (_, id, allowed) => { replies.push(id + ':' + allowed); return true }
+    overrides.respondToCredential = async (_, id, response) => { replies.push(id + ':' + response.value); return true }
+    overrides.respondToUserQuestion = async (_, id, response) => { replies.push(id + ':' + response.answers.Pick); return true }
+    if (kind === 'credential') {
+      emit({ type: 'credential_request', sessionId, request: {
+        ...request, sourceName: 'Example', sourceSlug: 'example', type: 'credential', mode: 'bearer',
+      } })
+    } else if (kind === 'question') {
+      emit({ type: 'user_question_request', sessionId, request: {
+        ...request, questions: [{ header: 'Q', question: 'Pick', multiSelect: true, options: [{ label: 'A', description: 'A' }] }],
+      } })
+    } else {
+      emit({ type: 'permission_request', sessionId, request: {
+        ...request, toolName: 'Bash', description: kind, command: 'ls', type: kind === 'admin' ? 'admin_approval' : 'bash',
+      } })
+    }
+    await until(kind, () => all('.input-container').some(el =>
+      !el.querySelector('[role=textbox]') && el.querySelector('button')))
+    await settle()
   },
 })

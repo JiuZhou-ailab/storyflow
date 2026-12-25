@@ -17,9 +17,9 @@ describe('action overlay guards', () => {
   })
 
   it('keeps Shift+Tab split between zone navigation and chat permission cycling', () => {
-    expect(actions['nav.nextZone'].when).toBe('!inputFocus && !structuredInputFocus')
-    expect(actions['nav.previousZone'].when).toBe('!inputFocus && !structuredInputFocus')
-    expect(actions['chat.cyclePermissionMode'].when).toBe('chatFocus && inputFocus && !menuOpen')
+    expect(actions['nav.nextZone'].when).toBe('!inputFocus && !structuredInputFocus || leavingRequest')
+    expect(actions['nav.previousZone'].when).toBe('!inputFocus && !structuredInputFocus || leavingRequest')
+    expect(actions['chat.cyclePermissionMode'].when).toBe('chatFocus && inputFocus && !structuredInputFocus && !menuOpen')
   })
 
   it('reserves Ctrl+Tab for cycling sessions', () => {
