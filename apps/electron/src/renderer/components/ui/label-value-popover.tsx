@@ -5,7 +5,7 @@
  * - Value editor input adapted to the label's valueType (number/string/date)
  * - "Remove" button to detach the label from the session
  *
- * Value changes are committed on Enter or blur; Escape cancels and closes.
+ * Value changes are committed on Enter or dismissal; Escape cancels and closes.
  * Boolean labels (no valueType) show only the remove button.
  */
 
@@ -24,7 +24,7 @@ export interface LabelValuePopoverProps {
   label: LabelConfig
   /** Current raw value string */
   value?: string
-  /** Called when user commits a new value (Enter or blur) */
+  /** Called when user commits a new value (Enter or dismissal) */
   onValueChange?: (newValue: string | undefined) => void
   /** Called when user clicks "Remove" */
   onRemove?: () => void
@@ -56,10 +56,16 @@ export function LabelValuePopover({
   const inputRef = React.useRef<HTMLInputElement>(null)
   const removeButtonRef = React.useRef<HTMLButtonElement>(null)
 
+  const edited = React.useRef(false)
+  const closing = React.useRef(false)
+  const removePress = React.useRef<AbortController | null>(null)
+
   // Sync draft when popover opens or value prop changes.
   // For date labels with an existing YYYY-MM-DD value, show a human-readable form.
   React.useEffect(() => {
     if (open) {
+      closing.current = false
+      edited.current = false
       setCalendarOpen(false)
       if (label.valueType === 'date' && value) {
         try {
@@ -72,6 +78,7 @@ export function LabelValuePopover({
         setDraft(value ?? '')
       }
     }
+    return () => removePress.current?.abort()
   }, [open, value, label.valueType])
 
   /** Move focus into the popover when it opens.
@@ -94,26 +101,6 @@ export function LabelValuePopover({
       detail: { sessionId }
     }))
   }, [sessionId])
-
-  /** Commit the current draft value */
-  const commitValue = React.useCallback(() => {
-    const trimmed = draft.trim()
-    // Empty string means remove value (label becomes boolean-only)
-    onValueChange?.(trimmed || undefined)
-  }, [draft, onValueChange])
-
-  /** Handle keyboard in the value input */
-  const handleKeyDown = React.useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      commitValue()
-      onOpenChange(false)
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      setDraft(value ?? '')
-      onOpenChange(false)
-    }
-  }, [commitValue, onOpenChange, value])
 
   /**
    * For date labels: parse the draft text with chrono-node to get a resolved Date.
@@ -138,29 +125,42 @@ export function LabelValuePopover({
     return undefined
   }, [parsedDate, label.valueType, value])
 
-  /** Handle keyboard in the date input */
-  const handleDateKeyDown = React.useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+  // Focus can move inside the editor before a click (especially Remove).
+  // Only dismissal decides whether to persist the draft.
+  function close(reason: 'save' | 'remove' | 'cancel') {
+    if (closing.current) return
+    closing.current = true
+    if (reason === 'remove') {
+      onRemove?.()
+    } else if (reason === 'save' && edited.current) {
+      const trimmed = draft.trim()
+      if (label.valueType !== 'date' || !trimmed) {
+        onValueChange?.(trimmed || undefined)
+      } else if (parsedDate) {
+        onValueChange?.(format(parsedDate, 'yyyy-MM-dd'))
+      }
+    }
+    onOpenChange(false)
+  }
+
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    edited.current = true
+    setDraft(e.target.value)
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter') {
       e.preventDefault()
-      if (parsedDate) {
-        // Commit the resolved date and close
-        onValueChange?.(format(parsedDate, 'yyyy-MM-dd'))
-        onOpenChange(false)
-      } else if (!draft.trim()) {
-        // Empty input clears the value
-        onValueChange?.(undefined)
-        onOpenChange(false)
-      }
-      // If unparseable non-empty text, keep popover open
-    } else if (e.key === 'Escape') {
+      if (label.valueType === 'date' && draft.trim() && !parsedDate) return
+      close('save')
+    } else if (label.valueType === 'date' && e.key === 'ArrowDown') {
       e.preventDefault()
-      setDraft(value ?? '')
-      onOpenChange(false)
+      setCalendarOpen(true)
     }
-  }, [parsedDate, draft, onOpenChange, onValueChange, value])
+  }
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={next => next ? onOpenChange(true) : close('save')}>
       <PopoverTrigger asChild>
         {children}
       </PopoverTrigger>
@@ -170,6 +170,11 @@ export function LabelValuePopover({
         sideOffset={6}
         collisionPadding={12}
         className="w-56 p-0"
+        onEscapeKeyDown={e => {
+          e.preventDefault()
+          if (calendarOpen) setCalendarOpen(false)
+          else close('cancel')
+        }}
         onOpenAutoFocus={handleOpenAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
         // Portal events still reach the session row. Keep its selection and
@@ -187,27 +192,8 @@ export function LabelValuePopover({
                   ref={inputRef}
                   type="text"
                   value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value)
-                  }}
-                  onKeyDown={(e) => {
-                    // ArrowDown opens the calendar (matches shadcn pattern)
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault()
-                      setCalendarOpen(true)
-                    } else {
-                      handleDateKeyDown(e)
-                    }
-                  }}
-                  onBlur={(e) => {
-                    if (e.relatedTarget === removeButtonRef.current) return
-                    // Commit parsed date on blur, or clear if empty
-                    if (parsedDate) {
-                      onValueChange?.(format(parsedDate, 'yyyy-MM-dd'))
-                    } else if (!draft.trim()) {
-                      onValueChange?.(undefined)
-                    }
-                  }}
+                  onChange={handleChange}
+                  onKeyDown={handleKeyDown}
                   placeholder="tomorrow, next friday..."
                   className={cn(
                     'flex-1 h-7 px-2 text-[13px]',
@@ -245,7 +231,8 @@ export function LabelValuePopover({
                       defaultMonth={calendarDate}
                       onSelect={(date) => {
                         if (date) {
-                          // Commit directly and update draft for display
+                          // Selection commits immediately. Dismissal must not write it again.
+                          edited.current = false
                           onValueChange?.(format(date, 'yyyy-MM-dd'))
                           setDraft(format(date, 'MMMM d, yyyy'))
                           setCalendarOpen(false)
@@ -272,12 +259,8 @@ export function LabelValuePopover({
               type={label.valueType === 'number' ? 'number' : 'text'}
               step={label.valueType === 'number' ? 'any' : undefined}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={handleChange}
               onKeyDown={handleKeyDown}
-              onBlur={(e) => {
-                // Tab and mouse both move focus before Remove fires its click.
-                if (e.relatedTarget !== removeButtonRef.current) commitValue()
-              }}
               placeholder={label.valueType === 'number' ? 'Enter number...' : 'Enter value...'}
               className={cn(
                 'w-full h-7 px-2 text-[13px]',
@@ -294,10 +277,22 @@ export function LabelValuePopover({
           <button
             ref={removeButtonRef}
             type="button"
-            onClick={() => {
-              onRemove?.()
-              onOpenChange(false)
+            onPointerDown={e => {
+              if (e.button !== 0) return
+              // Releasing off the button produces neither a click nor a Radix
+              // outside press. Treat that abandoned press as a normal dismissal.
+              const button = e.currentTarget
+              removePress.current?.abort()
+              const press = new AbortController()
+              removePress.current = press
+              document.addEventListener('pointerup', event => {
+                if (event.pointerId !== e.pointerId) return
+                press.abort()
+                if (!button.contains(event.target as Node)) close('save')
+              }, { signal: press.signal, capture: true })
             }}
+            onPointerCancel={() => removePress.current?.abort()}
+            onClick={() => close('remove')}
             className={cn(
               'w-full flex items-center gap-2 px-2 py-1.5 rounded-[4px]',
               'text-[13px] text-destructive',
