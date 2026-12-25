@@ -19,6 +19,8 @@ export function findRetryTargetUserMessage(
   return undefined
 }
 
+export { redactErrorDetails } from './redact-error-details'
+
 export function getErrorMessageBody(
   message: Pick<Message, 'content' | 'errorTitle'>,
 ): string {
