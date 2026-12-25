@@ -31,10 +31,11 @@ function compactionFailure(): Response {
 
 function responsesLength(
   model: string,
-  output: { text?: string; thinking?: string; call?: { id: string; name: string } },
+  output: { text?: string; thinking?: string; cipher?: string; call?: { id: string; name: string } },
   status: 'incomplete' | 'completed' = 'incomplete',
 ): Response {
   const items: object[] = [];
+  if (output.cipher) items.push({ type: 'reasoning', id: 'rs_fixture', summary: [], encrypted_content: output.cipher });
   if (output.thinking) items.push({
     type: 'reasoning',
     id: 'reasoning-fixture',
@@ -1128,7 +1129,9 @@ test('summarizes the marked reply when Pi retries an older assistant message aft
     const bodies = f.requests.slice(before).map(request => JSON.stringify(request.body));
     const summaries = bodies.filter(body => body.includes('context summarization assistant'));
     expect(occurrences(summaries.join('\n'), 'SECOND-PARTIAL')).toBe(1);
+    expectRecoveryPosition(summaries.join('\n'), 'FIRST-USER', 'FIRST-PARTIAL', 'SECOND-USER');
     expect(bodies.at(-1)).toContain('REOPEN-SUMMARY');
+    expect(bodies.at(-1)).not.toContain('FIRST-PARTIAL');
     expect(bodies.at(-1)).not.toContain('SECOND-PARTIAL');
   }, async (model, index, body) => {
     if (index === 1) return completion(model, 'FIRST-PARTIAL', 'length');
@@ -1137,4 +1140,98 @@ test('summarizes the marked reply when Pi retries an older assistant message aft
     if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'REOPEN-SUMMARY', 'stop');
     return completion(model, 'DONE', 'stop');
   }, undefined, { persistent: true, maxRetries: 0 });
+});
+
+test('keeps truncated text after stopping a queued request outside compaction', async () => {
+  let session: AgentSession;
+  await fixture(async f => {
+    session = f.session;
+    const compactions = observeCompactions(session);
+    await session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await session.waitForIdle();
+    expect(compactions).toEqual(['failed']);
+    expect(session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' });
+
+    await session.prompt('AFTER-STOP');
+    await session.waitForIdle();
+    const reopened = await f.reopenSession();
+    await reopened.prompt('AFTER-REOPEN');
+    await reopened.waitForIdle();
+
+    const bodies = f.requests.slice(2).map(request => JSON.stringify(request.body));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1]).toContain('AFTER-STOP');
+    expect(bodies[2]).toContain('AFTER-REOPEN');
+    for (const body of bodies) expectRecoveryPosition(body, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'PARTIAL-ONE', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) {
+      await session.steer('QUEUED-ASK');
+      return compactionFailure();
+    }
+    if (index === 3) void session.abort();
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, maxRetries: 0 });
+});
+
+test('keeps an already restored length reply when reopening triggers another compaction', async () => {
+  await fixture(async f => {
+    const compactions = observeCompactions(f.session);
+    await f.session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    expect(compactions).toEqual(['failed']);
+    expect(f.session.getLastAssistantText()).toBe('PARTIAL-ONE');
+
+    const reopened = await f.reopenSession();
+    const retries = observeCompactions(reopened);
+    await reopened.prompt('AFTER-REOPEN');
+    await reopened.waitForIdle();
+    expect(retries).toEqual(['overflow retry']);
+    const next = await f.reopenSession();
+    await next.prompt('NEXT-ASK');
+    await next.waitForIdle();
+
+    const bodies = f.requests.slice(2).map(request => JSON.stringify(request.body));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toContain('context summarization assistant');
+    expect(bodies[0]).not.toContain('PARTIAL-ONE');
+    for (const body of bodies.slice(1)) expectRecoveryPosition(body, 'FIRST-SUMMARY', 'PARTIAL-ONE', 'AFTER-REOPEN');
+    expect(bodies[2]).toContain('NEXT-ASK');
+  }, (model, index, body) => {
+    if (index === 1) return completion(model, 'PARTIAL-ONE', 'length');
+    if (index === 2) return compactionFailure();
+    if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'FIRST-SUMMARY', 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, maxRetries: 0 });
+});
+
+test('resends after invalid encrypted reasoning with a pending truncated reply exactly once', async () => {
+  await fixture(async f => {
+    await f.session.prompt('HISTORY-ASK');
+    await f.session.waitForIdle();
+    const compactions = observeCompactions(f.session);
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start') void f.session.abort();
+    });
+    await f.session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    expect(compactions).toEqual(['aborted']);
+
+    await f.session.prompt('CONTINUE-ASK');
+    await f.session.waitForIdle();
+    const bodies = f.requests.slice(2).map(request => JSON.stringify(request.body));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toContain('OLD-CIPHER');
+    expect(bodies[1]).not.toContain('OLD-CIPHER');
+    for (const body of bodies) expectRecoveryPosition(body, 'FIRST-ASK', 'PARTIAL-ONE', 'CONTINUE-ASK');
+    expect(f.session.getLastAssistantText()).toBe('CONTINUED');
+    expect(f.session.messages.some(message => message.role === 'assistant' && message.stopReason === 'error')).toBe(false);
+  }, (model, index, body) => {
+    if (index === 1) return responsesLength(model, { text: 'HISTORY-DONE', cipher: 'OLD-CIPHER' }, 'completed');
+    if (index === 2) return responsesLength(model, { text: 'PARTIAL-ONE' });
+    if (JSON.stringify(body).includes('OLD-CIPHER')) {
+      return Response.json({ error: { code: 'invalid_encrypted_content', message: 'Invalid reasoning' } }, { status: 400 });
+    }
+    return responsesLength(model, { text: 'CONTINUED' }, 'completed');
+  }, undefined, { api: 'openai-responses', maxRetries: 0 });
 });
