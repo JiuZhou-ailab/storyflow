@@ -4,16 +4,11 @@
 
 import type { DraftAttachmentRef, SessionDraft } from '@craft-agent/shared/config'
 import type { ContentBadge, FileAttachment, Message } from '../../shared/types'
-import { seedDraftFiles, toDraftRef, type ComposerSnapshot, type DraftFile } from './drafts'
+import { sameDraftFile, seedDraftFiles, toDraftRef, type ComposerSnapshot, type DraftFile } from './drafts'
 import { coerceInputText } from './input-text'
 
 const SAVE_DELAY_MS = 500
 
-const sameAttachment = (a: DraftFile, b: DraftFile) =>
-  a.path === b.path && a.name === b.name && a.type === b.type
-  && a.mimeType === b.mimeType && a.size === b.size
-
-// Counting edits, rather than comparing text, keeps a draft the user retyped word for word.
 interface DraftRevision {
   readonly text: number
   readonly attachments: number
@@ -28,7 +23,6 @@ export interface DraftClaim {
   /** The text and attachments handed to the send, used to preserve later additions. */
   readonly text: string
   readonly attachments: readonly DraftFile[]
-  readonly textEditStart: number
   readonly editContext?: ContentBadge
 }
 
@@ -52,6 +46,35 @@ export interface PendingRewind {
   settled?: boolean
 }
 
+// One irreversible flag per pending send. The suffix may shrink or grow freely.
+class PendingTextEdits {
+  private readonly bySession = new Map<string, { claim: DraftClaim; touched: boolean }[]>()
+
+  get(sessionId: string) {
+    return this.bySession.get(sessionId) ?? []
+  }
+
+  clear(sessionId?: string) {
+    if (sessionId === undefined) this.bySession.clear()
+    else this.bySession.delete(sessionId)
+  }
+
+  start(claim: DraftClaim) {
+    const edits = this.get(claim.sessionId)
+    edits.push({ claim, touched: false })
+    this.bySession.set(claim.sessionId, edits)
+  }
+
+  finish(claim: DraftClaim) {
+    const edits = this.get(claim.sessionId)
+    const index = edits.findIndex(edit => edit.claim === claim)
+    if (index === -1) return
+    const [edit] = edits.splice(index, 1)
+    if (!edits.length) this.bySession.delete(claim.sessionId)
+    return edit
+  }
+}
+
 export class SessionDrafts {
   private drafts = new Map<string, SessionDraft>()
   // A refused EditPopover prefix belongs to the next composer send, never to the saved user text.
@@ -59,7 +82,8 @@ export class SessionDrafts {
   private revisions = new Map<string, DraftRevision>()
   private saves = new Map<string, ReturnType<typeof setTimeout>>()
   private views = new Map<string, Set<DraftView>>()
-  private textEdits = new Map<string, { revision: number; from: string; to: string }[]>()
+  private readonly textEdits = new PendingTextEdits()
+  private readonly composing = new Map<string, Set<DraftClaim>>()
   private claims = new Set<DraftClaim>()
   private compacting = new Map<string, DraftClaim>()
   private unconfirmed = new Map<string, { sessionId: string; receipt: SendReceipt }>()
@@ -93,14 +117,28 @@ export class SessionDrafts {
 
   setText(sessionId: string, value: string) {
     const text = coerceInputText(value)
-    const previous = this.getText(sessionId)
-    if (text === previous) return
+    if (text === this.getText(sessionId)) return
+    this.observeText(sessionId, text)
     this.put(sessionId, { text, attachments: this.getAttachmentRefs(sessionId) }, 'text')
-    this.textEdits.set(sessionId, [
-      ...(this.textEdits.get(sessionId) ?? []),
-      { revision: this.revision(sessionId).text, from: previous, to: text },
-    ])
     this.scheduleSave(sessionId)
+  }
+
+  /** Observe intermediate edits even when the composer debounces the actual value. */
+  observeText(sessionId: string, text: string) {
+    for (const edit of this.textEdits.get(sessionId)) {
+      if (!edit.touched && !text.startsWith(edit.claim.text)) edit.touched = true
+    }
+  }
+
+  /** Chromium owns the composing DOM until compositionend publishes the committed text. */
+  beginComposition(sessionId: string) {
+    const confirmed = this.composing.get(sessionId) ?? new Set<DraftClaim>()
+    this.composing.set(sessionId, confirmed)
+    return () => {
+      if (this.composing.get(sessionId) !== confirmed) return
+      this.composing.delete(sessionId)
+      for (const claim of confirmed) this.removeSentContent(claim)
+    }
   }
 
   setAttachments(sessionId: string, files: FileAttachment[]) {
@@ -108,6 +146,10 @@ export class SessionDrafts {
     // A synchronous render here would reset the composer's pending file list between reads.
     this.io.flush(sessionId, 'store-only')
     this.putAttachments(sessionId, files)
+    this.persist(sessionId)
+  }
+
+  private persist(sessionId: string) {
     this.cancelSave(sessionId)
     this.io.save(sessionId, this.drafts.get(sessionId) ?? { text: '' })
   }
@@ -130,6 +172,7 @@ export class SessionDrafts {
 
   /** Adopt a draft that is already on disk. */
   adopt(sessionId: string, draft: SessionDraft) {
+    this.observeText(sessionId, draft.text)
     this.put(sessionId, draft, 'text', 'attachments')
   }
 
@@ -140,9 +183,10 @@ export class SessionDrafts {
   /** Forget work in progress for a deleted conversation. */
   forget(sessionId: string) {
     for (const [id, entry] of this.unconfirmed) if (entry.sessionId === sessionId) this.unconfirmed.delete(id)
+    this.composing.delete(sessionId)
+    this.textEdits.clear(sessionId)
     for (const claim of this.claims) if (claim.sessionId === sessionId) this.claims.delete(claim)
     this.editContexts.delete(sessionId)
-    this.textEdits.delete(sessionId)
     this.compacting.delete(sessionId)
     this.rewinds.delete(sessionId)
   }
@@ -184,20 +228,20 @@ export class SessionDrafts {
 
   /** Hand the current draft to a send. Pair with `release` once the send has an outcome. */
   claim(sessionId: string, scope: DraftClaim['scope']): DraftClaim {
-    this.io.flush(sessionId)
+    const { text, attachments, revision } = this.snapshot(sessionId)
     const claim: DraftClaim = {
-      sessionId, scope, revision: this.revision(sessionId),
-      text: this.getText(sessionId),
-      attachments: this.snapshot(sessionId).attachments.map(file => ({ ...file })),
-      textEditStart: this.textEdits.get(sessionId)?.length ?? 0,
+      sessionId, scope, revision, text,
+      attachments: scope === 'composer' ? [...attachments] : [],
       editContext: scope === 'composer' ? this.editContexts.get(sessionId) : undefined,
     }
     this.claims.add(claim)
+    this.textEdits.start(claim)
     return claim
   }
 
   release(claim: DraftClaim) {
     this.claims.delete(claim)
+    if (!this.composing.get(claim.sessionId)?.has(claim)) this.textEdits.finish(claim)
     if (this.compacting.get(claim.sessionId) === claim) this.compacting.delete(claim.sessionId)
   }
 
@@ -223,6 +267,8 @@ export class SessionDrafts {
   }
 
   reject(messageId: string) {
+    const draft = this.unconfirmed.get(messageId)?.receipt.draft
+    if (draft) this.textEdits.finish(draft)
     this.unconfirmed.delete(messageId)
   }
 
@@ -253,7 +299,11 @@ export class SessionDrafts {
     if (draft?.editContext && this.editContexts.get(draft.sessionId) === draft.editContext) {
       this.editContexts.delete(draft.sessionId)
     }
-    if (draft) this.clearIfUnedited(draft)
+    if (draft) {
+      const composing = this.composing.get(draft.sessionId)
+      if (composing) composing.add(draft)
+      else this.removeSentContent(draft)
+    }
     onAccepted?.()
   }
 
@@ -318,43 +368,35 @@ export class SessionDrafts {
     this.revisions.set(sessionId, revision)
   }
 
-  private clearIfUnedited({ sessionId, scope, revision, text: sentText, attachments: sentAttachments, textEditStart }: DraftClaim) {
-    this.io.flush(sessionId)
-    const current = this.revision(sessionId)
-    const currentText = this.getText(sessionId)
-    const currentAttachments = this.snapshot(sessionId).attachments
-    const textWasAppended = this.textEditsSince(textEditStart, sessionId, sentText)
+  private removeSentContent(claim: DraftClaim) {
+    const { sessionId } = claim
+    const current = this.snapshot(sessionId)
+    const edit = this.textEdits.finish(claim)
+    // A late receipt after release can only clear an unchanged revision. If the
+    // prefix was touched, keep text and attachments together as a new draft.
+    if (edit ? edit.touched : current.revision.text !== claim.revision.text) return
+    if (!current.text.startsWith(claim.text)) return
 
-    // A plain append is safe to split from the sent prefix. Any edit inside the
-    // sent text keeps the whole value because the boundary can no longer be known.
-    const text = current.text === revision.text
-      ? ''
-      : textWasAppended && currentText.startsWith(sentText)
-        ? currentText.slice(sentText.length)
-        : currentText
-    const attachments = current.attachments === revision.attachments
-      ? (current.text === revision.text || textWasAppended ? [] : currentAttachments)
-      : textWasAppended || current.text === revision.text
-        ? this.appendedAttachments(currentAttachments, sentAttachments)
-        : currentAttachments
-
-    if (scope === 'text') {
-      this.setText(sessionId, text)
+    const text = current.text.slice(claim.text.length)
+    this.setText(sessionId, text)
+    if (claim.scope === 'text') {
       this.show(sessionId, { text })
-      return
+    } else {
+      // Match once per sent entry, even after removals or reordering. Keep live
+      // objects, including pasted files too large for the persisted draft.
+      const remaining = [...claim.attachments]
+      const attachments = current.attachments.filter(file => {
+        const index = remaining.findIndex(sent => sameDraftFile(sent, file))
+        if (index < 0) return true
+        remaining.splice(index, 1)
+        return false
+      })
+      this.putAttachments(sessionId, attachments)
+      this.show(sessionId, { text, attachments })
     }
-    this.replace(sessionId, { text, attachments })
-  }
-
-  private textEditsSince(start: number, sessionId: string, sentText: string) {
-    const edits = this.textEdits.get(sessionId)?.slice(start) ?? []
-    return edits.length > 0 && edits.every(({ from, to }) =>
-      from.startsWith(sentText) && to.startsWith(sentText) && to.length >= from.length)
-  }
-
-  private appendedAttachments(current: DraftFile[], sent: readonly DraftFile[]) {
-    if (sent.length > current.length || sent.some((ref, index) => !sameAttachment(ref, current[index]!))) return current
-    return current.slice(sent.length)
+    // Supersede any immediate attachment save before quit, without pulling the
+    // pre-confirmation composer value back into the store.
+    this.persist(sessionId)
   }
 
   private show(sessionId: string, draft: Partial<ComposerSnapshot>) {

@@ -131,6 +131,9 @@ window.electronAPI = new Proxy(demo, {
 
 // --- User ---------------------------------------------------------------------
 
+// Bound by the Electron main process only for the IME scenario.
+declare function ime(phase: 'start' | 'commit'): void
+
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 // Longer than the 300 ms typing debounce and the 250 ms panel transition.
 const settle = () => pause(450)
@@ -164,6 +167,15 @@ async function type(text: string) {
   document.execCommand('selectAll')
   document.execCommand(text ? 'insertText' : 'delete', false, text)
   await pause(50)
+}
+// Chromium can place a collapsed caret just after the last text node or inside it.
+const caretAtEnd = () => {
+  const box = textbox()
+  const selection = window.getSelection()
+  if (document.activeElement !== box || !selection?.isCollapsed || !box.contains(selection.anchorNode)) return false
+  const tail = selection.getRangeAt(0).cloneRange()
+  tail.setEnd(box, box.childNodes.length)
+  return tail.toString().replace(/\u200b/g, '') === ''
 }
 const pasteFile = (name: string) => {
   window.dispatchEvent(new CustomEvent('craft:paste-files', {
@@ -321,6 +333,41 @@ async function retryFirstMessage(fromPopover = false) {
     leaked: document.body.innerText.includes('<edit_request>'),
     badge: document.body.innerText.includes('New source'),
   }
+}
+
+async function editDuringSend(outcome: 'accepted' | 'rejected' | 'unknown') {
+  const answer = deferred()
+  host.send = async () => {
+    await answer.promise
+    if (outcome === 'rejected') return { accepted: false, error: 'disk full' }
+    if (outcome === 'unknown') throw new Error('connection lost')
+  }
+  await type('hello')
+  await attach('sent.txt')
+  textbox().focus()
+  pressEnter()
+  await pause(10)
+  document.execCommand('insertText', false, 'wx')
+  document.execCommand('delete')
+  document.execCommand('insertText', false, 'o')
+  await attach('new.txt')
+  await until('first send', () => sent.length)
+  const pending = saved.get('chat')
+  const before = { text: pending?.text, files: pending?.attachments?.map(file => file.name) }
+  answer.resolve()
+  if (outcome !== 'accepted') {
+    const error = outcome === 'rejected' ? 'disk full' : 'connection lost'
+    await until('failed send', () => document.body.innerText.includes(error))
+    return { before, composer: composer(), saved: await savedDraft('chat') }
+  }
+  await settle()
+  const after = composer()
+  const caret = caretAtEnd()
+  const savedAfter = await savedDraft('chat')
+  host.send = async () => {}
+  pressEnter()
+  await until('second send', () => sent.length === 2)
+  return { before, after, caret, saved: savedAfter, sent: sent.map(({ text, files }) => ({ text, files })) }
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
@@ -708,9 +755,50 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await until('send', () => sent.length)
     await open('elsewhere')
     await open('chat')
-    await type('hello, and more')
+    textbox().focus()
+    window.getSelection()!.collapse(textbox(), textbox().childNodes.length)
+    document.execCommand('insertText', false, ', and more')
     answer.resolve()
     await settle()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  'send: rapid append after enter': () => editDuringSend('accepted'),
+  'send: rejected while typing': () => editDuringSend('rejected'),
+  'send: unknown while typing': () => editDuringSend('unknown'),
+
+  async 'send: composition survives confirmation'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    const box = textbox()
+    box.focus()
+    let composing = false
+    box.addEventListener('compositionstart', () => { composing = true })
+    box.addEventListener('compositionend', () => { composing = false })
+    ime('start')
+    await until('active composition', () => composing && box.textContent?.includes('nihao'))
+    answer.resolve()
+    await settle()
+    const active = composing
+    ime('commit')
+    await until('committed composition', () => !composing)
+    await settle()
+    return { active, composer: composer(), saved: await savedDraft('chat'), sent: sent.map(item => item.text) }
+  },
+
+  async 'send: clear and retype before debounce'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await type('')
+    await type('hello world')
+    answer.resolve()
     await settle()
     return { composer: composer(), saved: await savedDraft('chat') }
   },

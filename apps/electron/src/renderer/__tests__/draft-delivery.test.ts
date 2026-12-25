@@ -46,14 +46,33 @@ app.setPath('userData', ${JSON.stringify(join(dir, 'profile'))})
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   const inFreshWindow = async (name, code) => {
+    const started = Date.now()
     const win = new BrowserWindow({ show: false, width: 1300, height: 840,
       webPreferences: { sandbox: true, backgroundThrottling: false, partition: name } })
-    await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
-      query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
-    })
-    const result = await win.webContents.executeJavaScript(code)
-    win.destroy()
-    return result
+    try {
+      await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
+        query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
+      })
+      if (name === 'send: composition survives confirmation') {
+        // Exercise Chromium's IME-owned DOM and native composition events in the hidden window.
+        const cdp = win.webContents.debugger
+        cdp.attach('1.3')
+        await cdp.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+        await cdp.sendCommand('Runtime.addBinding', { name: 'ime' })
+        cdp.on('message', (_, method, params) => {
+          if (method !== 'Runtime.bindingCalled' || params.name !== 'ime') return
+          if (params.payload === 'start') {
+            void cdp.sendCommand('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 })
+          } else {
+            void cdp.sendCommand('Input.insertText', { text: '你好' })
+          }
+        })
+      }
+      return await win.webContents.executeJavaScript(code)
+    } finally {
+      console.error('[draft-delivery]', name, Date.now() - started, 'ms')
+      if (!win.isDestroyed()) win.destroy()
+    }
   }
   const names = await inFreshWindow('names', 'scenarioNames')
   const results = {}
@@ -97,6 +116,7 @@ beforeAll(async () => {
       child.exited,
     ])
     clearTimeout(timer)
+    if (process.env.DRAFT_DELIVERY_TIMINGS) console.error(stderr)
     expect(exit, stderr).toBe(0)
     results = JSON.parse(stdout.split('RESULT:')[1]!)
   } finally {
@@ -150,6 +170,34 @@ test('coming back before the confirmation cannot send the message twice', () => 
 test('a draft edited after coming back survives the confirmation', () => {
   const draft = { text: ', and more', files: [] }
   expect(results['send: draft edited after coming back']).toEqual({ composer: draft, saved: draft })
+})
+
+const pendingEdits = { text: 'hellowo', files: ['sent.txt', 'new.txt'] }
+
+test('a fast append and backspace after Enter leave only the addition and keep the caret at the end', () => {
+  const addition = { text: 'wo', files: ['new.txt'] }
+  expect(results['send: rapid append after enter']).toEqual({
+    before: pendingEdits, after: addition, saved: addition, caret: true,
+    sent: [{ text: 'hello', files: ['sent.txt'] }, addition],
+  })
+})
+
+test('confirmation during IME composition keeps the composed text', () => {
+  const draft = { text: '你好', files: [] }
+  expect(results['send: composition survives confirmation']).toEqual({
+    active: true, composer: draft, saved: draft, sent: ['hello'],
+  })
+})
+
+test.each(['rejected', 'unknown'])('send outcome %s preserves edits made while it was pending', outcome => {
+  expect(results['send: ' + outcome + ' while typing']).toEqual({
+    before: pendingEdits, composer: pendingEdits, saved: pendingEdits,
+  })
+})
+
+test('clearing and retyping inside the debounce keeps the entire replacement', () => {
+  const draft = { text: 'hello world', files: [] }
+  expect(results['send: clear and retype before debounce']).toEqual({ composer: draft, saved: draft })
 })
 
 test('a send refused before it reaches the Host keeps the draft', () => {
