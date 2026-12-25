@@ -581,10 +581,10 @@ export class SessionManager implements ISessionManager {
     const timeoutMessage: Message = {
       id: generateMessageId(),
       role: 'error',
-      content: `Agent turn exceeded the ${minutes}-minute safety limit.`,
+      content: `本轮任务已超过 ${minutes} 分钟，正在停止。请稍后再试。`,
       timestamp: this.monotonic(),
       errorCode: 'turn_timeout',
-      errorTitle: 'Turn Timed Out',
+      errorTitle: '任务超时',
       errorCanRetry: true,
     }
 
@@ -597,15 +597,13 @@ export class SessionManager implements ISessionManager {
 
     managed.messages.push(timeoutMessage)
     managed.agent?.forceAbort(AbortReason.Timeout)
-    const publish = () => this.sendEvent({
+    managed.drainingStop = true
+    this.sendEvent({
       type: 'error',
       sessionId,
       error: timeoutMessage.content,
       timestamp: timeoutMessage.timestamp,
     }, managed.workspace.id)
-    const pending = managed.agent?.waitForNativeTurn?.()
-    if (pending) void pending.then(publish)
-    else publish()
     void this.onProcessingStopped(sessionId, 'timeout', generation).catch(error => {
       getSessionLog().error('Failed to stop processing after turn timeout:', error)
     })
@@ -1270,6 +1268,7 @@ export class SessionManager implements ISessionManager {
       await this.flushSession(managed.id)
       if (managed.processingGeneration !== generation) return
 
+      managed.awaitingPlanDecision = true
       this.sendEvent({
         type: 'plan_submitted',
         sessionId: managed.id,
@@ -3387,6 +3386,7 @@ export class SessionManager implements ISessionManager {
         backend: managed.agent ? managed.agent.constructor.name : 'none',
       })
 
+      const respondsToPlan = managed.awaitingPlanDecision
       const queuedMessageId = options?.optimisticMessageId ?? generateMessageId()
       const userMessage: Message | undefined = hideUserMessage ? undefined : {
         id: queuedMessageId,
@@ -3411,12 +3411,16 @@ export class SessionManager implements ISessionManager {
         throw error
       }
       acceptSpan.mark('session.flushed')
+      // Approval, rejection feedback and a fresh send all use this path.
+      // Only a durable send may release messages held behind a published plan.
+      if (respondsToPlan) managed.awaitingPlanDecision = false
       if (userMessage) {
         this.sendEvent({
           type: 'user_message',
           sessionId,
           message: userMessage,
           status: 'queued',
+          ...(managed.drainingStop && { waitingForStop: true }),
           optimisticMessageId: options?.optimisticMessageId
         }, managed.workspace.id)
       }
@@ -3571,6 +3575,8 @@ export class SessionManager implements ISessionManager {
 
     // Capture the generation to detect if a new request supersedes this one.
     // This prevents the finally block from clobbering state when a follow-up message arrives.
+    managed.awaitingPlanDecision = false
+    managed.drainingStop = false
     const myGeneration = managed.processingGeneration
     this.queuedReplays.delete(managed)
     const previousTurn = this.turnDrains.get(managed)
@@ -3861,14 +3867,14 @@ export class SessionManager implements ISessionManager {
 
           // Check if we got an assistant response in this turn
           // If not, the SDK may have hit context limits or other issues
-          const lastAssistantMsg = [...managed.messages].reverse().find(m =>
-            m.role === 'assistant' && !m.isIntermediate
+          const lastReply = managed.messages.findLast(m =>
+            m.role === 'plan' || (m.role === 'assistant' && !m.isIntermediate)
           )
-          const lastUserMsg = [...managed.messages].reverse().find(m => m.role === 'user')
+          const lastUserMsg = managed.messages.findLast(m => m.role === 'user' && !m.isQueued)
 
           // If the last user message is newer than any assistant response, we got no reply
           // This can happen due to context overflow or API issues
-          if (lastUserMsg && (!lastAssistantMsg || lastUserMsg.timestamp > lastAssistantMsg.timestamp)) {
+          if (lastUserMsg && (!lastReply || lastUserMsg.timestamp > lastReply.timestamp)) {
             getSessionLog().warn(`Session ${sessionId} completed without assistant response - possible context overflow or API issue`)
 
             // Check if there's a captured API error that explains the silent failure.
@@ -4098,10 +4104,9 @@ export class SessionManager implements ISessionManager {
 
     this.failedQueueStops.delete(managed)
 
-    // This event also clears the renderer's processing state. The stop
-    // publication keeps immediate sends behind it until Pi has drained.
-    const pending = managed.agent?.waitForNativeTurn?.()
-    if (pending) await pending
+    // Publish feedback and release the queue writer now. onProcessingStopped
+    // keeps the session busy until Pi settles, so later sends can persist safely.
+    managed.drainingStop = true
 
     // Only show "Response interrupted" message when user explicitly clicked Stop
     // Silent mode is used when redirecting (sending new message while processing)
@@ -4164,6 +4169,7 @@ export class SessionManager implements ISessionManager {
       if (!selected) {
         throw new Error(`Queued message ${messageId} not found`)
       }
+      managed.awaitingPlanDecision = false
       managed.messageQueue.unshift(selected)
       this.persistSession(managed)
 
@@ -4366,10 +4372,12 @@ export class SessionManager implements ISessionManager {
       // deciding whether the remaining queue is eligible for replay.
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
+      managed.drainingStop = false
       this.setProcessing(managed, false)
       saved &&= !this.unsavedSessionSnapshots.has(managed)
       const failedStop = this.failedQueueStops.has(managed)
-      if (saved && !failedStop && managed.messageQueue.length > 0) {
+      const holdQueue = managed.awaitingPlanDecision && managed.messageQueue.length > 0
+      if (saved && !failedStop && !holdQueue && managed.messageQueue.length > 0) {
         // Has queued messages - process next
         this.processNextQueuedMessage(sessionId)
       } else {
@@ -4396,7 +4404,7 @@ export class SessionManager implements ISessionManager {
             ? Array.from(managed.pendingTurnMetrics, ([messageId, metrics]) => ({ messageId, metrics }))
             : undefined,
           hasUnread: managed.hasUnread,  // Propagate unread state to renderer
-          ...((!saved || failedStop) && {
+          ...((!saved || failedStop || holdQueue) && {
             pendingQueuedMessageIds: managed.messageQueue.flatMap(entry => entry.messageId ? [entry.messageId] : []),
           }),
         }, managed.workspace.id)
@@ -4454,7 +4462,7 @@ export class SessionManager implements ISessionManager {
    */
   private processNextQueuedMessage(sessionId: string): void {
     const managed = this.sessions.get(sessionId)
-    if (!managed || this.shuttingDown || managed.runtimeState || managed.isProcessing
+    if (!managed || this.shuttingDown || managed.runtimeState || managed.isProcessing || managed.awaitingPlanDecision
       || this.queuedReplays.has(managed) || this.failedQueueStops.has(managed) || managed.messageQueue.length === 0) return
     const replay = {}
     this.queuedReplays.set(managed, replay)

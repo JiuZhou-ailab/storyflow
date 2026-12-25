@@ -367,6 +367,12 @@ export class SessionPersistence {
       && managed.messageQueue.length > 0
       && !this.queuedRecoveryScheduled.has(managed.id)
     ) {
+      // Queued input before a plan predates approval. A later user message
+      // (including a queued approval) resumes the queue in transcript order.
+      if (managed.messages.findLast(m => m.role === 'user' || m.role === 'plan')?.role === 'plan') {
+        managed.awaitingPlanDecision = true
+        return
+      }
       this.queuedRecoveryScheduled.add(managed.id)
       setImmediate(() => {
         this.queuedRecoveryScheduled.delete(managed.id)

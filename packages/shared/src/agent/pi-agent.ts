@@ -75,9 +75,13 @@ export class PiAgent extends PiAgentToolHost {
     attachments?: FileAttachment[],
     options?: ChatOptions
   ): AsyncGenerator<AgentEvent> {
+    const epoch = this.queryCancellationEpoch;
+    if (this.isExpectedExit && this.activePromptId) {
+      await this.waitForNativeTurn();
+      if (epoch !== this.queryCancellationEpoch) return;
+    }
     let message = messageParam;
     // Reset state for new turn
-    const epoch = this.queryCancellationEpoch;
     this._isProcessing = true;
     this.eventQueue.reset();
     this.adapter.startTurn();
@@ -499,6 +503,7 @@ export class PiAgent extends PiAgentToolHost {
    */
   async reconnect(): Promise<void> {
     this.killSubprocess();
+    await this.waitForNativeTurn();
     this.debug('PiAgent reconnected (subprocess will be respawned on next chat)');
   }
 
@@ -514,6 +519,7 @@ export class PiAgent extends PiAgentToolHost {
       return;
     }
 
+    this.expectSubprocessExit();
     const pid = child.pid;
     let onExit!: (code: number | null, signal: string | null) => void;
     const waitForExit = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
@@ -566,10 +572,16 @@ export class PiAgent extends PiAgentToolHost {
    */
   private killSubprocess(): void {
     this.queryCancellationEpoch++;
+    if (this.subprocess && this.activePromptId) {
+      // Retain the handle so a new generation cannot swallow the old exit.
+      this.armAbortSettleDeadline(true);
+      return;
+    }
     this.stopReadingStdout?.();
     this.stopReadingStdout = null;
 
     if (this.subprocess) {
+      this.expectSubprocessExit();
       // Try graceful shutdown first
       try {
         this.send({ type: 'shutdown' });

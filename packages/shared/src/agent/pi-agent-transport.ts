@@ -125,6 +125,15 @@ export abstract class PiAgentTransport extends PiAgentHost {
    * from a replaced subprocess cannot tear down the current generation.
    */
   private subprocessGeneration = 0;
+  private expectedExitGeneration?: number;
+
+  protected expectSubprocessExit(): void {
+    this.expectedExitGeneration = this.subprocessGeneration;
+  }
+
+  protected get isExpectedExit(): boolean {
+    return this.expectedExitGeneration === this.subprocessGeneration;
+  }
   private chatGptPlanAccessToken: string | undefined;
   protected abstract requestCredentialUpdate(piAuth: NonNullable<Extract<PiInboundMessage, { type: 'init' }>['piAuth']>): Promise<void>;
 
@@ -291,6 +300,8 @@ export abstract class PiAgentTransport extends PiAgentHost {
    * Lazy initialization -- spawns on first use.
    */
   protected async ensureSubprocess(): Promise<void> {
+    // An active child owns the session through its exit, even on reconnect.
+    if (this.isExpectedExit && this.activePromptId) await this.waitForNativeTurn();
     if (this.subprocessSpawning) return this.subprocessSpawning;
     if (this.subprocess && this.subprocessReady) {
       await this.subprocessReady;
@@ -773,20 +784,21 @@ export abstract class PiAgentTransport extends PiAgentHost {
    * child is stopped, and only its death closes the turn: a replacement must never
    * share the session with a process that may still be writing it.
    */
-  protected armAbortSettleDeadline(): void {
+  protected armAbortSettleDeadline(immediate = false): void {
     const child = this.subprocess;
     const promptId = this.activePromptId;
     if (!child || !promptId) return;
     const orphaned = this.busyPromptId === promptId;
-    if (!orphaned && this.abortDeadlinePromptId === promptId) return;
+    if (!immediate && !orphaned && this.abortDeadlinePromptId === promptId) return;
     this.abortDeadlinePromptId = promptId;
     const unsettled = () => this.subprocess === child && this.activePromptId === promptId;
     const settleMs = this.transportOptions.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS;
     const graceMs = this.transportOptions.abortStopGraceMs ?? ABORT_STOP_GRACE_MS;
 
     const stopChild = () => {
-      if (!unsettled()) return;
-      this.debug(`Stopping Pi subprocess ${child.pid ?? '(unknown pid)'}: ${orphaned ? 'orphaned run' : 'abort timed out'}`);
+      if (!unsettled() || this.isExpectedExit) return;
+      this.debug(`Stopping Pi subprocess ${child.pid ?? '(unknown pid)'}: ${orphaned ? 'orphaned run' : immediate ? 'teardown' : 'abort timed out'}`);
+      this.expectSubprocessExit();
       // Stop listening first. A settlement emitted while the child shuts down would
       // close the turn early and hand the next prompt to a process about to exit.
       this.stopReadingStdout?.();
@@ -813,7 +825,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
     };
     // A rejected new turn has no matching settlement coming. This also
     // supersedes a Stop timer armed while the busy response was in flight.
-    if (orphaned) stopChild();
+    if (orphaned || immediate) stopChild();
     else setTimeout(stopChild, settleMs).unref?.();
   }
 

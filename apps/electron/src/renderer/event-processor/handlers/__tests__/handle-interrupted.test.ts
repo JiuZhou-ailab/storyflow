@@ -267,6 +267,34 @@ describe('handleUserMessage queued state', () => {
     expect(next.state.session.isProcessing).toBe(true)
   })
 
+  it('keeps held messages out of the transcript so the plan remains the last response', () => {
+    const state = makeState([
+      { id: 'later', role: 'user', content: 'queued', timestamp: 1, isQueued: true },
+      { id: 'plan', role: 'plan', content: 'review', timestamp: 2 },
+    ])
+    const { session } = handleComplete(state, {
+      type: 'complete', sessionId: 'session-1', pendingQueuedMessageIds: ['later'],
+    }).state
+    expect(session.isProcessing).toBe(false)
+    expect(session.messages.filter(m => m.isQueued).map(m => m.id)).toEqual(['later'])
+    expect(session.messages.filter(m => !m.isQueued).at(-1)?.role).toBe('plan')
+  })
+
+  it('keeps an optimistic send in the queue preview while Pi is stopping', () => {
+    const message = { id: 'next', role: 'user' as const, content: 'next', timestamp: 1000 }
+    const state = makeState([{ ...message, isPending: true }])
+    const queued = handleUserMessage(state, {
+      type: 'user_message', sessionId: 'session-1', message, status: 'queued', waitingForStop: true,
+    })
+    expect(queued.state.session.isProcessing).toBe(false)
+    expect(queued.state.session.messages[0]?.isQueued).toBe(true)
+    const started = handleUserMessage(queued.state, {
+      type: 'user_message', sessionId: 'session-1', message, status: 'processing',
+    })
+    expect(started.state.session.isProcessing).toBe(true)
+    expect(started.state.session.messages[0]?.isQueued).toBe(false)
+  })
+
   it('updates the matched optimistic user message without mapping the full transcript', () => {
     const messages = new Proxy([
       { id: 'optimistic-1', role: 'user', content: 'queued next', timestamp: 1000, isPending: true, isQueued: false },

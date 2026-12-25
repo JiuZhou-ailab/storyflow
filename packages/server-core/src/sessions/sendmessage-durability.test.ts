@@ -591,6 +591,28 @@ describe('sendMessage durability', () => {
     expect(restored.messageQueue.map(entry => entry.messageId as string | null)).toEqual([ackedMessageId])
   })
 
+  it('restores a queue behind an unanswered plan without dispatching it on load', async () => {
+    const managed = buildSession('restore-pending-plan')
+    managed.messages = [
+      { id: 'queued', role: 'user', content: 'later', isQueued: true, timestamp: 1 },
+      { id: 'plan', role: 'plan', content: 'review first', timestamp: 2 },
+    ]
+    sm['persistSession'](managed)
+    await sm.flushAllSessions()
+    const restored = createManagedSession({ id: managed.id }, managed.workspace, { messagesLoaded: false })
+    sm['sessions'].set(restored.id, restored)
+    const replay = spyOn(sm, 'sendMessage').mockResolvedValue(undefined)
+    try {
+      await sm.getSession(restored.id)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(restored.messageQueue.map(entry => entry.messageId)).toEqual(['queued'])
+      expect(restored.awaitingPlanDecision).toBe(true)
+      expect(replay).not.toHaveBeenCalled()
+    } finally {
+      replay.mockRestore()
+    }
+  })
+
   it('does not replay a deleted message after the Host process exits immediately', async () => {
     const managed = buildSession('queue-removal-restart')
     managed.messagesLoaded = false

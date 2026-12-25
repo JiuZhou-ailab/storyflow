@@ -24,12 +24,16 @@ afterAll(async () => {
 const { SessionManager, setSessionPlatform } = await import('./SessionManager.ts');
 const { createHeadlessPlatform } = await import('../runtime/platform-headless.ts');
 const { getCredentialManager } = await import('../../../shared/src/credentials/manager.ts');
-const { getSessionPlansPath } = await import('../../../shared/src/sessions/storage.ts');
+const { getSessionFilePath, getSessionPath, getSessionPlansPath } = await import('../../../shared/src/sessions/storage.ts');
 
-test('plan handoff stops Pi and a later orphaned run recovers exactly once', async () => {
+const { getLastApiError, setStoredError } = await import('../../../shared/src/provider-diagnostics.ts');
+
+type Scenario = 'handoff' | 'extension' | 'host' | 'watchdog' | 'approve' | 'reject' | 'send';
+async function runScenario(scenario: Scenario) {
+  const planDecision = scenario === 'approve' || scenario === 'reject' || scenario === 'send';
   const configDir = process.env.CRAFT_CONFIG_DIR!;
   const agentDir = process.env.PI_CODING_AGENT_DIR!;
-  const project = join(root, 'project');
+  const project = join(root, scenario);
   await mkdir(project, { recursive: true });
   await mkdir(agentDir, { recursive: true });
   await mkdir(configDir, { recursive: true });
@@ -47,35 +51,63 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', asy
   const manuscript = join(project, 'chapter.md');
   let oldChild: ChildProcessWithoutNullStreams | undefined;
   let exitedBeforeRetry = false;
+  const entered = Promise.withResolvers<void>();
+  const inputs: string[] = [];
+  let feedbackAt = 0;
+  let arrivedAt = 0;
+  let waitingForStop = false;
+  let pendingIds: string[] | undefined;
+  let staleDiagnostic = false;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === '/entered') {
+      entered.resolve();
+      return new Response('ok');
+    }
     const raw = await request.text();
     captures.push(raw);
     const call = captures.length;
     const { model, messages } = JSON.parse(raw);
     const latest = JSON.stringify(messages.at(-1).content);
-    if (latest.includes('RECOVER_继续') && oldChild) {
+    inputs.push(latest);
+    if (call === 1 && (scenario === 'host' || scenario === 'watchdog')) {
+      // Keep the real Pi tool IPC pending at the host dispatch boundary.
+      runtimeSession().agent.routeToolCall = () => {
+        entered.resolve();
+        return new Promise<never>(() => {});
+      };
+    }
+    if ((latest.includes('RECOVER_继续') || latest.includes('AFTER_STOP')) && oldChild) {
+      arrivedAt = Date.now();
       exitedBeforeRetry = oldChild.exitCode !== null || oldChild.signalCode !== null;
     }
     const chunk = (delta: object, finish_reason: string | null = null) => `data: ${JSON.stringify({ id: `call-${call}`, object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
 
-    if (latest.includes('EXTENSION_CONTINUATION')) {
-      continuation.resolve();
+    if (planDecision && call === 1) {
+      entered.resolve();
       await release.promise;
     }
-    if (latest.includes('ORPHAN') || latest.includes('STOP_ME') || (call > 1 && !raw.includes('RESUME_'))) {
-      if (latest.includes('ORPHAN')) orphan.resolve();
-      else if (latest.includes('STOP_ME')) stopRequest.resolve();
-      else unexpectedRequest.resolve();
-      // An unwanted second model call after SubmitPlan stays in flight.
-      return new Response(new ReadableStream({ start(controller) {
-        controller.enqueue(new TextEncoder().encode(chunk({ role: 'assistant' })));
-      } }), { headers: { 'content-type': 'text/event-stream' } });
+    if (scenario === 'handoff') {
+      if (latest.includes('EXTENSION_CONTINUATION')) {
+        continuation.resolve();
+        await release.promise;
+      }
+      if (latest.includes('ORPHAN') || latest.includes('STOP_ME') || (call > 1 && !raw.includes('RESUME_'))) {
+        if (latest.includes('ORPHAN')) orphan.resolve();
+        else if (latest.includes('STOP_ME')) stopRequest.resolve();
+        else unexpectedRequest.resolve();
+        // An unwanted second model call after SubmitPlan stays in flight.
+        return new Response(new ReadableStream({ start(controller) {
+          controller.enqueue(new TextEncoder().encode(chunk({ role: 'assistant' })));
+        } }), { headers: { 'content-type': 'text/event-stream' } });
+      }
     }
-    const tool = call === 1
-      ? { name: 'mcp__session__SubmitPlan', arguments: JSON.stringify({ planPath }) }
-      : latest.includes('RESUME_继续1') && messages.at(-1).role === 'user'
-        ? { name: 'write', arguments: JSON.stringify({ path: manuscript, content: '第一章' }) }
-        : undefined;
+    const tool = scenario === 'extension' && call === 1
+      ? { name: 'hang', arguments: '{}' }
+      : call === 1
+        ? { name: 'mcp__session__SubmitPlan', arguments: JSON.stringify({ planPath }) }
+        : latest.includes('RESUME_继续1') && messages.at(-1).role === 'user'
+          ? { name: 'write', arguments: JSON.stringify({ path: manuscript, content: '第一章' }) }
+          : undefined;
     const delta = tool
       ? { tool_calls: [{ index: 0, id: `tool_${call}`, type: 'function', function: tool }] }
       : { content: `Finished ${call}` };
@@ -88,7 +120,7 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', asy
     customModels: [{ id: 'deepseek-v4-flash', supportsThinking: true, contextWindow: 1_000_000 }] };
   const shimDir = join(root, 'packages/pi-agent-server/dist');
   await mkdir(shimDir, { recursive: true });
-  await symlink(join(repo, 'packages/pi-agent-server/src/index.ts'), join(shimDir, 'index.js'));
+  if (!await Bun.file(join(shimDir, 'index.js')).exists()) await symlink(join(repo, 'packages/pi-agent-server/src/index.ts'), join(shimDir, 'index.js'));
   const platform = createHeadlessPlatform();
   platform.appRootPath = root;
   const log = () => {};
@@ -97,14 +129,24 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', asy
   const manager = new SessionManager();
   let sessionId = '';
   const runtimeSession = () => (manager as unknown as { sessions: Map<string, {
-    agent: { subprocess: ChildProcessWithoutNullStreams; getSessionId(): string; activePromptId: string | null };
+    processingGeneration: number;
+    agent: { routeToolCall: () => Promise<never>; subprocess: ChildProcessWithoutNullStreams; getSessionId(): string; activePromptId: string | null };
   }> }).sessions.get(sessionId)!;
   const pendingAtComplete: boolean[] = [];
   manager.setEventSink((_channel, _target, event) => {
-    if (event.type === 'complete') {
-      pendingAtComplete.push(!!runtimeSession().agent.activePromptId);
-      if (captures.at(-1)?.includes('AFTER_STOP')) resumed.resolve();
+    if (planDecision && event.type === 'plan_submitted') {
+      // Leave a recent diagnostic after the successful provider response cleared the file.
+      const dir = getSessionPath(project, sessionId);
+      setStoredError({ status: 400, statusText: 'Bad Request', message: 'STALE', timestamp: Date.now() - 10000 }, dir);
+      staleDiagnostic = getLastApiError(dir)?.message === 'STALE';
     }
+    if (event.type === 'complete') {
+      pendingAtComplete.push(!!runtimeSession().agent?.activePromptId);
+      pendingIds = event.pendingQueuedMessageIds;
+      if (captures.at(-1)?.includes('AFTER_STOP') || (planDecision && captures.length > 1)) resumed.resolve();
+    }
+    if (event.type === 'interrupted' || (scenario === 'watchdog' && event.type === 'error')) feedbackAt ||= Date.now();
+    if (event.type === 'user_message' && event.status === 'queued') waitingForStop = !!event.waitingForStop;
     events.push(event);
     if (event.type === 'permission_request') manager.respondToPermission(sessionId, event.request.requestId, true, false);
   });
@@ -120,10 +162,91 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', asy
     const session = await manager.createSession('fixture', { permissionMode: 'allow-all', thinkingLevel: 'high', llmConnection: 'loopback', model: 'deepseek-v4-flash' });
     sessionId = session.id;
 
+    if (scenario === 'extension') {
+      await mkdir(join(agentDir, 'extensions'), { recursive: true });
+      await writeFile(join(agentDir, 'extensions', 'hang.ts'), `
+        export default pi => pi.registerTool({
+          name: 'hang', label: 'hang', description: 'never returns',
+          parameters: { type: 'object', properties: {} },
+          async execute() {
+            await fetch('http://127.0.0.1:${server.port}/entered');
+            return new Promise(() => {});
+          }
+        });
+      `);
+    }
+    if (scenario === 'host' || scenario === 'watchdog' || scenario === 'extension') {
+      const running = manager.sendMessage(sessionId, 'HANG');
+      await Promise.race([entered.promise, running.then(() => { throw new Error('Tool did not block'); })]);
+      oldChild = runtimeSession().agent.subprocess;
+      const start = Date.now();
+      const stop = scenario === 'watchdog'
+        ? (manager as unknown as { handleTurnWatchdogTimeout(id: string, generation: number, timeout: object): void })
+          .handleTurnWatchdogTimeout(sessionId, runtimeSession().processingGeneration, { reason: 'hard', elapsedMs: 43200000 })
+        : manager.cancelProcessing(sessionId);
+      await Bun.sleep(300);
+      const sent = Date.now();
+      let ack = 0;
+      const accepted = Promise.withResolvers<void>();
+      const next = manager.sendMessage(sessionId, 'AFTER_STOP', undefined, undefined, undefined, undefined, () => {
+        ack = Date.now() - sent;
+        accepted.resolve();
+      });
+      await accepted.promise;
+      const file = getSessionFilePath(project, sessionId);
+      const snapshot = await readFile(file, 'utf8');
+      const stillRunning = oldChild.exitCode === null && oldChild.signalCode === null;
+      const sessionAtAck = await manager.getSession(sessionId);
+      // getSession shares the live message objects. Capture before replay mutates isQueued.
+      const queuedAtAck = sessionAtAck?.messages.find(m => m.content === 'AFTER_STOP')?.isQueued;
+      await Promise.all([stop, running, next, resumed.promise]);
+      const history = await readFile(file, 'utf8');
+      console.log(scenario, { feedbackMs: feedbackAt - start, ackMs: ack, arrivalMs: arrivedAt - start });
+      expect(stillRunning).toBe(true);
+      expect(sessionAtAck?.isProcessing).toBe(false);
+      expect(queuedAtAck).toBe(true);
+      expect(feedbackAt - start).toBeGreaterThanOrEqual(0);
+      expect(feedbackAt - start).toBeLessThan(1000);
+      expect(ack).toBeLessThan(1000);
+      expect(waitingForStop).toBe(true);
+      expect(snapshot).toContain('AFTER_STOP');
+      expect(snapshot).toContain('"isQueued":true');
+      expect(history).not.toContain('Pi subprocess exited');
+      if (scenario === 'watchdog') expect(history).toContain('正在停止');
+      expect(events.filter(e => e.type === 'error' || e.type === 'typed_error')).toHaveLength(scenario === 'watchdog' ? 1 : 0);
+      expect(exitedBeforeRetry).toBe(true);
+      expect(captures).toHaveLength(2);
+      expect(captures[1]!.match(/AFTER_STOP/g)).toHaveLength(1);
+      return;
+    }
     const plans = getSessionPlansPath(project, sessionId);
     await mkdir(plans, { recursive: true });
     planPath = join(plans, 'draft.md');
     await writeFile(planPath, 'Edit the manuscript');
+    if (planDecision) {
+      const run = manager.sendMessage(sessionId, 'plan');
+      await entered.promise;
+      await manager.sendMessage(sessionId, 'OLDER', undefined, undefined, { optimisticMessageId: 'older' });
+      release.resolve();
+      await run;
+      expect(staleDiagnostic).toBe(true);
+      expect(events.filter(e => e.type === 'typed_error')).toEqual([]);
+      expect(events.filter(e => e.type === 'plan_submitted')).toHaveLength(1);
+      expect(pendingIds).toEqual(['older']);
+      expect(inputs).toHaveLength(1);
+      const held = await manager.getSession(sessionId);
+      expect(held?.messages.filter(m => !m.isQueued).at(-1)?.role).toBe('plan');
+      expect(held?.messages.find(m => m.id === 'older')?.isQueued).toBe(true);
+      const decision = scenario === 'approve' ? 'Plan approved' : scenario === 'reject' ? '拒绝该计划' : 'NEW_INPUT';
+      if (scenario === 'approve') await manager.acceptPlan(sessionId);
+      else await manager.sendMessage(sessionId, decision);
+      await resumed.promise;
+      expect(inputs).toHaveLength(3);
+      expect(inputs[1]).toContain('OLDER');
+      expect(inputs[2]).toContain(decision);
+      expect(events.filter(e => e.type === 'error' || e.type === 'typed_error')).toEqual([]);
+      return;
+    }
     await manager.sendMessage(sessionId, 'plan');
     // On the broken Host, let the unowned continuation reach the provider
     // before trying both retries. No sleeps or timing assumptions.
@@ -204,4 +327,9 @@ test('plan handoff stops Pi and a later orphaned run recovers exactly once', asy
       await manager.shutdown();
     } finally { server.stop(true); }
   }
-}, 30_000);
+}
+
+test('plan handoff stops Pi and a later orphaned run recovers exactly once', () => runScenario('handoff'), 60_000);
+test.each(['approve', 'reject', 'send'] as const)('holds the queue for a plan decision and ignores stale 400s: %s',
+  scenario => runScenario(scenario), 60_000);
+test.each(['extension', 'host', 'watchdog'] as const)('hung tool %s', scenario => runScenario(scenario), 60_000);

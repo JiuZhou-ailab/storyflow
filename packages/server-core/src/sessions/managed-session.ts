@@ -105,6 +105,10 @@ export interface ManagedSession {
   };
   rewindCommitInProgress?: boolean;
   stopRequested?: boolean;
+  /** The UI received Stop or timeout feedback. Pi still owns the turn. */
+  drainingStop?: boolean;
+  /** A published plan holds older queued messages until the user responds. */
+  awaitingPlanDecision?: boolean;
   lastMessageAt: number;
   streamingText: string;
   processingGeneration: number;
@@ -355,7 +359,7 @@ export function managedToSession(
     workspaceId: managed.workspace.id,
     workspaceName: managed.workspace.name,
     messages: [],
-    isProcessing: managed.isProcessing,
+    isProcessing: managed.isProcessing && !managed.drainingStop,
     sessionFolderPath: getSessionStoragePath(managed.workspace.rootPath, managed.id),
     supportsBranching: resolveSupportsBranching(managed),
     ...overrides,
