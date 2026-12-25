@@ -94,13 +94,12 @@ full/full 执行：`validate`（check-version、完整 validate:ci），`preflig
 
 ### 失败与恢复
 
-- **arm64 排队**。首选 `macos-latest`。只有当前 attempt 的公开 Jobs API 显示任务被取消、runner ID 为 0、名称为空、零步骤，并且 check 注释确认 GitHub 未分配托管机器，才由 `retry-arm64` 在同一 run 用 `macos-15` 自动再试一次。首选和备用共用完整签名、公证、验包步骤。人工取消整轮、证据不全、API 限流或真正的构建错误都不换机。备用仍失败时先查容量或日志，按下文恢复草稿。
 - **模型或鉴权**。登录、令牌交换与权限、网关拒绝非法请求、当前与 v1/v2 目录契约、原生模型注册、工具搜索及市场验证失败仍阻断发布。先修服务或配置，再恢复草稿。逐模型生成和 Gemini 直连网关测试由 [Live model canary](../.github/workflows/model-canary.yml) 独立执行。用 `gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"`，再用 `gh run list --repo JiuZhou-ailab/storyflow --workflow model-canary.yml` 查看结果。请求超时、无文本或线路不可用会使该检查失败，按模型查日志，不需要重跑 Release。部署服务时仍默认检查生成。
 - **草稿缺包或验证中断**。有发布授权的操作员可在原 run 选择 Re-run all jobs，或在原 tag 指向的 SHA 上手动 full/full 恢复同一草稿。未建 tag 的 dispatch 必须确认分支仍指向原 SHA。不要将已发布版本重新用于构建。每个平台通过验收、上传后才写入 `verified-<平台>.json`。计划阶段比对 tag、提交、平台、每个包、blockmap 及分平台清单的 SHA256 与 GitHub digest，仅重建缺失或损坏的平台。缩减模式缺其他平台时改用 full。若验签、公证、E2E 或测试失败，先定位原因。修代码需新提交和新版本，不能移动或复用旧标签。
 - **来源或校验异常**。标签剥离后的 SHA、草稿目标、记录中的 tag 或 SHA 不符时立即停止并核查来源。不得手改记录。下载后会重新计算三个平台文件的 SHA256，并用两份分架构清单重建、逐字节核对合并清单。若文件在计划之后改变，发布前会停止，核查后重新规划草稿。
 - **GitHub 已发布而 R2 或公开校验失败**。不要重开整轮或重建安装包。核实版本仍应发布且没有更新版本上线后，由有权限者只重试失败的 `publish-r2`，按下节重新核验两个渠道。若包本身有误，执行撤回。
 
-main 的 Validate 与 Release 都运行 `bun run validate:ci`，但前者默认浅检出，后者获取完整历史，带发布环境变量且额外执行 `check-version`。尚未证明等价，保留并行的完整验证。按 #599 记录，原正常一轮约 15 分钟，改后估算仍约 15 分钟加哈希和元数据开销（探测另计）。原 arm64 排队约 15 分钟后需要人点重跑，改后若备用可用，估算为约 15 分钟排队加一次 arm64 构建和发布收尾，无需人工重跑。上述新流程时间未经正式发布实测。
+main 的 Validate 与 Release 都运行 `bun run validate:ci`，但前者默认浅检出，后者获取完整历史，带发布环境变量且额外执行 `check-version`。尚未证明等价，保留并行的完整验证。按 #599 记录，原正常一轮约 15 分钟，改后估算仍约 15 分钟加哈希和元数据开销（探测另计）。上述新流程时间未经正式发布实测。
 
 ## 确认发布成功
 

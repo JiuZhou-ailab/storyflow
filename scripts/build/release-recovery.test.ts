@@ -1,5 +1,5 @@
-// input: Release jobs, hosted runner evidence and per-platform SHA256 receipts
-// output: Recovery decisions for queue failures, model timeouts and partial drafts
+// input: Release jobs, arm64 probe and per-platform SHA256 receipts
+// output: Recovery decisions for preflight, model timeouts and partial drafts
 // pos: Regression tests for release orchestration without dispatch or credentials
 
 import { expect, test } from 'bun:test'
@@ -12,59 +12,23 @@ import { digest as fileDigest, reusable, targets } from '../release-artifacts'
 
 type Job = {
   if: string
-  needs: string | string[]
   steps: { name: string, run: string }[]
   with: Record<string, boolean>
-  strategy: { matrix: { include: { runner: string }[] } }
 }
 function jobs(file: string) {
   const source = readFileSync(join(import.meta.dir, '../../.github/workflows', file + '.yml'), 'utf8')
   return (yaml.load(source) as { jobs: Record<string, Job> }).jobs
 }
 const release = jobs('release')
-const primary = release['build-arm64']!
-const retry = release['retry-arm64']!
-const classify = release['classify-arm64']!
-
-function classifyJob(job: object, message: string) {
-  const result = spawnSync('bash', ['-c', `
-    curl() {
-      case "$*" in
-        */annotations) echo "$ANNOTATIONS" ;;
-        *) echo "$JOBS" ;;
-      esac
-    }
-    ${classify.steps[0]!.run}
-  `], { env: {
-    PATH: process.env.PATH, GITHUB_API_URL: 'mock', GITHUB_REPOSITORY: 'repo',
-    GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '4',
-    JOBS: JSON.stringify({ jobs: [job] }), ANNOTATIONS: JSON.stringify([{ message }]),
-  } })
-  return result.status
-}
-
-const queued = {
-  id: 123, labels: ['macos-latest'], conclusion: 'cancelled', runner_id: 0, runner_name: '', steps: [],
-}
-const capacity = 'The job was not acquired by Runner of type hosted even after multiple attempts'
-
-test('only confirmed hosted queue cancellation retries once with identical native gates', () => {
-  expect(classify.if).toContain("!cancelled() && needs.build-arm64.result == 'cancelled'")
-  expect(classifyJob(queued, capacity)).toBe(0)
-  expect(classifyJob(queued, 'Cancelled by operator')).not.toBe(0)
-  expect(classifyJob({ ...queued, labels: ['macos-15'] }, capacity)).not.toBe(0)
-  expect(retry.needs).toBe('classify-arm64')
-  expect(retry.if).toContain("needs.classify-arm64.result == 'success'")
-  expect(primary.strategy.matrix.include[0]!.runner).toBe('macos-latest')
-  expect(retry.strategy.matrix.include[0]!.runner).toBe('macos-15')
-  expect(retry.steps).toEqual(primary.steps)
-  expect(release['verify-release']!.if).toContain("needs.retry-arm64.result == 'success'")
-})
-
-test('build errors and interrupted running jobs cannot trigger fallback', () => {
-  expect(classifyJob({ ...queued, conclusion: 'failure' }, capacity)).not.toBe(0)
-  expect(classifyJob({ ...queued, runner_id: 42, steps: [{ name: 'Build' }] }, capacity)).not.toBe(0)
-  expect(release['verify-release']!.if).toContain("needs.verify-managed-auth.result == 'success'")
+test('arm64 probe reports failure unless native runner checks succeeded', () => {
+  const probe = jobs('probe-arm64')
+  expect(probe.probe!.steps[0]!.run).toContain('test "$(uname -m)" = arm64')
+  expect(probe.result!.if).toBe('always()')
+  for (const result of ['success', 'cancelled', 'failure', 'skipped']) {
+    const script = probe.result!.steps[0]!.run.replaceAll('${{ needs.probe.result }}', result)
+    const run = spawnSync('bash', ['-c', script], { env: { GITHUB_STEP_SUMMARY: '/dev/null' } })
+    expect(run.status).toBe(result === 'success' ? 0 : 1)
+  }
 })
 
 test('a generation timeout fails the standalone canary and is never called on release', () => {

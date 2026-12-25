@@ -329,38 +329,6 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: bun scripts/release-artifacts.ts upload ${{ matrix.arch == 'arm64' && 'arm64' || 'intel' }}
 
-  classify-arm64:
-    needs: build-arm64
-    if: ${{ !cancelled() && needs.build-arm64.result == 'cancelled' }}
-    permissions: {}
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      # Public metadata only. Never request actions:write or rerun a failed build.
-      - name: Confirm hosted runner acquisition failure
-        run: |
-          set -euo pipefail
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
-          job_id="$(curl -fsSL --retry 3 "$api/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
-            jq -er '[.jobs[] | select(.labels == ["macos-latest"] and .conclusion == "cancelled"
-              and .runner_id == 0 and .runner_name == "" and .steps == [])]
-              | select(length == 1) | .[0].id')"
-          curl -fsSL --retry 3 "$api/check-runs/$job_id/annotations" |
-            jq -e 'any(.[]; .message | contains("not acquired by Runner of type hosted"))'
-
-  retry-arm64:
-    name: retry-arm64
-    needs: classify-arm64
-    if: ${{ !cancelled() && needs.classify-arm64.result == 'success' }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-    steps: *mac-steps
-
   build-intel:
     name: build-intel
     needs: create-release
@@ -558,7 +526,6 @@ jobs:
       - verify-market-contracts
       - create-release
       - build-arm64
-      - retry-arm64
       - build-intel
       - build-windows
     if: >-
@@ -567,7 +534,7 @@ jobs:
       needs.verify-managed-auth.result == 'success' &&
       needs.verify-market-contracts.result == 'success' &&
       needs.create-release.result == 'success' &&
-      (needs.create-release.outputs.arm64 == 'false' || needs.build-arm64.result == 'success' || needs.retry-arm64.result == 'success') &&
+      (needs.create-release.outputs.arm64 == 'false' || needs.build-arm64.result == 'success') &&
       (needs.create-release.outputs.intel == 'false' || needs.build-intel.result == 'success') &&
       (needs.create-release.outputs.windows == 'false' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
