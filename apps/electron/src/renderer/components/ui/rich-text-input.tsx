@@ -629,8 +629,6 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
     const cursorPositionRef = React.useRef(0)
     const lastMentionSignatureRef = React.useRef('')
     const isInternalUpdate = React.useRef(false)
-    // Pending cursor position to restore after external value update (e.g., after @mention selection)
-    const pendingCursorRef = React.useRef<number | null>(null)
 
     const skillSlugs = React.useMemo(() => skills.map(s => s.slug), [skills])
     const sourceSlugs = React.useMemo(() => sources.map(s => s.config.slug), [sources])
@@ -666,8 +664,6 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
         lastValueRef.current = newValue
       },
       setSelectionRange: (start: number, _end: number) => {
-        // Store pending cursor for when external value sync runs
-        pendingCursorRef.current = start
         cursorPositionRef.current = start
         if (divRef.current) {
           setCursorPosition(divRef.current, start)
@@ -790,7 +786,7 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
         && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
         && !e.repeat && !isComposing.current && !e.nativeEvent.isComposing) {
         e.preventDefault()
-        pendingCursorRef.current = inlineSuggestion.length
+        cursorPositionRef.current = inlineSuggestion.length
         onChange(inlineSuggestion)
       }
     }, [onKeyDown, onChange, inlineSuggestion, disabled])
@@ -837,8 +833,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       onBlur?.(e)
     }, [onBlur])
 
-    // Sync value from props (when parent updates value externally)
-    React.useEffect(() => {
+    // Apply external drafts before the browser can edit the previous DOM.
+    React.useLayoutEffect(() => {
       if (!divRef.current) return
       if (isInternalUpdate.current) return
       if (!isRichTextDomMutationSafe(isComposing.current)) return
@@ -847,8 +843,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       // When confirmation removes a prefix, follow the live caret in the suffix.
       // Moving the caret alone doesn't fire input, and rebuilding the DOM loses it.
       const previous = lastValueRef.current
-      if (pendingCursorRef.current === null && document.activeElement === divRef.current
-        && previous.endsWith(safeValue)) {
+      const focused = document.activeElement === divRef.current
+      if (focused && previous.endsWith(safeValue)) {
         const caret = getCursorPosition(divRef.current, cursorPositionRef.current)
         cursorPositionRef.current = Math.max(0, caret - (previous.length - safeValue.length))
       }
@@ -860,16 +856,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       const html = textToHTML(safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath)
       divRef.current.innerHTML = html || '<br>'
 
-      // Restore cursor position after innerHTML update.
-      // Only restore if:
-      // 1. We have a pending position from setSelectionRange (explicit programmatic positioning), OR
-      // 2. The element is actually focused (user is actively editing)
-      // This prevents stealing focus during session changes when search is active.
-      if (pendingCursorRef.current !== null || document.activeElement === divRef.current) {
-        const cursorPos = pendingCursorRef.current ?? cursorPositionRef.current ?? safeValue.length
-        setCursorPosition(divRef.current, cursorPos)
-        pendingCursorRef.current = null // Clear after use
-      }
+      // Never steal focus from another control during a draft replacement.
+      if (focused) setCursorPosition(divRef.current, cursorPositionRef.current)
     }, [safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath])
 
     // Initialize content on mount

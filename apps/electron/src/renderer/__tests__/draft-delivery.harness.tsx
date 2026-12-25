@@ -370,6 +370,63 @@ async function editDuringSend(outcome: 'accepted' | 'rejected' | 'unknown') {
   return { before, after, caret, saved: savedAfter, sent: sent.map(({ text, files }) => ({ text, files })) }
 }
 
+const continuousText = 'abcdefghijklmnopqrstuvwxyz0123456789!'
+
+async function typeAcrossConfirmation(addition: string, confirmAt: number) {
+  const answer = deferred()
+  host.send = () => answer.promise
+  await type('hello')
+  pressEnter()
+  const first = await until('first send', () => sent[0])
+  for (let i = 0; i < addition.length; i++) {
+    // Deliver the Host event and the next native edit back to back, before
+    // React gets another turn. Each insert fires Chromium's input event.
+    if (i === confirmAt) confirm(first)
+    document.execCommand('insertText', false, addition[i]!)
+    await pause(0)
+  }
+  answer.resolve()
+  await settle()
+  const after = composer()
+  const draft = await savedDraft('chat')
+  pressEnter()
+  const next = await until('next send', () => sent[1])
+  return { composer: after, saved: draft, next: next.text }
+}
+
+async function typeAfterMenu(menu: 'permission' | 'mention') {
+  const answer = deferred()
+  host.send = () => answer.promise
+  if (menu === 'permission') {
+    textbox().focus()
+    const trigger = document.querySelector<HTMLButtonElement>('[data-tutorial="permission-mode-dropdown"]')!
+    trigger.focus()
+    trigger.click()
+    const ask = await until('permission menu', () => document.querySelector<HTMLElement>('[data-tutorial="permission-mode-ask"]'))
+    ask.click()
+    await until('composer refocused', () => !popover() && document.activeElement === textbox())
+    await type('first message')
+  } else {
+    // The test bundle omits CSS. Match the editor's whitespace-pre-wrap so
+    // Chromium keeps the trailing space inserted with the file badge.
+    textbox().style.whiteSpace = 'pre-wrap'
+    await type('@人物')
+    const item = await until('file mention', () =>
+      all('[data-inline-menu] [data-selected]').find(el => el.textContent?.includes('人物')))
+    item.click()
+    await until('file badge', () => textbox().querySelector('[data-mention]'))
+    await settle()
+  }
+  pressEnter()
+  await until('send', () => sent.length)
+  document.execCommand('insertText', false, 'second message')
+  answer.resolve()
+  await settle()
+  document.execCommand('insertText', false, '!')
+  await settle()
+  return { composer: composer(), saved: await savedDraft('chat') }
+}
+
 async function overlappingSends(first: 'plan' | 'composer') {
   const plan = deferred()
   const message = deferred()
@@ -792,6 +849,14 @@ const scenarios: Record<string, () => Promise<unknown>> = {
   'send: rapid append after enter': () => editDuringSend('accepted'),
   'send: rejected while typing': () => editDuringSend('rejected'),
   'send: unknown while typing': () => editDuringSend('unknown'),
+
+  'send: key at confirmation': () => typeAcrossConfirmation('abcZ', 3),
+  'send: confirm early while typing': () => typeAcrossConfirmation(continuousText, 5),
+  'send: confirm midway while typing': () => typeAcrossConfirmation(continuousText, 18),
+  'send: confirm late while typing': () => typeAcrossConfirmation(continuousText, 34),
+
+  'send: caret after permission menu': () => typeAfterMenu('permission'),
+  'send: caret after mention menu': () => typeAfterMenu('mention'),
 
   async 'send: composition survives confirmation'() {
     const answer = deferred()

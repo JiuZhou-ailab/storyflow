@@ -53,11 +53,14 @@ app.whenReady().then(async () => {
       await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
         query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
       })
-      if (name === 'send: composition survives confirmation' || name === 'send: select all and compose') {
-        // Exercise Chromium's IME-owned DOM and native composition events in the hidden window.
-        const cdp = win.webContents.debugger
+      const ime = name === 'send: composition survives confirmation' || name === 'send: select all and compose'
+      const cdp = win.webContents.debugger
+      if (ime || name.startsWith('send: caret after ')) {
+        // A hidden window needs focus emulation for native blur and composition events.
         cdp.attach('1.3')
         await cdp.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      }
+      if (ime) {
         await cdp.sendCommand('Runtime.addBinding', { name: 'ime' })
         cdp.on('message', (_, method, params) => {
           if (method !== 'Runtime.bindingCalled' || params.name !== 'ime') return
@@ -180,6 +183,22 @@ test('a fast append and backspace after Enter leave only the addition and keep t
     before: pendingEdits, after: addition, saved: addition, caret: true,
     sent: [{ text: 'hello', files: ['sent.txt'] }, addition],
   })
+})
+
+const continuousText = 'abcdefghijklmnopqrstuvwxyz0123456789!'
+test.each([
+  ['key at confirmation', 'abcZ'],
+  ['confirm early while typing', continuousText],
+  ['confirm midway while typing', continuousText],
+  ['confirm late while typing', continuousText],
+])('%s preserves every character on screen, on disk and in the next send', (scenario, text) => {
+  const draft = { text, files: [] }
+  expect(results['send: ' + scenario]).toEqual({ composer: draft, saved: draft, next: text })
+})
+
+test.each(['permission', 'mention'])('confirmation after using the %s menu keeps the caret at the end of the addition', menu => {
+  const draft = { text: 'second message!', files: [] }
+  expect(results['send: caret after ' + menu + ' menu']).toEqual({ composer: draft, saved: draft })
 })
 
 test('confirmation during IME composition keeps the composed text', () => {

@@ -609,9 +609,9 @@ export function FreeFormInput({
     }
   }, [enabledSourceSlugs])
 
-  // Sync from parent when inputValue changes externally (e.g., switching sessions)
+  // Commit external draft replacements in the same update as the parent.
   const prevInputValueRef = React.useRef(coerceInputText(inputValue))
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (inputValue === undefined) return
     const nextInputValue = coerceInputText(inputValue)
     if (nextInputValue !== prevInputValueRef.current) {
