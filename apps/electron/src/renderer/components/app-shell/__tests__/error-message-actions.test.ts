@@ -78,6 +78,27 @@ describe('redactErrorDetails', () => {
     }
   })
 
+  it('allows at most seven numeric digits only in token settings', () => {
+    for (const prefix of ['password=', 'secret: ', 'apiKey=', 'Cookie: ', 'Authorization: ', 'Authorization: Token ', 'Bearer ']) {
+      expect(redactErrorDetails(prefix + '3210')).toBe(prefix + '[REDACTED]')
+    }
+    for (const value of ['1234567', '-1234.567']) {
+      const setting = 'model_TOKEN: ' + value
+      expect(redactErrorDetails(setting)).toBe(setting)
+    }
+    for (const value of ['01234567', '1234.5678']) {
+      expect(redactErrorDetails('token=' + value)).toBe('token=[REDACTED]')
+      expect(redactErrorDetails('{"refreshToken":"' + value + '"}')).toBe('{"refreshToken":[REDACTED]}')
+    }
+  })
+
+  it('keeps the full arrow separator and masks the following value', () => {
+    for (const separator of [' => ', '=>', '\t=>\t']) {
+      const field = '"client_secret"' + separator
+      expect(redactErrorDetails(field + '"' + secret + '", status=401')).toBe(field + '[REDACTED], status=401')
+    }
+  })
+
   const shapes = [
     'a-', 'a://', 'a://b:c@', '"', '\\"', ' ', '\n', 'eyJ-', 'eyJ.', ':', '=',
     'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',

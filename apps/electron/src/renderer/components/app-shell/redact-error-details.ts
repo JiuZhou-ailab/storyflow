@@ -12,7 +12,7 @@ const FIELD = /(?:api[-_]?key|(?:private|secret(?:[-_]?access)?)[-_]?key|token|s
 const KEY_SUFFIX = /(?:api|private|secret(?:[-_]access)?)$/i
 const KEY_WORD = /[ \t.]+(?:access[ \t.]+)?key\b/iy
 const PROVIDED = /[ \t]+provided\b/iy
-const SEPARATOR = /[\\'" \t]{0,32}[:=]\s*/y
+const SEPARATOR = /[\\'" \t]{0,32}(?::|=>?)\s*/y
 const SCHEME = /(?:bearer|basic|token)[ \t]+/iy
 const STANDALONE_SCHEME = /^(?:bearer|basic)$/i
 const NEXT_WORD = /[\w-]{3,}/y
@@ -43,7 +43,7 @@ function fieldValueStart(text: string, start: number, word: string): number {
 
 // Leave scalar settings, tokenizer symbols and diagnostic prose readable.
 // Match complete values, never just the first letters of an opaque credential.
-const SCALAR = /^(?:null|true|false|-?\d+(?:\.\d+)?|<\/?[\w-]+>|missing|expired|required|expected)$/i
+const SCALAR = /^(?:null|true|false|<\/?[\w-]+>|missing|expired|required|expected)$/i
 const EXPLANATION = /^(?:not\s+(?:found|set|provided)|authentication\s+(?:is\s+)?required|(?:the|an?)\s+[a-z]+\s+[a-z]+)(?=\s|[.,;]|$)/i
 
 function isDiagnostic(text: string, start: number, word: string): boolean {
@@ -52,6 +52,9 @@ function isDiagnostic(text: string, start: number, word: string): boolean {
   const atom = /^(?:\\*(["'])([^"'\\]*)\\*\1|([^\s,;&}\])"'\\]+))/.exec(head)
   if (!atom || atom[0].length === DIAGNOSTIC_WINDOW) return false
   const value = atom[2] ?? atom[3]
+  if (/^-?\d+(?:\.\d+)?$/.test(value)) {
+    return /token$/i.test(word) && value.replace(/\D/g, '').length <= 7
+  }
   if (/cookie$/i.test(word) && head[atom[0].length] === ';') return false
   if (!value || SCALAR.test(value) || EXPLANATION.test(head)) return true
   if (STANDALONE_SCHEME.test(word) && /^(?:token|plan)$/i.test(value)) return true
