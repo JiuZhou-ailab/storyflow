@@ -16,6 +16,8 @@ export interface DocumentSearchTarget {
 
 export interface DocumentSearchLocation {
   status: 'located' | 'relocated' | 'missing' | 'not-visible'
+  /** The owning editor has consumed this jump and future remounts must not repeat it. */
+  handled?: boolean
   from?: number
   to?: number
   /** Source text used for the one search jump. */

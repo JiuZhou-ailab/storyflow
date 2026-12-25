@@ -62,18 +62,22 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const handledRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!searchTarget || handledRequest.current === searchTarget.requestId) return
+    if (searchTarget.result?.handled) return
     if (searchTarget.result && (
       searchTarget.result.status !== 'not-visible'
       || (searchTarget.result.source !== undefined && searchTarget.result.source !== content)
     )) {
       // The result belongs to this view even when the edited source no longer
       // matches the snapshot. Consume it now so a later edit cannot re-jump.
-      if (input.current) handledRequest.current = searchTarget.requestId
+      if (input.current) {
+        handledRequest.current = searchTarget.requestId
+        if ('onResult' in searchTarget) searchTarget.onResult({ ...searchTarget.result, handled: true }, searchTarget.result.source)
+      }
       return
     }
     if (!input.current || !location) return
     handledRequest.current = searchTarget.requestId
-    if ('onResult' in searchTarget) searchTarget.onResult(location, content)
+    if ('onResult' in searchTarget) searchTarget.onResult({ ...location, handled: true }, content)
     if (location.from === undefined || location.to === undefined) return
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
