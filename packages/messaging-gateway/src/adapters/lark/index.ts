@@ -242,7 +242,10 @@ export class LarkAdapter implements PlatformAdapter {
     const sdkDomain = resolveLarkDomain(creds.domain)
 
     // Construct REST client (sends + lookups go through this).
-    const http: lark.HttpInstance = lark.defaultHttpInstance
+    // The SDK interceptor unwraps Axios responses to the body expected by
+    // HttpInstance, which Axios's generic return type cannot express.
+    const http = lark.defaultHttpInstance as lark.HttpInstance
+    const signalOptions = () => ({ signal: outboundSignal() })
     this.client = new lark.Client({
       appId: creds.appId,
       appSecret: creds.appSecret,
@@ -251,8 +254,8 @@ export class LarkAdapter implements PlatformAdapter {
       // and tenant token acquisition uses post(). Never mutate global defaults.
       httpInstance: {
         ...http,
-        request: opts => lark.defaultHttpInstance.request({ ...opts, signal: outboundSignal() }),
-        post: (url, data, opts) => lark.defaultHttpInstance.post(url, data, { ...opts, signal: outboundSignal() }),
+        request: opts => http.request({ ...opts, ...signalOptions() }),
+        post: (url, data, opts) => http.post(url, data, { ...opts, ...signalOptions() }),
       },
       loggerLevel: lark.LoggerLevel.warn,
     }) as unknown as LarkClient

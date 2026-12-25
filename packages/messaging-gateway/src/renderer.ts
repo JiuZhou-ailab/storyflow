@@ -87,7 +87,8 @@ interface RenderState {
   /** Progress: last status label written to the bubble, to avoid redundant edits. */
   progressStatus: string | null
   placeholderTimedOut: boolean
-  streamingTimedOut: boolean
+  /** After a preview timeout, buffer until the segment ends. Avoid replaying identical text. */
+  timedOutPreview: string | null
 }
 
 // Match Telegram startup's network budget. Never wait longer than one
@@ -150,7 +151,7 @@ export class Renderer {
         progressMessageId: null,
         progressStatus: null,
         placeholderTimedOut: false,
-        streamingTimedOut: false,
+        timedOutPreview: null,
       }
       this.states.set(bindingId, state)
     }
@@ -202,20 +203,7 @@ export class Renderer {
     const mode = resolveResponseMode(binding.config.responseMode, binding.config.streamResponses)
     switch (mode) {
       case 'streaming':
-        if (state.streamingTimedOut) {
-          if (event.type === 'complete') this.resetRun(state)
-          return
-        }
-        try {
-          await this.handleStreaming(event, binding, adapter)
-        } catch (err) {
-          if (isOutboundTimeout(err) && event.type !== 'tool_start') {
-            this.resetRun(state)
-            state.streamingTimedOut = event.type !== 'complete'
-          }
-          throw err
-        }
-        return
+        return this.handleStreaming(event, binding, adapter)
       case 'progress':
         return this.handleProgress(event, binding, adapter)
       case 'final_only':
@@ -241,62 +229,55 @@ export class Renderer {
         state.textBuffer += delta
         state.processing = true
 
-        if (adapter.capabilities.messageEditing) {
+        if (adapter.capabilities.messageEditing && state.timedOutPreview === null) {
           await this.handleStreamingDelta(state, binding, adapter)
         }
         break
       }
 
       case 'text_complete': {
-        const text = typeof event.text === 'string' ? event.text : state.textBuffer
-        this.cancelEditTimer(state)
-
-        if (state.streamingMessageId && adapter.capabilities.messageEditing) {
-          if (text.trim()) {
-            await this.tryEditMessage(adapter, binding, state.streamingMessageId, text.trim(), state)
-          }
-        } else if (text.trim()) {
-          await this.sendText(adapter, binding, text.trim())
+        const text = (typeof event.text === 'string' ? event.text : state.textBuffer).trim()
+        const { streamingMessageId, timedOutPreview } = state
+        // Consume this segment before I/O so even an uncertain final delivery
+        // cannot be replayed by complete or leak into the next segment.
+        this.resetStreamingSegment(state)
+        if (!text || text === timedOutPreview) return
+        if (streamingMessageId && adapter.capabilities.messageEditing) {
+          await this.tryEditMessage(adapter, binding, streamingMessageId, text, state)
+        } else {
+          await this.sendText(adapter, binding, text)
         }
-
-        state.textBuffer = ''
-        state.streamingMessageId = null
-        state.lastEditedLength = 0
         break
       }
 
       case 'complete': {
-        this.cancelEditTimer(state)
-        if (state.textBuffer.trim() && !state.streamingMessageId) {
-          await this.sendText(adapter, binding, state.textBuffer.trim())
-        }
+        const text = state.textBuffer.trim()
+        const shouldSend = text && !state.streamingMessageId && text !== state.timedOutPreview
         this.resetRun(state)
+        if (shouldSend) await this.sendText(adapter, binding, text)
         break
       }
 
       case 'tool_start': {
-        if (binding.config.showToolActivity) {
-          const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-          const displayName =
-            typeof event.toolDisplayName === 'string' ? event.toolDisplayName : toolName
-          if (state.streamingMessageId && state.textBuffer.trim()) {
-            this.cancelEditTimer(state)
-            await this.tryEditMessage(
-              adapter,
-              binding,
-              state.streamingMessageId,
-              state.textBuffer.trim(),
-              state,
-            )
-            state.streamingMessageId = null
-            state.textBuffer = ''
-            state.lastEditedLength = 0
+        if (state.timedOutPreview !== null) return
+        if (binding.config.showToolActivity && state.streamingMessageId && state.textBuffer.trim()) {
+          this.cancelEditTimer(state)
+          await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+          this.resetStreamingSegment(state)
+        }
+        try {
+          if (binding.config.showToolActivity) {
+            const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
+            const displayName =
+              typeof event.toolDisplayName === 'string' ? event.toolDisplayName : toolName
+            await adapter.sendText(binding.channelId, `🔧 ${displayName}...`, bindingOpts(binding))
+          } else {
+            await adapter.sendTyping(binding.channelId, bindingOpts(binding))
           }
-          await adapter.sendText(binding.channelId, `🔧 ${displayName}...`, bindingOpts(binding))
-        } else {
-          await adapter.sendTyping(binding.channelId, bindingOpts(binding)).catch(err => {
-            if (isOutboundTimeout(err)) throw err
-          })
+        } catch (err) {
+          if (isOutboundTimeout(err)) this.stopStreamingPreview(state, '')
+          else if (!binding.config.showToolActivity) return // Typing is best effort.
+          throw err
         }
         break
       }
@@ -315,12 +296,30 @@ export class Renderer {
         state.lastEditedLength = state.textBuffer.length
         this.scheduleEdit(state, binding, adapter)
       } catch (err) {
-        if (isOutboundTimeout(err)) throw err
+        if (isOutboundTimeout(err)) {
+          this.stopStreamingPreview(state, state.textBuffer.trim())
+          throw err
+        }
         // If posting fails, accumulate and try on complete
       }
       return
     }
     // Subsequent chunks: edit timer handles batched updates
+  }
+
+  private async editStreamingPreview(
+    state: RenderState,
+    binding: ChannelBinding,
+    adapter: OutboundAdapter,
+    messageId: string,
+  ): Promise<void> {
+    const text = state.textBuffer.trim()
+    try {
+      await this.tryEditMessage(adapter, binding, messageId, text, state)
+    } catch (err) {
+      if (isOutboundTimeout(err)) this.stopStreamingPreview(state, truncateForAdapter(text, adapter))
+      throw err
+    }
   }
 
   private scheduleEdit(
@@ -332,28 +331,24 @@ export class Renderer {
 
     const intervalMs = Math.max(binding.config.editIntervalMs, state.currentEditIntervalMs)
 
-    state.editTimer = setTimeout(async () => {
-      state.editTimer = null
-      if (!state.streamingMessageId) return
-      if (state.textBuffer.length <= state.lastEditedLength) return
-      const text = state.textBuffer.trim()
-      if (!text) return
-
-      const messageId = state.streamingMessageId
-      try {
-        await this.tryEditMessage(adapter, binding, messageId, text, state)
-      } catch (err) {
-        // Background timer has no gateway caller to report the error to.
+    const timer = setTimeout(() => {
+      // Serialize preview edits with final delivery. A queued text_complete
+      // may already have cancelled this timer by the time it runs.
+      state.pending = state.pending.then(async () => {
+        if (state.editTimer !== timer) return
+        state.editTimer = null
+        if (!state.streamingMessageId || state.textBuffer.length <= state.lastEditedLength) return
+        if (!state.textBuffer.trim()) return
+        await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+        state.lastEditedLength = state.textBuffer.length
+        if (state.processing && this.states.get(binding.id) === state) {
+          this.scheduleEdit(state, binding, adapter)
+        }
+      }).catch(err => {
         console.error('Streaming edit failed', err)
-        return
-      }
-      if (state.streamingMessageId !== messageId) return
-      state.lastEditedLength = state.textBuffer.length
-
-      if (state.processing) {
-        this.scheduleEdit(state, binding, adapter)
-      }
+      })
     }, intervalMs)
+    state.editTimer = timer
   }
 
   // ---------------------------------------------------------------------------
@@ -543,16 +538,8 @@ export class Renderer {
     // message (progress-mode bubble stays in place as a separate message).
     if (state.streamingMessageId && state.textBuffer.trim()) {
       this.cancelEditTimer(state)
-      await this.tryEditMessage(
-        adapter,
-        binding,
-        state.streamingMessageId,
-        state.textBuffer.trim(),
-        state,
-      )
-      state.streamingMessageId = null
-      state.textBuffer = ''
-      state.lastEditedLength = 0
+      await this.editStreamingPreview(state, binding, adapter, state.streamingMessageId)
+      this.resetStreamingSegment(state)
     }
 
     if (binding.platform === 'whatsapp') {
@@ -723,18 +710,28 @@ Approve in the desktop app to continue.`,
     }
   }
 
-  /** Reset per-run state (called on `complete`, `error`, etc.). */
-  private resetRun(state: RenderState): void {
+  private stopStreamingPreview(state: RenderState, text: string): void {
+    this.cancelEditTimer(state)
+    state.streamingMessageId = null
+    state.timedOutPreview = text
+  }
+
+  private resetStreamingSegment(state: RenderState): void {
     this.cancelEditTimer(state)
     state.textBuffer = ''
     state.streamingMessageId = null
     state.lastEditedLength = 0
+    state.timedOutPreview = null
+  }
+
+  /** Reset per-run state (called on `complete`, `error`, etc.). */
+  private resetRun(state: RenderState): void {
+    this.resetStreamingSegment(state)
     state.processing = false
     state.finalBuffer = ''
     state.progressMessageId = null
     state.progressStatus = null
     state.placeholderTimedOut = false
-    state.streamingTimedOut = false
   }
 
   /** Send text, splitting if it exceeds platform limits. */

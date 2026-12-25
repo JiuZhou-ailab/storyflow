@@ -661,6 +661,102 @@ describe('Renderer — outbound deadlines', () => {
     expect(adapter.calls.at(-1)?.text).toBe('second')
   })
 
+  it('sends the full streaming answer after a first delta timeout and ignores its late receipt', async () => {
+    const renderer = new Renderer({ requestTimeoutMs: 30 })
+    const binding = makeBinding({ responseMode: 'streaming' })
+    const adapter = makeAdapter()
+    const send = adapter.sendText
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    adapter.sendText = async (...args) => {
+      adapter.sendText = send
+      const receipt = await send(...args)
+      await gate
+      return receipt
+    }
+    await expect(renderer.handle(ev.delta('half'), binding, adapter)).rejects.toThrow('timed out')
+    await play(renderer, binding, adapter, [ev.delta(' more'), ev.final('half more!'), ev.delta('next')])
+    release()
+    await Bun.sleep(1)
+    await play(renderer, binding, adapter, [ev.final('next answer'), ev.complete()])
+    expect(adapter.calls.map(c => [c.kind, c.messageId, c.text])).toEqual([
+      ['sendText', '1', 'half'], ['sendText', '2', 'half more!'],
+      ['sendText', '3', 'next'], ['editMessage', '3', 'next answer'],
+    ])
+  })
+
+  for (const blocked of ['edit', 'tool', 'typing']) {
+    it(`sends the full streaming answer once after a mid-stream ${blocked} timeout`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ responseMode: 'streaming', showToolActivity: blocked !== 'typing' })
+      const adapter = makeAdapter()
+      const never = new Promise<never>(() => {})
+      if (blocked === 'edit') {
+        await play(renderer, binding, adapter, [ev.delta('part'), ev.delta('ial')])
+        const edit = adapter.editMessage
+        adapter.editMessage = async (...args) => {
+          await edit(...args)
+          return never
+        }
+      } else if (blocked === 'tool') {
+        const send = adapter.sendText
+        adapter.sendText = async (...args) => {
+          adapter.sendText = send
+          await send(...args)
+          return never
+        }
+      } else {
+        adapter.sendTyping = () => never
+      }
+      await expect(renderer.handle(ev.toolStart(), binding, adapter)).rejects.toThrow('timed out')
+      await play(renderer, binding, adapter, [ev.delta(' more'), ev.final('full answer'), ev.complete()])
+      expect(adapter.calls.filter(c => c.text === 'full answer').map(c => c.kind)).toEqual(['sendText'])
+      expect(adapter.calls.some(c => c.text === ' more')).toBe(false)
+    })
+  }
+
+  it('waits for an in-flight scheduled edit before sending the final answer separately', async () => {
+    const renderer = new Renderer({ requestTimeoutMs: 30 })
+    const binding = makeBinding({ responseMode: 'streaming' })
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    let started!: () => void
+    const editing = new Promise<void>(resolve => { started = resolve })
+    adapter.editMessage = async (...args) => {
+      await edit(...args)
+      started()
+      return new Promise<never>(() => {})
+    }
+    await play(renderer, binding, adapter, [ev.delta('a'), ev.delta('b')])
+    await editing
+    await play(renderer, binding, adapter, [ev.final('abc'), ev.complete()])
+    expect(adapter.calls.map(c => [c.kind, c.text])).toEqual([
+      ['sendText', 'a'], ['editMessage', 'ab'], ['sendText', 'abc'],
+    ])
+  }, 6000)
+
+  for (const operation of ['send', 'edit']) {
+    it(`does not retry a timed-out final streaming ${operation} or drop the next segment`, async () => {
+      const renderer = new Renderer({ requestTimeoutMs: 30 })
+      const binding = makeBinding({ responseMode: 'streaming' })
+      const adapter = makeAdapter()
+      if (operation === 'edit') await renderer.handle(ev.delta('part'), binding, adapter)
+      const { sendText, editMessage } = adapter
+      adapter.sendText = async (...args) => {
+        const sent = await sendText(...args)
+        return args[1] === 'first' ? new Promise<never>(() => {}) : sent
+      }
+      adapter.editMessage = async (...args) => {
+        await editMessage(...args)
+        return new Promise<never>(() => {})
+      }
+      await expect(renderer.handle(ev.final('first'), binding, adapter)).rejects.toThrow('timed out')
+      await play(renderer, binding, adapter, [ev.final('second'), ev.complete()])
+      expect(adapter.calls.map(c => c.text)).toEqual(operation === 'edit'
+        ? ['part', 'first', 'second'] : ['first', 'second'])
+    })
+  }
+
   for (const responseMode of ['streaming', 'final_only'] as const) {
     it(`does not replay a timed-out ${responseMode} send on completion or the next run`, async () => {
       const renderer = new Renderer({ requestTimeoutMs: 30 })
