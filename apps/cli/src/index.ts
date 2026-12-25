@@ -10,7 +10,8 @@
  * messages with real-time streaming, and validating server health.
  */
 
-import { resolve } from 'path'
+import { resolve, win32 } from 'path'
+import { setTimeout as delayMs } from 'node:timers/promises'
 import { parseArgs as parseNodeArgs } from 'node:util'
 import { CliRpcClient } from './client.ts'
 
@@ -484,6 +485,7 @@ async function spawnLocalServer(args: CliArgs, opts?: { quiet?: boolean }): Prom
     serverEntry: args.serverEntry,
     startupTimeout: args.timeout > 30_000 ? args.timeout : 30_000,
     quiet: opts?.quiet,
+    detached: args.command === 'validate',
   })
   process.stderr.write(`Server ready: ${server.url}\n`)
   const client = new CliRpcClient(server.url, {
@@ -699,39 +701,46 @@ async function cmdRun(args: CliArgs): Promise<void> {
 
 async function cmdValidate(args: CliArgs): Promise<void> {
   let server: LocalServer | undefined
-  let client: CliRpcClient
+  let client: CliRpcClient | undefined
+  const controller = new AbortController()
+  const interrupt = () => controller.abort(130)
+  const terminate = () => controller.abort(143)
+  const hangup = () => controller.abort(129)
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', terminate)
+  process.on('SIGHUP', hangup)
 
-  // Use a generous timeout for validation steps — source creation and MCP
-  // server startup can be slow on Windows.
-  const validateArgs = { ...args, timeout: Math.max(args.timeout, 30_000) }
-
-  if (args.url) {
-    client = new CliRpcClient(args.url, {
-      token: args.token || undefined,
-      requestTimeout: validateArgs.timeout,
-      connectTimeout: validateArgs.timeout,
-    })
-  } else {
-    server = await spawnLocalServer(validateArgs, { quiet: !args.verbose })
-    client = server.client
-  }
-
+  let exitCode = 1
   try {
-    const exitCode = await runValidation(client, args.json, args.noSpinner, args.workspaceDir, {
+    // Source creation and MCP server startup can be slow on Windows.
+    const validateArgs = { ...args, timeout: Math.max(args.timeout, 30_000) }
+    if (args.url) {
+      client = new CliRpcClient(args.url, {
+        token: args.token || undefined,
+        requestTimeout: validateArgs.timeout,
+        connectTimeout: validateArgs.timeout,
+      })
+    } else {
+      server = await spawnLocalServer(validateArgs, { quiet: !args.verbose })
+      client = server.client
+    }
+
+    exitCode = await runValidation(client, args.json, args.noSpinner, args.workspaceDir, {
       baseUrl: args.baseUrl,
       apiKey: args.apiKey,
       provider: args.provider,
+      signal: controller.signal,
     })
-    client.destroy()
-    if (server) await server.stop()
-    process.exit(exitCode)
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    err(msg)
-    client.destroy()
+    err(e instanceof Error ? e.message : String(e))
+  } finally {
+    client?.destroy()
     if (server) await server.stop()
-    process.exit(1)
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', terminate)
+    process.off('SIGHUP', hangup)
   }
+  process.exit(controller.signal.reason ?? exitCode)
 }
 
 async function cmdCancel(client: CliRpcClient, args: CliArgs): Promise<void> {
@@ -792,6 +801,7 @@ async function cmdListen(client: CliRpcClient, args: CliArgs): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export interface ValidateStep {
+  stopOnFailure?: boolean
   name: string
   fn: (client: CliRpcClient, ctx: ValidateContext) => Promise<string>
 }
@@ -807,21 +817,17 @@ export interface ValidateContext {
   provider?: string
   workspaceId?: string
   workspaceRootPath?: string
-  createdWorkspace?: boolean
+  validationOpen?: boolean
+  registeredForValidation?: boolean
+  signal?: AbortSignal
   createdSessionId?: string
   createdSourceSlug?: string
   createdSkillSlug?: string
-  createdAutomation?: boolean
   automationTestSessionId?: string
-  /** Session created by automation that should be blocked by failing condition (if bug occurs) */
-  automationBlockedSessionId?: string
-  automationName?: string
-  automationBlockedName?: string
+  validationMatchers?: { pass: string; blocked: string }
   createdLabelId?: string
-  /** Backup of existing automations.json before overwrite (undefined = didn't exist) */
-  automationsJsonBackup?: string | null
-  /** Backup of existing automations-history.jsonl before overwrite (undefined = didn't exist) */
-  automationsHistoryBackup?: string | null
+  /** null means the server confirmed the file was absent. */
+  automationBackup?: { config: string | null; history: string | null }
   branchedSessionId?: string
   /** Label ID for e2e-test label created for session tool validation */
   e2eTestLabelId?: string
@@ -872,7 +878,7 @@ async function waitForSendEvents(
   timeoutMs: number,
   expectTool: boolean,
   sendOptions?: Record<string, unknown>,
-  onEvent?: (ev: { type: string; [key: string]: unknown }) => void,
+  ctx?: ValidateContext,
   expectToolName?: string,
 ): Promise<string> {
   const seen = new Set<string>()
@@ -890,7 +896,7 @@ async function waitForSendEvents(
     if (ev.type === 'complete' || ev.type === 'error' || ev.type === 'interrupted') {
       finished = true
     }
-    onEvent?.(ev)
+    ctx?.onEvent?.(ev)
   })
 
   try {
@@ -899,7 +905,7 @@ async function waitForSendEvents(
 
     const deadline = Date.now() + timeoutMs
     while (!finished && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 100))
+      await delayMs(100, undefined, { signal: ctx?.signal })
     }
 
     if (!finished) throw new Error('Timed out waiting for completion')
@@ -923,6 +929,35 @@ async function waitForSendEvents(
   }
 }
 
+// file:read wraps filesystem errors in "Failed to read file: ..." on the server.
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && (
+    ('code' in error && error.code === 'ENOENT') ||
+    /^(?:Failed to (?:read|delete) file: )?ENOENT\b/.test(error.message)
+  )
+}
+
+async function readValidationFile(client: CliRpcClient, path: string): Promise<string | null> {
+  try {
+    const content = await client.invoke('file:read', path)
+    if (typeof content !== 'string') throw new Error('Expected file contents as text')
+    return content
+  } catch (error) {
+    if (isMissingFile(error)) return null
+    throw new Error(`Cannot read ${path} from server: ${error}`)
+  }
+}
+
+async function restoreValidationFile(client: CliRpcClient, path: string, original: string | null) {
+  try {
+    if (original === null) await client.invoke('file:delete', path)
+    else await client.invoke('file:write', path, original)
+  } catch (error) {
+    if (original === null && isMissingFile(error)) return
+    throw new Error(`Cannot restore ${path} on server: ${error}`)
+  }
+}
+
 /**
  * Clean up automation test artifacts (config files, session, label).
  * Shared between the automation:cleanup test step and runValidation error recovery.
@@ -933,39 +968,25 @@ async function cleanupAutomationArtifacts(
 ): Promise<string[]> {
   const cleaned: string[] = []
 
-  // Restore or remove automation config files
-  if (ctx.workspaceRootPath && ctx.createdAutomation) {
+  if (ctx.workspaceRootPath && ctx.automationBackup) {
+    const { config, history } = ctx.automationBackup
     try {
-      const { writeFile, unlink } = await import('fs/promises')
-      const configPath = `${ctx.workspaceRootPath}/automations.json`
-      const historyPath = `${ctx.workspaceRootPath}/automations-history.jsonl`
-      if (ctx.automationsJsonBackup != null) {
-        await client.invoke('file:write', configPath, ctx.automationsJsonBackup).catch(() => writeFile(configPath, ctx.automationsJsonBackup ?? ''))
-        cleaned.push('automations.json (restored)')
-      } else {
-        const emptyConfig = JSON.stringify({ version: 2, automations: {} }, null, 2) + '\n'
-        await client.invoke('file:write', configPath, emptyConfig).catch(() => writeFile(configPath, emptyConfig))
-        await unlink(configPath).catch(() => {})
-        cleaned.push('automations.json (removed)')
+      // Stop even sessions created before our first poll and wait for history writes.
+      await client.invoke('workspaces:validationAutomations', true)
+      ctx.automationTestSessionId = undefined
+      if (ctx.registeredForValidation) {
+        await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', false)
       }
-      if (ctx.automationsHistoryBackup != null) {
-        await writeFile(historyPath, ctx.automationsHistoryBackup).catch(() => {})
-      } else {
-        await unlink(historyPath).catch(() => {})
-      }
-      ctx.createdAutomation = false
-    } catch { /* best effort */ }
-  }
-
-  // Delete automation-triggered sessions
-  for (const key of ['automationTestSessionId', 'automationBlockedSessionId'] as const) {
-    const id = ctx[key]
-    if (!id || !client.isConnected) continue
-    try {
-      await client.invoke('sessions:delete', id)
-      cleaned.push(`session ${id}`)
-      ctx[key] = undefined
-    } catch { /* best effort */ }
+    } finally {
+      // Restore both files even if stopping sessions or updating settings failed.
+      const results = await Promise.allSettled([
+        restoreValidationFile(client, `${ctx.workspaceRootPath}/automations.json`, config),
+        restoreValidationFile(client, `${ctx.workspaceRootPath}/automations-history.jsonl`, history),
+      ])
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    }
+    ctx.automationBackup = undefined
+    cleaned.push('automation config and history restored')
   }
 
   // Delete test label
@@ -1008,42 +1029,27 @@ export function getValidateSteps(): ValidateStep[] {
     {
       name: 'system:homeDir',
       fn: async (client) => {
-        const r = await client.invoke('system:homeDir')
-        return String(r)
+        const home = await client.invoke('system:homeDir')
+        if (typeof home !== 'string' || !home) throw new Error('Missing server home directory')
+        return home
       },
     },
     {
-      name: 'workspaces:get',
+      name: 'workspaces:create',
+      stopOnFailure: true,
       fn: async (client, ctx) => {
-        // Register workspace from --workspace-dir if provided
-        if (ctx.workspaceDir) {
-          const { resolve } = await import('path')
-          const absPath = resolve(ctx.workspaceDir)
-          const ws = (await client.invoke('workspaces:create', absPath, 'ci-workspace')) as { id: string }
-          ctx.workspaceId = ws.id
-          ctx.workspaceRootPath = absPath
-          await client.invoke('window:switchWorkspace', ws.id)
-          return `registered: ${absPath}`
+        const root = ctx.workspaceDir && (win32.isAbsolute(ctx.workspaceDir)
+          ? ctx.workspaceDir : resolve(ctx.workspaceDir))
+        const ws = await client.invoke('workspaces:beginValidation', root) as {
+          id: string; rootPath: string; registered: boolean; matchers: ValidateContext['validationMatchers']
         }
-        const r = (await client.invoke('workspaces:get')) as any[]
-        if (r?.length > 0) {
-          ctx.workspaceId = r[0].id
-          ctx.workspaceRootPath = r[0].rootPath ?? r[0].path
-          // Bind this client to the workspace so push events (e.g. session:event)
-          // routed { to: 'workspace' } reach us.
-          await client.invoke('window:switchWorkspace', r[0].id)
-          return `${r.length} workspaces`
-        }
-        // Auto-bootstrap a temp workspace for CI environments
-        const { mkdtemp } = await import('fs/promises')
-        const { tmpdir } = await import('os')
-        const tmpDir = await mkdtemp(`${tmpdir()}/craft-validate-`)
-        const ws = (await client.invoke('workspaces:create', tmpDir, 'validate-workspace')) as { id: string }
+        ctx.validationOpen = true
+        ctx.registeredForValidation = ws.registered
+        ctx.validationMatchers = ws.matchers
         ctx.workspaceId = ws.id
-        ctx.workspaceRootPath = tmpDir
-        ctx.createdWorkspace = true
+        ctx.workspaceRootPath = ws.rootPath
         await client.invoke('window:switchWorkspace', ws.id)
-        return `0 found → created temp workspace`
+        return `registered: ${ctx.workspaceRootPath}`
       },
     },
     {
@@ -1183,7 +1189,7 @@ export function getValidateSteps(): ValidateStep[] {
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
-          'Reply with exactly: VALIDATION_OK', 60_000, false, undefined, ctx.onEvent)
+          'Reply with exactly: VALIDATION_OK', 60_000, false, undefined, ctx)
       },
     },
     {
@@ -1191,7 +1197,7 @@ export function getValidateSteps(): ValidateStep[] {
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
-          'Use the Bash tool to run: echo TOOL_VALIDATION_OK', 90_000, true, undefined, ctx.onEvent)
+          'Use the Bash tool to run: echo TOOL_VALIDATION_OK', 90_000, true, undefined, ctx)
       },
     },
     // ----- Session tool validation (guards against #511 regression) -----
@@ -1214,7 +1220,7 @@ export function getValidateSteps(): ValidateStep[] {
         if (!ctx.e2eTestLabelId) return 'skipped (no e2e-test label)'
         const result = await waitForSendEvents(client, ctx.createdSessionId,
           'Use the set_session_labels tool to set labels: ["e2e-test"] on the current session. Do NOT use any other tool.',
-          90_000, true, undefined, ctx.onEvent, 'set_session_labels')
+          90_000, true, undefined, ctx, 'set_session_labels')
         // Verify labels were actually applied
         const sessions = (await client.invoke('sessions:get', ctx.workspaceId)) as any[]
         const session = sessions?.find((s: any) => s.id === ctx.createdSessionId)
@@ -1229,7 +1235,7 @@ export function getValidateSteps(): ValidateStep[] {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
           'Use the get_session_info tool to get info about the current session. Do NOT use any other tool.',
-          90_000, true, undefined, ctx.onEvent, 'get_session_info')
+          90_000, true, undefined, ctx, 'get_session_info')
       },
     },
     {
@@ -1238,7 +1244,7 @@ export function getValidateSteps(): ValidateStep[] {
         if (!ctx.createdSessionId) return 'skipped (no session)'
         return await waitForSendEvents(client, ctx.createdSessionId,
           'Use the list_sessions tool to list all sessions. Do NOT use any other tool.',
-          90_000, true, undefined, ctx.onEvent, 'list_sessions')
+          90_000, true, undefined, ctx, 'list_sessions')
       },
     },
     // ----- Session branching -----
@@ -1281,7 +1287,7 @@ export function getValidateSteps(): ValidateStep[] {
       fn: async (client, ctx) => {
         if (!ctx.branchedSessionId) return 'skipped (no branch)'
         return await waitForSendEvents(client, ctx.branchedSessionId,
-          'Reply with exactly: BRANCH_OK', 60_000, false, undefined, ctx.onEvent)
+          'Reply with exactly: BRANCH_OK', 60_000, false, undefined, ctx)
       },
     },
     // ----- Source lifecycle -----
@@ -1310,7 +1316,7 @@ export function getValidateSteps(): ValidateStep[] {
           sourceSlugs: [ctx.createdSourceSlug],
         })
         return await waitForSendEvents(client, ctx.createdSessionId,
-          `[source:${ctx.createdSourceSlug}] Get me a cat fact`, 90_000, false, undefined, ctx.onEvent)
+          `[source:${ctx.createdSourceSlug}] Get me a cat fact`, 90_000, false, undefined, ctx)
       },
     },
     // ----- MCP source validation (pre-committed in .github/agents/sources/) -----
@@ -1326,7 +1332,7 @@ export function getValidateSteps(): ValidateStep[] {
         })
         return await waitForSendEvents(client, ctx.createdSessionId,
           `[source:craft-public] List the documents under the "CraftAgents E2E Test" folder inside the "CraftAgents" folder. Just list their names.`,
-          180_000, false, undefined, ctx.onEvent)
+          180_000, false, undefined, ctx)
       },
     },
     {
@@ -1345,7 +1351,7 @@ export function getValidateSteps(): ValidateStep[] {
         })
         return await waitForSendEvents(client, ctx.createdSessionId,
           `Use the source_test tool to test the stitch-mcp source. Report the result.`,
-          90_000, false, undefined, ctx.onEvent)
+          90_000, false, undefined, ctx)
       },
     },
     // ----- Skill lifecycle -----
@@ -1370,7 +1376,7 @@ This skill does two things:
 2. Use the Cat Facts source to get a random cat fact
 
 Always perform both steps when this skill is invoked.
-`, 90_000, true, undefined, ctx.onEvent)
+`, 90_000, true, undefined, ctx)
       },
     },
     {
@@ -1389,7 +1395,7 @@ Always perform both steps when this skill is invoked.
         if (!ctx.createdSessionId || !ctx.createdSkillSlug) return 'skipped (no session or skill)'
         return await waitForSendEvents(client, ctx.createdSessionId,
           `[skill:${ctx.createdSkillSlug}] Run the skill`, 120_000, false,
-          { skillSlugs: [ctx.createdSkillSlug] }, ctx.onEvent)
+          { skillSlugs: [ctx.createdSkillSlug] }, ctx)
       },
     },
     {
@@ -1403,26 +1409,21 @@ Always perform both steps when this skill is invoked.
     // ----- Automation lifecycle -----
     {
       name: 'automation:create',
+      stopOnFailure: true,
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId || !ctx.workspaceRootPath) return 'skipped (no session or workspace)'
         const configPath = `${ctx.workspaceRootPath}/automations.json`
         const historyPath = `${ctx.workspaceRootPath}/automations-history.jsonl`
         const { readFile } = await import('fs/promises')
 
-        // Always backup + overwrite with deterministic validation config,
-        // then restore during cleanup.
-        const existingConfig = await readFile(configPath, 'utf-8').catch(() => null)
-        ctx.automationsJsonBackup = existingConfig
-        ctx.automationsHistoryBackup = await readFile(historyPath, 'utf-8').catch(() => null)
-
-        const templatePath = `${process.cwd()}/.github/agents/automations.json`
+        const templatePath = resolve(import.meta.dir, '../../../.github/agents/automations.json')
         const templateConfig = await readFile(templatePath, 'utf-8').catch(() => null)
         if (!templateConfig) {
           throw new Error(`Missing automation template at ${templatePath}`)
         }
 
         const parsed = JSON.parse(templateConfig) as {
-          automations?: { SessionStatusChange?: Array<{ name?: string }> }
+          automations?: { SessionStatusChange?: Array<{ id?: string; name?: string }> }
         }
         const entries = parsed?.automations?.SessionStatusChange
         if (!Array.isArray(entries) || entries.length === 0) {
@@ -1435,14 +1436,23 @@ Always perform both steps when this skill is invoked.
           throw new Error('Automation template must define both "CLI Validate Condition Blocked" and "CLI Validate Condition Pass"')
         }
 
-        ctx.automationBlockedName = blocked.name
-        ctx.automationName = pass.name
+        if (!ctx.validationMatchers) throw new Error('Server does not support validation automation tracking')
+        blocked.id = ctx.validationMatchers.blocked
+        pass.id = ctx.validationMatchers.pass
 
-        await client.invoke('file:write', configPath, templateConfig)
-        ctx.createdAutomation = true
+        const config = await readValidationFile(client, configPath)
+        const history = await readValidationFile(client, historyPath)
+        ctx.signal?.throwIfAborted()
+        // The write can commit even if its acknowledgement fails.
+        ctx.automationBackup = { config, history }
+        await client.invoke('file:write', configPath, JSON.stringify(parsed))
+        // Only enable a new registration once our own template is in place.
+        if (ctx.registeredForValidation) {
+          await client.invoke('workspaceSettings:update', ctx.workspaceId, 'automationsEnabled', true)
+        }
         // ConfigWatcher auto-detects automations.json changes (debounced)
-        await new Promise((r) => setTimeout(r, 2000))
-        return `wrote config from template (blocked=${ctx.automationBlockedName}, pass=${ctx.automationName})`
+        await delayMs(2000, undefined, { signal: ctx.signal })
+        return `wrote config from template (blocked=${blocked.name}, pass=${pass.name})`
       },
     },
     {
@@ -1469,36 +1479,17 @@ Always perform both steps when this skill is invoked.
         let delay = 1000
         const deadline = Date.now() + 60_000
         while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, delay))
+          await delayMs(delay, undefined, { signal: ctx.signal })
           delay = Math.min(delay * 1.5, 10_000)
-          const sessions = (await client.invoke('sessions:get', ctx.workspaceId)) as ValidateSession[]
-
-          const blockedSession = sessions?.find((s) =>
-            s.name === ctx.automationBlockedName && s.id !== ctx.createdSessionId
-          )
-          if (blockedSession) {
-            ctx.automationBlockedSessionId = blockedSession.id
-            throw new Error(`Blocked automation unexpectedly triggered (session=${blockedSession.id})`)
-          }
-
-          const passSession = sessions?.find((s) =>
-            s.name === ctx.automationName && s.id !== ctx.createdSessionId
-          )
-          if (passSession) {
-            ctx.automationTestSessionId = passSession.id
-
+          const sessions = await client.invoke('workspaces:validationAutomations') as { pass?: string; blocked?: string }
+          if (sessions.blocked) throw new Error(`Blocked automation unexpectedly triggered (session=${sessions.blocked})`)
+          if (sessions.pass) {
+            ctx.automationTestSessionId = sessions.pass
             // Guard against delayed blocked-automation session creation.
-            await new Promise((r) => setTimeout(r, 2000))
-            const sessionsAfter = (await client.invoke('sessions:get', ctx.workspaceId)) as ValidateSession[]
-            const blockedAfter = sessionsAfter?.find((s) =>
-              s.name === ctx.automationBlockedName && s.id !== ctx.createdSessionId
-            )
-            if (blockedAfter) {
-              ctx.automationBlockedSessionId = blockedAfter.id
-              throw new Error(`Blocked automation unexpectedly triggered after delay (session=${blockedAfter.id})`)
-            }
-
-            return `pass triggered → session ${passSession.id}; blocked automation did not trigger (status=${statusValue})`
+            await delayMs(2000, undefined, { signal: ctx.signal })
+            const after = await client.invoke('workspaces:validationAutomations') as { blocked?: string }
+            if (after.blocked) throw new Error(`Blocked automation unexpectedly triggered after delay (session=${after.blocked})`)
+            return `pass triggered → session ${sessions.pass}; blocked automation did not trigger (status=${statusValue})`
           }
         }
         throw new Error('Passing automation-created session not found within 60s')
@@ -1524,7 +1515,7 @@ Always perform both steps when this skill is invoked.
                 : ''
             return `session has assistant response (${text.slice(0, 80).trim()})`
           }
-          await new Promise((r) => setTimeout(r, delay))
+          await delayMs(delay, undefined, { signal: ctx.signal })
           delay = Math.min(delay * 1.5, 10_000)
         }
         throw new Error('Automation session did not complete within 90s')
@@ -1567,6 +1558,7 @@ Always perform both steps when this skill is invoked.
     {
       name: 'webhook:test (RPC)',
       fn: async (client, ctx) => {
+        if (!ctx.automationBackup) return 'skipped (no automation backup)'
         if (!ctx.workspaceId) return 'skipped (no workspace)'
         const r = (await client.invoke('automations:test', {
           workspaceId: ctx.workspaceId,
@@ -1586,8 +1578,8 @@ Always perform both steps when this skill is invoked.
     {
       name: 'webhook:verify failure',
       fn: async (client, ctx) => {
+        if (!ctx.automationBackup) return 'skipped (no automation backup)'
         if (!ctx.workspaceRootPath) return 'skipped (no workspace root)'
-        const { readFile } = await import('fs/promises')
         const historyPath = `${ctx.workspaceRootPath}/automations-history.jsonl`
 
         const start = Date.now()
@@ -1599,7 +1591,7 @@ Always perform both steps when this skill is invoked.
         let lastSummary = 'no entries'
 
         while (Date.now() < deadline) {
-          const content = await readFile(historyPath, 'utf-8').catch(() => '')
+          const content = (await readValidationFile(client, historyPath)) ?? ''
           const lines = content.trim().split('\n').filter(Boolean)
           lastLineCount = lines.length
 
@@ -1629,7 +1621,7 @@ Always perform both steps when this skill is invoked.
             lastSummary = `latest: ok=${String(latest?.ok)} method=${String(latest?.webhook?.method ?? 'n/a')} ts=${String(latest?.ts ?? 'n/a')}`
           }
 
-          await new Promise((r) => setTimeout(r, delay))
+          await delayMs(delay, undefined, { signal: ctx.signal })
           delay = Math.min(Math.round(delay * 1.8), 1500)
         }
 
@@ -1641,6 +1633,7 @@ Always perform both steps when this skill is invoked.
     },
     {
       name: 'automation:cleanup',
+      stopOnFailure: true,
       fn: async (client, ctx) => {
         const cleaned = await cleanupAutomationArtifacts(client, ctx)
         return cleaned.length > 0 ? `cleaned: ${cleaned.join(', ')}` : 'nothing to clean'
@@ -1676,13 +1669,16 @@ Always perform both steps when this skill is invoked.
       name: 'sessions:delete',
       fn: async (client, ctx) => {
         if (!ctx.createdSessionId) return 'skipped (no session)'
-        await client.invoke('sessions:delete', ctx.createdSessionId)
-        return `deleted session: ${ctx.createdSessionId}`
+        const id = ctx.createdSessionId
+        await client.invoke('sessions:delete', id)
+        ctx.createdSessionId = undefined
+        return `deleted session: ${id}`
       },
     },
     {
       name: 'Disconnect',
-      fn: async (client) => {
+      fn: async (client, ctx) => {
+        await cleanupValidation(client, ctx)
         client.destroy()
         return 'OK'
       },
@@ -1695,22 +1691,27 @@ export async function runValidation(
   jsonMode: boolean,
   noSpinner?: boolean,
   workspaceDir?: string,
-  validateOptions?: { baseUrl?: string; apiKey?: string; provider?: string },
+  validateOptions?: Pick<ValidateContext, 'baseUrl' | 'apiKey' | 'provider' | 'signal'>,
 ): Promise<number> {
+  const ctx: ValidateContext = { workspaceDir, ...validateOptions }
+  try {
+    return await runValidationSteps(client, ctx, jsonMode, noSpinner)
+  } finally {
+    // Interrupted and failed runs may never reach Disconnect.
+    if (client.isConnected || ctx.automationBackup || ctx.validationOpen) await cleanupValidation(client, ctx)
+  }
+}
+
+async function runValidationSteps(client: CliRpcClient, ctx: ValidateContext, jsonMode: boolean, noSpinner?: boolean) {
   const steps = getValidateSteps()
   const total = steps.length
-  const ctx: ValidateContext = {
-    workspaceDir,
-    baseUrl: validateOptions?.baseUrl,
-    apiKey: validateOptions?.apiKey,
-    provider: validateOptions?.provider,
-  }
   let passed = 0
   let failed = 0
   const results: Array<{ step: string; status: string; detail: string; elapsed: number }> = []
   const totalStart = performance.now()
 
   for (let i = 0; i < steps.length; i++) {
+    if (ctx.signal?.aborted) break
     const step = steps[i]
     const num = `[${i + 1}/${total}]`
     const plainLen = num.length + 1 + step.name.length
@@ -1815,9 +1816,41 @@ export async function runValidation(
         const time = c.dim(elapsed < 1 ? `(${Math.round(elapsed * 1000)}ms)` : `(${elapsed.toFixed(1)}s)`)
         process.stderr.write(`${c.cyan(num)} ${step.name} ${dots} ${c.red('✗')}  ${msg}  ${time}\n`)
       }
+      // Never trigger user automations after a failed backup or installation.
+      if (step.stopOnFailure) break
     }
   }
 
+  if (ctx.signal?.aborted) return 1
+
+  const totalSec = ((performance.now() - totalStart) / 1000).toFixed(1)
+
+  if (jsonMode) {
+    out({ total, passed, failed, results, elapsedSeconds: parseFloat(totalSec) }, true)
+  } else {
+    if (failed === 0) {
+      process.stdout.write(`\n${c.green(`✓ ${passed}/${total} passed`)} ${c.dim(`in ${totalSec}s`)}\n`)
+    } else {
+      process.stdout.write(`\n${c.red(`✗ ${passed}/${total} passed, ${failed} failed`)} ${c.dim(`in ${totalSec}s`)}\n`)
+    }
+  }
+
+  return failed > 0 ? 1 : 0
+}
+
+async function cleanupValidation(client: CliRpcClient, ctx: ValidateContext) {
+  try {
+    await cleanupValidationArtifacts(client, ctx)
+  } finally {
+    if (ctx.validationOpen) {
+      await client.invoke('workspaces:endValidation')
+      ctx.validationOpen = false
+    }
+  }
+}
+
+async function cleanupValidationArtifacts(client: CliRpcClient, ctx: ValidateContext) {
+  await cleanupAutomationArtifacts(client, ctx)
   // Cleanup: branched session
   if (ctx.branchedSessionId && client.isConnected) {
     try {
@@ -1835,40 +1868,6 @@ export async function runValidation(
       // best effort
     }
   }
-
-  // Cleanup: automation artifacts
-  await cleanupAutomationArtifacts(client, ctx)
-
-  // Cleanup: if we auto-created a temp workspace, remove it
-  if (ctx.createdWorkspace && ctx.workspaceId && client.isConnected) {
-    try {
-      await client.invoke('workspaces:delete', ctx.workspaceId)
-    } catch {
-      // best effort
-    }
-    if (ctx.workspaceRootPath) {
-      try {
-        const { rm } = await import('fs/promises')
-        await rm(ctx.workspaceRootPath, { recursive: true, force: true })
-      } catch {
-        // best effort
-      }
-    }
-  }
-
-  const totalSec = ((performance.now() - totalStart) / 1000).toFixed(1)
-
-  if (jsonMode) {
-    out({ total, passed, failed, results, elapsedSeconds: parseFloat(totalSec) }, true)
-  } else {
-    if (failed === 0) {
-      process.stdout.write(`\n${c.green(`✓ ${passed}/${total} passed`)} ${c.dim(`in ${totalSec}s`)}\n`)
-    } else {
-      process.stdout.write(`\n${c.red(`✗ ${passed}/${total} passed, ${failed} failed`)} ${c.dim(`in ${totalSec}s`)}\n`)
-    }
-  }
-
-  return failed > 0 ? 1 : 0
 }
 
 // ---------------------------------------------------------------------------
@@ -1917,7 +1916,8 @@ Commands:
   cancel <id>            Cancel in-progress processing
   invoke <channel> [...] Raw RPC call with JSON args
   listen <channel>       Subscribe to push events (Ctrl+C to stop)
-  --validate-server      Multi-step server integration test
+  --validate-server      Multi-step server integration test in a temporary workspace
+                         --workspace-dir <path>  Test in this workspace instead
                          --verbose, -v       Show server stderr output
 
 Examples:
