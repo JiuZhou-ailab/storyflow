@@ -17,7 +17,6 @@ import { Calendar } from './calendar'
 import { cn } from '@/lib/utils'
 import { parseDate } from 'chrono-node'
 import { format, parse } from 'date-fns'
-import { dispatchFocusInputEvent } from '@/components/app-shell/input/focus-input-events'
 import type { LabelConfig } from '@craft-agent/shared/labels'
 
 export interface LabelValuePopoverProps {
@@ -114,6 +113,12 @@ export function LabelValuePopover({
    *  Matches the pattern used in ActiveOptionBadges. */
   const handleCloseAutoFocus = React.useCallback((e: Event) => {
     e.preventDefault()
+    const activeElement = document.activeElement
+    if (activeElement instanceof HTMLElement && (
+      activeElement.tagName === 'INPUT'
+      || activeElement.tagName === 'TEXTAREA'
+      || activeElement.isContentEditable
+    )) return
     window.dispatchEvent(new CustomEvent('craft:focus-input', {
       detail: { sessionId }
     }))
@@ -176,11 +181,6 @@ export function LabelValuePopover({
       }
     }
     onOpenChange(false)
-    if (!sessionId) {
-      // A list-row update can unmount the popover before Radix emits
-      // onCloseAutoFocus. Restore focus while the current input is mounted.
-      dispatchFocusInputEvent({})
-    }
   }
   closeRef.current = close
 

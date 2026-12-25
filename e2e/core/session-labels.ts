@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { parseDate } from 'chrono-node'
 import { format } from 'date-fns'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
+import { rendererLanguage } from './renderer-language'
 
 const fixture = mkdtempSync(join(tmpdir(), 'session-labels-'))
 let app: LaunchedApp | undefined
@@ -19,6 +20,7 @@ try {
   ] }))
   app = await launchApp(fixture)
   const live = app
+  const { literal } = await rendererLanguage(live)
   await live.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, live.sid)
   await waitFor(live, 'location.search.includes("allSessions%2Fsession")')
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
@@ -59,6 +61,40 @@ try {
       await live.cdp.send('Input.dispatchKeyEvent', { type, key, text: type === 'keyDown' && key === 'Enter' ? '\r' : '', code: key, windowsVirtualKeyCode, modifiers }, live.sid)
     }
   }
+
+  // Updating a background session can unmount its label badges. A discarded
+  // popover must not dispatch focus while another input is receiving text.
+  const filterChatsButton = `Array.from(document.querySelectorAll('button[aria-label=${literal('sidebar.filterChats')}]')).find(button => !button.closest('[data-testid="activity-rail"]'))`
+  await evalOn(live, `${filterChatsButton}.focus()`)
+  await key('Enter', 13)
+  const searchMenuItem = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${literal('sidebar.search')})`
+  await waitFor(live, searchMenuItem)
+  await evalOn(live, `${searchMenuItem}.click()`)
+  const sessionSearchInput = `document.querySelector('[data-panel-role="navigator"] input[type="text"]')`
+  await waitFor(live, sessionSearchInput)
+  await evalOn(live, `${sessionSearchInput}.focus()`)
+  for (const character of 'Person') {
+    await live.cdp.send('Input.insertText', { text: character }, live.sid)
+    await waitFor(live, `${sessionSearchInput}.value.endsWith(${JSON.stringify(character)})`)
+  }
+  assert.equal(await evalOn(live, `${sessionSearchInput}.value`), 'Person')
+  assert.equal(await evalOn(live, `document.querySelector('[data-tutorial="chat-input"][contenteditable=true]')?.textContent || ''`), '')
+  const sessionSearchClose = `document.querySelector('[data-panel-role="navigator"] button[title=${literal('session.closeSearch')}]')`
+  await waitFor(live, sessionSearchClose)
+  await evalOn(live, `${sessionSearchClose}.click()`)
+  await waitFor(live, `!${sessionSearchInput}`)
+
+  // Removing a background session label must also leave an unrelated focused
+  // input alone while the session-list row and its badges are reconciled.
+  const chatInput = `document.querySelector('[data-tutorial="chat-input"][contenteditable=true]')`
+  await evalOn(live, `${chatInput}.focus()`)
+  await waitFor(live, `document.activeElement === ${chatInput}`)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await waitForDisk(otherId, ['person::林', 'a'])
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['a']}, ${JSON.stringify(ws.id)})`)
+  await waitForDisk(otherId, ['a'])
+  await waitFor(live, `document.activeElement === ${chatInput}`)
+
   const pointOf = async (target: string) =>
     evalOn<{ x: number; y: number }>(live, `(() => { const b=${target}; b.scrollIntoView({block:'center'}); const r=b.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2} })()`)
   const mouse = (type: string, point: { x: number; y: number }) =>

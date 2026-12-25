@@ -100,7 +100,7 @@ try {
   writeFileSync(file, '第二版报告')
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('第二版报告')`)
   rmSync(file)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes(${literal('conversationFiles.missing')})`)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes(${literal('textDocument.notFound')})`)
   assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-preview"] [contenteditable="true"]')`), false)
   console.log('PASS: projectless empty panel, right resizable directory, single collapse button, clean label → refresh → deletion')
 
@@ -278,7 +278,7 @@ try {
   await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt').click()`)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('权限不足')`)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes(${literal('textDocument.permission')})`)
   chmodSync(denied, 0o600)
   await clickActionsTrigger()
   await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${literal('common.retry')})`)
