@@ -5,6 +5,7 @@ import { requestDocumentLeave } from './components/files/text-document-state'
 // pos: Root renderer application component
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/hooks/useTheme'
@@ -44,7 +45,9 @@ import { NavigationProvider } from '@/contexts/NavigationContext'
 import { GLOBAL_SETTINGS_SUBPAGES, SettingsDialog } from '@/pages/settings/SettingsNavigator'
 import { navigate, routes, type NavigateOptions, type Route } from './lib/navigate'
 import { WINDOW_STARTUP_SOURCE_PARAM } from '../shared/routes'
-import { attachmentFromContentRef, toDraftRef } from './lib/drafts'
+import { recoverFailedSend } from './lib/send-recovery'
+import { SessionDrafts, type SendReceipt } from './lib/session-drafts'
+import { toDraftRef } from './lib/drafts'
 import { readQueuedAttachments } from './lib/queued-attachments'
 import { stripMarkdown } from './utils/text'
 import { coerceInputText } from './lib/input-text'
@@ -75,6 +78,7 @@ import {
   replaceLoadedSessionAtom,
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
+  sessionDraftsAtom,
   sessionMetaMapAtom,
   sessionMetadataReadyAtom,
   sessionIdsAtom,
@@ -148,6 +152,13 @@ const SESSION_RPC_TIMEOUT_MS = 15000
 const WORKSPACE_SWITCH_RPC_TIMEOUT_MS = 5000
 const WALLET_PREFLIGHT_TIMEOUT_MS = 1_000
 const SHELL_INTERACTIVE_FALLBACK_MS = 300
+
+/** Commits the flushed text before returning, so a panel told to replace it next sees a change. */
+function flushComposerDraft(sessionId: string) {
+  flushSync(() => {
+    window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+  })
+}
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -368,10 +379,13 @@ function AppContent() {
 
   const [menuNewChatTrigger, setMenuNewChatTrigger] = useState(0)
   // Draft composer state per session (text + attachment refs), preserved across mode
-  // switches, conversation changes, and app restarts. Using a ref avoids re-renders
-  // during typing; attachments are stored as lightweight refs (path + name) and
+  // switches, conversation changes, and app restarts. Living outside React state, it
+  // avoids re-renders during typing; attachments are stored as lightweight refs (path + name) and
   // hydrated via readFileAttachment() on session switch.
-  const sessionDraftsRef = useRef<Map<string, SessionDraft>>(new Map())
+  const [sessionDrafts] = useState(() => new SessionDrafts({
+    save: (sessionId, draft) => window.electronAPI.setDraft(sessionId, draft),
+    flush: flushComposerDraft,
+  }))
   // Theme state (app-level only)
   const [appTheme, setAppTheme] = useState<ThemeOverrides | null>(null)
   // Reset confirmation dialog
@@ -581,6 +595,9 @@ function AppContent() {
 
         clearStreamingState(sessionId)
         replaceLoadedSession(nextSession)
+        sessionDrafts.confirmSnapshot(sessionId, fresh.messages ?? [])
+        // The events that end a compaction can be lost with the connection.
+        if (!nextSession.isProcessing) sessionDrafts.abandonCompaction(sessionId)
         syncSessionOptionsFromSession(nextSession)
         void reconcilePermissionModeState(sessionId)
         return preservedStaleMessages ? 'preserved_stale_messages' : 'refreshed'
@@ -596,7 +613,7 @@ function AppContent() {
     } finally {
       sessionRefreshInFlightRef.current.delete(sessionId)
     }
-  }, [clearStreamingState, replaceLoadedSession, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
+  }, [clearStreamingState, replaceLoadedSession, sessionDrafts, syncSessionOptionsFromSession, reconcilePermissionModeState, store])
 
   const loadSessionsFromServer = useCallback(async (
     workspaceIdForLoad = windowWorkspaceId,
@@ -768,8 +785,6 @@ function AppContent() {
     refreshSessionFromServer,
   })
 
-  const DRAFT_SAVE_DEBOUNCE_MS = 500
-
   const loadClientAuthState = useCallback(async (): Promise<ClientAuthState | null> => {
     if (!window.electronAPI?.getClientAuthState) return null
     try {
@@ -922,7 +937,7 @@ function AppContent() {
     )
       .then((drafts) => {
         if (Object.keys(drafts).length > 0) {
-          sessionDraftsRef.current = new Map(Object.entries(drafts))
+          sessionDrafts.load(drafts)
         }
         // Loading drafts is what detects an unreadable store; tell the user where it went.
         return window.electronAPI.takeDraftsRecovery()
@@ -1002,10 +1017,6 @@ function AppContent() {
     }
   }, [windowWorkspaceId, refreshLlmConnections])
 
-  const flushComposerDraft = useCallback((sessionId: string) => {
-    window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
-  }, [])
-  const draftSaveTimeoutRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const stoppedQueueRestores = useRef(new Map<string, Promise<void>>())
   const savedStoppedMessageIds = useRef(new Set<string>())
   const restoreStoppedQueue = useCallback((sessionId: string, messages: Pick<Message, 'id' | 'content' | 'attachments'>[]) => {
@@ -1047,21 +1058,17 @@ function AppContent() {
         let nextDraft: SessionDraft
         flushComposerDraft(sessionId)
         do {
-          existingDraft = sessionDraftsRef.current.get(sessionId)
-          const draftText = coerceInputText(existingDraft?.text)
-          const existingAttachments = Array.isArray(existingDraft?.attachments) ? existingDraft.attachments : []
+          existingDraft = sessionDrafts.get(sessionId)
           nextDraft = {
-            text: [draftText, text].filter(Boolean).join('\n\n'),
-            attachments: [...existingAttachments, ...draftRefs],
+            text: [sessionDrafts.getText(sessionId), text].filter(Boolean).join('\n\n'),
+            attachments: [...sessionDrafts.getAttachmentRefs(sessionId), ...draftRefs],
           }
-          clearTimeout(draftSaveTimeoutRef.current.get(sessionId))
-          draftSaveTimeoutRef.current.delete(sessionId)
-          await window.electronAPI.setDraft(sessionId, nextDraft)
+          await sessionDrafts.saveNow(sessionId, nextDraft)
           // If the user typed or attached a file during the write, merge into their latest draft.
           flushComposerDraft(sessionId)
-        } while (sessionDraftsRef.current.get(sessionId) !== existingDraft)
+        } while (sessionDrafts.get(sessionId) !== existingDraft)
 
-        sessionDraftsRef.current.set(sessionId, nextDraft)
+        sessionDrafts.adopt(sessionId, nextDraft)
         for (const message of newlyRestored) savedStoppedMessageIds.current.add(message.id)
         window.dispatchEvent(new CustomEvent('craft:restore-input', {
           detail: { sessionId, text: nextDraft.text, attachments: restoredAttachments },
@@ -1079,7 +1086,7 @@ function AppContent() {
       if (stoppedQueueRestores.current.get(sessionId) === completed) stoppedQueueRestores.current.delete(sessionId)
     })
     stoppedQueueRestores.current.set(sessionId, completed)
-  }, [flushComposerDraft, store, t])
+  }, [sessionDrafts, store, t])
 
   useEffect(() => {
     const retry = (event: Event) => {
@@ -1150,8 +1157,7 @@ function AppContent() {
             if (eventType === 'interrupted') flushComposerDraft(sessionId)
             // Queued messages were removed from chat on abort — restore their text to the input field.
             // Append to existing draft (user may have started typing) rather than overwrite.
-            const existingDraft = sessionDraftsRef.current.get(sessionId)
-            const existingText = coerceInputText(existingDraft?.text)
+            const existingText = sessionDrafts.getText(sessionId)
             const restoredText = coerceInputText(effect.text)
             const restored = existingText
               ? `${existingText}\n\n${restoredText}`
@@ -1236,6 +1242,7 @@ function AppContent() {
       }
 
       if (event.type === 'session_deleted') {
+        sessionDrafts.forget(sessionId)
         const deletedMeta = store.get(sessionMetaMapAtom).get(sessionId)
         const focusedSessionId = parseSessionIdFromRoute(store.get(focusedPanelRouteAtom) ?? '')
         void maintainBaseSessionAfterRemoval({
@@ -1263,6 +1270,12 @@ function AppContent() {
         }))
       }
 
+      if (event.type === 'user_message') {
+        sessionDrafts.confirm(event.optimisticMessageId ?? event.message.id)
+      }
+      const isOwnRewind = event.type === 'messages_rewound'
+        && sessionDrafts.noteRewound(sessionId, event.draftText)
+
       const isHandoff = handoffEventTypes.has(event.type)
       const currentSession = store.get(sessionAtomFamily(sessionId))
       const { session: updatedSession, effects } = processAgentEvent(
@@ -1282,7 +1295,13 @@ function AppContent() {
         store.set(reconcileCurrentSessionTranscriptWorkingSetAtom)
       }
 
-      handleEffects(effects, sessionId, event.type)
+      if (!updatedSession.isProcessing) sessionDrafts.abandonCompaction(sessionId)
+
+      handleEffects(
+        isOwnRewind ? effects.filter(effect => effect.type !== 'restore_input') : effects,
+        sessionId,
+        event.type,
+      )
       if (event.type === 'complete' && !updatedSession.hidden) {
         const lastMessage = updatedSession.messages.findLast(
           m => (m.role === 'assistant' || m.role === 'plan') && !m.isIntermediate
@@ -1299,7 +1318,7 @@ function AppContent() {
   }, [
     processAgentEvent,
     restoreStoppedQueue,
-    flushComposerDraft,
+    sessionDrafts,
     trackSessionActivity,
     windowWorkspaceId,
     store,
@@ -1361,10 +1380,13 @@ function AppContent() {
           : undefined
       )
 
+      // A local send error can make the message counts match even when the receipt was lost.
+      for (const id of sessionDrafts.unconfirmedSessionIds()) {
+        if (metaMap.has(id) && !refreshIds.includes(id)) refreshIds.push(id)
+      }
+
       console.info(`[App] Stale reconnect — refreshing ${refreshIds.length} session(s):`, refreshIds)
 
-      // Refresh full message content only for the active session plus any
-      // session still marked processing after the metadata refresh.
       for (const sessionId of refreshIds) {
         if (isDisposed) break
         let refreshResult = await refreshSessionFromServer(sessionId)
@@ -1401,7 +1423,7 @@ function AppContent() {
       reconnectRetryTimeouts.clear()
       cleanup()
     }
-  }, [store, sessionSelection.selected, refreshSessionFromServer, refreshSessionListMetadataFromServer])
+  }, [store, sessionDrafts, sessionSelection.selected, refreshSessionFromServer, refreshSessionListMetadataFromServer])
 
   // Listen for menu bar events
   useEffect(() => {
@@ -1457,6 +1479,8 @@ function AppContent() {
 
   // Auto-delete handler for empty sessions (fire-and-forget, no confirmation)
   const handleAutoDeleteEmptySession = useCallback(async (sessionId: string, focusReplacement = false) => {
+    // The host cannot see a rejected first message or its still-debounced draft.
+    if (sessionDrafts.getText(sessionId).trim() || sessionDrafts.getAttachmentRefs(sessionId).length) return
     const deletedMeta = store.get(sessionMetaMapAtom).get(sessionId)
     try {
       const result = await window.electronAPI.sessionCommand(sessionId, { type: 'deleteIfEmpty' })
@@ -1469,7 +1493,7 @@ function AppContent() {
     } catch (error) {
       console.error('[App] Failed to auto-delete empty session:', error)
     }
-  }, [maintainBaseSessionAfterRemoval, store])
+  }, [maintainBaseSessionAfterRemoval, sessionDrafts, store])
 
   const handleFlagSession = useCallback((sessionId: string) => {
     updateSessionById(sessionId, { isFlagged: true })
@@ -1601,7 +1625,17 @@ function AppContent() {
     }
   }, [updateSessionById, store])
 
-  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & { forceQueuedUserMessage?: boolean }) => {
+  const handleSendMessage = useCallback(async (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], externalBadges?: ContentBadge[], sendOptions?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean; restoreDraftOnRejection?: boolean }) => {
+    const receipt: SendReceipt = { draft: sendOptions?.draft, onAccepted: sendOptions?.onAccepted }
+    const context = receipt.draft?.editContext
+    if (context) {
+      message = context.rawText + message
+      externalBadges = [context, ...(externalBadges ?? [])]
+    }
+    let optimisticMessageId: string | undefined
+    let wasProcessing = false
+    let previewStarted = false
+    let rejected = false
     try {
       const session = store.get(sessionAtomFamily(sessionId))
       const connectionSlug = resolveEffectiveConnectionSlug(
@@ -1756,7 +1790,9 @@ function AppContent() {
       // event. Flag mid-stream sends as queued so the composer queue preview
       // appears immediately. The backend now treats ordinary mid-stream sends
       // as queue-only; explicit interruption is a separate queued-item action.
-      const optimisticMessageId = hideUserMessage ? undefined : generateMessageId()
+      wasProcessing = store.get(sessionAtomFamily(sessionId))?.isProcessing === true
+      previewStarted = true
+      optimisticMessageId = hideUserMessage ? undefined : generateMessageId()
 
       if (!hideUserMessage) {
         const userMessage: Message = {
@@ -1783,30 +1819,60 @@ function AppContent() {
         })
       }
 
+      if (optimisticMessageId) sessionDrafts.awaitConfirmation(optimisticMessageId, sessionId, receipt)
+
       // Step 6: Send to Claude with processed attachments + stored attachments for persistence
-      await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, {
+      const result = await window.electronAPI.sendMessage(sessionId, message, processedAttachments, storedAttachments, {
+        reportRejection: true,
         skillSlugs,
         badges: badges.length > 0 ? badges : undefined,
         optimisticMessageId,
         oneTimeContext: sendOptions?.oneTimeContext,
         hideUserMessage,
       })
+      if (result && !result.accepted) {
+        rejected = true
+        throw new Error(result.error)
+      }
+      if (optimisticMessageId) sessionDrafts.confirm(optimisticMessageId)
+      else sessionDrafts.accept(receipt)
       return 'accepted' as const
     } catch (error) {
       console.error('Failed to send message:', error)
-      updateSessionById(sessionId, (s) => ({
-        isProcessing: false,
-        messages: [
-          ...s.messages,
-          {
-            id: generateMessageId(),
-            role: 'error' as const,
-            content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
-            timestamp: Date.now()
-          }
-        ]
-      }))
-      return 'unknown' as const
+      const sessionAtom = sessionAtomFamily(sessionId)
+      const outcome = await recoverFailedSend({
+        getSession: () => store.get(sessionAtom),
+        updateSession: update => updateSessionById(sessionId, update),
+        subscribe: listener => store.sub(sessionAtom, listener),
+        // An explicit first-send refusal has no earlier run to reconcile. Restore immediately.
+        loadHost: previewStarted && !(rejected && sendOptions?.restoreDraftOnRejection && !wasProcessing)
+          ? () => withTimeout(window.electronAPI.getSessionMessages(sessionId), SESSION_RPC_TIMEOUT_MS, 'getSessionMessages')
+          : undefined,
+        optimisticMessageId,
+        wasProcessing,
+        errorMessage: {
+          id: generateMessageId(),
+          role: 'error',
+          content: `Failed to send message: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          timestamp: Date.now(),
+        },
+      })
+      if (outcome === 'accepted' && optimisticMessageId) sessionDrafts.confirm(optimisticMessageId)
+      if (outcome === 'unknown' && (!previewStarted || rejected)) {
+        if (optimisticMessageId) sessionDrafts.reject(optimisticMessageId)
+        if (sendOptions?.restoreDraftOnRejection) {
+          // A create-and-send action bypassed the composer. Preserve any edits made while waiting.
+          const prefix = externalBadges?.find(badge => badge.type === 'context' && badge.start === 0
+            && badge.rawText === message.slice(0, badge.end))
+          const current = sessionDrafts.snapshot(sessionId)
+          sessionDrafts.replace(sessionId, {
+            text: [message.slice(prefix?.end), current.text].filter(Boolean).join('\n\n'),
+            attachments: [...(attachments ?? []), ...current.attachments],
+          }, prefix)
+        }
+        return 'rejected' as const
+      }
+      return outcome
     }
   }, [
     updateSessionById,
@@ -1814,6 +1880,7 @@ function AppContent() {
     sources,
     windowWorkspaceId,
     store,
+    sessionDrafts,
     workspaceDefaultLlmConnection,
     llmConnections,
     loadClientAuthState,
@@ -1848,114 +1915,29 @@ function AppContent() {
 
   // Cleanup draft save timers on unmount to prevent memory leaks
   useEffect(() => {
+    store.set(sessionDraftsAtom, sessionDrafts)
     return () => {
-      draftSaveTimeoutRef.current.forEach(clearTimeout)
-      draftSaveTimeoutRef.current.clear()
+      store.set(sessionDraftsAtom, null)
+      sessionDrafts.dispose()
     }
-  }, [])
+  }, [store, sessionDrafts])
 
-  // Getter for draft text - reads from ref without triggering re-renders
-  const getDraft = useCallback((sessionId: string): string => {
-    const draft = sessionDraftsRef.current.get(sessionId) as unknown
-    const text = draft && typeof draft === 'object'
-      ? (draft as { text?: unknown }).text
-      : draft
-    return coerceInputText(text)
-  }, [])
+  // Reads the live store without triggering re-renders
+  const getDraft = useCallback((sessionId: string) => sessionDrafts.getText(sessionId), [sessionDrafts])
 
-  // Getter for persisted attachment refs (path + name only — not hydrated files).
-  // Consumers that need FileAttachment objects should call hydrateDraftAttachments.
-  const getDraftAttachmentRefs = useCallback((sessionId: string): DraftAttachmentRef[] => {
-    const attachments = sessionDraftsRef.current.get(sessionId)?.attachments
-    return Array.isArray(attachments) ? attachments : []
-  }, [])
-
-  // Hydrate persisted attachment refs into full FileAttachment objects.
-  //  - Track C (ref.content set): reconstruct directly from the inlined bytes.
-  //  - Track P (path-only): re-read from disk via the readUserAttachment RPC.
-  // Missing/moved files on Track P are silently dropped with a console warn — same
-  // UX as any other editor draft restore when the backing file is gone.
-  const hydrateDraftAttachments = useCallback(async (sessionId: string): Promise<FileAttachment[]> => {
-    const attachments = sessionDraftsRef.current.get(sessionId)?.attachments
-    const refs = Array.isArray(attachments) ? attachments : []
-    if (refs.length === 0) return []
-    const results = await Promise.all(
-      refs.map(async (ref) => {
-        if (ref.content) {
-          return attachmentFromContentRef(ref)
-        }
-        try {
-          const attachment = await window.electronAPI.readUserAttachment(ref.path)
-          if (!attachment) {
-            console.warn('[drafts] Attachment missing on restore, dropping:', ref.path)
-            return null
-          }
-          return { ...attachment, name: ref.name }
-        } catch (err) {
-          console.warn('[drafts] Failed to restore attachment, dropping:', ref.path, err)
-          return null
-        }
-      })
-    )
-    return results.filter((a): a is FileAttachment => a !== null)
-  }, [])
-
-  // Write a debounced snapshot of the current ref entry to disk.
-  const schedulePersistDraft = useCallback((sessionId: string) => {
-    const existingTimeout = draftSaveTimeoutRef.current.get(sessionId)
-    if (existingTimeout) {
-      clearTimeout(existingTimeout)
-    }
-    const timeout = setTimeout(() => {
-      const draft = sessionDraftsRef.current.get(sessionId) ?? { text: '' }
-      window.electronAPI.setDraft(sessionId, draft)
-      draftSaveTimeoutRef.current.delete(sessionId)
-    }, DRAFT_SAVE_DEBOUNCE_MS)
-    draftSaveTimeoutRef.current.set(sessionId, timeout)
-  }, [])
+  // Persisted attachment refs (path + name only — not hydrated files).
+  const getDraftAttachmentRefs = useCallback(
+    (sessionId: string) => sessionDrafts.getAttachmentRefs(sessionId),
+    [sessionDrafts],
+  )
 
   const handleInputChange = useCallback((sessionId: string, value: string) => {
-    const text = coerceInputText(value)
-    const existing = sessionDraftsRef.current.get(sessionId)
-    const existingAttachments = Array.isArray(existing?.attachments) ? existing.attachments : []
-    const nextDraft: SessionDraft = {
-      text,
-      ...(existingAttachments.length > 0
-        ? { attachments: existingAttachments }
-        : {}),
-    }
-    const isEmpty = !nextDraft.text && (!nextDraft.attachments || nextDraft.attachments.length === 0)
-    if (isEmpty) {
-      sessionDraftsRef.current.delete(sessionId)
-    } else {
-      sessionDraftsRef.current.set(sessionId, nextDraft)
-    }
-    schedulePersistDraft(sessionId)
-  }, [schedulePersistDraft])
+    sessionDrafts.setText(sessionId, value)
+  }, [sessionDrafts])
 
   const handleAttachmentsChange = useCallback((sessionId: string, attachments: FileAttachment[]) => {
-    const existing = sessionDraftsRef.current.get(sessionId)
-    const refs: DraftAttachmentRef[] = []
-    for (const a of attachments) {
-      const ref = toDraftRef(a)
-      if (ref) {
-        refs.push(ref)
-      } else {
-        console.warn('[drafts] attachment exceeds per-draft size cap, not persisted:', a.name, a.size)
-      }
-    }
-    const nextDraft: SessionDraft = {
-      text: coerceInputText(existing?.text),
-      ...(refs.length > 0 ? { attachments: refs } : {}),
-    }
-    const isEmpty = !nextDraft.text && (!nextDraft.attachments || nextDraft.attachments.length === 0)
-    if (isEmpty) {
-      sessionDraftsRef.current.delete(sessionId)
-    } else {
-      sessionDraftsRef.current.set(sessionId, nextDraft)
-    }
-    schedulePersistDraft(sessionId)
-  }, [schedulePersistDraft])
+    sessionDrafts.setAttachments(sessionId, attachments)
+  }, [sessionDrafts])
 
   // Open new chat - creates session and selects it
   // Used by components via AppShellContext and for programmatic navigation
@@ -2153,7 +2135,7 @@ function AppContent() {
       setPendingCredentials(new Map())
       setPendingUserQuestions(new Map())
       setSessionOptions(new Map())
-      sessionDraftsRef.current.clear()
+      // Drafts and pending saves are keyed by session across workspace switches.
       store.set(sourcesAtom, [])
       store.set(skillsAtom, [])
       store.set(sessionMetadataReadyAtom, false)
@@ -2629,7 +2611,7 @@ function AppContent() {
     refreshLlmConnections,
     getDraft,
     getDraftAttachmentRefs,
-    hydrateDraftAttachments,
+    sessionDrafts,
     // Session callbacks
     onCreateSession: handleCreateSession,
     onSendMessage: handleSendMessage,
@@ -2681,7 +2663,7 @@ function AppContent() {
     refreshLlmConnections,
     getDraft,
     getDraftAttachmentRefs,
-    hydrateDraftAttachments,
+    sessionDrafts,
     handleCreateSession,
     handleSendMessage,
     handleRenameSession,

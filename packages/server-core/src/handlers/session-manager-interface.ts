@@ -34,6 +34,7 @@ import type {
   ShareResult,
 } from '@craft-agent/shared/protocol'
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
+import type { ValidationAutomations } from '../sessions/validation-automations'
 import type { EventSink } from '../transport'
 
 export type SessionCreationOrigin = 'interactive' | 'background' | 'external'
@@ -148,7 +149,8 @@ export interface ISessionManager {
 
   setPendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void>
   markPendingPlanExecutionDispatched(sessionId: string): Promise<void>
-  clearPendingPlanExecution(sessionId: string): Promise<void>
+  releasePendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void>
+  clearPendingPlanExecution(sessionId: string, expectedWaitingPath?: string): Promise<void>
   getPendingPlanExecution(sessionId: string): { planPath: string; draftInputSnapshot?: string; awaitingCompaction: boolean; executionDispatched: boolean } | null
   markCompactionComplete(sessionId: string): Promise<void>
 
@@ -229,12 +231,15 @@ export interface ISessionManager {
   getWorkspaces(): Workspace[]
   /** Return client-safe workspace list (no rootPath) for remote clients. */
   getWorkspacesInfo(): WorkspaceInfo[]
-  /** Register, index, observe, and activate one Project under its lifecycle lock. */
+  /** Register, index and observe under the lifecycle lock. Validation skips Host activation. */
   registerProject(
     name: string,
     rootPath: string,
     remoteServer?: RemoteServerConnectionInput,
+    validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace>
+  beginValidationAutomations(workspaceId: string): ValidationAutomations
+  endValidationAutomations(workspaceId: string): void
   /** Resolve and start local observers atomically with Project removal/relink. */
   activateProject(projectId: string): Promise<Workspace>
   /** Reconnect an existing remote Project without racing Host lifecycle commits. */

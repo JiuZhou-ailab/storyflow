@@ -55,6 +55,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
   const managedUnavailable = { success: false, error: 'Managed connections are unavailable on shared or remote servers' }
   const planSettingsOnly = { success: false, error: 'Manage this connection in Settings → AI → Connections.' }
 
+  const pendingSaves = new Map<string, Promise<void>>()
+
   // Unified handler for LLM connection setup
   server.handle(RPC_CHANNELS.settings.SETUP_LLM_CONNECTION, async (ctx, setup: LlmConnectionSetup): Promise<{ success: boolean; error?: string }> => {
     try {
@@ -138,7 +140,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
           customEndpointApi: customEndpoint.api,
         })
         updates.authType = branch.authType
-        if (branch.name !== undefined) updates.name = branch.name
+        if (isNewConnection && branch.name !== undefined) updates.name = branch.name
         if (branch.piAuthProvider !== undefined) {
           updates.piAuthProvider = branch.piAuthProvider
         }
@@ -160,7 +162,7 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         updates.piAuthProvider = setup.piAuthProvider
         // Update connection name to show the actual provider (e.g. "Craft Agents Backend (Google AI Studio)")
         const providerName = piAuthProviderDisplayName(setup.piAuthProvider)
-        if (providerName) {
+        if (isNewConnection && providerName) {
           updates.name = `Craft Agents Backend (${providerName})`
         }
         // Only set default models when using standard Pi provider AND user didn't pick explicit models
@@ -254,35 +256,47 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
         }
       }
 
-      if (isNewConnection) {
-        const added = addLlmConnection(pendingConnection)
-        if (!added) {
-          deps.platform.logger?.error(`Failed to persist LLM connection: ${setup.slug} (config may be inaccessible)`)
-          return { success: false, error: 'Failed to save connection. Check server logs for details.' }
+      // Commit config last: addLlmConnection can also change the default, and
+      // partial updates cannot restore fields that were previously absent.
+      // A rollback must not undo another setup of the same connection.
+      const prior = pendingSaves.get(setup.slug)
+      const save = Promise.withResolvers<void>()
+      pendingSaves.set(setup.slug, save.promise)
+      if (prior) await prior
+      const rollback: Array<() => Promise<unknown>> = []
+      try {
+        if (credential && !isMaskedCredential(credential)) {
+          const previous = await manager.getLlmApiKey(setup.slug)
+          await manager.setLlmApiKey(setup.slug, credential)
+          rollback.push(() => previous === null
+            ? manager.deleteLlmApiKey(setup.slug)
+            : manager.setLlmApiKey(setup.slug, previous))
         }
-        deps.platform.logger?.info(`Created LLM connection: ${setup.slug}`)
-      } else if (Object.keys(updates).length > 0) {
-        const updated = updateLlmConnection(setup.slug, updates)
-        if (!updated) {
-          deps.platform.logger?.error(`Failed to update LLM connection: ${setup.slug}`)
-          return { success: false, error: 'Failed to update connection. Check server logs for details.' }
+        if (setup.iamCredentials) {
+          const previous = await manager.getLlmIamCredentials(setup.slug)
+          await manager.setLlmIamCredentials(setup.slug, { ...setup.iamCredentials, region: setup.awsRegion })
+          rollback.push(() => previous === null
+            ? manager.delete({ type: 'llm_iam', connectionSlug: setup.slug })
+            : manager.setLlmIamCredentials(setup.slug, previous))
         }
-        deps.platform.logger?.info(`Updated LLM connection settings: ${setup.slug}`)
-      }
 
-      // Store credential if provided (skip masked placeholders from GET_API_KEY)
-      if (credential && !isMaskedCredential(credential)) {
-        await manager.setLlmApiKey(setup.slug, credential)
-        deps.platform.logger?.info('Saved API key to LLM connection')
-      }
-
-      // Pi+Bedrock IAM credentials — stored separately from API keys
-      if (setup.iamCredentials) {
-        await manager.setLlmIamCredentials(setup.slug, {
-          ...setup.iamCredentials,
-          region: setup.awsRegion,
-        })
-        deps.platform.logger?.info('Saved IAM credentials to LLM connection')
+        if (isNewConnection) {
+          if (!addLlmConnection(pendingConnection)) throw new Error('Failed to save connection. Check server logs for details.')
+        } else if (Object.keys(updates).length && !updateLlmConnection(setup.slug, updates)) {
+          throw new Error('Failed to update connection. Check server logs for details.')
+        }
+      } catch (error) {
+        for (const restore of rollback.reverse()) {
+          try {
+            await restore()
+          } catch {
+            deps.platform.logger?.error('Failed to restore connection credentials')
+          }
+        }
+        throw error
+      } finally {
+        save.resolve()
+        if (pendingSaves.get(setup.slug) === save.promise) pendingSaves.delete(setup.slug)
       }
 
       // Set as default only if no default exists yet (first connection)

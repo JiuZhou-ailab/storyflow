@@ -33,6 +33,14 @@ const connectedPlan: LlmConnection = {
   modelSelectionMode: 'userDefined3Tier',
   createdAt: 1,
 }
+const groq: LlmConnection = {
+  ...connectedPlan, slug: 'pi-api-key', name: 'Writing', authType: 'api_key', piAuthProvider: 'groq',
+}
+let stored: LlmConnection | null = null
+let failCredential = false
+let failConfig = false
+let failIam = false
+let key: string | null = null
 let storedPlan: LlmConnection | null = null
 
 let setLlmOAuthCalls = 0
@@ -44,13 +52,16 @@ mock.module('@craft-agent/shared/config', () => ({
   isRetiredOpenAiOAuthConnection,
   normalizePiAuthProvider,
   getLlmConnections: () => storedPlan ? [oauthConnection, storedPlan] : [oauthConnection],
-  getLlmConnection: (slug: string) => slug === oauthConnection.slug ? oauthConnection
+  getLlmConnection: (slug: string) => slug === groq.slug ? stored : slug === oauthConnection.slug ? oauthConnection
     : slug === CHATGPT_PLAN_CONNECTION_SLUG ? storedPlan : null,
   addLlmConnection: (connection: LlmConnection) => {
+    if (connection.slug === groq.slug) stored = connection
     if (connection.slug === CHATGPT_PLAN_CONNECTION_SLUG) storedPlan = connection
     return true
   },
   updateLlmConnection: (slug: string, updates: Partial<LlmConnection>) => {
+    if (failConfig) return false
+    if (slug === groq.slug && stored) stored = { ...stored, ...updates }
     updateLlmConnectionCalls += 1
     if (slug === CHATGPT_PLAN_CONNECTION_SLUG && storedPlan) storedPlan = { ...storedPlan, ...updates }
     return true
@@ -68,11 +79,23 @@ mock.module('@craft-agent/shared/config', () => ({
   deriveBedrockRegionPrefix: () => undefined,
 }))
 
+mock.module('@craft-agent/shared/config/storage', () => ({ setSetupDeferred() {} }))
+
 mock.module('@craft-agent/shared/credentials', () => ({
   credentialIdToAccount: () => 'unused',
   getCredentialManager: () => ({
     setLlmOAuth: async () => { setLlmOAuthCalls += 1 },
-    setLlmApiKey: async () => { setLlmApiKeyCalls += 1 },
+    getLlmApiKey: async () => key,
+    getLlmIamCredentials: async () => null,
+    setLlmIamCredentials: async () => {
+      if (failIam) throw Error('IAM storage unavailable')
+    },
+    deleteLlmApiKey: async () => { key = null },
+    setLlmApiKey: async (_slug: string, value: string) => {
+      setLlmApiKeyCalls += 1
+      if (failCredential) throw Error('credential storage unavailable')
+      key = value
+    },
   }),
 }))
 
@@ -89,11 +112,11 @@ mock.module('@craft-agent/shared/agent/backend', () => ({
 mock.module('@craft-agent/server-core/domain', () => ({
   resolveSetupTestConnectionHint: () => ({}),
   parseTestConnectionError: () => '',
-  createBuiltInConnection: () => oauthConnection,
+  createBuiltInConnection: (slug: string) => slug === groq.slug ? { ...groq, name: 'New' } : oauthConnection,
   isAppManagedConnection: () => false,
   isAppManagedConnectionAvailable: () => true,
   validateModelList: () => ({ valid: true }),
-  piAuthProviderDisplayName: () => undefined,
+  piAuthProviderDisplayName: () => 'Groq',
   validateSetupTestInput: () => ({ valid: true }),
   setupTestRequiresApiKey: () => true,
   resolveCustomEndpointSetup: () => ({ authType: 'api_key' }),
@@ -120,6 +143,7 @@ function createHarness(planAvailable = false) {
   const deps = {
     sessionManager: {
       reinitializeAuth: async () => {},
+      reloadConnectionCredentials: async () => {},
       refreshConnectionRuntime: async () => {},
     },
     oauthFlowStore: {},
@@ -213,5 +237,66 @@ describe('ChatGPT plan default model', () => {
     const remote = createHarness()
     expect(await remote.saveConnection(remote.ctx, { ...connectedPlan, defaultModel: 'gpt-6.2-sol' })).toMatchObject({ success: false })
     expect(storedPlan).toEqual(connectedPlan)
+  })
+})
+
+describe('model connection setup persistence', () => {
+  const setup = {
+    slug: groq.slug, piAuthProvider: 'groq', models: ['pi/other'], defaultModel: 'pi/other',
+    modelSelectionMode: 'userDefined3Tier', credential: 'fixture-new',
+  }
+
+  for (const initial of [null, groq]) {
+    it('leaves configuration unchanged on credential failure during ' + (initial ? 'edit' : 'add'), async () => {
+      const { setupConnection, ctx } = createHarness()
+      stored = initial
+      failCredential = true
+      try {
+        expect(await setupConnection(ctx, setup)).toMatchObject({ success: false })
+        expect(stored).toEqual(initial)
+      } finally {
+        failCredential = false
+      }
+    })
+  }
+
+  it('removes a newly written API key if the subsequent IAM write fails', async () => {
+    const { setupConnection, ctx } = createHarness()
+    stored = null
+    key = null
+    failIam = true
+    try {
+      const result = await setupConnection(ctx, {
+        ...setup, iamCredentials: { accessKeyId: 'fixture', secretAccessKey: 'fixture' },
+      })
+      expect(result).toMatchObject({ success: false })
+      expect(key).toBeNull()
+      expect(stored).toBeNull()
+    } finally {
+      failIam = false
+    }
+  })
+
+  it('restores the previous key when updating the configuration fails', async () => {
+    const { setupConnection, ctx } = createHarness()
+    stored = groq
+    key = 'fixture-old'
+    failConfig = true
+    try {
+      expect(await setupConnection(ctx, setup)).toMatchObject({ success: false })
+      expect(key).toBe('fixture-old')
+    } finally {
+      failConfig = false
+    }
+  })
+
+  it('generates a provider name only for new connections', async () => {
+    const { setupConnection, ctx } = createHarness()
+    stored = null
+    expect(await setupConnection(ctx, setup)).toMatchObject({ success: true })
+    expect(stored).toMatchObject({ name: 'Craft Agents Backend (Groq)' })
+    stored = groq
+    expect(await setupConnection(ctx, setup)).toMatchObject({ success: true })
+    expect(stored).toMatchObject({ name: 'Writing', models: setup.models })
   })
 })

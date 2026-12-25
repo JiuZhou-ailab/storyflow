@@ -1111,7 +1111,7 @@ function AppShellContent({
     automations, automationWorkspace, automationTestResults,
     automationPendingDelete, pendingDeleteAutomation, setAutomationPendingDelete,
     handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, confirmDeleteAutomation,
-    getAutomationHistory, handleReplayAutomation,
+    retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
   const [sessionBrowserOpen, setSessionBrowserOpen] = React.useState(false)
@@ -2680,7 +2680,7 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return
+    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return 'rejected'
     return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 
@@ -3540,20 +3540,21 @@ function AppShellContent({
       {t(`textDocument.${selectedNovelDocumentStatus.status}`)}
     </span>
   ) : null
+  const switchWritingDocumentView = (view: WritingDocumentView) => {
+    if (!selectedNovelFile || !flushSelectedNovelDocument()) return
+    const path = selectedNovelFile.path
+    setNovelSourceViewPaths(current => {
+      const next = new Set(current)
+      if (view === 'source') next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }
   const writingDocumentViewToggle = selectedNovelFile && canWriteInRichText(selectedNovelFile.path) ? (
     <SettingsSegmentedControl<WritingDocumentView>
       size="sm"
       value={selectedNovelDocumentView}
-      onValueChange={(view) => {
-        if (!flushSelectedNovelDocument()) return
-        const path = selectedNovelFile.path
-        setNovelSourceViewPaths(current => {
-          const next = new Set(current)
-          if (view === 'source') next.add(path)
-          else next.delete(path)
-          return next
-        })
-      }}
+      onValueChange={switchWritingDocumentView}
       options={[
         { value: 'writing', label: t('textDocument.viewWriting') },
         { value: 'source', label: t('textDocument.viewSource') },
@@ -3595,6 +3596,7 @@ function AppShellContent({
                       onAskAiForSelection={handleAskAiForNovelSelection}
                       onAddSelectionToChat={handleAddNovelSelectionToChat}
                       onSendSelectionToChat={handleSendNovelSelectionToChat}
+                      onSwitchToSource={() => switchWritingDocumentView('source')}
                     />
                   ) : (
                     <>
@@ -4504,6 +4506,7 @@ function AppShellContent({
                 onTestAutomation={handleTestAutomation}
                 onToggleAutomation={handleToggleAutomation}
                 onDuplicateAutomation={handleDuplicateAutomation}
+                onRefresh={refreshAutomations}
                 onDeleteAutomation={handleDeleteAutomation}
                 selectedAutomationId={isAutomationsNavigation(navState) && navState.details ? navState.details.automationId : null}
                 workspaceRootPath={automationWorkspace?.rootPath}

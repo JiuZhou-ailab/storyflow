@@ -2,6 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { createDemoAdapter } from './adapter'
 import { chapterPath, initialFiles } from './fixture'
 
+test('the demo right sidebar subscription returns synchronous cleanup on resize', () => {
+  const { api } = createDemoAdapter(() => {})
+  const unsubscribe = api.onMenuToggleRightSidebar(() => {})
+  expect(typeof unsubscribe).toBe('function')
+  unsubscribe()
+})
+
 describe('demo text document host', () => {
   test('opens editable text and persists versioned saves through the shared file store', async () => {
     const { api } = createDemoAdapter(() => {})

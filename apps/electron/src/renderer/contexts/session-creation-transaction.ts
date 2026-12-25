@@ -5,7 +5,7 @@
 export type SessionSendResult = 'accepted' | 'rejected' | 'unknown'
 
 export async function commitCreatedSessionSend(
-  send: () => SessionSendResult | void | Promise<SessionSendResult | void>,
+  send: () => SessionSendResult | Promise<SessionSendResult>,
   rollback: () => Promise<void>,
 ): Promise<boolean> {
   const result = await send()

@@ -1,5 +1,5 @@
 // input: Selected document content, read readiness, and save/open callbacks
-// output: Markdown document editor, selection actions and nullable live snapshots
+// output: Markdown document editor, selection actions, nullable live snapshots and the way out of a read-only view
 // pos: Shared document surface for project workspaces and conversation file previews
 
 import * as React from 'react'
@@ -11,7 +11,7 @@ import {
   formatNovelSelectionChatMessage,
   formatNovelSelectionContextForChat,
 } from '@craft-agent/shared/writing/selection-context'
-import { TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
+import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
 import { cn } from '@/lib/utils'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 
@@ -27,6 +27,10 @@ export function countMarkdownTextCharacters(markdown: string): number {
     .replace(/^\s*\d+\.\s+/gm, '')
     .replace(/[*_~]/g, '')
 
+  return countTextCharacters(text)
+}
+
+function countTextCharacters(text: string) {
   const foldedText = text.replace(/(?:\u2026+|\.{3,})/gu, '…')
   return Array.from(foldedText).filter(character => !/\s/u.test(character)).length
 }
@@ -53,6 +57,8 @@ export interface NovelDocumentEditorPanelProps {
   onAskAiForSelection?: (request: NovelSelectionAiRequest) => Promise<string>
   onAddSelectionToChat?: (message: string) => void
   onSendSelectionToChat?: (message: string) => Promise<void> | void
+  /** Opens hidden metadata or protected Markdown for editing. */
+  onSwitchToSource?: () => void
   toolbarAccessory?: React.ReactNode
   documentStatus?: React.ReactNode
   className?: string
@@ -65,13 +71,14 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   content,
   searchTarget,
   loading,
-  editable = true,
+  editable: canEdit = true,
   saving,
   error,
   onDocumentChanged,
   onAskAiForSelection,
   onAddSelectionToChat,
   onSendSelectionToChat,
+  onSwitchToSource,
   toolbarAccessory,
   documentStatus,
   className,
@@ -81,15 +88,33 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
     if (searchTarget) setSearchLocation({ ...location, requestId: searchTarget.requestId })
   }, [searchTarget])
+  // Decided when text is loaded or changed outside. This editor's own snapshot coming
+  // back as `content` must not lock the view while the author is typing.
+  const emittedSnapshot = React.useRef<string | null>(null)
+  const sourceRequired = React.useMemo(
+    () => content !== emittedSnapshot.current && requiresSourceView(content),
+    [content],
+  )
+  // Pending saves retain this handle across controlled content echoes.
+  const protectedSource = React.useRef<string | null>(null)
+  protectedSource.current = sourceRequired ? content : null
   const editorRef = React.useRef<TiptapMarkdownEditorHandle>(null)
   const getMarkdownSnapshot = React.useCallback(
     () => editorRef.current?.getMarkdownSnapshot() ?? content,
     [content]
   )
   React.useImperativeHandle(ref, () => ({
-    getMarkdownSnapshot: () => editorRef.current?.getMarkdownSnapshot() ?? null,
+    getMarkdownSnapshot: () => {
+      if (protectedSource.current !== null) return protectedSource.current
+      emittedSnapshot.current = editorRef.current?.getMarkdownSnapshot() ?? null
+      return emittedSnapshot.current
+    },
   }), [])
-  const characterCount = React.useMemo(() => countMarkdownTextCharacters(content), [content])
+  const editable = canEdit && !sourceRequired
+  const { header, body } = React.useMemo(() => splitFrontmatter(content), [content])
+  const headerHidden = Boolean(header)
+  const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(body))
+  const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
   const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
   const statusBadgeContent = documentStatus ? (
     <>
@@ -120,10 +145,10 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
         relativePath: file.relativePath,
       })
       await onSendSelectionToChat(formatNovelSelectionChatMessage(context, instruction))
-      return selectedText
+      return
     }
 
-    if (!onAskAiForSelection) return selectedText
+    if (!onAskAiForSelection) return
     return onAskAiForSelection({ selectedText, instruction })
   }, [file, getMarkdownSnapshot, onAskAiForSelection, onSendSelectionToChat])
 
@@ -147,6 +172,23 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
           {t(`globalSearch.location.${searchLocation.status}`)}
         </div>
       ) : null}
+      {(sourceRequired || headerHidden) && !loading ? (
+        <div role="status" className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+          <div className="min-w-0">
+            {headerHidden && <div>{t('writing.frontmatterHidden')}</div>}
+            {sourceRequired && <div>{t('writing.sourceRequired')}</div>}
+          </div>
+          {onSwitchToSource ? (
+            <button
+              type="button"
+              className="inline-flex h-6 shrink-0 items-center rounded-md bg-foreground/[0.05] px-2 text-foreground transition-colors hover:bg-foreground/[0.09] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              onClick={onSwitchToSource}
+            >
+              {t('writing.switchToSource')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {error ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -163,8 +205,9 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ref={editorRef}
             content={content}
             contentIdentity={file.path}
-            searchTarget={searchTarget}
+            searchTarget={loading ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
+            onSyncedText={handleText}
             onDocumentChanged={onDocumentChanged}
             placeholder={t('writing.emptySection')}
             editable={!loading && editable}

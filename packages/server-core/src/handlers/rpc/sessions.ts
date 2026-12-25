@@ -268,11 +268,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], options?: SendMessageOptions) => {
     // Capture the caller's clientId for error routing
     const callerClientId = ctx.clientId
+    const { reportRejection, ...messageOptions } = options ?? {}
     const sendOptions: SendMessageOptions | undefined = ctx.desktopClient
-      ? options
-      : { ...options, externalTrigger: 'rpc' }
+      ? options && messageOptions
+      : { ...messageOptions, externalTrigger: 'rpc' }
 
-    return await new Promise<{ accepted: true; messageId: string }>((resolve, reject) => {
+    return await new Promise<{ accepted: true; messageId: string } | { accepted: false; error: string }>((resolve, reject) => {
       let acked = false
       const onAck = (messageId: string) => {
         if (!acked) {
@@ -295,9 +296,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         .catch(err => {
           log.error('Error in sendMessage:', err)
           if (!acked) {
-            // Pre-persist error — surface synchronously to the caller.
+            // Only the Host can distinguish a rejected write from a lost response.
             acked = true
-            reject(err)
+            if (reportRejection) resolve({ accepted: false, error: err instanceof Error ? err.message : String(err) })
+            else reject(err)
             return
           }
           // Post-persist error — route via the event stream as today.
@@ -438,6 +440,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.markCompactionComplete(sessionId)
       case 'markPendingPlanExecutionDispatched':
         return sessionManager.markPendingPlanExecutionDispatched(sessionId)
+      case 'releasePendingPlanExecution':
+        return sessionManager.releasePendingPlanExecution(sessionId, command.planPath, command.draftInputSnapshot)
       case 'clearPendingPlanExecution':
         return sessionManager.clearPendingPlanExecution(sessionId)
       case 'sendQueuedMessageNow':

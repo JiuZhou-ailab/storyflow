@@ -4,7 +4,7 @@
 import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { launchApp, evalOn, type LaunchedApp } from '../perf/launch'
@@ -19,7 +19,20 @@ async function waitFor(expression: string) {
   const state = await evalOn(app!, `({url:location.href,body:document.body.innerText.slice(0,2500)})`)
   assert.fail(`Timed out: ${expression}; ${JSON.stringify(state)}`)
 }
-async function drag(from: string, to: string, position: 'before' | 'after' = 'before') {
+// The rows touch vertically. Hit the exposed group just outside a rounded row corner.
+async function groupPoint(id: string) {
+  return evalOn<{ x: number; y: number }>(app!, `(() => {
+    const row = document.querySelector('[data-session-id="${id}"]')
+    const group = row.closest('[data-session-group]')
+    const r = row.getBoundingClientRect()
+    const x = Math.ceil(r.left)
+    for (const y of [Math.ceil(r.top), Math.floor(r.bottom) - 1]) {
+      if (document.elementFromPoint(x, y) === group) return { x, y }
+    }
+    throw new Error('No exposed session group drop target')
+  })()`)
+}
+async function drag(from: string, to: string, position: 'before' | 'after' | 'group' = 'before') {
   const point = (id: string, fraction: number) => evalOn<{ x: number; y: number }>(app!, `(() => {
     const row=document.querySelector('[data-session-id="${id}"] [draggable]');
     row.scrollIntoView({block:'nearest'});
@@ -41,7 +54,7 @@ async function drag(from: string, to: string, position: 'before' | 'after' = 'be
     for (let i=0; !dragData && i<20; i++) await pause(50)
     assert.ok(dragData, 'A mouse gesture must start a native session drag')
     assert.equal((await point(from, 0.5)).y, source.y, 'Starting a drag must not shift session rows')
-    const target = await point(to, position === 'before' ? 0.25 : 0.75)
+    const target = position === 'group' ? await groupPoint(to) : await point(to, position === 'before' ? 0.25 : 0.75)
     for (const type of ['dragEnter', 'dragOver', 'drop']) {
       await app!.cdp.send('Input.dispatchDragEvent', { type, ...target, data:dragData }, app!.sid)
     }
@@ -110,6 +123,61 @@ try {
   await evalOn(app, expandProject)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[0]}"]')`)
   assert.deepEqual(await evalOn(app, regularOrderExpression), regularOrder, 'Manual order must survive reload')
+
+  // The new empty conversation has no file tree. Select a populated fixture session.
+  const populated = regularOrder.find(id => !ids.includes(id))
+  assert.ok(populated)
+  await evalOn(app, `document.querySelector('[data-session-id="${populated}"] [draggable]').click()`)
+  const tree = `document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`
+  const expand = `document.querySelector('button[aria-label="展开右侧栏"]')`
+  const collapse = `document.querySelector('button[aria-label="收起右侧栏"]')`
+  await waitFor(`!!(${expand} || ${tree})`)
+  await evalOn(app, `${expand}?.click()`)
+  await waitFor(`!!${tree}`)
+  async function reopenTree() {
+    await evalOn(app!, `${collapse}.click()`)
+    await waitFor(`${expand} && !${tree}`)
+    await evalOn(app!, `${expand}.click()`)
+    await waitFor(`!!${tree}`)
+  }
+
+  await drag(ids[0]!, ids[2]!, 'group')
+  assert.equal((await evalOn<string[]>(app, regularOrderExpression))[0], ids[0])
+  await reopenTree()
+  await drag(ids[0]!, ids[2]!, 'after')
+  assert.deepEqual(await evalOn(app, regularOrderExpression), regularOrder, 'Row drop must not also move to group start')
+  await reopenTree()
+
+  const file = join(fixture, 'ignored.txt')
+  writeFileSync(file, 'ignored')
+  const state = `(async () => ({
+    url: location.href,
+    sessions: (await window.electronAPI.listSessionsByWorkspace(${JSON.stringify(workspaceId)})).map(s => s.id).sort(),
+    sources: (await window.electronAPI.getSources(${JSON.stringify(workspaceId)})).map(s => s.config.slug),
+    order: ${regularOrderExpression},
+    opened: document.body.innerText.includes('ignored.txt') || !!document.querySelector('[title="ignored.txt"]'),
+  }))()`
+  const before = await evalOn(app, state)
+  for (const group of [false, true]) {
+    const target = group ? await groupPoint(ids[2]!) : await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-session-id="${ids[2]}"]').getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    await evalOn(app, `window.addEventListener('drop', event => {
+      window.lastRailDrop = {
+        group: event.target.matches('[data-session-group]'),
+        prevented: event.defaultPrevented,
+      }
+    }, { once: true })`)
+    const data = { items: [], files: [file], dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await app.cdp.send('Input.dispatchDragEvent', { type, ...target, data }, app.sid)
+    }
+    await reopenTree()
+    assert.deepEqual(await evalOn(app, 'window.lastRailDrop'), { group, prevented: true })
+    assert.deepEqual(await evalOn(app, state), before)
+  }
+
   await evalOn(app, `document.querySelector('[data-session-id="${ids[0]}"] [data-session-action="pin"]').click()`)
   await waitFor(`document.querySelector('[data-session-id="${ids[0]}"]')?.dataset.sessionFixed==='true'`)
   await evalOn(app, `document.querySelector('button[data-testid="activity-new-free"]').click()`)

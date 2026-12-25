@@ -9,6 +9,7 @@ import { clearLastApiError, setStoredError } from '../../shared/src/provider-dia
 
 import { createManagedFallback, type ManagedFallbackOptions } from './managed-fallback.ts';
 import { installEncryptedReasoningRecovery } from './encrypted-reasoning-recovery.ts';
+import { installTruncatedOutputRecovery } from './truncated-output-recovery.ts';
 
 const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
 
@@ -39,6 +40,7 @@ export function createProviderHooks(options: { enable1MContext: boolean; fallbac
       installEncryptedReasoningRecovery(pi, {
         diagnostic: data => log?.({ ...data, model_call_id: activeModelCall?.id, attempt: activeModelCall?.attempt }),
       });
+      installTruncatedOutputRecovery(pi);
 
       pi.on('before_provider_headers', (event, context) => {
         activeModelCall = activeModelCall

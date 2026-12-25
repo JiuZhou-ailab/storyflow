@@ -96,6 +96,7 @@ export interface FeishuOAuthState {
   codeChallenge: string
   redirectUri: string
   expiresAt: number
+  workspace?: string
 }
 
 export class FeishuOAuthStateStore {
@@ -103,7 +104,7 @@ export class FeishuOAuthStateStore {
 
   constructor(private readonly ttlMs = DEFAULT_STATE_TTL_MS) {}
 
-  create(redirectUri: string): FeishuOAuthState {
+  create(redirectUri: string, workspace?: string): FeishuOAuthState {
     this.cleanup()
 
     const codeVerifier = base64Url(randomBytes(32))
@@ -114,6 +115,7 @@ export class FeishuOAuthStateStore {
       codeVerifier,
       codeChallenge,
       redirectUri,
+      workspace,
       expiresAt: Date.now() + this.ttlMs,
     }
 
@@ -267,13 +269,13 @@ export class FeishuLoginService {
     }
   }
 
-  startLogin(defaultRedirectUri: string): { authUrl: string } {
+  startLogin(defaultRedirectUri: string, workspace?: string): { authUrl: string } {
     if (!this.isConfigured()) {
       throw new Error('Feishu login is not configured')
     }
 
     const redirectUri = this.config.redirectUri || defaultRedirectUri
-    const state = this.stateStore.create(redirectUri)
+    const state = this.stateStore.create(redirectUri, workspace)
     return {
       authUrl: buildFeishuAuthorizeUrl({
         appId: this.config.appId,
@@ -289,17 +291,18 @@ export class FeishuLoginService {
   async completeLogin(input: {
     code: string
     state: string
-  }): Promise<FeishuLoginDecision> {
+  }): Promise<FeishuLoginDecision & { workspace?: string }> {
     const state = this.stateStore.consume(input.state)
     if (!state) {
       throw new Error('Invalid or expired Feishu OAuth state')
     }
 
-    return this.exchangeCodeForDecision({
+    const decision = await this.exchangeCodeForDecision({
       code: input.code,
       redirectUri: state.redirectUri,
       codeVerifier: state.codeVerifier,
     })
+    return state.workspace ? { ...decision, workspace: state.workspace } : decision
   }
 
   async exchangeCodeForDecision(input: {
