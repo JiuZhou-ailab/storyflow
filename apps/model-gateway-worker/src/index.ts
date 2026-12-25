@@ -55,6 +55,11 @@ interface CachedModelCatalog {
   pricingAttemptedAt?: number
 }
 
+// A failed model list fetch can still supply prices for the fallback catalog.
+type ModelCatalogResult =
+  | { entry: CachedModelCatalog }
+  | { entry: null, pricingByModel?: Record<string, ModelPricing> }
+
 type FetchLike = (request: Request) => Promise<Response>
 
 interface GatewayJwtPayload extends JWTPayload {
@@ -1042,39 +1047,37 @@ async function readEdgeCatalogCache(
   edgeCache: CacheLike | undefined,
   upstreamBaseUrl: string,
   pricingGroup?: string,
-): Promise<{ entry: CachedModelCatalog | null, pricingByModel?: Record<string, ModelPricing> }> {
-  if (!edgeCache) return null
+): Promise<ModelCatalogResult> {
+  if (!edgeCache) return { entry: null }
   try {
     const cached = await edgeCache.match(buildCatalogEdgeCacheRequest(upstreamBaseUrl, pricingGroup))
-    if (!cached) return null
+    if (!cached) return { entry: null }
     const parsed: unknown = await cached.json()
     if (
       !parsed
       || typeof parsed !== 'object'
-      || !Array.isArray((parsed as { modelIds?: unknown }).modelIds)
-      || typeof (parsed as { fetchedAt?: unknown }).fetchedAt !== 'number'
+      || !('modelIds' in parsed) || !Array.isArray(parsed.modelIds)
+      || !('fetchedAt' in parsed) || typeof parsed.fetchedAt !== 'number'
     ) {
-      return null
+      return { entry: null }
     }
-    const modelIds = (parsed as { modelIds: unknown[] }).modelIds.filter(
-      (id): id is string => typeof id === 'string',
-    )
-    const pricingByModel = parseCachedPricingMap((parsed as { pricingByModel?: unknown }).pricingByModel)
-    return {
-      modelIds,
-      ...(pricingByModel ? { pricingByModel } : {}),
-      fetchedAt: (parsed as { fetchedAt: number }).fetchedAt,
-      ...((parsed as { pricingFetchedAt?: unknown }).pricingFetchedAt !== undefined
-        && typeof (parsed as { pricingFetchedAt?: unknown }).pricingFetchedAt === 'number'
-        ? { pricingFetchedAt: (parsed as { pricingFetchedAt: number }).pricingFetchedAt }
-        : {}),
-      ...((parsed as { pricingAttemptedAt?: unknown }).pricingAttemptedAt !== undefined
-        && typeof (parsed as { pricingAttemptedAt?: unknown }).pricingAttemptedAt === 'number'
-        ? { pricingAttemptedAt: (parsed as { pricingAttemptedAt: number }).pricingAttemptedAt }
-        : {}),
+    const entry: CachedModelCatalog = {
+      modelIds: parsed.modelIds.filter((id): id is string => typeof id === 'string'),
+      fetchedAt: parsed.fetchedAt,
     }
+    if ('pricingByModel' in parsed) {
+      const pricing = parseCachedPricingMap(parsed.pricingByModel)
+      if (pricing) entry.pricingByModel = pricing
+    }
+    if ('pricingFetchedAt' in parsed && typeof parsed.pricingFetchedAt === 'number') {
+      entry.pricingFetchedAt = parsed.pricingFetchedAt
+    }
+    if ('pricingAttemptedAt' in parsed && typeof parsed.pricingAttemptedAt === 'number') {
+      entry.pricingAttemptedAt = parsed.pricingAttemptedAt
+    }
+    return { entry }
   } catch {
-    return null
+    return { entry: null }
   }
 }
 
@@ -1160,7 +1163,7 @@ async function fetchUpstreamModelPricing(
   }
 }
 
-const modelCatalogRefreshByFetch = new WeakMap<FetchLike, Map<string, Promise<CachedModelCatalog | null>>>()
+const modelCatalogRefreshByFetch = new WeakMap<FetchLike, Map<string, Promise<ModelCatalogResult>>>()
 
 function startManagedModelCatalogRefresh(
   upstreamBaseUrl: string,
@@ -1173,7 +1176,7 @@ function startManagedModelCatalogRefresh(
   refreshPricing: boolean,
   ctx: ExecutionContextLike | undefined,
   edgeCache: CacheLike | undefined,
-): Promise<CachedModelCatalog | null> {
+): Promise<ModelCatalogResult> {
   let inFlight = modelCatalogRefreshByFetch.get(fetchImpl)
   if (!inFlight) {
     inFlight = new Map()
@@ -1200,7 +1203,7 @@ async function refreshManagedModelCatalog(
   refreshPricing: boolean,
   ctx?: ExecutionContextLike,
   edgeCache?: CacheLike,
-): Promise<CachedModelCatalog | null> {
+): Promise<ModelCatalogResult> {
   const [modelIds, fetchedPricing] = await Promise.all([
     refreshModelIds
       ? fetchUpstreamModelIds(upstreamBaseUrl, newApiKey, fetchImpl, AbortSignal.timeout(MODEL_CATALOG_UPSTREAM_TIMEOUT_MS))
@@ -1223,7 +1226,7 @@ async function refreshManagedModelCatalog(
   const edgeWrite = writeEdgeCatalogCache(edgeCache, upstreamBaseUrl, entry, pricingGroup)
   if (ctx) ctx.waitUntil(edgeWrite)
   else await edgeWrite
-  return { entry, pricingByModel }
+  return { entry }
 }
 
 async function resolveManagedModelCatalog(
@@ -1238,7 +1241,7 @@ async function resolveManagedModelCatalog(
   const cacheKey = `${upstreamBaseUrl}\0${newApiKey}\0${pricingGroup ?? ''}`
   let cached = getIsolateCatalogMap(fetchImpl).get(cacheKey) ?? null
   if (!cached) {
-    cached = await readEdgeCatalogCache(edgeCache, upstreamBaseUrl, pricingGroup)
+    cached = (await readEdgeCatalogCache(edgeCache, upstreamBaseUrl, pricingGroup)).entry
     if (cached) setIsolateCatalogEntry(fetchImpl, cacheKey, cached)
   }
 

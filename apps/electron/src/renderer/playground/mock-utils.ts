@@ -799,6 +799,7 @@ export const samplePdfAttachment: FileAttachment = {
 export const mockInputCallbacks = {
   onSubmit: (message: string, attachments?: FileAttachment[]) => {
     console.log('[Playground] Message submitted:', { message, attachments })
+    return 'accepted' as const
   },
 
   onModelChange: (model: string) => {

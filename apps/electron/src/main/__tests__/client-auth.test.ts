@@ -1119,6 +1119,47 @@ describe('client auth', () => {
     expect(service.getState().authenticated).toBe(false)
   })
 
+  it('cancels Feishu during broker exchange without persisting a session', async () => {
+    let callback!: (value: { query: Record<string, string> }) => void
+    let started!: () => void
+    let release!: () => void
+    const exchanging = new Promise<void>(resolve => { started = resolve })
+    const response = new Promise<void>(resolve => { release = resolve })
+    let saves = 0
+    const service = createClientAuthService({
+      required: true,
+      feishuBrokerAuth: { appId: 'fixture', brokerUrl: 'https://auth.test' },
+    }, {
+      createAuthBrokerClient: () => ({
+        ...unusedBrokerMethods,
+        exchangeFeishuCode: async () => {
+          started()
+          await response
+          return {
+            user: { provider: 'feishu', userId: 'fixture' },
+            appSessionToken: 'fixture-session',
+            modelAccessToken: 'fixture-model',
+          }
+        },
+      }),
+      createCallbackServer: async () => ({
+        url: 'http://localhost:6477',
+        promise: new Promise(resolve => { callback = resolve }),
+        close() {},
+      }),
+      openExternal: async url => callback({ query: { state: new URL(url).searchParams.get('state')!, code: 'fixture' } }),
+      sessionStore: { save: async () => { saves++ }, clear: async () => {} },
+    })
+
+    const pending = service.signInWithFeishu()
+    await exchanging
+    service.cancelFeishuSignIn()
+    release()
+    await expect(pending).rejects.toThrow('Feishu login was cancelled')
+    expect(saves).toBe(0)
+    expect(service.getState().authenticated).toBe(false)
+  })
+
   it('cancels a pending Feishu sign-in attempt', async () => {
     let closeCalled = false
     let markBrowserOpened: (() => void) | null = null

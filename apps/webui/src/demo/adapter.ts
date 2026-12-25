@@ -158,7 +158,7 @@ export function createDemoAdapter(notice: (message: string) => void) {
     'onClientAuthStateChanged', 'onTransportConnectionStateChanged', 'onReconnected',
     'onAppThemeChange', 'onLlmConnectionsChanged', 'onSystemThemeChange',
     'onSourcesChanged', 'onSkillsChanged', 'onUnreadSummaryChanged', 'onSessionsIndexReady', 'onMenuNewChat',
-    'onMenuOpenSettings', 'onMenuKeyboardShortcuts', 'onMenuToggleSidebar', 'onCloseRequested',
+    'onMenuOpenSettings', 'onMenuKeyboardShortcuts', 'onMenuToggleSidebar', 'onMenuToggleRightSidebar', 'onCloseRequested',
     'onNotificationNavigate', 'onUpdateAvailable', 'onUpdateDownloadProgress',
     'onThemePreferencesChange', 'onWorkspaceThemeChange',
     'onDeepLinkNavigate', 'onStatusesChanged', 'onLabelsChanged', 'onAutomationsChanged',

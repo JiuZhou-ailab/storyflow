@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 import {
   findRetryTargetUserMessage,
+  runRetry,
   getErrorMessageBody,
   handleErrorMessageAction,
   type ErrorMessageAction,
@@ -122,4 +123,22 @@ describe('findRetryTargetUserMessage', () => {
       { id: 'u1', role: 'user', content: 'hello', timestamp: 1 },
     ], 'missing-error')).toBeUndefined()
   })
+})
+
+it('locks retries by error id through restore and send, then unlocks even on failure', async () => {
+  const read = Promise.withResolvers<void>()
+  const send = Promise.withResolvers<void>()
+  const retry = mock(async () => { await read.promise; await send.promise })
+  const busy = mock((_value: boolean) => {})
+  const pending = runRetry('e1', retry, busy)
+  await runRetry('e1', retry, busy)
+  read.resolve()
+  await runRetry('e1', retry, busy)
+  expect(retry).toHaveBeenCalledTimes(1)
+  await runRetry('e2', () => {}, () => {})
+  send.reject(Error('offline'))
+  await expect(pending).rejects.toThrow('offline')
+  expect(busy.mock.calls).toEqual([[true], [false]])
+  await runRetry('e1', () => {}, busy)
+  expect(busy).toHaveBeenCalledTimes(4)
 })

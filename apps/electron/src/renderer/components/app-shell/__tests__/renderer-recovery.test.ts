@@ -47,7 +47,7 @@ function activation(api: Record<string, unknown> = {}) {
     workspaceSwitchInFlightRef: { current: null as string | null }, lastLoadedSessionsWorkspaceRef: { current: null },
     loadSessionsInFlightRef: { current: null as symbol | null },
     hydrationSourceRef: { current: undefined as SessionCreationSource | undefined },
-    pendingCreatedWorkspaceRef: { current: null }, sessionDraftsRef: { current: new Map() },
+    pendingCreatedWorkspaceRef: { current: null },
     setOpeningWorkspace: opening.set, setWorkspaceOpenError: error.set, setStartupError() {},
     requestDocumentLeave: async () => true, withTimeout: (promise: Promise<any>) => promise,
     WORKSPACE_SWITCH_RPC_TIMEOUT_MS: 5000, FREE_CONVERSATION_WORKSPACE_ID: 'free', windowWorkspaceId: null,

@@ -10,11 +10,19 @@
  * interactive cards, attachments, and Markdown→post rich-text formatting.
  */
 
+import {
+  markOutboundMessageSent,
+  markOutboundTokenRequestFailed,
+  outboundHttp,
+  outboundSignal,
+  skipCardFallback,
+} from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import * as lark from '@larksuiteoapi/node-sdk'
+import { EditRejectedError } from '../../types'
 import type {
   PlatformAdapter,
   PlatformConfig,
@@ -132,7 +140,7 @@ interface LarkClient {
       update: (args: {
         path: { message_id: string }
         data: { msg_type: string; content: string }
-      }) => Promise<unknown>
+      }) => Promise<{ code?: number } | null>
       patch: (args: {
         path: { message_id: string }
         data: { content: string }
@@ -149,6 +157,10 @@ interface LarkClient {
       }) => Promise<{ image_key?: string } | null>
     }
   }
+}
+
+function isMessageCreateRequest(opts: { url?: string; method?: string }): boolean {
+  return opts.method?.toUpperCase() === 'POST' && /\/im\/v1\/messages(?:$|\/)/.test(opts.url ?? '')
 }
 
 /**
@@ -194,6 +206,7 @@ interface LarkCardActionEvent {
 }
 
 export class LarkAdapter implements PlatformAdapter {
+  readonly perRequestTimeout = true
   readonly platform = 'lark' as const
   readonly capabilities: AdapterCapabilities = {
     messageEditing: true,
@@ -240,10 +253,35 @@ export class LarkAdapter implements PlatformAdapter {
     const sdkDomain = resolveLarkDomain(creds.domain)
 
     // Construct REST client (sends + lookups go through this).
+    // The SDK interceptor unwraps Axios responses to the body expected by
+    // HttpInstance, which Axios's generic return type cannot express.
+    const http = lark.defaultHttpInstance as lark.HttpInstance
+    const signalOptions = (signal?: AbortSignal) => ({ signal })
     this.client = new lark.Client({
       appId: creds.appId,
       appSecret: creds.appSecret,
       domain: sdkDomain,
+      // Keep the SDK's response interceptors. Message APIs use request()
+      // and tenant token acquisition uses post(). Never mutate global defaults.
+      httpInstance: {
+        ...http,
+        request: opts => outboundHttp(signal => http.request({ ...opts, ...signalOptions(signal) })).then(result => {
+          if (isMessageCreateRequest(opts)) markOutboundMessageSent()
+          return result
+        }),
+        post: (url, data, opts) => outboundHttp(signal => http.post(
+          url,
+          data,
+          { ...opts, ...signalOptions(signal) },
+        )).catch(error => {
+          // The SDK catches token lookup failures and turns them into an
+          // unhelpful destructuring error before the message request. Keep the
+          // fact in this request's AsyncLocalStorage scope so card fallback can
+          // distinguish it from a card request whose delivery is unknown.
+          markOutboundTokenRequestFailed()
+          throw error
+        }),
+      },
       loggerLevel: lark.LoggerLevel.warn,
     }) as unknown as LarkClient
 
@@ -338,6 +376,7 @@ export class LarkAdapter implements PlatformAdapter {
       data: { receive_id: channelId, msg_type: msgType, content },
     })
     const messageId = result?.data?.message_id ?? ''
+    outboundSignal()?.throwIfAborted()
     if (messageId) this.sentMsgTypes.set(messageId, msgType)
     return { platform: 'lark', channelId, messageId }
   }
@@ -385,12 +424,15 @@ export class LarkAdapter implements PlatformAdapter {
     }
 
     try {
-      await this.client.im.message.update({
+      const result = await this.client.im.message.update({
         path: { message_id: messageId },
         data: { msg_type: msgType, content },
       })
+      if (result?.code) throw result
     } catch (err: unknown) {
-      if (isLarkEditExpiredError(err)) return
+      if (isLarkEditExpiredError(err)) {
+        throw new EditRejectedError('Lark message can no longer be edited', { cause: err })
+      }
       throw err
     }
   }
@@ -443,6 +485,8 @@ export class LarkAdapter implements PlatformAdapter {
         buttonCount: Math.min(buttons.length, LARK_MAX_BUTTONS),
       })
     } catch (err: unknown) {
+      outboundSignal()?.throwIfAborted()
+      if (skipCardFallback(err)) throw err
       // The SDK wraps every error in axios's `AxiosError`. The actual
       // Lark-side reason (code + msg) lives at `err.response.data`, NOT at
       // the top level — extract it so the log line is actually useful.
@@ -491,6 +535,7 @@ export class LarkAdapter implements PlatformAdapter {
       throw err
     }
 
+    outboundSignal()?.throwIfAborted()
     if (messageId) {
       this.sentMsgTypes.set(messageId, 'interactive')
       // Patch with the real message_id baked into each button's value so card
@@ -575,6 +620,7 @@ export class LarkAdapter implements PlatformAdapter {
     })
     const messageId = result?.data?.message_id ?? ''
 
+    outboundSignal()?.throwIfAborted()
     // Lark can't combine caption + file in one message. If the caller wants a
     // caption, send it as a follow-up text message (best-effort).
     if (caption) {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'bun:test'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
 import {
   CONTENT_PERSIST_CAP,
+  loadDraftFiles,
+  seedDraftFiles,
   attachmentFromContentRef,
   isAbsolutePath,
   toDraftRef,
@@ -128,5 +130,35 @@ describe('attachmentFromContentRef', () => {
   it('returns null for refs without content (Track P case — caller must use RPC instead)', () => {
     const restored = attachmentFromContentRef({ path: '/Users/me/a.png', name: 'a.png' })
     expect(restored).toBeNull()
+  })
+})
+
+describe('composer recovery', () => {
+  it('merges delayed reads without resurrecting removals or dropping a new same-path file', async () => {
+    const original = makeAttachment()
+    const removed = makeAttachment({ path: '/old', name: 'old' })
+    const seed = seedDraftFiles([toDraftRef(original)!, toDraftRef(removed)!])
+    const read = Promise.withResolvers<FileAttachment>()
+    const pending = loadDraftFiles(seed, () => read.promise)
+    const added = makeAttachment({ base64: 'NEW' })
+    const edited = [seed[0], added]
+    expect(edited.map(toDraftRef)).toEqual([toDraftRef(original), toDraftRef(added)])
+    read.resolve(original)
+    const merge = await pending
+    expect(merge(edited)).toEqual([original, added])
+    expect(merge([])).toEqual([])
+  })
+
+  it('keeps missing files named, removable and persistable after null or failed reads', async () => {
+    const refs = [{ path: '/a', name: 'a' }, { path: '/b', name: 'b' }]
+    const seed = seedDraftFiles(refs)
+    const merge = await loadDraftFiles(seed, async path => {
+      if (path === '/b') throw Error('moved')
+      return null
+    })
+    const missing = merge(seed)
+    expect(missing.map(file => file.draftStatus)).toEqual(['missing', 'missing'])
+    expect(missing.map(toDraftRef)).toEqual(refs)
+    expect(missing.slice(1).map(toDraftRef)).toEqual([refs[1]])
   })
 })

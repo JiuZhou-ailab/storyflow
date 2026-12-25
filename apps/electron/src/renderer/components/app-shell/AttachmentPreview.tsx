@@ -2,13 +2,13 @@ import { useTranslation } from "react-i18next"
 import { X, Image as ImageIcon } from "lucide-react"
 import { Spinner, FileTypeIcon, getFileTypeLabel } from "@craft-agent/ui"
 import { cn } from "@/lib/utils"
-import type { FileAttachment } from "../../../shared/types"
+import type { DraftFile } from "@/lib/drafts"
 
 // Re-export for backward compatibility
 export { FileTypeIcon, getFileTypeLabel }
 
 interface AttachmentPreviewProps {
-  attachments: FileAttachment[]
+  attachments: DraftFile[]
   onRemove: (index: number) => void
   disabled?: boolean
   loadingCount?: number
@@ -54,7 +54,7 @@ function LoadingBubble() {
 }
 
 interface AttachmentBubbleProps {
-  attachment: FileAttachment
+  attachment: DraftFile
   onRemove: () => void
   disabled?: boolean
 }
@@ -92,7 +92,17 @@ function AttachmentBubble({ attachment, onRemove, disabled }: AttachmentBubblePr
         </button>
       )}
 
-      {isImage ? (
+      {attachment.draftStatus ? (
+        <div className="h-16 flex items-center gap-2 rounded-lg bg-foreground/5 px-3">
+          {attachment.draftStatus === 'loading' && <Spinner />}
+          <div className="max-w-40 text-xs">
+            <div className="truncate" title={attachment.path}>{attachment.name}</div>
+            <div className="text-destructive" role="status">
+              {attachment.draftStatus === 'missing' ? t('chatInput.missingAttachment') : t('common.loading')}
+            </div>
+          </div>
+        </div>
+      ) : isImage ? (
         /* IMAGE: Square thumbnail only */
         <div className="h-16 w-16 rounded-[8px] overflow-hidden bg-background shadow-minimal">
           {imageSrc ? (

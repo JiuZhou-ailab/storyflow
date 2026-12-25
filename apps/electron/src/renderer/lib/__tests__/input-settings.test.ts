@@ -3,7 +3,7 @@
 // pos: Keeps chat UI setting reads from duplicating mount-time IPC calls
 
 import { afterEach, describe, expect, it } from 'bun:test'
-import { loadSendMessageKeySetting } from '../input-settings'
+import { loadSendMessageKeySetting, saveSendMessageKeySetting, subscribeSendMessageKey } from '../input-settings'
 
 describe('loadSendMessageKeySetting', () => {
   const originalWindow = globalThis.window
@@ -51,5 +51,25 @@ describe('loadSendMessageKeySetting', () => {
 
     await expect(loadSendMessageKeySetting()).resolves.toBe('enter')
     expect(calls).toBe(2)
+  })
+
+  it('updates mounted inputs and ignores older reads and unsubscribed inputs', async () => {
+    let release!: (value: 'enter') => void
+    globalThis.window = {
+      electronAPI: {
+        getSendMessageKey: () => new Promise(resolve => { release = resolve }),
+        setSendMessageKey: async () => {},
+      },
+    } as unknown as typeof window
+
+    const keys: string[] = []
+    const unsubscribe = subscribeSendMessageKey(key => keys.push(key))
+    const initial = loadSendMessageKeySetting()
+    await saveSendMessageKeySetting('cmd-enter')
+    release('enter')
+    await initial
+    unsubscribe()
+    await saveSendMessageKeySetting('enter')
+    expect(keys).toEqual(['cmd-enter'])
   })
 })
