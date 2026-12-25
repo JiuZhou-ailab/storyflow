@@ -8,13 +8,13 @@ const JWT_TAIL = /\.[\w-]+\.[\w-]+/y
 
 // Names accept namespace prefixes, flags and case variations. Plain "key"
 // belongs to a credential only in a query or as part of a compound name.
-const FIELD = /(?:api[-_]?key|(?:private|secret(?:[-_]?access)?)[-_]?key|token|secret|password|passwd|(?:^|[-_])pwd|cookie|authorization)$/i
+const FIELD = /(?:api[-_]?key|(?:private|secret(?:[-_]?access)?)[-_]?key|token|secret|password|passwd|(?:^|[-_\d])pwd|cookie|authorization)$/i
 const KEY_SUFFIX = /(?:api|private|secret(?:[-_]access)?)$/i
 const KEY_WORD = /[ \t.]+(?:access[ \t.]+)?key\b/iy
 const PROVIDED = /[ \t]+provided\b/iy
 const SEPARATOR = /[\\'"\s]*(?::|=>?)\s*/y
 const SCHEME = /(?:bearer|basic|token)\s+/iy
-const STANDALONE_SCHEME = /^(?:bearer|basic)$/i
+const STANDALONE_SCHEME = /(?:^|-)(?:bearer|basic)$/i
 const SPACE = /[ \t]+/y
 const LINE_REST = /[^\r\n]*/y
 const PLAIN_VALUE = /[^\s,;&"']+/y
@@ -27,7 +27,6 @@ function matchEnd(pattern: RegExp, text: string, start: number): number {
 
 function fieldValueStart(text: string, start: number, word: string): number {
   const end = start + word.length
-  if (text.startsWith('://', end)) return end
   let nameEnd = end
   if (KEY_SUFFIX.test(word)) nameEnd = matchEnd(KEY_WORD, text, end)
   const queryKey = (text[start - 1] === '?' || text[start - 1] === '&') && /^key$/i.test(word)
@@ -40,20 +39,31 @@ function fieldValueStart(text: string, start: number, word: string): number {
   return scheme || word.startsWith('--') ? matchEnd(SPACE, text, end) : end
 }
 
-// Preserve known messages only as complete lines. Only token settings
-// admit public scalar values independently of the surrounding message.
+// Match diagnostic words against the entire value, allowing terminal punctuation.
+// Longer messages without an unambiguous value still require a complete line.
+const FIELD_STATUS = /^(?:expected|expired|missing)\.?$/i
+const SCHEME_DESCRIPTION = /^(?:authentication|plan)\.?$/i
+const REQUIRED_FLAG = /is[ \t]+required\.?(?=$|[\s"'),;])/iy
 const DIAGNOSTIC_LINES = new Set([
   'session cookie: missing', 'cookie: missing', 'api key: missing', 'secret: not found',
-  'missing bearer token', 'bearer authentication required', 'token: expired',
-  'invalid token: expected string', 'invalid_token: the access token expired',
+  'missing bearer token', 'invalid_token: the access token expired',
 ])
 const SYNTAX_ERROR = /^unexpected token\s*:\s*(?:in json|(["'])[a-z]{1,16}\1|\})$/
 const TOKEN_SETTING = /^(?:-?\d+(?:\.\d+)?|null|true|false|<\/?[a-z_-]+>)$/i
 
 function isDiagnostic(text: string, field: number, word: string, start: number, end: number): boolean {
   if (end - field > DIAGNOSTIC_WINDOW) return false
-  if (/token$/i.test(word)) {
-    let value = text.slice(start, end)
+  const name = word.toLowerCase()
+  const separator = text.slice(field + word.length, start)
+  let value = text.slice(start, end)
+  if ((name === 'token' || name === 'secret') && /^\s*:\s*$/.test(separator) && FIELD_STATUS.test(value)) {
+    return true
+  }
+  if (/^[ \t]+$/.test(separator)) {
+    if ((name === 'bearer' || name === 'basic') && SCHEME_DESCRIPTION.test(value)) return true
+    if (name === '--token' && matchEnd(REQUIRED_FLAG, text, start) > start) return true
+  }
+  if (name.endsWith('token')) {
     if (value.length >= 2 && /["']/.test(value[0]) && value[0] === value.at(-1)) {
       value = value.slice(1, -1)
     }
