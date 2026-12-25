@@ -9,8 +9,9 @@ import { coerceInputText } from './input-text'
 
 const SAVE_DELAY_MS = 500
 
-const sameAttachmentRef = (a: DraftAttachmentRef, b: DraftAttachmentRef) =>
-  a.path === b.path && a.name === b.name && JSON.stringify(a.content) === JSON.stringify(b.content)
+const sameAttachment = (a: DraftFile, b: DraftFile) =>
+  a.path === b.path && a.name === b.name && a.type === b.type
+  && a.mimeType === b.mimeType && a.size === b.size
 
 // Counting edits, rather than comparing text, keeps a draft the user retyped word for word.
 interface DraftRevision {
@@ -26,8 +27,8 @@ export interface DraftClaim {
   readonly revision: DraftRevision
   /** The text and attachments handed to the send, used to preserve later additions. */
   readonly text: string
-  readonly attachments: readonly DraftAttachmentRef[]
-  readonly viewEpoch: number
+  readonly attachments: readonly DraftFile[]
+  readonly textEditStart: number
   readonly editContext?: ContentBadge
 }
 
@@ -58,7 +59,7 @@ export class SessionDrafts {
   private revisions = new Map<string, DraftRevision>()
   private saves = new Map<string, ReturnType<typeof setTimeout>>()
   private views = new Map<string, Set<DraftView>>()
-  private viewEpochs = new Map<string, number>()
+  private textEdits = new Map<string, { revision: number; from: string; to: string }[]>()
   private claims = new Set<DraftClaim>()
   private compacting = new Map<string, DraftClaim>()
   private unconfirmed = new Map<string, { sessionId: string; receipt: SendReceipt }>()
@@ -72,6 +73,7 @@ export class SessionDrafts {
 
   load(drafts: Record<string, SessionDraft>) {
     this.editContexts.clear()
+    this.textEdits.clear()
     this.drafts = new Map(Object.entries(drafts))
   }
 
@@ -91,8 +93,13 @@ export class SessionDrafts {
 
   setText(sessionId: string, value: string) {
     const text = coerceInputText(value)
-    if (text === this.getText(sessionId)) return
+    const previous = this.getText(sessionId)
+    if (text === previous) return
     this.put(sessionId, { text, attachments: this.getAttachmentRefs(sessionId) }, 'text')
+    this.textEdits.set(sessionId, [
+      ...(this.textEdits.get(sessionId) ?? []),
+      { revision: this.revision(sessionId).text, from: previous, to: text },
+    ])
     this.scheduleSave(sessionId)
   }
 
@@ -127,12 +134,12 @@ export class SessionDrafts {
     for (const [id, entry] of this.unconfirmed) if (entry.sessionId === sessionId) this.unconfirmed.delete(id)
     for (const claim of this.claims) if (claim.sessionId === sessionId) this.claims.delete(claim)
     this.editContexts.delete(sessionId)
+    this.textEdits.delete(sessionId)
     this.compacting.delete(sessionId)
     this.rewinds.delete(sessionId)
   }
 
   attachView(sessionId: string, view: DraftView): () => void {
-    this.viewEpochs.set(sessionId, (this.viewEpochs.get(sessionId) ?? 0) + 1)
     const views = this.views.get(sessionId) ?? new Set()
     this.views.set(sessionId, views.add(view))
     return () => {
@@ -172,8 +179,8 @@ export class SessionDrafts {
     const claim: DraftClaim = {
       sessionId, scope, revision: this.revision(sessionId),
       text: this.getText(sessionId),
-      attachments: this.getAttachmentRefs(sessionId).map(ref => ({ ...ref })),
-      viewEpoch: this.viewEpochs.get(sessionId) ?? 0,
+      attachments: this.snapshot(sessionId).attachments.map(file => ({ ...file })),
+      textEditStart: this.textEdits.get(sessionId)?.length ?? 0,
       editContext: scope === 'composer' ? this.editContexts.get(sessionId) : undefined,
     }
     this.claims.add(claim)
@@ -302,37 +309,42 @@ export class SessionDrafts {
     this.revisions.set(sessionId, revision)
   }
 
-  private clearIfUnedited({ sessionId, scope, revision, text: sentText, attachments: sentAttachments, viewEpoch }: DraftClaim) {
+  private clearIfUnedited({ sessionId, scope, revision, text: sentText, attachments: sentAttachments, textEditStart }: DraftClaim) {
     this.io.flush(sessionId)
     const current = this.revision(sessionId)
     const currentText = this.getText(sessionId)
-    const currentAttachments = this.getAttachmentRefs(sessionId)
-    const sameView = (this.viewEpochs.get(sessionId) ?? 0) === viewEpoch
-    const textWasAppended = sameView
-      && current.text !== revision.text
-      && currentText !== sentText && currentText.startsWith(sentText)
+    const currentAttachments = this.snapshot(sessionId).attachments
+    const textWasAppended = this.textEditsSince(textEditStart, sessionId, sentText)
 
     // A plain append is safe to split from the sent prefix. Any edit inside the
     // sent text keeps the whole value because the boundary can no longer be known.
     const text = current.text === revision.text
       ? ''
-      : textWasAppended
+      : textWasAppended && currentText.startsWith(sentText)
         ? currentText.slice(sentText.length)
         : currentText
     const attachments = current.attachments === revision.attachments
       ? (current.text === revision.text || textWasAppended ? [] : currentAttachments)
-      : this.appendedAttachments(currentAttachments, sentAttachments)
+      : textWasAppended || current.text === revision.text
+        ? this.appendedAttachments(currentAttachments, sentAttachments)
+        : currentAttachments
 
     if (scope === 'text') {
       this.setText(sessionId, text)
       this.show(sessionId, { text })
       return
     }
-    this.replace(sessionId, { text, attachments: seedDraftFiles(attachments) })
+    this.replace(sessionId, { text, attachments })
   }
 
-  private appendedAttachments(current: DraftAttachmentRef[], sent: readonly DraftAttachmentRef[]) {
-    if (sent.length > current.length || sent.some((ref, index) => !sameAttachmentRef(ref, current[index]!))) return current
+  private textEditsSince(start: number, sessionId: string, sentText: string) {
+    const edits = this.textEdits.get(sessionId)?.slice(start) ?? []
+    return edits.length > 0 && edits.every(({ from, to }) =>
+      from.startsWith(sentText) && to.startsWith(sentText) && to.length >= from.length)
+  }
+
+  private appendedAttachments(current: DraftFile[], sent: readonly DraftFile[]) {
+    if (sent.length > current.length || sent.some((ref, index) => !sameAttachment(ref, current[index]!))) return current
     return current.slice(sent.length)
   }
 

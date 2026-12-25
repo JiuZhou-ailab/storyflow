@@ -48,14 +48,14 @@ test('an appended attachment made while sending survives without repeating the s
   expect(content()).toEqual({ text: '', files: ['b.txt'] })
 })
 
-test('a replacement after switching composers keeps the complete draft', () => {
+test('an append after switching composers removes only the sent prefix', () => {
   const detach = drafts.attachView('s1', { getAttachments: () => [], show: () => {} })
   const draft = drafts.claim('s1', 'composer')
   detach()
   drafts.attachView('s1', { getAttachments: () => [], show: () => {} })
   drafts.setText('s1', 'hello, and more')
   drafts.accept({ draft })
-  expect(content()).toEqual({ text: 'hello, and more', files: ['a.txt'] })
+  expect(content()).toEqual({ text: ', and more', files: [] })
 })
 
 test('an edit inside the sent text keeps the whole draft', () => {
@@ -72,6 +72,14 @@ test('an edit inside the sent text keeps the whole draft', () => {
     drafts.accept({ draft })
     expect(content()).toEqual(expected)
   }
+})
+
+test('an ambiguous text edit keeps appended attachments with the full draft', () => {
+  const draft = drafts.claim('s1', 'composer')
+  drafts.setText('s1', 'rewritten')
+  drafts.setAttachments('s1', [file('a.txt'), file('b.txt')])
+  drafts.accept({ draft })
+  expect(content()).toEqual({ text: 'rewritten', files: ['a.txt', 'b.txt'] })
 })
 
 test('a confirmation only touches the conversation that sent it', () => {
