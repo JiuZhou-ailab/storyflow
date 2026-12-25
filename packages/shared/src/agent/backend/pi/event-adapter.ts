@@ -121,11 +121,6 @@ export class PiEventAdapter {
     this.blockReasons.set(id, reason);
   }
 
-  accumulateOutput(id: string, delta: string): void {
-    const current = this.commandOutput.get(id) || '';
-    this.commandOutput.set(id, current + delta);
-  }
-
   private consumeBlockReason(...keys: string[]): string | undefined {
     for (const key of keys) {
       const reason = this.blockReasons.get(key);
@@ -390,7 +385,7 @@ export class PiEventAdapter {
         const eventMetadata = event as { sdkTurnAnchor?: string; contextWindow?: number };
         const sdkTurnAnchor = eventMetadata.sdkTurnAnchor;
         if (msg?.role !== 'assistant') break;
-        const hasText = !!this.extractTextFromMessage(event.message)?.trim();
+        const hasText = !!this.extractContentText(event.message)?.trim();
         this.outcome = { stopReason: msg.stopReason, model: msg.model, status:
           msg.stopReason === 'aborted' ? 'cancelled' : msg.stopReason === 'error' ? 'failed'
           : msg.stopReason === 'length' || (!hasText && msg.stopReason !== 'toolUse') ? 'incomplete' : 'completed' };
@@ -456,7 +451,7 @@ export class PiEventAdapter {
         }
 
         // Extract text content from the final assistant message
-        const textContent = this.extractTextFromMessage(event.message);
+        const textContent = this.extractContentText(event.message);
         this.pendingOverflowError = null;
         // Pi SDK stopReason: 'toolUse' means the model will call tools next (intermediate commentary),
         // 'stop'/'end_turn' means final response. Same logic as Claude's stop_reason === 'tool_use'.
@@ -532,31 +527,27 @@ export class PiEventAdapter {
       }
 
       case 'tool_execution_update': {
-        // Accumulate partial output for streaming tool results
-        const partialResult = event.partialResult;
-        if (partialResult && typeof partialResult === 'object') {
-          const content = (partialResult as { content?: Array<{ type: string; text?: string }> }).content;
-          if (Array.isArray(content)) {
-            for (const part of content) {
-              if (part.type === 'text' && part.text) {
-                this.accumulateOutput(event.toolCallId, part.text);
-              }
-            }
-          }
-        }
+        const { toolCallId, partialResult } = event;
+        const text = this.extractContentText(partialResult);
+        if (!text) break;
+
+        // Pi Bash sends a snapshot of the current output window, which can
+        // shift after truncation. Other tools retain the delta contract.
+        const toolName = this.toolNames.get(toolCallId) ?? this.resolveToolName(event.toolName);
+        const previous = toolName === 'Bash' ? '' : this.commandOutput.get(toolCallId) ?? '';
+        this.commandOutput.set(toolCallId, previous + text);
         break;
       }
 
       case 'tool_execution_end': {
         const toolCallId = event.toolCallId;
-        const resolvedToolName = this.toolNames.get(toolCallId) || 'tool';
+        const resolvedToolName = this.toolNames.get(toolCallId) ?? this.resolveToolName(event.toolName ?? 'tool');
         this.toolNames.delete(toolCallId);
 
         // Check for block reason
         const blockReason = this.consumeBlockReason(toolCallId, resolvedToolName);
 
-        // Use accumulated output from partial results if available
-        const accumulatedOutput = this.consumeOutput(toolCallId);
+        const progress = this.consumeOutput(toolCallId);
 
         const resultDetails = event.result && typeof event.result === 'object'
           ? (event.result as {
@@ -572,12 +563,15 @@ export class PiEventAdapter {
         const isSubagentResult = isPiSubagentDetails(resultDetails);
         let result: string;
 
-        if (accumulatedOutput && !isSubagentResult) {
-          result = accumulatedOutput;
-        } else if (blockReason) {
+        if (blockReason) {
           result = blockReason;
-        } else {
+        } else if (isSubagentResult) {
           result = this.extractToolResult(event.result, isError);
+        } else if (resolvedToolName === 'Bash') {
+          // Only the final result includes exit status and truncation notices.
+          result = this.extractToolResult(event.result, isError, progress);
+        } else {
+          result = progress ?? this.extractToolResult(event.result, isError);
         }
 
         // After tool completion, the assistant may generate new text
@@ -762,10 +756,10 @@ export class PiEventAdapter {
   }
 
   /**
-   * Extract text content from a Pi AgentMessage.
+   * Extract text content from a Pi message or tool update.
    * Pi messages use the pi-ai Message format with content arrays.
    */
-  private extractTextFromMessage(message: unknown): string | null {
+  private extractContentText(message: unknown): string | null {
     if (!message || typeof message !== 'object') return null;
 
     const msg = message as {
@@ -790,9 +784,9 @@ export class PiEventAdapter {
   /**
    * Extract a string result from Pi tool execution result.
    */
-  private extractToolResult(result: unknown, isError: boolean): string {
+  private extractToolResult(result: unknown, isError: boolean, fallback?: string): string {
     if (!result) {
-      return isError ? 'Tool execution failed' : 'Success';
+      return fallback ?? (isError ? 'Tool execution failed' : 'Success');
     }
 
     if (typeof result === 'string') return result;
@@ -808,6 +802,7 @@ export class PiEventAdapter {
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text!);
       if (texts.length > 0) return texts.join('\n');
+      if (fallback) return fallback;
     }
 
     // Fall back to JSON
