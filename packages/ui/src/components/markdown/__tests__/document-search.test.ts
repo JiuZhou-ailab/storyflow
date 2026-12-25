@@ -3,7 +3,7 @@ import { Editor } from '@tiptap/core'
 import { Fragment } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
-import { locateDocumentSearch } from '../document-search'
+import { hasSearchAnchor, locateDocumentSearch, locateSourceSearch } from '../document-search'
 
 describe('source search navigation', () => {
   it('reveals the source occurrence through Markdown structure, not visual lines', () => {
@@ -39,5 +39,22 @@ describe('source search navigation', () => {
     const withTrailingParagraph = editor.state.doc.copy(editor.state.doc.content.append(Fragment.from(editor.schema.nodes.paragraph!.create())))
     expect(locateDocumentSearch(source, target, withTrailingParagraph, parse).status).toBe('relocated')
     editor.destroy()
+  })
+
+  it('keeps the selected hit valid when text is inserted before it, but not when it is deleted', () => {
+    const target = { lineNumber: 2, query: '春风', snippet: '这里有春风吹过', requestId: 'test' }
+    const original = '开头\n这里有春风吹过\n结尾'
+    const selected = locateSourceSearch(original, target)
+    expect(selected.status).toBe('located')
+    expect(hasSearchAnchor('开头\n这里有一阵春风吹过\n结尾', selected.anchor)).toBe(true)
+    expect(hasSearchAnchor('新行\n开头\n这里有春风吹过\n结尾', selected.anchor)).toBe(true)
+    expect(hasSearchAnchor('开头\n这里没有了\n别处有春风', selected.anchor)).toBe(false)
+  })
+
+  it('does not revive a missed search when the query appears later', () => {
+    const target = { lineNumber: 1, query: '春风', snippet: '没有命中', requestId: 'test' }
+    const selected = locateSourceSearch('没有命中', target)
+    expect(selected.status).toBe('missing')
+    expect(hasSearchAnchor('没有命中\n后来出现春风', selected.anchor)).toBe(false)
   })
 })

@@ -282,5 +282,5 @@ export {
   type IconProps,
 } from './components/icons'
 
-export type { DocumentSearchTarget, DocumentSearchLocation } from './components/markdown/document-search'
-export { locateSourceSearch } from './components/markdown/document-search'
+export type { DocumentSearchTarget, DocumentSearchLocation, DocumentSearchAnchor } from './components/markdown/document-search'
+export { hasSearchAnchor, locateSourceSearch } from './components/markdown/document-search'

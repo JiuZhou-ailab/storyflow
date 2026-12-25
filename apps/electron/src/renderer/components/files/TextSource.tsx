@@ -3,7 +3,7 @@
 // pos: File view only; content ownership and persistence belong to its caller
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
+import { hasSearchAnchor, locateSourceSearch, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
 // The first attempt consumes the jump, even on a miss. A hidden Markdown
@@ -17,12 +17,15 @@ export function useSourceSearch(content: string, target?: DocumentSearchRequest)
   return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
 }
 
-export function searchNotice(location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
-  // A new occurrence after the jump was never selected.
-  if (location?.status === 'relocated' && result && result.status !== 'not-visible' && result.from !== location.from) {
-    return 'missing'
-  }
-  return location?.status
+export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+  if (!result) return location?.status
+  // A search that did not select anything remains a miss even if the query is
+  // later typed into the document. The next explicit search gets a new result.
+  if (result.status === 'missing') return 'missing'
+  if (result.status === 'not-visible') return 'not-visible'
+  // The selected occurrence is identified by its surrounding text, rather than
+  // its offset. Edits before it therefore do not make a valid hit stale.
+  return hasSearchAnchor(content, result.anchor) ? undefined : 'missing'
 }
 
 export type SourcePositions = Map<string, {
@@ -89,7 +92,7 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
   }, [searchTarget, location])
-  const status = searchNotice(location, searchTarget?.result)
+  const status = searchNotice(content, location, searchTarget?.result)
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.
   const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`

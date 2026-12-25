@@ -26,4 +26,5 @@ export { TiptapMarkdownEditor, type TiptapMarkdownEditorHandle, type TiptapMarkd
 export { requiresSourceView, splitFrontmatter } from './manuscript-source'
 export type { TiptapSelectionAiRequest, TiptapSelectionChatRequest } from './TiptapBubbleMenus'
 
-export type { DocumentSearchTarget, DocumentSearchLocation } from './document-search'
+export { hasSearchAnchor } from './document-search'
+export type { DocumentSearchTarget, DocumentSearchLocation, DocumentSearchAnchor } from './document-search'

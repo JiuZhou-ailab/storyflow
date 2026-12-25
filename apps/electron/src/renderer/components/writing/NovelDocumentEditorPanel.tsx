@@ -77,7 +77,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   }, [searchTarget, sourceLocation])
   const result = searchTarget?.result
   const searchStatus = result?.status === 'not-visible' ? result.status
-    : result && searchNotice(sourceLocation, result)
+    : result && searchNotice(content, sourceLocation, result)
   // Decided when text is loaded or changed outside. This editor's own snapshot coming
   // back as `content` must not lock the view while the author is typing.
   const emittedSnapshot = React.useRef<string | null>(null)

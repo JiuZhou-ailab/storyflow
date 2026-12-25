@@ -17,6 +17,41 @@ export interface DocumentSearchLocation {
   status: 'located' | 'relocated' | 'missing' | 'not-visible'
   from?: number
   to?: number
+  /** Context captured at the time the search result was selected. */
+  anchor?: DocumentSearchAnchor
+}
+
+export interface DocumentSearchAnchor {
+  match: string
+  before: string
+  after: string
+}
+
+const SEARCH_ANCHOR_CONTEXT = 96
+
+function makeAnchor(source: string, from: number, to: number): DocumentSearchAnchor {
+  return {
+    match: source.slice(from, to),
+    before: source.slice(Math.max(0, from - SEARCH_ANCHOR_CONTEXT), from),
+    after: source.slice(to, to + SEARCH_ANCHOR_CONTEXT),
+  }
+}
+
+/** Whether the selected occurrence still exists after edits to the source. */
+export function hasSearchAnchor(source: string, anchor?: DocumentSearchAnchor): boolean {
+  if (!anchor) return false
+  if (!anchor.match) return false
+  const pattern = new RegExp(anchor.match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+  for (const match of source.matchAll(pattern)) {
+    const from = match.index!
+    const to = from + match[0].length
+    const beforeWindow = source.slice(Math.max(0, from - anchor.before.length - SEARCH_ANCHOR_CONTEXT), from)
+    const afterWindow = source.slice(to, to + anchor.after.length + SEARCH_ANCHOR_CONTEXT)
+    const beforeMatches = !anchor.before || beforeWindow.includes(anchor.before)
+    const afterMatches = !anchor.after || afterWindow.includes(anchor.after)
+    if (beforeMatches && afterMatches) return true
+  }
+  return false
 }
 
 export function locateSourceSearch(source: string, target: DocumentSearchTarget): DocumentSearchLocation {
@@ -35,7 +70,12 @@ export function locateSourceSearch(source: string, target: DocumentSearchTarget)
     ? matches.find(match => match.index! >= start && match.index! + match[0].length <= start + line.length)
     : undefined
   const match = original ?? matches[0]!
-  return { status: original ? 'located' : 'relocated', from: match.index!, to: match.index! + match[0].length }
+  return {
+    status: original ? 'located' : 'relocated',
+    from: match.index!,
+    to: match.index! + match[0].length,
+    anchor: makeAnchor(source, match.index!, match.index! + match[0].length),
+  }
 
 }
 
