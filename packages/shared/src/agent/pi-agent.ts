@@ -123,6 +123,10 @@ export class PiAgent extends PiAgentToolHost {
       if (compactMatch) {
         const customInstructions = compactMatch[1]?.trim() || undefined;
         const compactResult = await this.requestCompact(customInstructions);
+        // Stop can race the compact RPC after the subprocess has already
+        // produced its result. The stop owns the turn in that case, so do not
+        // publish a success or failure from the stale compact continuation.
+        if (epoch !== this.queryCancellationEpoch) return;
         if (compactResult) {
           yield {
             type: 'info',
@@ -245,6 +249,7 @@ export class PiAgent extends PiAgentToolHost {
       }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
+      if (epoch !== this.queryCancellationEpoch) return;
 
       const errorObj = error instanceof Error ? error : new Error(String(error));
       // Executable paths and local startup errors can contain provider error keywords.

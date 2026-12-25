@@ -38,6 +38,8 @@ import { createLogger } from '../../../utils/debug.ts';
  * raw stack until the upstream fix lands. See plans/fix-pi-gpt-compaction.md.
  */
 const SDK_AUTOCOMPACT_RACE_SIGNATURE = /_autoCompactionAbortController\.signal/;
+const CONTEXT_OVERFLOW_RECOVERY_FAILURE =
+  'Context overflow recovery failed after one compact-and-retry attempt.';
 
 /**
  * Combined event type the adapter can handle.
@@ -110,6 +112,10 @@ export class PiEventAdapter {
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
+  // Pi's preflight recovery check runs before agent_start. An exhausted-
+  // recovery event before that boundary belongs to the previous turn, while
+  // the same event after agent_start is a real failure this turn.
+  private agentStarted = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
@@ -284,6 +290,7 @@ export class PiEventAdapter {
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
     this.pendingOverflowError = null;
+    this.agentStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
   }
 
@@ -297,7 +304,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'agent_start':
-        // Internal — agent run has started
+        // Pi performs its preflight overflow check before this event.
+        this.agentStarted = true;
         break;
 
       case 'agent_end':
@@ -348,7 +356,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'message_start':
-        // Pi SDK emits message_start for user messages too — skip non-assistant
+        // Pi SDK emits message_start for user messages too. They are not the
+        // lifecycle boundary for overflow recovery, so skip them here.
         break;
 
       case 'message_update': {
@@ -631,6 +640,7 @@ export class PiEventAdapter {
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        if (compactionEvent.aborted) break;
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',
@@ -655,6 +665,15 @@ export class PiEventAdapter {
             };
           }
         } else if (compactionEvent.errorMessage) {
+          if (
+            !this.agentStarted &&
+            compactionEvent.reason === 'overflow' &&
+            (compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.' ||
+              compactionEvent.errorMessage.startsWith(CONTEXT_OVERFLOW_RECOVERY_FAILURE))
+          ) {
+            this.pendingOverflowError = null;
+            break;
+          }
           // Defensive handler for the Pi SDK auto-compaction race (cause A
           // in plans/fix-pi-gpt-compaction.md). The raw stack
           // `undefined is not an object (evaluating 'this._autoCompactionAbortController.signal')`
