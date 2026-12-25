@@ -11,6 +11,10 @@ on:
         required: false
         default: true
         type: boolean
+      verify_model_generation:
+        description: "Run native model and Gemini generation canaries"
+        default: true
+        type: boolean
       verify_skills_market_auth:
         description: "Run the Broker → Skills Registry positive auth canary even without deploying"
         required: false
@@ -34,6 +38,10 @@ on:
         required: false
         default: true
         type: boolean
+      verify_model_generation:
+        description: "Run native model and Gemini generation canaries"
+        default: true
+        type: boolean
       verify_skills_market_auth:
         description: "Run the Broker → Skills Registry positive auth canary even without deploying"
         required: false
@@ -44,7 +52,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-managed-auth
+  group: ${{ !inputs.deploy && inputs.verify_model_generation && 'live-model-canary' || 'deploy-managed-auth' }}
   cancel-in-progress: false
 
 jobs:
@@ -245,29 +253,32 @@ jobs:
           test "$status" = 200
           # This canary requires the full approved catalog. Restricted account catalogs
           # remain authoritative in the client; never use this gate to fill them in.
+          VERIFY_MODEL_GENERATION="${{ inputs.verify_model_generation }}" \
           MODEL_CATALOG_RESPONSE_PATH="$RUNNER_TEMP/model-catalog-response.json" \
             bun run scripts/verify-managed-model-catalog.ts
 
-          for model in gemini-3.8-flash; do
-            response_path="$RUNNER_TEMP/gemini-canary-$model.json"
-            status="$(curl --silent --show-error --max-time 60 --output "$response_path" \
-              --write-out '%{http_code}' \
-              -H "x-goog-api-key: $MODEL_ACCESS_TOKEN" \
-              -H 'Content-Type: application/json' \
-              -d '{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":64,"thinkingConfig":{"thinkingLevel":"low"}}}' \
-              "https://storyflow-model.zjding.com/v1beta/models/$model:generateContent")"
-            test "$status" = 200
-            GEMINI_CANARY_RESPONSE_PATH="$response_path" GEMINI_CANARY_MODEL="$model" bun --eval '
-              const body = await Bun.file(process.env.GEMINI_CANARY_RESPONSE_PATH).json();
-              const generated = body.candidates?.some((candidate) =>
-                candidate?.content?.parts?.some((part) => typeof part?.text === "string" && part.text.trim())
-              );
-              if (!generated) {
-                console.error(`No generated text for ${process.env.GEMINI_CANARY_MODEL}`);
-                process.exit(1);
-              }
-            '
-          done
+          if [[ "${{ inputs.verify_model_generation }}" == true ]]; then
+            for model in gemini-3.8-flash; do
+              response_path="$RUNNER_TEMP/gemini-canary-$model.json"
+              status="$(curl --silent --show-error --max-time 60 --output "$response_path" \
+                --write-out '%{http_code}' \
+                -H "x-goog-api-key: $MODEL_ACCESS_TOKEN" \
+                -H 'Content-Type: application/json' \
+                -d '{"contents":[{"role":"user","parts":[{"text":"Reply with OK."}]}],"generationConfig":{"maxOutputTokens":64,"thinkingConfig":{"thinkingLevel":"low"}}}' \
+                "https://storyflow-model.zjding.com/v1beta/models/$model:generateContent")"
+              test "$status" = 200
+              GEMINI_CANARY_RESPONSE_PATH="$response_path" GEMINI_CANARY_MODEL="$model" bun --eval '
+                const body = await Bun.file(process.env.GEMINI_CANARY_RESPONSE_PATH).json();
+                const generated = body.candidates?.some((candidate) =>
+                  candidate?.content?.parts?.some((part) => typeof part?.text === "string" && part.text.trim())
+                );
+                if (!generated) {
+                  console.error(`No generated text for ${process.env.GEMINI_CANARY_MODEL}`);
+                  process.exit(1);
+                }
+              '
+            done
+          fi
 
           status="$(curl --silent --show-error --output "$RUNNER_TEMP/tool-token-response.json" \
             --write-out '%{http_code}' \

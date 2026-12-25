@@ -1,0 +1,30 @@
+name: Probe macOS arm64
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted arm64 label to test
+        type: choice
+        required: true
+        options: [macos-latest, macos-26]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-latest' }}
+    timeout-minutes: 2
+    steps:
+      - run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+  result:
+    if: always()
+    needs: probe
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [[ "${{ needs.probe.result }}" != success ]]; then
+            echo "::error::FAIL - arm64 probe ${{ needs.probe.result }}"
+            exit 1
+          fi
+          echo "PASS - arm64 available now only" >> "$GITHUB_STEP_SUMMARY"
