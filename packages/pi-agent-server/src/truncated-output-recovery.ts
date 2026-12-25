@@ -130,8 +130,8 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 
   pi.on('session_compact_failed', (event, context) => {
-    // An aborted overflow compaction may still advertise willRetry. The user
-    // stopped that retry path, so persist the marker for the visible answer.
+    // An aborted compaction leaves the visible answer recoverable, so persist
+    // its marker for the next run.
     if (!event.aborted || !context?.sessionManager) return;
     const branch = context.sessionManager.getBranch();
     const markerTargets = new Set(
@@ -159,6 +159,8 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     for (const recovery of pending) {
       if (!recovery.targetId || !recovery.text) continue;
       const targetIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === recovery.targetId);
+      const targetProjection = targetIndex < 0 ? undefined : projection.entries[targetIndex];
+      if (!targetProjection || targetProjection.messages.length > 0) continue;
       const target = targetIndex < 0 ? undefined : projection.entries[targetIndex]?.sourceEntry;
       if (!target || target.type !== 'message' || !isAssistant(target.message)) continue;
       const insertionIndex = projection.entries

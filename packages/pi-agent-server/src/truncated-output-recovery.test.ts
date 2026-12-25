@@ -203,6 +203,10 @@ test('keeps a stopped response through threshold compaction, restart, and the ne
     );
     expect(second).toBeDefined();
     expectRecoveryPosition(second!, 'P-USER', 'VISIBLE-PARTIAL', 'CONTINUE-TWO');
+    const markers = f.session.sessionManager.getBranch().filter(entry =>
+      entry.type === 'custom' && entry.customType === 'storyflow-truncated-output-recovery',
+    );
+    expect(markers).toHaveLength(1);
   }, async (model, _index, requestBody) => {
     const body = JSON.stringify(requestBody);
     if (body.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
@@ -213,6 +217,48 @@ test('keeps a stopped response through threshold compaction, restart, and the ne
     if (body.includes('HISTORY-USER-3')) return completion(model, history, 'stop');
     return completion(model, 'DONE', 'stop');
   }, undefined, { persistent: true, contextWindow: 60_000 });
+});
+
+test('keeps recovery after failed compaction while a queued message continues', async () => {
+  const history = 'HISTORY '.repeat(50_000);
+  let queued = false;
+  const failCompaction = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
+    pi.on('session_before_compact', (_event, context) => context.abort());
+  };
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'message_end' && event.message.role === 'assistant' &&
+        JSON.stringify(event.message).includes('VISIBLE-PARTIAL') && !queued) {
+        queued = true;
+        f.session.steer('QUEUED-AFTER-FAILED-COMPACTION');
+      }
+    });
+    for (const user of ['HISTORY-USER-1', 'HISTORY-USER-2', 'HISTORY-USER-3']) {
+      await f.session.prompt(`${user} ${'question '.repeat(2_000)}`);
+      await f.session.waitForIdle();
+    }
+    await f.session.prompt(`FAILED-COMPACTION-USER ${'current question '.repeat(2_000)}`);
+    await f.session.waitForIdle();
+    expect(queued).toBe(true);
+    const queuedRequest = f.requests.map(request => JSON.stringify(request.body)).findLast(body =>
+      body.includes('QUEUED-AFTER-FAILED-COMPACTION'),
+    );
+    expect(queuedRequest).toBeDefined();
+    expect(occurrences(queuedRequest!, 'VISIBLE-PARTIAL')).toBe(1);
+    await f.session.reload();
+    await f.session.prompt('AFTER-FAILED-COMPACTION');
+    await f.session.waitForIdle();
+    expect(occurrences(JSON.stringify(f.requests.at(-1)!.body), 'VISIBLE-PARTIAL')).toBe(1);
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('QUEUED-AFTER-FAILED-COMPACTION')) return completion(model, 'QUEUED-DONE', 'stop');
+    if (body.includes('AFTER-FAILED-COMPACTION')) return completion(model, 'DONE', 'stop');
+    if (body.includes('FAILED-COMPACTION-USER')) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    if (body.includes('HISTORY-USER-1')) return completion(model, history, 'stop');
+    if (body.includes('HISTORY-USER-2')) return completion(model, history, 'stop');
+    if (body.includes('HISTORY-USER-3')) return completion(model, history, 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, failCompaction, { persistent: true, contextWindow: 60_000 });
 });
 
 test('summarizes a stopped response once when it falls in the compacted range', async () => {
@@ -330,6 +376,93 @@ test('restores stopped truncation before a continuation with tool calls in every
       ? responsesLength(model, { call: { id: 'call-tool', name: 'lookup' }, text: 'TOOL-ANSWER' }, 'completed')
       : responsesLength(model, { text: 'DONE' }, 'completed');
   }, undefined, { api: 'openai-responses', tools: [lookup], persistent: true });
+});
+
+test('keeps a marked recovery through a failed compaction during tool calls', async () => {
+  const lookup = defineTool({
+    name: 'lookup',
+    label: 'lookup',
+    description: 'Fixture lookup',
+    parameters: Type.Object({}),
+    execute: async () => ({ content: [{ type: 'text', text: 'LOOKUP' }], details: {} }),
+  });
+  let stopped = false;
+  let failedCompaction = false;
+  const abortCompaction = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
+    pi.on('session_before_compact', (_event, context) => {
+      if (!failedCompaction) {
+        failedCompaction = true;
+        context.abort();
+      }
+    });
+  };
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('ORIGINAL-USER '.concat('Earlier context '.repeat(12_000)));
+    await f.session.waitForIdle();
+    await f.session.reload();
+    const beforeContinuation = f.requests.length;
+    await f.session.prompt('Continue with failed tool compaction');
+    await f.session.waitForIdle();
+    const continuationRequests = f.requests.slice(beforeContinuation);
+    expect(continuationRequests.length).toBeGreaterThanOrEqual(2);
+    for (const request of continuationRequests) {
+      const body = JSON.stringify(request.body);
+      expect(occurrences(body, 'VISIBLE-PARTIAL')).toBe(1);
+      expect(body.indexOf('ORIGINAL-USER')).toBeLessThan(body.indexOf('VISIBLE-PARTIAL'));
+      expect(body.indexOf('VISIBLE-PARTIAL')).toBeLessThan(body.indexOf('Continue with failed tool compaction'));
+    }
+  }, async (model, index, body) => {
+    const serialized = JSON.stringify(body);
+    if (index === 1) return responsesLength(model, { text: 'VISIBLE-PARTIAL' });
+    if (serialized.includes('context summarization assistant')) return responsesLength(model, { text: 'SUMMARY' }, 'completed');
+    return index === 2
+      ? responsesLength(model, { call: { id: 'call-tool-failed', name: 'lookup' }, text: 'TOOL-ANSWER' }, 'completed')
+      : responsesLength(model, { text: 'DONE' }, 'completed');
+  }, abortCompaction, { api: 'openai-responses', tools: [lookup], persistent: true });
+});
+
+test('does not duplicate recovery when projection already contains the target text', async () => {
+  let prepared = false;
+  const restoreTargetInProjection = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
+    pi.on('before_agent_start', (_event, context) => {
+      if (prepared) return;
+      const target = context.sessionManager.getBranch().find(entry =>
+        entry.type === 'message' && entry.message.role === 'assistant' && JSON.stringify(entry.message).includes('VISIBLE-PARTIAL'),
+      );
+      if (target?.type === 'message') {
+        context.sessionManager.appendContextEdit(target.id, {
+          content: [{ type: 'text', text: 'VISIBLE-PARTIAL' }],
+        });
+        prepared = true;
+      }
+    });
+  };
+  await fixture(async f => {
+    let stopped = false;
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('PROJECTION-USER '.concat('Earlier context '.repeat(12_000)));
+    await f.session.waitForIdle();
+    await f.session.reload();
+    await f.session.prompt('Projection already restored');
+    await f.session.waitForIdle();
+    expect(prepared).toBe(true);
+    expect(occurrences(JSON.stringify(f.requests.at(-1)!.body), 'VISIBLE-PARTIAL')).toBe(1);
+  }, async (model, index) => Promise.resolve(
+    index === 1
+      ? completion(model, 'VISIBLE-PARTIAL', 'length')
+      : completion(model, 'DONE', 'stop'),
+  ), restoreTargetInProjection, { persistent: true });
 });
 
 test('keeps both stopped truncations exactly once after continuing and stopping again', async () => {
