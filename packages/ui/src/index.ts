@@ -77,6 +77,8 @@ export {
   TiptapMarkdownEditor,
   type TiptapMarkdownEditorHandle,
   type TiptapMarkdownEditorProps,
+  requiresSourceView,
+  splitFrontmatter,
   type MarkdownDatatableBlockProps,
   type MarkdownSpreadsheetBlockProps,
   type MarkdownImageBlockProps,

@@ -29,6 +29,7 @@ function run(script: string, env: Record<string, string>) {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH,
+      RUNNER_TEMP: '/tmp',
       GITHUB_API_URL: 'https://api.github.com',
       GITHUB_REPOSITORY: 'owner/repo',
       GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'abc',
@@ -57,7 +58,7 @@ test('only full releases retry a cancelled predecessor, never a failure or workf
     const check = `check-allocation-${n}`;
     const next = jobs[`build-arm64-${n + 1}`];
     expect(jobs[check].needs).toBe(previous);
-    expect(jobs[check].permissions).toEqual({});
+    expect(jobs[check].permissions).toEqual({ actions: 'read' });
     expect(jobs[check].if).toBe(
       "${{ !cancelled() && !failure() && needs." + previous + ".result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}",
     );
@@ -79,12 +80,12 @@ test('only a unique zero-step cancellation without a runner qualifies for anothe
   const job = { name: 'build-arm64-1', head_sha: 'abc', steps: [], runner_name: '', conclusion: 'cancelled' };
   function check(...records: object[]) {
     return run(
-      'curl() { [[ "$4" == */runs/123/attempts/2/jobs?per_page=100 ]] || return 1; echo "$RECORDS"; }\n' +
+      'curl() { echo "$RECORDS" > "$3"; echo 200; }\n' +
       jobs['check-allocation-1'].steps[0].run,
-      { PREVIOUS: JSON.stringify({ [job.name]: cancelled }), RECORDS: JSON.stringify({ jobs: records }) },
+      { STATUS: '200', PREVIOUS: JSON.stringify({ [job.name]: cancelled }), RECORDS: JSON.stringify({ jobs: records }) },
     ).status;
   }
-  expect(check(job)).toBe(0);
+  expect(check(job)).toBe(1);
   expect(check()).toBe(1);
   expect(check(job, job)).toBe(1);
   for (const change of [{ steps: [{}] }, { runner_name: 'mac' }, { conclusion: 'failure' }, { head_sha: 'old' }]) {
@@ -99,7 +100,7 @@ test('first through fourth success can proceed with exactly one current upload p
     if (name === 'create-release') continue;
     expect(jobs[name].outputs.build).toBe('${{ steps.upload.outputs.build }}');
     expect(jobs[name].steps.find(step => step.id === 'upload')?.run)
-      .toMatch(/bun scripts\/release-artifacts\.ts upload.*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
+      .toMatch(/(?:bun scripts\/release-artifacts\.ts upload|gh release upload).*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
   }
   for (const name of ['build-arm64-1', 'build-x64', 'build-windows']) {
     for (const build of ['122/2/abc', '123/1/abc', '123/2/old']) {
@@ -128,4 +129,21 @@ test('only the current plan permits skipping previously verified builds', () => 
   for (const [job, key] of Object.entries({ 'build-arm64-1': 'arm64', 'build-x64': 'intel', 'build-windows': 'windows' })) {
     expect(jobs[job].if).toContain("needs.create-release.outputs." + key + " == 'true'");
   }
+});
+
+
+test('allocation checks authenticate and fail closed on API errors', () => {
+  const job = { name: 'build-arm64-1', head_sha: 'abc', steps: [], runner_name: '', conclusion: 'cancelled' };
+  const script = jobs['check-allocation-1'].steps[0].run;
+  const runQuery = (status: string) => run(
+    'curl() { [[ "$4" == */runs/123/attempts/2/jobs?per_page=100 && "$2" == "Authorization: Bearer token" ]] || return 1; printf %s "$STATUS"; return 0; }\n' + script,
+    { JOBS_TOKEN: 'token', STATUS: status, PREVIOUS: JSON.stringify({ [job.name]: cancelled }) },
+  );
+  for (const status of ['403', '429', '500']) expect(runQuery(status).status).toBe(1);
+  expect(jobs['verify-release'].outputs).toEqual({
+    verified: '${{ github.run_id }}/${{ github.sha }}',
+    assets: '${{ steps.verify.outputs.assets }}',
+  });
+  expect(jobs['publish-r2'].steps.find(step => step.name === 'Download release assets')?.env?.VERIFIED)
+    .toBe('${{ needs.verify-release.outputs.verified }}');
 });

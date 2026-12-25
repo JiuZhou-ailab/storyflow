@@ -321,6 +321,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
+          bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           bun scripts/release-artifacts.ts upload ${{ env.MAC_ARCH == 'arm64' && 'arm64' || 'intel' }}
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
@@ -338,24 +339,33 @@ jobs:
     needs: build-arm64-1
     if: ${{ !cancelled() && !failure() && needs.build-arm64-1.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
     timeout-minutes: 5
     steps: &check-allocation
       - name: Confirm arm64 never started
         env:
+          JOBS_TOKEN: ${{ github.token }}
           PREVIOUS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          # Public jobs endpoint. No token or additional Actions permissions.
           previous=$(jq -er 'keys | select(length == 1) | first' <<< "$PREVIOUS")
           url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-          curl -fsS --retry 2 "$url" |
-            jq -e --arg job "$previous" '
-              [.jobs[] | select(.name == $job)] |
-              length == 1 and .[0].head_sha == env.GITHUB_SHA and
-              .[0].conclusion == "cancelled" and .[0].steps == [] and
-              (.[0].runner_name // "") == ""
-            ' || { echo "::error::Cannot confirm $previous was cancelled before runner allocation"; exit 1; }
+          if ! status=$(curl -sS -o "$RUNNER_TEMP/jobs.json" -w '%{http_code}' -H "Authorization: Bearer $JOBS_TOKEN" "$url"); then
+            echo "::error::Jobs API request failed for $previous. Stopping arm64 retries. Re-run all jobs after connectivity recovers."
+            exit 1
+          fi
+          case "$status" in
+            200) ;;
+            403|429) echo "::error::Jobs API HTTP $status: rate limited or access denied. Check actions: read and quota before Re-run all jobs."; exit 1 ;;
+            *) echo "::error::Jobs API HTTP $status for $previous. Stopping arm64 retries. Re-run all jobs after recovery."; exit 1 ;;
+          esac
+          jq -e --arg job "$previous" '
+            [.jobs[] | select(.name == $job)] |
+            length == 1 and .[0].head_sha == env.GITHUB_SHA and
+            .[0].conclusion == "cancelled" and .[0].steps == [] and
+            (.[0].runner_name // "") == ""
+          ' "$RUNNER_TEMP/jobs.json" || { echo "::error::Cannot confirm $previous was cancelled before runner allocation"; exit 1; }
 
   build-arm64-2:
     needs: check-allocation-1
@@ -370,7 +380,8 @@ jobs:
     needs: build-arm64-2
     if: ${{ !cancelled() && !failure() && needs.build-arm64-2.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
     timeout-minutes: 5
     steps: *check-allocation
 
@@ -387,7 +398,8 @@ jobs:
     needs: build-arm64-3
     if: ${{ !cancelled() && !failure() && needs.build-arm64-3.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
     timeout-minutes: 5
     steps: *check-allocation
 
@@ -508,6 +520,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
+          bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           bun scripts/release-artifacts.ts upload windows
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
@@ -633,10 +646,22 @@ jobs:
           needs.validate.result == 'success' && needs.verify-managed-auth.result == 'success' &&
           needs.verify-market-contracts.result == 'success' && needs.create-release.result == 'success' &&
           needs.check-packages.result == 'success' && needs.check-packages.outputs.attempt == github.run_attempt }}
+    outputs:
+      verified: ${{ github.run_id }}/${{ github.sha }}
+      assets: ${{ steps.verify.outputs.assets }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
+      - name: Require packages from this attempt
+        env:
+          PACKAGE_ATTEMPT: ${{ needs.check-packages.outputs.attempt }}
+        run: |
+          if [[ "$PACKAGE_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Packages belong to a different attempt. Re-run all jobs while the release is a draft."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v5
         with:
@@ -662,13 +687,15 @@ jobs:
           gh release upload "$RELEASE_TAG" latest-mac.yml --clobber
 
       - name: Verify release assets
+        id: verify
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
-          asset_names="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          assets="$(gh release view "$RELEASE_TAG" --json assets)"
+          asset_names="$(jq -r '.assets[].name' <<< "$assets")"
           echo "$asset_names"
 
           if [ "$RELEASE_PROFILE" = "full" ] || [ "$RELEASE_PROFILE" = "macos-hotfix" ]; then
@@ -688,6 +715,10 @@ jobs:
 
           echo "$asset_names" | grep -E '^install-app\.sh$'
           echo "$asset_names" | grep -E '^install-app\.ps1$'
+          echo "$asset_names" | grep -Fx 'whats-new.json'
+          fingerprint=$(jq -er '.assets[] | "\(.digest | sub("^sha256:"; ""))  \(.name)"' <<< "$assets" |
+            LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "assets=$fingerprint" >> "$GITHUB_OUTPUT"
 
   # A publication-only rerun revalidates the downloaded bytes before writing.
   publish-r2:
@@ -714,15 +745,26 @@ jobs:
 
       - name: Download release assets
         env:
+          VERIFIED: ${{ needs.verify-release.outputs.verified }}
+          VERIFIED_ASSETS: ${{ needs.verify-release.outputs.assets }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
           set -euo pipefail
+          if [[ "$VERIFIED" != "$GITHUB_RUN_ID/$GITHUB_SHA" ]]; then
+            echo "::error::Missing verification for this run and SHA. Re-run all jobs only if still a draft."
+            exit 1
+          fi
           mkdir -p .release-assets
           gh release download "$RELEASE_TAG" --dir .release-assets
           ls -lah .release-assets
           bun scripts/release-artifacts.ts verify
+          fingerprint=$(sha256sum .release-assets/* | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          if [[ "$fingerprint" != "$VERIFIED_ASSETS" ]]; then
+            echo "::error::Downloaded assets differ from verify-release. Stop and investigate before publishing."
+            exit 1
+          fi
           python3 scripts/merge-macos-update-manifests.py "$RUNNER_TEMP/merged.yml" \
             arm64=.release-assets/latest-mac-arm64.yml x64=.release-assets/latest-mac-x64.yml
           cmp "$RUNNER_TEMP/merged.yml" .release-assets/latest-mac.yml

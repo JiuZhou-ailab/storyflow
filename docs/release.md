@@ -94,6 +94,20 @@ full/full 执行：`validate`（check-version、完整 validate:ci），`preflig
 
 `check-packages` 要求本轮生成补包计划。已通过来源和 SHA256 校验的平台可跳过构建，其余目标架构必须恰好成功上传一次，运行 ID、尝试次数和提交 SHA 都要匹配。4 次都未分配到机器会明确报错并停止发布。草稿阶段选择 **Re-run all jobs** 重新检查已有包，不能只重跑失败的任务。
 
+### 选择重跑方式
+
+先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。修复失败原因后再操作。
+
+- `preflight-release-secrets` 或 `create-release` 失败时，选择 **Re-run all jobs**。
+- `validate`、`verify-managed-auth` 或 `verify-market-contracts` 失败时，选择 **Re-run all jobs**，否则验证会拒绝上一轮的包。
+- `check-allocation-N` 查询失败或限流时，确认读取权限、配额及连接恢复后选择 **Re-run all jobs**。
+- arm64 四次未分到机器、任一平台构建失败或取消、`check-packages` 缺包或轮次不符、`verify-release` 失败时，选择 **Re-run all jobs**。
+- 人工取消整轮且尚未通过验证时，确认可以恢复后选择 **Re-run all jobs**。
+- `verify-release` 已成功，仅 `publish-r2` 失败或取消时，在该次验证所属 run 的 `publish-r2` 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项。
+- 下载文件与验证时的文件名或 SHA-256 不一致时暂停排查。仍是草稿时选择 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖。
+
+不要用整轮的 **Re-run failed jobs** 恢复补排后的发布，它可能选中之前取消的构建。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
+
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 
 ### 失败与恢复

@@ -513,7 +513,7 @@ export const automationComponents: ComponentEntry[] = [
         description: 'Failed webhook with retry button and expandable details',
         props: {
           entries: mockWebhookExecutions.filter(e => e.status === 'error'),
-          onReplay: (automationId: string, event: string) => console.log('[Playground] Replay:', automationId, event),
+          onReplay: (entry: ExecutionEntry) => console.log('[Playground] Replay:', entry.id),
         },
       },
       {

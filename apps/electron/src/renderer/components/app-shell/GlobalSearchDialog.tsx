@@ -17,6 +17,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import { cancelSearch } from '@/lib/cancel-search'
 import { buildGlobalSearchResults } from '@/lib/global-search'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 import { cn } from '@/lib/utils'
@@ -130,6 +131,12 @@ function GlobalSearchResults({
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const [expandWorkspaces, setExpandWorkspaces] = React.useState(false)
   const [expandSessions, setExpandSessions] = React.useState(false)
+  const [expandFiles, setExpandFiles] = React.useState(false)
+  const [documentOffset, setDocumentOffset] = React.useState(0)
+  const [nextOffset, setNextOffset] = React.useState(0)
+  const [remainingDocuments, setRemainingDocuments] = React.useState(0)
+  const [skippedDocuments, setSkippedDocuments] = React.useState<string[]>([])
+  const [attempt, retry] = React.useReducer(value => value + 1, 0)
   const [contentResults, setContentResults] = React.useState<Map<string, WorkspaceSearchHit>>(new Map())
   const [searchState, setSearchState] = React.useState<SearchState>('idle')
   const clearContentResults = React.useCallback(() => {
@@ -166,15 +173,24 @@ function GlobalSearchResults({
     const timer = window.setTimeout(async () => {
       try {
         started = true
-        const response = await window.electronAPI.searchWorkspace({ query: trimmedQuery, requestId })
-        if (cancelled || response.status === 'cancelled') return
-        const resultMap = new Map(response.hits.map(hit => [workspaceHitKey(hit), hit]))
-        setContentResults(prev => reuseGlobalSearchContentResults(prev, resultMap))
-        setSearchState(response.status)
+        const response = await window.electronAPI.searchWorkspace({ query: trimmedQuery, requestId, documentOffset })
+        if (cancelled) return
+        if (response.status !== 'complete') {
+          setSearchState('unavailable')
+          return
+        }
+        setContentResults(prev => {
+          const next = new Map(documentOffset ? prev : undefined)
+          for (const hit of response.hits) next.set(workspaceHitKey(hit), hit)
+          return reuseGlobalSearchContentResults(prev, next)
+        })
+        if (!documentOffset) setSkippedDocuments(response.skippedDocuments ?? [])
+        setNextOffset(documentOffset + response.hits.filter(hit => hit.kind === 'document').length)
+        setRemainingDocuments(response.remainingDocuments ?? 0)
+        setSearchState('complete')
       } catch (error) {
         if (cancelled) return
         console.error('[GlobalSearch] Search failed:', error)
-        clearContentResults()
         setSearchState('error')
       }
     }, 120)
@@ -182,12 +198,9 @@ function GlobalSearchResults({
     return () => {
       cancelled = true
       window.clearTimeout(timer)
-      if (started) void window.electronAPI.cancelWorkspaceSearch(requestId).catch((error: unknown) => {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'CHANNEL_NOT_FOUND') return
-        console.warn('[GlobalSearch] Cancellation failed:', error)
-      })
+      if (started) cancelSearch(requestId)
     }
-  }, [isComposing, trimmedQuery, workspaceId, clearContentResults])
+  }, [attempt, documentOffset, isComposing, trimmedQuery, workspaceId, clearContentResults])
 
   const results = React.useMemo(
     () => buildGlobalSearchResults({
@@ -197,10 +210,11 @@ function GlobalSearchResults({
       novelFiles,
       expandWorkspaces,
       expandSessions,
+      expandFiles,
       workspaceSearchHits: Array.from(contentResults.values()),
       formatNovelFileTitle,
     }),
-    [contentResults, expandWorkspaces, expandSessions, formatNovelFileTitle, novelFiles, query, sessions, workspaces],
+    [contentResults, expandFiles, expandWorkspaces, expandSessions, formatNovelFileTitle, novelFiles, query, sessions, workspaces],
   )
   const hasResults = results.workspaces.length > 0 || results.sessions.length > 0 || results.files.length > 0
   const closeAndRun = (action: () => void | Promise<void>) => {
@@ -213,7 +227,7 @@ function GlobalSearchResults({
       {/* Non-localized completion signal for the perf harness: content search is
           debounced + ripgrep-backed, so "first result rendered" does not mean done. */}
       <div hidden data-global-search-state={searchState} />
-      {!hasResults && searchState !== 'searching' ? (
+      {!hasResults && !isComposing && (!workspaceId || searchState === 'complete') ? (
         <CommandEmpty className="py-8 text-xs text-muted-foreground">
           {t('globalSearch.empty', 'No results found.')}
         </CommandEmpty>
@@ -258,7 +272,7 @@ function GlobalSearchResults({
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium">{highlightMatch(title, trimmedQuery)}</div>
                 {preview ? (
-                  <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                  <div className="mt-0.5 truncate whitespace-pre text-xs text-muted-foreground">
                     {highlightMatch(preview, trimmedQuery)}
                   </div>
                 ) : null}
@@ -295,7 +309,7 @@ function GlobalSearchResults({
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium">{highlightMatch(title, trimmedQuery)}</div>
                 {preview ? (
-                  <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                  <div className="mt-0.5 truncate whitespace-pre text-xs text-muted-foreground">
                     {highlightMatch(preview, trimmedQuery)}
                   </div>
                 ) : null}
@@ -311,9 +325,30 @@ function GlobalSearchResults({
               ) : null}
             </CommandItem>
           ))}
+          {results.fileCount > results.files.length && (
+            <CommandItem value="more:files" onSelect={() => setExpandFiles(true)}>
+              {t('globalSearch.moreFiles', { remaining: results.fileCount - results.files.length })}
+            </CommandItem>
+          )}
+          {remainingDocuments > 0 && searchState === 'complete' && (
+            <CommandItem value="more:documents" onSelect={() => {
+              setExpandFiles(true)
+              setDocumentOffset(nextOffset)
+            }}>
+              {t('globalSearch.moreDocuments', { remaining: remainingDocuments })}
+            </CommandItem>
+          )}
         </CommandGroup>
       ) : null}
 
+      {skippedDocuments.length > 0 && (
+        <SearchStatus>
+          <details>
+            <summary className="cursor-pointer">{t('globalSearch.skippedDocuments', { total: skippedDocuments.length })}</summary>
+            <ul className="mt-1 break-all">{skippedDocuments.map(path => <li key={path}>{path}</li>)}</ul>
+          </details>
+        </SearchStatus>
+      )}
       {searchState === 'searching' ? (
         <SearchStatus>{t('globalSearch.searchingContent', {
           workspace: workspaceLabel,
@@ -321,7 +356,12 @@ function GlobalSearchResults({
         })}</SearchStatus>
       ) : null}
       {searchState === 'unavailable' || searchState === 'error' ? (
-        <SearchStatus>{t('common.unavailable', 'Content search is temporarily unavailable.')}</SearchStatus>
+        <SearchStatus>
+          <span role="status">{t('globalSearch.contentFailed')}</span>
+          <button type="button" className="ml-2 text-foreground underline" onClick={retry}>
+            {t('common.retry')}
+          </button>
+        </SearchStatus>
       ) : null}
     </>
   )

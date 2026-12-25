@@ -1,72 +1,39 @@
-// input: ManagedSession entries (workspace root + id) and the stored pending-plan-execution persistence API
-// output: Accept-and-compact bookkeeping — set/mark-dispatched/mark-compacted/clear/read of pending plan state
-// pos: Stateless plan-tracking functions under the SessionManager facade; the Facade owns registry lookup and the ISessionManager surface
+// input: ManagedSession and its persisted pending plan
+// output: Accept-and-compact state transitions and cold-session reads
+// pos: SessionManager commits these transitions alongside the transcript
 
-import {
-  setPendingPlanExecution as setStoredPendingPlanExecution,
-  markCompactionComplete as markStoredCompactionComplete,
-  markPendingPlanExecutionDispatched as markStoredPendingPlanExecutionDispatched,
-  clearPendingPlanExecution as clearStoredPendingPlanExecution,
-  getPendingPlanExecution as getStoredPendingPlanExecution,
-} from '@craft-agent/shared/sessions'
+import { getPendingPlanExecution as getStoredPendingPlanExecution } from '@craft-agent/shared/sessions'
 import type { ManagedSession } from './managed-session'
-import { getSessionLog } from './session-runtime'
 
-export interface PendingPlanExecutionState {
-  planPath: string
-  draftInputSnapshot?: string
-  awaitingCompaction: boolean
+export type PendingPlanExecutionState = NonNullable<ManagedSession['pendingPlanExecution']> & {
   executionDispatched: boolean
 }
 
-/**
- * Set pending plan execution state.
- * Called when user clicks "Accept & Compact" to persist the plan path
- * so execution can resume after compaction (even if page reloads).
- */
-export async function setPendingPlanExecution(
-  managed: ManagedSession,
-  planPath: string,
-  draftInputSnapshot?: string
-): Promise<void> {
-  await setStoredPendingPlanExecution(managed.workspace.rootPath, managed.id, planPath, draftInputSnapshot)
-  getSessionLog().info(`Session ${managed.id}: set pending plan execution for ${planPath}`)
+export function setPendingPlanExecution(managed: ManagedSession, planPath: string, draftInputSnapshot?: string): void {
+  managed.pendingPlanExecution = { planPath, draftInputSnapshot, awaitingCompaction: true, executionDispatched: false }
 }
 
-/**
- * Mark compaction as complete for pending plan execution.
- * Called when compaction_complete event fires - allows reload recovery
- * to know that compaction finished and plan can be executed.
- */
-export async function markCompactionComplete(managed: ManagedSession): Promise<void> {
-  await markStoredCompactionComplete(managed.workspace.rootPath, managed.id)
-  getSessionLog().info(`Session ${managed.id}: compaction marked complete for pending plan`)
+export function markCompactionComplete(managed: ManagedSession): void {
+  const pending = managed.pendingPlanExecution
+  if (pending?.awaitingCompaction) managed.pendingPlanExecution = { ...pending, awaitingCompaction: false }
 }
 
-/**
- * Mark pending plan execution as already dispatched from the UI.
- * This prevents reload recovery from double-submitting the same plan if
- * sending succeeded but cleanup failed due a reconnect/disconnect.
- */
-export async function markPendingPlanExecutionDispatched(managed: ManagedSession): Promise<void> {
-  await markStoredPendingPlanExecutionDispatched(managed.workspace.rootPath, managed.id)
-  getSessionLog().info(`Session ${managed.id}: marked pending plan execution as dispatched`)
+export function markPendingPlanExecutionDispatched(managed: ManagedSession): void {
+  const pending = managed.pendingPlanExecution
+  // Mount recovery and the live completion event can both read the ready plan.
+  // Only the first caller may proceed to submit the approval.
+  if (!pending || pending.awaitingCompaction || pending.executionDispatched) {
+    throw new Error('Pending plan is no longer available for dispatch')
+  }
+  managed.pendingPlanExecution = { ...pending, executionDispatched: true }
 }
 
-/**
- * Clear pending plan execution state.
- * Called after plan execution is triggered, on new user message,
- * or when the pending execution is no longer relevant.
- */
-export async function clearPendingPlanExecution(managed: ManagedSession): Promise<void> {
-  await clearStoredPendingPlanExecution(managed.workspace.rootPath, managed.id)
-  getSessionLog().info(`Session ${managed.id}: cleared pending plan execution`)
+export function clearPendingPlanExecution(managed: ManagedSession): void {
+  managed.pendingPlanExecution = undefined
 }
 
-/**
- * Get pending plan execution state for a session.
- * Used on reload/init to check if we need to resume plan execution.
- */
 export function getPendingPlanExecution(managed: ManagedSession): PendingPlanExecutionState | null {
-  return getStoredPendingPlanExecution(managed.workspace.rootPath, managed.id)
+  if (!managed.messagesLoaded) return getStoredPendingPlanExecution(managed.workspace.rootPath, managed.id)
+  const pending = managed.pendingPlanExecution
+  return pending ? { ...pending, executionDispatched: pending.executionDispatched === true } : null
 }

@@ -42,7 +42,7 @@ export interface AutomationInfoPageProps {
   onTest?: () => void
   onDuplicate?: () => void
   onDelete?: () => void
-  onReplay?: (automationId: string, event: string) => void
+  onReplay?: (entry: ExecutionEntry) => void
   workspaceId?: string
   workspaceRootPath?: string
   className?: string

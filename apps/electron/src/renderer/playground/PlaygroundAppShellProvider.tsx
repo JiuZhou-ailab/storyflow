@@ -17,6 +17,7 @@ import { useSetAtom } from 'jotai'
 import { AppShellProvider, type AppShellContextType } from '../context/AppShellContext'
 import { windowRuntimeWorkspaceAtom, windowWorkspaceIdAtom, windowWorkspacesAtom } from '../atoms/sessions'
 import type { Workspace } from '../../shared/types'
+import { SessionDrafts } from '../lib/session-drafts'
 
 const PLAYGROUND_WORKSPACE: Workspace = {
   id: 'playground-workspace',
@@ -45,11 +46,13 @@ const playgroundValue: AppShellContextType = {
   refreshLlmConnections: async () => {},
   getDraft: () => '',
   getDraftAttachmentRefs: () => [],
-  hydrateDraftAttachments: async () => [],
   onCreateSession: (async () => {
     throw new Error('[Playground] onCreateSession is not available')
   }) as AppShellContextType['onCreateSession'],
-  onSendMessage: logCall('onSendMessage'),
+  onSendMessage: (...args) => {
+    logCall('onSendMessage')(...args)
+    return 'accepted'
+  },
   onRenameSession: logCall('onRenameSession'),
   onFlagSession: logCall('onFlagSession'),
   onUnflagSession: logCall('onUnflagSession'),
@@ -83,6 +86,7 @@ const playgroundValue: AppShellContextType = {
   onSessionOptionsChange: logCall('onSessionOptionsChange'),
   onInputChange: logCall('onInputChange'),
   onAttachmentsChange: logCall('onAttachmentsChange'),
+  sessionDrafts: new SessionDrafts({ save: logCall('saveDraft'), flush: () => {} }),
 }
 
 export function PlaygroundAppShellProvider({ children }: { children: React.ReactNode }) {

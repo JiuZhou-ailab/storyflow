@@ -724,9 +724,10 @@ export function NavigationProvider({
                 () => onSendMessage(
                   session.id,
                   parsed.params.input,
-                  undefined,
+                  options?.attachments,
                   undefined,
                   badges,
+                  { restoreDraftOnRejection: true },
                 ),
                 () => onAutoDeleteEmptySession?.(session.id, true) ?? Promise.resolve(),
               )

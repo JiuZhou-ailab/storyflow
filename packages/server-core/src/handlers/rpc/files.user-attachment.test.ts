@@ -113,6 +113,17 @@ it('filters manuscript selections and reads complete authorized text with strict
       writeFileSync(path, gb);
       const legacy = (await read())?.manuscriptText;
       const unchanged = readFileSync(path).equals(gb);
+      const readBytes = async bytes => {
+        writeFileSync(path, bytes);
+        return read();
+      };
+      const shortGbk = await readBytes(Buffer.from('d6d0', 'hex'));
+      const mixed = await readBytes(Buffer.concat([
+        Buffer.from('Chapter 1: '), Buffer.from('d6d0cec490308130', 'hex'), Buffer.from(' / END'),
+      ]));
+      const utf8 = Buffer.from('你好世界，这是正文。'.repeat(30));
+      const appended = await readBytes(Buffer.concat([utf8, Buffer.from([0x80])]));
+      const truncated = await readBytes(utf8.subarray(0, -1));
       writeFileSync(path, Buffer.from([0x81]));
       const invalid = await read();
       truncateSync(path, 20 * 1024 * 1024 + 1);
@@ -122,7 +133,7 @@ it('filters manuscript selections and reads complete authorized text with strict
       const word = path + '.docx';
       writeFileSync(word, 'word'); registerTrustedUserAttachment(word);
       const unsupported = await read(word);
-      console.log('IMPORT=' + JSON.stringify({ filters, denied, complete, legacy, unchanged, invalid, large, huge, unsupported }));
+      console.log('IMPORT=' + JSON.stringify({ filters, denied, complete, legacy, unchanged, shortGbk, mixed, appended, truncated, invalid, large, huge, unsupported }));
     `)
     expect(result.filters[0][0]).toEqual(['*'])
     expect(result.filters[1]).toEqual([['md', 'txt']])
@@ -130,6 +141,10 @@ it('filters manuscript selections and reads complete authorized text with strict
     expect(result.complete).toBe(true)
     expect(result.legacy).toBe('第一章 / 苏白𐀀')
     expect(result.unchanged).toBe(true)
+    expect(result.shortGbk).toEqual({ manuscriptText: '中' })
+    expect(result.mixed).toEqual({ manuscriptText: 'Chapter 1: 中文𐀀 / END' })
+    expect(result.appended).toEqual({ error: 'encoding' })
+    expect(result.truncated).toEqual({ error: 'encoding' })
     expect(result.invalid).toEqual({ error: 'encoding' })
     expect(result.large).toEqual({ error: 'tooLarge' })
     expect(result.huge).toEqual({ error: 'tooLarge' })

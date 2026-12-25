@@ -4,6 +4,7 @@
  * pos: In-process Telegram Bot API and long-polling boundary
  */
 
+import { outboundSignal } from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -23,6 +24,12 @@ import type {
 } from '../../types'
 import { withTimeout } from '@craft-agent/shared/utils'
 import { formatForTelegram } from './format'
+
+// grammY types its signal with the abort-controller polyfill. Its runtime
+// accepts native signals via addEventListener/removeEventListener.
+function telegramSignal() {
+  return outboundSignal() as unknown as Parameters<Bot['api']['sendMessage']>[3]
+}
 
 /**
  * Discriminated chat metadata returned by `getChatInfo`. Phase A's supergroup
@@ -620,6 +627,7 @@ export class TelegramAdapter implements PlatformAdapter {
       Number(channelId),
       formatted,
       threadParams(opts),
+      telegramSignal(),
     )
     return {
       platform: 'telegram',
@@ -634,7 +642,7 @@ export class TelegramAdapter implements PlatformAdapter {
     // editMessageText is keyed by (chat_id, message_id) — Telegram does not
     // accept message_thread_id here. We accept the option for caller
     // uniformity but ignore it.
-    await this.bot.api.editMessageText(Number(channelId), Number(messageId), formatted)
+    await this.bot.api.editMessageText(Number(channelId), Number(messageId), formatted, undefined, telegramSignal())
   }
 
   async sendButtons(channelId: string, text: string, buttons: InlineButton[], opts?: SendOptions): Promise<SentMessage> {
@@ -650,7 +658,7 @@ export class TelegramAdapter implements PlatformAdapter {
     const sent = await this.bot.api.sendMessage(Number(channelId), text, {
       reply_markup: keyboard,
       ...threadParams(opts),
-    })
+    }, telegramSignal())
 
     return {
       platform: 'telegram',
@@ -662,7 +670,7 @@ export class TelegramAdapter implements PlatformAdapter {
   async sendTyping(channelId: string, opts?: SendOptions): Promise<void> {
     if (!this.bot) return
     await this.bot.api
-      .sendChatAction(Number(channelId), 'typing', threadParams(opts))
+      .sendChatAction(Number(channelId), 'typing', threadParams(opts), telegramSignal())
       .catch(() => {})
   }
 
@@ -674,6 +682,7 @@ export class TelegramAdapter implements PlatformAdapter {
       Number(channelId),
       inputFile,
       { caption, ...threadParams(opts) },
+      telegramSignal(),
     )
 
     return {
