@@ -46,6 +46,7 @@ describe('source search navigation', () => {
     const original = '开头\n这里有春风吹过\n结尾'
     const selected = locateSourceSearch(original, target)
     expect(selected.status).toBe('located')
+    expect(hasSearchAnchor(original, selected.anchor)).toBe(true)
     expect(hasSearchAnchor('开头\n这里有一阵春风吹过\n结尾', selected.anchor)).toBe(true)
     expect(hasSearchAnchor('新行\n开头\n这里有春风吹过\n结尾', selected.anchor)).toBe(true)
     expect(hasSearchAnchor('开头\n这里没有了\n别处有春风', selected.anchor)).toBe(false)
