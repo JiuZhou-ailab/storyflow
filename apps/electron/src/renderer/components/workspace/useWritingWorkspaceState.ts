@@ -42,6 +42,7 @@ interface WritingWorkspaceStateOptions {
   ensureNovelDocumentSavedRef: React.MutableRefObject<() => Promise<boolean>>
   invalidateNovelWorkspaceCatalogRequests: (rootPath: string) => void
   refreshNovelWorkspaceFilesAfterMutation: (rootPath: string) => Promise<boolean>
+  onCreatedDocumentOpened?: (path: string) => void
 }
 
 function joinWorkspacePath(rootPath: string, relativePath: string): string {
@@ -86,6 +87,7 @@ export function useWritingWorkspaceState({
   setNovelWorkspaceFiles, setNovelWorkspaceDirectories, setNovelDocumentTabs,
   selectedNovelFilePath, isCurrentNovelDocumentDirty, ensureNovelDocumentSavedRef,
   invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
+  onCreatedDocumentOpened,
 }: WritingWorkspaceStateOptions) {
   const { t } = useTranslation()
   // Unified sidebar keyboard navigation state. Expansion uses one positive,
@@ -184,6 +186,7 @@ export function useWritingWorkspaceState({
       expandWorkspaceTreeDirectory(workspaceCreateEntryTarget.parentRelativePath)
       if (workspaceCreateEntryTarget.kind === 'file') {
         setNovelDocumentTabs(current => openNovelDocumentTab(current, novelWorkspaceRoot, targetPath))
+        onCreatedDocumentOpened?.(targetPath)
         navigate(routes.view.writing())
       }
       setWorkspaceCreateEntryTarget(null)
@@ -203,6 +206,7 @@ export function useWritingWorkspaceState({
     novelWorkspaceDirectories,
     novelWorkspaceFiles,
     novelWorkspaceRoot,
+    onCreatedDocumentOpened,
     refreshNovelWorkspaceFilesAfterMutation,
     t,
     workspaceCreateEntryTarget,
@@ -275,6 +279,7 @@ export function useWritingWorkspaceState({
       expandWorkspaceTreeDirectory(parentRelativePath)
       if (lastImportedPath) {
         setNovelDocumentTabs(current => openNovelDocumentTab(current, novelWorkspaceRoot, lastImportedPath))
+        onCreatedDocumentOpened?.(lastImportedPath)
         navigate(routes.view.writing())
       }
       toast.success(t('writing.importFile.success', '已导入文件'))
@@ -290,6 +295,7 @@ export function useWritingWorkspaceState({
     novelWorkspaceDirectories,
     novelWorkspaceFiles,
     novelWorkspaceRoot,
+    onCreatedDocumentOpened,
     refreshNovelWorkspaceFilesAfterMutation,
     t,
   ])
