@@ -53,6 +53,7 @@ try {
     assert.deepEqual(diskFor(sessionId), expected)
   }
   const inferredFebOne = `due::${format(parseDate('Feb 1')!, 'yyyy-MM-dd')}`
+  const inferredDecSecond = `due::${format(parseDate('12/2')!, 'yyyy-MM-dd')}`
   const key = async (key: string, windowsVirtualKeyCode: number, modifiers = 0) => {
     for (const type of ['keyDown', 'keyUp']) {
       await live.cdp.send('Input.dispatchKeyEvent', { type, key, text: type === 'keyDown' && key === 'Enter' ? '\r' : '', code: key, windowsVirtualKeyCode, modifiers }, live.sid)
@@ -80,6 +81,7 @@ try {
     await waitFor(live, `document.querySelector('[role=dialog][data-state=open]') && document.activeElement === ${name === 'Flag' ? remove : input}`, 4000)
   }
   async function typeValue(text: string) {
+    await waitFor(live, input)
     await evalOn(live, `${input}.select()`)
     await live.cdp.send('Input.insertText', { text }, live.sid)
   }
@@ -213,18 +215,23 @@ try {
   for (const [draft, expected] of [
     ['2026-02-1', ['due::2026-01-10', 'a']],
     ['2026-', ['due::2026-01-10', 'a']],
+    ['Feb 14, 20', ['due::2026-01-10', 'a']],
+    ['Feb 14 20', ['due::2026-01-10', 'a']],
     ['2026-02-11', ['due::2026-02-11', 'a']],
-    ['12/2', ['due::2026-12-02', 'a']],
+    ['12/2', [inferredDecSecond, 'a']],
     ['Feb 1', [inferredFebOne, 'a']],
   ] as const) {
     await switchSession(id)
     await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['due::2026-01-10','a']}, ${JSON.stringify(ws.id)})`)
     await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['due::2026-01-10','a']}, ${JSON.stringify(ws.id)})`)
+    await waitForDisk(id, ['due::2026-01-10', 'a'])
+    await waitForDisk(otherId, ['due::2026-01-10', 'a'])
     await openBadge('Due', 'composer')
     await typeValue(draft)
     await evalOn(live, 'window.dispatchEvent(new Event("blur"))')
     await waitFor(live, `document.querySelector('[role=dialog][data-state=open] input')?.value === ${JSON.stringify(draft)}`)
     assert.deepEqual(await evalOn(live, 'window.labelWrites'), [])
+    await evalOn(live, 'window.labelWrites = []')
     await switchSession(otherId)
     await waitForDisk(id, expected)
     await waitForDisk(otherId, ['due::2026-01-10', 'a'])

@@ -151,8 +151,9 @@ export function LabelValuePopover({
     if (!trimmed) return true
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return true
     if (/^\d{4}(?:-\d{0,2})?$/.test(trimmed) || /^\d{4}-\d{2}-\d$/.test(trimmed)) return false
-    // A year after a comma is incomplete until all four digits are present.
-    if (/^[A-Za-z]+\s+\d{1,2},\s*\d{1,3}$/.test(trimmed)) return false
+    // A year after a month and day is incomplete until all four digits are
+    // present, whether or not the user typed a comma.
+    if (/^[A-Za-z]+\.?\s+\d{1,2}(?:,\s*|\s+)\d{1,3}$/.test(trimmed)) return false
     return Boolean(parsedDateRef.current)
   }
 
@@ -190,7 +191,13 @@ export function LabelValuePopover({
   React.useEffect(() => {
     if (!open) return
     const handleWindowBlur = () => {
-      if (label.valueType === 'date') return
+      if (label.valueType === 'date') {
+        // A press on Remove may outlive the window blur. Cancel its document
+        // listener so a later pointerup cannot remove or save unexpectedly.
+        removePress.current?.abort()
+        removePress.current = null
+        return
+      }
       closeRef.current('save')
     }
     window.addEventListener('blur', handleWindowBlur)

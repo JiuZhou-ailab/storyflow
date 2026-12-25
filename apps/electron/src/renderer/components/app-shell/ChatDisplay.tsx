@@ -1048,10 +1048,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // later than the search effects first run. Counting mounts lets those effects run again.
   const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
 
-  // On a session switch the new turns mount only after the old ones have faded out, which is
-  // later than the search effects first run. Counting mounts lets those effects run again.
-  const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
-
   // Reset match state when session or search query changes
   useEffect(() => {
     const isSessionSwitch = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
