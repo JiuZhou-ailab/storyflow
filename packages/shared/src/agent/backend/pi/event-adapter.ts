@@ -796,22 +796,23 @@ export class PiEventAdapter {
       .filter((item): item is { type: 'text'; text: string } =>
         !!item && typeof item === 'object' &&
         (item as { type?: unknown }).type === 'text' &&
-        typeof (item as { text?: unknown }).text === 'string' &&
-        Boolean((item as { text: string }).text.trim()),
+        typeof (item as { text?: unknown }).text === 'string',
       )
       .map((item) => item.text);
     return texts.length > 0 ? texts.join('\n') : undefined;
   }
 
   private hasToolResultText(result: unknown): boolean {
-    return this.extractToolText(result) !== undefined;
+    const text = this.extractToolText(result);
+    return text !== undefined && text.trim().length > 0;
   }
 
   private hasNonTextResult(result: unknown): boolean {
     if (!result || typeof result !== 'object') return false;
     const typed = result as { content?: unknown; details?: unknown };
-    return (Array.isArray(typed.content) && typed.content.length > 0) ||
-      typed.details !== undefined;
+    return (Array.isArray(typed.content) && typed.content.some((item) =>
+      !!item && typeof item === 'object' && (item as { type?: unknown }).type !== 'text')) ||
+      typed.details != null;
   }
 
   private extractErrorText(value: unknown): string | undefined {
@@ -871,12 +872,16 @@ export class PiEventAdapter {
     }
 
     const text = this.extractToolText(result);
-    if (text) return text;
+    if (text !== undefined && text.trim()) return text;
 
     if (isError) {
       const detail = this.extractToolErrorText(result);
       if (detail) return detail;
     }
+
+    // Preserve an explicitly returned blank text block when there is no
+    // progress or other result to display (for example, an empty file).
+    if (!isError && text !== undefined) return text;
 
     // Images and structured details have no renderer-visible text. Keep the
     // result concise instead of serializing image data or internal metadata.

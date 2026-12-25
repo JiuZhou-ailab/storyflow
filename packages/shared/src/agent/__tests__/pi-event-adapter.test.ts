@@ -1169,6 +1169,50 @@ describe('PiEventAdapter', () => {
       expect(result.result).toBe('Success');
     });
 
+    it('uses the latest progress when the final result has an empty text block', () => {
+      const call = { toolCallId: 'empty-text-after-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('working');
+    });
+
+    it('uses the latest progress when the final result is whitespace text', () => {
+      const call = { toolCallId: 'whitespace-after-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: ' \n' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('working');
+    });
+
+    it('preserves whitespace text when there is no progress', () => {
+      const call = { toolCallId: 'whitespace-without-progress', toolName: 'extension_tool', args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const result = collect(adapter.adaptEvent({
+        type: 'tool_execution_end',
+        toolCallId: call.toolCallId,
+        result: { content: [{ type: 'text', text: '\n \n' }] },
+        isError: false,
+      } as any))[0];
+      expect(result.result).toBe('\n \n');
+    });
+
     it('prefers the final result even when progress looks cumulative', () => {
       const finish = startWithUpdates('delta_tool', ['A', 'AB', 'ABC']);
       expect(finish('done').result).toBe('done');
