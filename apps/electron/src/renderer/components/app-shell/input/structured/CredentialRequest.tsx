@@ -164,7 +164,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                       onKeyDown={handleKeyDown}
                       className="pl-9"
                       placeholder={`Enter ${usernameLabel.toLowerCase()}`}
-                      autoFocus
                     />
                   </div>
                 </div>
@@ -220,7 +219,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                         onKeyDown={handleKeyDown}
                         className="pl-9 pr-9"
                         placeholder={`Enter ${headerName}`}
-                        autoFocus={index === 0}
                       />
                       <button
                         type="button"
@@ -257,7 +255,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                     onKeyDown={handleKeyDown}
                     className="pl-9 pr-9"
                     placeholder={`Enter ${credentialLabel.toLowerCase()}`}
-                    autoFocus
                   />
                   <button
                     type="button"
