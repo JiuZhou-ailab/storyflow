@@ -9,7 +9,8 @@
  * End-to-end behaviour (event dispatch, send/edit roundtrips) is verified
  * via manual smoke against a real Lark Custom App.
  */
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
+import * as lark from '@larksuiteoapi/node-sdk'
 import { EditRejectedError } from '../types'
 import { parseLarkCredentials, LarkAdapter } from '../adapters/lark/index'
 import { boundedAdapter } from '../outbound-request'
@@ -127,25 +128,273 @@ describe('LarkAdapter — card fallback', () => {
   // failure and sent a second plain-text approval that could duplicate a card
   // accepted by Feishu before the receipt was lost.
   it('does not send a plain-text fallback after a card create timeout', async () => {
-    const adapter = new LarkAdapter()
-    const calls: string[] = []
-    Object.assign(adapter, {
-      // The real SDK observes the AbortSignal. This fake transport does not,
-      // so let boundedAdapter supply the deadline for this regression test.
-      perRequestTimeout: false,
-      client: { im: { message: {
-        create: async ({ data }: { data: { msg_type: string } }) => {
-          calls.push(data.msg_type)
-          if (data.msg_type === 'interactive') return new Promise<never>(() => {})
-          return { data: { message_id: 'text' } }
-        },
-        patch: async () => ({}),
-      } } },
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+      tenant_access_token: 'fake', expire: 3600,
     })
+    const calls: string[] = []
+    const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+      calls.push(String((opts.data as { msg_type?: string } | undefined)?.msg_type))
+      return new Promise<never>(() => {})
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'timeout-card-regression', appSecret: 'fake', domain: 'feishu' }),
+      })
+      await expect(boundedAdapter(adapter, 20).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )).rejects.toBeDefined()
+      expect(calls).toEqual(['interactive'])
+    } finally {
+      await adapter.destroy()
+      request.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
+  })
 
-    await expect(boundedAdapter(adapter, 20).sendButtons(
-      'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
-    )).rejects.toBeDefined()
-    expect(calls).toEqual(['interactive'])
+  it('does not fall back after a card connection drops after sending', async () => {
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+      tenant_access_token: 'fake', expire: 3600,
+    })
+    const calls: string[] = []
+    const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+      calls.push(String((opts.data as { msg_type?: string } | undefined)?.msg_type))
+      throw Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'disconnect-card-regression', appSecret: 'fake', domain: 'feishu' }),
+      })
+      await expect(boundedAdapter(adapter, 50).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )).rejects.toBeDefined()
+      expect(calls).toEqual(['interactive'])
+    } finally {
+      await adapter.destroy()
+      request.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
+  })
+})
+
+describe('LarkAdapter — definite card delivery failures', () => {
+  const tokenFailures: Array<[string, () => unknown]> = [
+    ['connection refused', () => Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' })],
+    ['DNS failure', () => Object.assign(new Error('lookup failed'), { code: 'ENOTFOUND' })],
+    ['temporary DNS failure', () => Object.assign(new Error('lookup failed'), { code: 'EAI_AGAIN' })],
+    ['server error', () => Object.assign(new Error('server error'), { response: { status: 500 } })],
+    ['rate limited', () => Object.assign(new Error('rate limited'), {
+      response: { status: 429, headers: { 'Retry-After': '1' } },
+    })],
+  ]
+
+  for (const [label, makeError] of tokenFailures) {
+    it(`falls back once when token lookup fails with ${label}`, async () => {
+      const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+      let tokenCalls = 0
+      const token = spyOn(lark.defaultHttpInstance, 'post').mockImplementation(async () => {
+        tokenCalls++
+        if (tokenCalls === 1) throw makeError()
+        return { tenant_access_token: 'fake', expire: 3600 } as never
+      })
+      const calls: string[] = []
+      const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+        const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+        calls.push(type)
+        if (type === 'interactive') throw { response: { status: 500 } }
+        return { code: 0, data: { message_id: 'text' } } as never
+      })
+      const adapter = new LarkAdapter()
+      try {
+        await adapter.initialize({
+          token: JSON.stringify({ appId: `token-failure-${label}`, appSecret: 'fake', domain: 'feishu' }),
+        })
+        await expect(boundedAdapter(adapter, 80).sendButtons(
+          'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+        )).rejects.toBeDefined()
+        // The SDK never reaches message.create after a token lookup failure,
+        // so the only outbound message is the plain-text fallback.
+        expect(calls).toEqual(['text'])
+      } finally {
+        await adapter.destroy()
+        request.mockRestore()
+        token.mockRestore()
+        start.mockRestore()
+      }
+    })
+  }
+
+  it('falls back once when token lookup times out', async () => {
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    let tokenCalls = 0
+    const token = spyOn(lark.defaultHttpInstance, 'post').mockImplementation(async () => {
+      tokenCalls++
+      if (tokenCalls === 1) return new Promise<never>(() => {})
+      return { tenant_access_token: 'fake', expire: 3600 } as never
+    })
+    const calls: string[] = []
+    const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+      calls.push((opts.data as { msg_type?: string } | undefined)?.msg_type ?? '')
+      return { code: 0, data: { message_id: 'text' } } as never
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'token-failure-timeout', appSecret: 'fake', domain: 'feishu' }),
+      })
+      await expect(boundedAdapter(adapter, 30).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )).rejects.toBeDefined()
+      expect(calls).toEqual(['text'])
+    } finally {
+      await adapter.destroy()
+      request.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
+  })
+
+  for (const [label, error] of [
+    ['connection refused', Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' })],
+    ['DNS failure', Object.assign(new Error('lookup failed'), { code: 'ENOTFOUND' })],
+    ['temporary DNS failure', Object.assign(new Error('lookup failed'), { code: 'EAI_AGAIN' })],
+    ['401', { response: { status: 401 } }],
+    ['413', { response: { status: 413 } }],
+  ] as const) {
+    it(`falls back once after a card ${label}`, async () => {
+      const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+      const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+        tenant_access_token: 'fake', expire: 3600,
+      })
+      const calls: string[] = []
+      const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+        const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+        calls.push(type)
+        if (type === 'interactive') throw error
+        return { code: 0, data: { message_id: 'text' } } as never
+      })
+      const adapter = new LarkAdapter()
+      try {
+        await adapter.initialize({
+          token: JSON.stringify({ appId: `card-failure-${label}`, appSecret: 'fake', domain: 'feishu' }),
+        })
+        await expect(boundedAdapter(adapter, 80).sendButtons(
+          'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+        )).rejects.toBeDefined()
+        // The first definite failure gets the normal one retry. The second
+        // failure falls back to exactly one plain-text approval.
+        expect(calls).toEqual(['interactive', 'interactive', 'text'])
+      } finally {
+        await adapter.destroy()
+        request.mockRestore()
+        token.mockRestore()
+        start.mockRestore()
+      }
+    })
+  }
+
+  it('falls back when Retry-After is not a numeric delay', async () => {
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+      tenant_access_token: 'fake', expire: 3600,
+    })
+    const calls: string[] = []
+    const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+      const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+      calls.push(type)
+      if (type === 'interactive') {
+        throw { response: { status: 429, headers: { 'Retry-After': 'Wed, 21 Oct 2015 07:28:00 GMT' } } }
+      }
+      return { code: 0, data: { message_id: 'text' } } as never
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'card-date-retry-after', appSecret: 'fake', domain: 'feishu' }),
+      })
+      await expect(boundedAdapter(adapter, 80).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )).rejects.toBeDefined()
+      expect(calls).toEqual(['interactive', 'text'])
+    } finally {
+      await adapter.destroy()
+      request.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
+  })
+
+  for (const [label, error] of [
+    ['408', { response: { status: 408 } }],
+    ['500', { response: { status: 500 } }],
+  ] as const) {
+    it(`does not fall back after a card ${label} result remains unknown`, async () => {
+      const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+      const token = spyOn(lark.defaultHttpInstance, 'post').mockResolvedValue({
+        tenant_access_token: 'fake', expire: 3600,
+      })
+      const calls: string[] = []
+      const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+        const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+        calls.push(type)
+        throw error
+      })
+      const adapter = new LarkAdapter()
+      try {
+        await adapter.initialize({
+          token: JSON.stringify({ appId: `card-unknown-${label}`, appSecret: 'fake', domain: 'feishu' }),
+        })
+        await expect(boundedAdapter(adapter, 80).sendButtons(
+          'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+        )).rejects.toBeDefined()
+        expect(calls).toEqual(['interactive'])
+      } finally {
+        await adapter.destroy()
+        request.mockRestore()
+        token.mockRestore()
+        start.mockRestore()
+      }
+    })
+  }
+
+  it('keeps token failure state isolated between concurrent card calls', async () => {
+    const start = spyOn(lark.WSClient.prototype, 'start').mockResolvedValue(undefined)
+    let tokenCalls = 0
+    const token = spyOn(lark.defaultHttpInstance, 'post').mockImplementation(async () => {
+      tokenCalls++
+      if (tokenCalls === 1) {
+        await Bun.sleep(10)
+        throw Object.assign(new Error('token connection failed'), { code: 'ECONNREFUSED' })
+      }
+      return { tenant_access_token: 'fake', expire: 3600 } as never
+    })
+    const calls: string[] = []
+    const request = spyOn(lark.defaultHttpInstance, 'request').mockImplementation(async opts => {
+      const type = (opts.data as { msg_type?: string } | undefined)?.msg_type ?? ''
+      calls.push(type)
+      if (type === 'interactive') throw { response: { status: 500 } }
+      return { code: 0, data: { message_id: 'text' } } as never
+    })
+    const adapter = new LarkAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify({ appId: 'concurrent-card-calls', appSecret: 'fake', domain: 'feishu' }),
+      })
+      const send = () => boundedAdapter(adapter, 100).sendButtons(
+        'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+      )
+      await Promise.all([expect(send()).rejects.toBeDefined(), expect(send()).rejects.toBeDefined()])
+      expect(calls.filter(type => type === 'text')).toHaveLength(1)
+    } finally {
+      await adapter.destroy()
+      request.mockRestore()
+      token.mockRestore()
+      start.mockRestore()
+    }
   })
 })

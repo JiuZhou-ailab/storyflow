@@ -10,7 +10,13 @@
  * interactive cards, attachments, and Markdown→post rich-text formatting.
  */
 
-import { outboundHttp, outboundSignal, skipCardFallback } from '../../outbound-request'
+import {
+  markOutboundMessageSent,
+  markOutboundTokenRequestFailed,
+  outboundHttp,
+  outboundSignal,
+  skipCardFallback,
+} from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -153,6 +159,10 @@ interface LarkClient {
   }
 }
 
+function isMessageCreateRequest(opts: { url?: string; method?: string }): boolean {
+  return opts.method?.toUpperCase() === 'POST' && /\/im\/v1\/messages(?:$|\/)/.test(opts.url ?? '')
+}
+
 /**
  * Flat shape after the SDK's `EventDispatcher.parse()` unwraps the v2 envelope.
  * The dispatcher merges `{schema, header, event}` into a single object before
@@ -255,8 +265,22 @@ export class LarkAdapter implements PlatformAdapter {
       // and tenant token acquisition uses post(). Never mutate global defaults.
       httpInstance: {
         ...http,
-        request: opts => outboundHttp(signal => http.request({ ...opts, ...signalOptions(signal) })),
-        post: (url, data, opts) => outboundHttp(signal => http.post(url, data, { ...opts, ...signalOptions(signal) })),
+        request: opts => outboundHttp(signal => http.request({ ...opts, ...signalOptions(signal) })).then(result => {
+          if (isMessageCreateRequest(opts)) markOutboundMessageSent()
+          return result
+        }),
+        post: (url, data, opts) => outboundHttp(signal => http.post(
+          url,
+          data,
+          { ...opts, ...signalOptions(signal) },
+        )).catch(error => {
+          // The SDK catches token lookup failures and turns them into an
+          // unhelpful destructuring error before the message request. Keep the
+          // fact in this request's AsyncLocalStorage scope so card fallback can
+          // distinguish it from a card request whose delivery is unknown.
+          markOutboundTokenRequestFailed()
+          throw error
+        }),
       },
       loggerLevel: lark.LoggerLevel.warn,
     }) as unknown as LarkClient

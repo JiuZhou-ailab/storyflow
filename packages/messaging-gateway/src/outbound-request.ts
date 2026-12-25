@@ -9,9 +9,25 @@ const signals = new AsyncLocalStorage<{
   timeoutMs: number
   retryable: boolean
   attempt: number
+  /** The SDK can swallow token errors before attempting the message request. */
+  tokenRequestFailed: boolean
+  /** Set only after the message-create HTTP request returns successfully. */
+  messageSent: boolean
 }>()
 export function outboundSignal(): AbortSignal | undefined {
   return signals.getStore()?.signal
+}
+
+/** Record a token lookup failure without attaching metadata to an SDK error. */
+export function markOutboundTokenRequestFailed(): void {
+  const scope = signals.getStore()
+  if (scope) scope.tokenRequestFailed = true
+}
+
+/** Record a successful message-create response in the current request scope. */
+export function markOutboundMessageSent(): void {
+  const scope = signals.getStore()
+  if (scope) scope.messageSent = true
 }
 
 export class OutboundTimeout extends Error {}
@@ -32,6 +48,23 @@ export function outboundHttp<T>(send: (signal?: AbortSignal) => Promise<T>): Pro
   const scope = signals.getStore()
   if (!scope) return send()
   return withDeadline('HTTP request', scope.timeoutMs, scope.signal, send)
+}
+
+const MAX_RETRY_AFTER_MS = 10_000
+export const DEFAULT_EDIT_INTERVAL_MS = 3500
+
+/**
+ * The Lark SDK accepts a retry-after header as a string. Invalid values must
+ * not turn into a retry with an unusable delay, and card fallback must make the
+ * same decision as the retry path.
+ */
+function retryDelayMs(retryAfterMs: number | undefined, fallbackMs: number): number {
+  return retryAfterMs ?? fallbackMs
+}
+
+function canWaitForRetry(retryAfterMs: number | undefined, fallbackMs: number): boolean {
+  const delay = retryDelayMs(retryAfterMs, fallbackMs)
+  return Number.isFinite(delay) && delay >= 0 && delay <= MAX_RETRY_AFTER_MS
 }
 
 async function withDeadline<T>(
@@ -56,14 +89,11 @@ async function withDeadline<T>(
   }
 }
 
-const MAX_RETRY_AFTER_MS = 10_000
-export const DEFAULT_EDIT_INTERVAL_MS = 3500
-
 export async function waitForRetry(
   error: unknown, retryAfterMs: number | undefined, signal: AbortSignal, fallbackMs = DEFAULT_EDIT_INTERVAL_MS,
 ): Promise<void> {
-  const delay = retryAfterMs ?? fallbackMs
-  if (!Number.isFinite(delay) || delay < 0 || delay > MAX_RETRY_AFTER_MS) throw error
+  const delay = retryDelayMs(retryAfterMs, fallbackMs)
+  if (!canWaitForRetry(retryAfterMs, fallbackMs)) throw error
   await sleep(delay, undefined, { signal })
 }
 
@@ -71,13 +101,17 @@ export async function waitForRetry(
 export function skipCardFallback(error: unknown): boolean {
   const outcome = classifyError(error)
   const scope = signals.getStore()
-  // A timeout or disconnect leaves delivery unknown. Sending a plain-text
-  // fallback could duplicate a card that the platform accepted before the
-  // connection was lost, so leave the result unknown and let the caller report
-  // it instead.
+  // The SDK catches token lookup failures and then attempts the message call
+  // without a token. The request scope is the only reliable place to retain
+  // that fact without mutating an SDK error object shared by concurrent calls.
+  if (scope?.tokenRequestFailed && !scope.messageSent) return false
+  // A timeout or ordinary disconnect leaves delivery unknown. Connection
+  // failures that prove no socket was established are classified as rejected
+  // below and may safely use the plain-text fallback.
   if (isOutboundTimeout(error) || outcome.kind === 'unknown') return true
-  if (outcome.kind === 'rate-limited' && outcome.retryAfterMs !== undefined
-    && outcome.retryAfterMs > MAX_RETRY_AFTER_MS) return false
+  if (outcome.kind === 'rate-limited' && !canWaitForRetry(outcome.retryAfterMs, DEFAULT_EDIT_INTERVAL_MS)) {
+    return false
+  }
   // Retryable card requests get one silent retry. If that retry also fails,
   // fall back to a plain message so approvals and plans remain visible.
   return !!scope && scope.retryable && scope.attempt === 0
@@ -91,7 +125,14 @@ export function boundedAdapter(
     operation: string, send: () => Promise<T>, retryable = false, attempt = 0,
   ): Promise<T> {
     lifetime.throwIfAborted()
-    const run = (signal: AbortSignal) => signals.run({ signal, timeoutMs, retryable, attempt }, send)
+    const run = (signal: AbortSignal) => signals.run({
+      signal,
+      timeoutMs,
+      retryable,
+      attempt,
+      tokenRequestFailed: false,
+      messageSent: false,
+    }, send)
     try {
       const result = adapter.perRequestTimeout
         ? await run(lifetime)
@@ -125,15 +166,26 @@ export function classifyError(err: unknown):
   | { kind: 'rate-limited'; retryAfterMs: number | undefined } {
   if (isOutboundTimeout(err)) return { kind: 'unknown' }
   const error = err as {
+    code?: string | number
     error_code?: number
-    status?: number
-    response?: { status?: number; headers?: Record<string, string | number | undefined> }
+    status?: number | string
+    response?: { status?: number | string; headers?: Record<string, string | number | undefined> }
+    cause?: { code?: string | number; message?: string }
     parameters?: { retry_after?: number }
     description?: string
     message?: string
   } | null
-  const code = error?.error_code ?? error?.status ?? error?.response?.status
+  const rawCode = error?.error_code ?? error?.status ?? error?.response?.status
+  const code = typeof rawCode === 'string' && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode
   const description = error?.description ?? error?.message ?? ''
+  const transportCode = error?.code ?? error?.cause?.code
+  const transportDescription = `${description} ${error?.cause?.message ?? ''}`
+  if (typeof transportCode === 'string' && /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN)$/.test(transportCode)) {
+    return { kind: 'rejected' }
+  }
+  if (/(?:\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b)/.test(transportDescription)) {
+    return { kind: 'rejected' }
+  }
   if (code === 403) return { kind: 'forbidden' }
   if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
   if (code === 429 || /\b429\b|too many requests/i.test(description)) {
@@ -146,7 +198,7 @@ export function classifyError(err: unknown):
   }
   if (
     err instanceof EditRejectedError ||
-    code === 400 || code === 404 ||
+    (typeof code === 'number' && code >= 400 && code < 500 && code !== 408 && code !== 429) ||
     description === 'Not connected' || description === 'WhatsApp worker is not running' ||
     /message to edit not found|message can't be edited/i.test(description)
   ) return { kind: 'rejected' }
