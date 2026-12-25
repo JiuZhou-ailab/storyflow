@@ -681,7 +681,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
             skills={skills}
             mentionFiles={mentionFiles}
             labels={labels}
-            onLabelsChange={(newLabels) => onSessionLabelsChange?.(sessionId, newLabels)}
+            onLabelsChange={change => onSessionLabelsChange?.(sessionId, change)}
             sessionStatuses={sessionStatuses}
             onSessionStatusChange={handleSessionStatusChange}
             workspaceId={activeWorkspaceId || undefined}

@@ -14,7 +14,7 @@ import { Inbox, Archive } from "lucide-react"
 import { getSessionStatus, hasSessionHistoryContent } from "@/utils/session"
 import * as storage from "@/lib/local-storage"
 import { KEYS } from "@/lib/local-storage"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 import { extractLabelId, flattenLabels, getDescendantIds } from "@craft-agent/shared/labels"
 import * as MultiSelect from "@/hooks/useMultiSelect"
 import { Spinner } from "@craft-agent/ui"
@@ -71,7 +71,7 @@ interface SessionListProps {
   /** Label configs for resolving session label IDs to display info */
   labels?: LabelConfig[]
   /** Callback when session labels are toggled (for labels submenu in SessionMenu) */
-  onLabelsChange?: (sessionId: string, labels: string[]) => void
+  onLabelsChange?: (sessionId: string, change: SessionLabelChange) => void
   /** How to group sessions: 'date' (default) or 'status' */
   groupingMode?: ChatGroupingMode
   /** Workspace ID for content search (optional - if not provided, content search is disabled) */
@@ -583,10 +583,8 @@ export function SessionList({
   const {
     handleFlagWithToast,
     handleUnflagWithToast,
-    handleArchiveWithToast,
-    handleUnarchiveWithToast,
     handleDeleteWithToast,
-  } = useSessionActions({ onFlag, onUnflag, onArchive, onUnarchive, onDelete })
+  } = useSessionActions({ onFlag, onUnflag, onDelete })
 
   // --- Focus zone ---
   const { focusZone } = useFocusActions()
@@ -729,8 +727,8 @@ export function SessionList({
     onSessionStatusChange,
     onFlag: onFlag ? handleFlagWithToast : undefined,
     onUnflag: onUnflag ? handleUnflagWithToast : undefined,
-    onArchive: onArchive ? handleArchiveWithToast : undefined,
-    onUnarchive: onUnarchive ? handleUnarchiveWithToast : undefined,
+    onArchive,
+    onUnarchive,
     onDelete: handleDeleteWithToast,
     onLabelsChange,
     onSendToWorkspace: (ids: string[]) => setSendToWorkspace(ids),
@@ -745,7 +743,7 @@ export function SessionList({
   }), [
     handleRenameClick, onSessionStatusChange,
     onFlag, handleFlagWithToast, onUnflag, handleUnflagWithToast,
-    onArchive, handleArchiveWithToast, onUnarchive, handleUnarchiveWithToast,
+    onArchive, onUnarchive,
     handleDeleteWithToast, onLabelsChange,
     setSendToWorkspace, handleFocusZone, handleKeyDown,
     sessionStatuses, labelById, labels,

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { launchApp, evalOn, waitFor, heapUsed, DEFAULT_FIXTURE, verifyStandardFixture } from './launch'
-import { enterFirstWritingWorkspace, openWritingChapter, navigateToWritingWorkspace } from './run'
+import { enterFirstWritingWorkspace, openExpandedProjectSession, openWritingChapter, navigateToWritingWorkspace } from './run'
 import { parsePositiveInteger, percentile } from './contract'
 import { openAttachedPage } from './page-session'
 
@@ -30,7 +30,7 @@ const install = `(() => {
   window.__catalogTiming = { timeOrigin: performance.timeOrigin, project: null, session: null, route: null, ready: null };
   const timing = window.__catalogTiming;
   const click = e => {
-    if (e.target.closest('button[aria-label^="项目："],button[aria-label^="Project:"]')) timing.project = performance.now();
+    if (e.target.closest('[data-project-action="toggle"]')) timing.project = performance.now();
     if (e.target.closest('[data-session-id] button')) timing.session = performance.now();
   };
   const route = () => { timing.route = performance.now() };
@@ -47,16 +47,6 @@ const install = `(() => {
   window.__stopCatalogTiming = () => {observer.disconnect();document.removeEventListener('click',click,true);window.removeEventListener('craft-agent-navigate',route)};
 })()`
 try {
-  const openProject = async (live: Awaited<ReturnType<typeof launchApp>>, writing: boolean) => {
-    await evalOn(live, `(() => {
-      const button = [...document.querySelectorAll('button[aria-label^="项目："],button[aria-label^="Project:"]')].find(b => (b.title === '400章长篇小说') === ${writing});
-      if (!button) throw new Error('Missing fixture project');
-      window.__catalogProjectRoot = button.parentElement.parentElement;
-      if (button.getAttribute('aria-expanded') !== 'true') button.click();
-    })()`)
-    await waitFor(live, '!!window.__catalogProjectRoot.querySelector("[data-session-id] button")', 30000, 'target project session')
-    await evalOn(live, 'window.__catalogProjectRoot.querySelector("[data-session-id] button").click()')
-  }
   for (let i = 0; i < runs; i++) {
     // Multi-window QA persists restoration state in the owned fixture. Each cold
     // sample must start from the same single-window Project Hub, including reruns.
@@ -101,7 +91,7 @@ try {
         report.fixtureVerified = true
         report.heapAfterColdMb = await heapUsed(live) / 1e6
         for (let j = 0; j < 30; j++) {
-          await openProject(live, false)
+          await openExpandedProjectSession(live, 'sessions')
           await waitFor(live, `![...document.querySelectorAll('[data-panel-role="directory"] [role="treeitem"]')].some(el => el.firstElementChild?.title === '正文')`, 10000, 'previous catalog left')
           rpcTrace.length = 0
           if (process.env.PERF_CATALOG_TRACE === '1') {
@@ -109,7 +99,7 @@ try {
             await live.cdp.send('Network.enable', {}, live.sid)
           }
           await evalOn(live, install)
-          await openProject(live, true)
+          await openExpandedProjectSession(live, 'writing')
           await navigateToWritingWorkspace(live)
           await waitFor(live, 'window.__catalogTiming.ready !== null', 10000, 'warm catalog rows')
           report.warm.push({ ...await evalOn(live, 'window.__catalogTiming'), rpcTrace: [...rpcTrace] })
@@ -128,10 +118,10 @@ try {
         const renamed = join(workspaceRoot, '__catalog-qa-renamed.md')
         const row = (name: string) => `[...document.querySelectorAll('[data-panel-role="directory"] [role="treeitem"]')].some(el => el.firstElementChild?.title === ${JSON.stringify(name)})`
         try {
-          await openProject(live, false)
+          await openExpandedProjectSession(live, 'sessions')
           await waitFor(live, `!${row('正文')}`, 10000, 'left writing Project for external changes')
           writeFileSync(first, 'catalog QA')
-          await openProject(live, true)
+          await openExpandedProjectSession(live, 'writing')
           await waitFor(live, row('__catalog-qa-added.md'), 10000, 'external addition on warm return')
           renameSync(first, renamed)
           await evalOn(live, 'window.dispatchEvent(new Event("focus"))')

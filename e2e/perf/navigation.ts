@@ -2,10 +2,7 @@
 // output: Browser expressions for fixture navigation and requested source-document readiness
 // pos: Testable navigation contract shared by every Electron performance scenario
 
-export const PROJECT_BUTTON_SELECTOR = [
-  'button[aria-label^="项目："]',
-  'button[aria-label^="Project:"]',
-].join(', ')
+export const PROJECT_BUTTON_SELECTOR = '[data-testid="activity-projects"] [data-project-action="open"]'
 
 export const WRITING_DIRECTORY_SELECTOR = '[data-panel-role="directory"]'
 export const WRITING_TREE_ITEM_SELECTOR = '[role="treeitem"]'
@@ -23,11 +20,8 @@ export function openFixtureProjectExpression(project: PerfFixtureProject): strin
   return `(() => {
     const buttons = Array.from(document.querySelectorAll(${JSON.stringify(PROJECT_BUTTON_SELECTOR)}))
     for (const button of buttons) {
-      const accessibleName = button.getAttribute('aria-label') || ''
-      const name = (
-        button.getAttribute('title')
-        || accessibleName.replace(/^(?:项目：|Project:\\s*)/i, '')
-      ).trim()
+      const name = button.getAttribute('title')
+      if (!name) continue
       const isWritingFixture = name === ${JSON.stringify(WRITING_FIXTURE_NAME)}
       if (${project === 'writing' ? 'isWritingFixture' : '!isWritingFixture'}) {
         button.click()
@@ -35,6 +29,21 @@ export function openFixtureProjectExpression(project: PerfFixtureProject): strin
       }
     }
     return null
+  })()`
+}
+
+export function fixtureProjectSelector(project: PerfFixtureProject): string {
+  const writing = `[title="${WRITING_FIXTURE_NAME}"]`
+  const name = project === 'writing' ? writing : `:not(${writing})`
+  return `[data-testid="activity-projects"] [data-project-id]:has([data-project-action="open"]${name})`
+}
+
+export function expandFixtureProjectExpression(project: PerfFixtureProject): string {
+  return `(() => {
+    const root = document.querySelector(${JSON.stringify(fixtureProjectSelector(project))})
+    const toggle = root?.querySelector('[data-project-action="toggle"]')
+    if (!toggle) throw new Error('Missing ${project} project toggle')
+    if (toggle.getAttribute('aria-expanded') === 'false') toggle.click()
   })()`
 }
 

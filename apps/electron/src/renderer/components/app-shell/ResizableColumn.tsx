@@ -24,6 +24,7 @@ export interface ResizableColumnProps {
   sashLabel: string
   /** Begins a drag; owns the width math and persistence. May accept a wider mode union. */
   onResizeStart: (mode: ResizableColumnMode, e: React.MouseEvent<HTMLDivElement>) => void
+  keyboardResize?: { min: number; max: number; onChange: (width: number) => void }
   /** Current column width in px. */
   width: number
   /** Which edge hosts the resize sash and border. Defaults to 'left'. */
@@ -47,6 +48,7 @@ export function ResizableColumn({
   role,
   sashLabel,
   onResizeStart,
+  keyboardResize,
   width,
   sashSide = 'left',
   panelRef,
@@ -118,13 +120,23 @@ export function ResizableColumn({
           role="separator"
           aria-orientation="vertical"
           aria-label={sashLabel}
+          tabIndex={keyboardResize ? 0 : undefined}
+          aria-valuemin={keyboardResize?.min}
+          aria-valuemax={keyboardResize?.max}
+          aria-valuenow={keyboardResize ? width : undefined}
+          onKeyDown={event => {
+            if (!keyboardResize || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+            event.preventDefault()
+            const delta = (event.key === 'ArrowLeft' ? -10 : 10) * (sashSide === 'left' ? -1 : 1)
+            keyboardResize.onChange(Math.max(keyboardResize.min, Math.min(keyboardResize.max, width + delta)))
+          }}
           onMouseDown={(e) => {
             handlers.onMouseDown()
             onResizeStart(mode, e)
           }}
           onMouseMove={handlers.onMouseMove}
           onMouseLeave={handlers.onMouseLeave}
-          className="absolute inset-y-0 cursor-col-resize z-dropdown"
+          className="absolute inset-y-0 cursor-col-resize z-dropdown focus-visible:ring-1 focus-visible:ring-ring"
           style={
             sashSide === 'right'
               ? { right: 0, width: PANEL_SASH_HIT_WIDTH, transform: 'translateX(50%)' }

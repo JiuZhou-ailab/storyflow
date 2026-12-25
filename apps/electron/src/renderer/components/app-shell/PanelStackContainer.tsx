@@ -156,7 +156,9 @@ export function PanelStackContainer({
           data-panel-role="content-scroll"
           ref={scrollRef}
           className="min-w-0 flex-1 flex panel-scroll"
+          aria-hidden={isCompact && hasNavigator || undefined}
           style={{
+            display: isCompact && hasNavigator ? 'none' : undefined,
             overflowX: 'auto',
             overflowY: 'hidden',
           }}

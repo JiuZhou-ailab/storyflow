@@ -1,6 +1,7 @@
 // input: Built Electron app and an isolated conversation with real text files
 // output: Raw text, autosave, conflict choice, multi-file navigation and Markdown snapshot acceptance
-// pos: Offline Electron acceptance for the file workspace; loopback model only
+// pos: Offline Electron acceptance for the file workspace; no provider calls
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, realpathSync } from 'node:fs'
@@ -34,13 +35,14 @@ try {
   writeFileSync(configPath, JSON.stringify(config))
   app = await launchApp(fixture)
   let live = app
+  const { t, literal } = await rendererLanguage(live)
   await waitFor(live, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `window.electronAPI.switchWorkspace('__storyflow_free__')`)
   await evalOn(live, `(() => { const u = new URL(location.href); u.search = '?workspaceId=__storyflow_free__&ws=__storyflow_free__&route=allSessions'; location.href = u.href })()`)
   await waitFor(live, `document.querySelector('[contenteditable="true"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
-  await waitFor(live, `document.querySelector('button[aria-label="展开右侧栏"]')`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]').click()`)
+  await waitFor(live, `document.querySelector('button[data-testid="expand-right-workspace"]')`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]').click()`)
   const sessions = await evalOn<Array<{id: string; workingDirectory: string}>>(live, 'window.electronAPI.getSessions()')
   const session = sessions[0]!
   const original = '# 原文\n**不能变粗体**\n'
@@ -48,7 +50,7 @@ try {
   writeFileSync(path, original)
   const clickFile = async (name: string) => {
     const button = `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent===${JSON.stringify(name)})`
-    await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
+    await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
     await waitFor(live, button)
     await evalOn(live, `${button}.click()`)
   }
@@ -83,11 +85,11 @@ try {
     await evalOn(live, selectSource)
     await live.cdp.send('Input.insertText', { text: draft }, live.sid)
     writeFileSync(file, external)
-    await waitFor(live, `${alertText}?.includes('磁盘内容已变化')`)
+    await waitFor(live, `${alertText}?.includes(${literal('textDocument.conflict')})`)
     assert.equal(readFileSync(file, 'utf8'), external)
   }
   await waitDisk(path, '# 用户修改\n')
-  await waitFor(live, `${status} === '已保存'`)
+  await waitFor(live, `${status} === ${literal('textDocument.saved')}`)
   // Delay real RPC responses at the transport boundary to control race ordering.
   const contexts: Array<{id:number;name:string}> = []
   live.cdp.on('Runtime.executionContextCreated', event => contexts.push(event.context))
@@ -127,12 +129,12 @@ try {
   const menuPt = await evalOn<{x: number; y: number}>(live, `(() => { const r = document.querySelector('[data-testid="workspace-file-actions-trigger"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } })()`)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...menuPt, button: 'left', clickCount: 1 }, live.sid)
-  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重新载入')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='重新载入').click()`)
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${literal('textDocument.reloadFile')})`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('textDocument.reloadFile')}).click()`)
   await waitReply()
   await evalOn(live, `(() => {const e=document.querySelector('[data-testid="text-source"]');e.focus();e.setSelectionRange(0,e.value.length)})()`)
   await live.cdp.send('Input.insertText',{text:'保存后的新版本'},live.sid)
-  await waitFor(live, `${status} === '已保存'`)
+  await waitFor(live, `${status} === ${literal('textDocument.saved')}`)
   await releaseReply()
   await new Promise(r=>setTimeout(r,100))
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="text-source"]').value`),'保存后的新版本')
@@ -140,28 +142,28 @@ try {
 
   await typeAgainstExternalWrite(path, '未保存的草稿', 'Agent 的新版本')
   await clickFile('data.json')
-  await waitFor(live, `document.querySelector('[role="dialog"]')?.textContent.includes('未保存修改')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent==='取消').click()`)
+  await waitFor(live, `document.querySelector('[role="dialog"]')?.textContent.includes(${literal('textDocument.unsaved')})`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent===${literal('common.cancel')}).click()`)
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="text-source"]').value`), '未保存的草稿')
   assert.equal(readFileSync(path,'utf8'),'Agent 的新版本')
-  await clickBar('保留我的版本')
+  await clickBar(t('textDocument.keepDraft'))
   await waitDisk(path, '未保存的草稿')
-  await waitFor(live, `${status} === '已保存' && !${alertText}`)
+  await waitFor(live, `${status} === ${literal('textDocument.saved')} && !${alertText}`)
   await typeAgainstExternalWrite(path, '要放弃的草稿', 'Agent 的第二版')
   await clickFile('data.json')
   await waitFor(live, `document.querySelector('[role="dialog"]')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent==='放弃修改').click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent===${literal('textDocument.discard')}).click()`)
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === '{ invalid json\\n'`)
   assert.equal(readFileSync(path,'utf8'),'Agent 的第二版')
   console.log('PASS: native input, autosave, conflict keeps both sides until the user chooses, keep/discard')
   const dataPath = join(session.workingDirectory, 'data.json')
   await typeAgainstExternalWrite(dataPath, '窗口关闭草稿', '{ agent json }\n')
   await evalOn(live, `void window.electronAPI.closeWindow()`)
-  await waitFor(live, `document.querySelector('[role="dialog"]')?.textContent.includes('未保存修改')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent==='取消').click()`)
+  await waitFor(live, `document.querySelector('[role="dialog"]')?.textContent.includes(${literal('textDocument.unsaved')})`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(e=>e.textContent===${literal('common.cancel')}).click()`)
   await new Promise(resolve => setTimeout(resolve, 3200))
   assert.equal(await evalOn(live, `document.querySelector('[data-testid="text-source"]').value`), '窗口关闭草稿')
-  await clickBar('保留我的版本')
+  await clickBar(t('textDocument.keepDraft'))
   await waitDisk(dataPath, '窗口关闭草稿')
   console.log('PASS: native window close cancel survives the close timeout')
 
@@ -200,10 +202,10 @@ try {
   await evalOn(live, `(() => { const u=new URL(location.href); u.search=new URLSearchParams({workspaceId:${JSON.stringify(project.id)},ws:${JSON.stringify(project.id)},route:'allSessions/session/${projectSession}'}).toString(); location.href=u.href })()`)
   await waitFor(live, `Array.from(document.querySelectorAll('a')).find(a=>a.textContent==='editor-acceptance.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   const clickProjectFile = async (name: string) => {
     const row = `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes(${JSON.stringify(name)}))`
-    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
     await waitFor(live, row)
     await evalOn(live, `${row}.click()`)
   }
@@ -275,7 +277,7 @@ try {
   await evalOn(live, `(() => { const e=document.querySelector('[data-testid="text-source"]'); e.focus(); e.setSelectionRange(0,e.value.length) })()`)
   await live.cdp.send('Input.insertText', {text:'Project 已保存\n'},live.sid)
   await waitDisk(projectFile,'Project 已保存\n')
-  await waitFor(live, `${status} === '已保存'`)
+  await waitFor(live, `${status} === ${literal('textDocument.saved')}`)
   console.log('PASS: Project tree opens original text and saves through the same editor')
 
   await clickProjectFile('chapter.md')
@@ -288,13 +290,13 @@ try {
     if (Date.now() > deadline) throw new Error('writing view did not autosave: '+readFileSync(chapterFile,'utf8'))
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent===${literal('textDocument.viewSource')}).click()`)
   await waitFor(live, `${doc}.dataset.documentView === 'source' && document.querySelector('[data-testid="text-source"]')?.value.includes('写作视图输入')`)
   writeFileSync(chapterFile,'# 第一章\n\nagent 改写\n')
   // Project trees resync from disk when the window regains focus.
   await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value === ${JSON.stringify('# 第一章\n\nagent 改写\n')}`)
-  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent===${literal('textDocument.viewWriting')}).click()`)
   await waitFor(live, `${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('agent 改写')`)
   console.log('PASS: Markdown writing and source views share one autosaved draft that follows disk changes')
 
@@ -313,7 +315,7 @@ try {
     writeFileSync(chapterFile, originalChapter)
     await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
     await waitFor(live, `${writingEditor}?.textContent.includes('清空前有正文')`)
-    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
     await waitFor(live, projectFileRow('editor-acceptance.txt'))
     await evalOn(live, saveBeforeSwitch ? `${clearChapter}; ${projectFileRow('editor-acceptance.txt')}.click()` : clearChapter)
     if (!saveBeforeSwitch) {
@@ -337,16 +339,16 @@ try {
   })()`)
   await live.cdp.send('Input.insertText', {text:'序列化失败时的草稿'}, live.sid)
   await evalOn(live, `${writingEditor}.dispatchEvent(new KeyboardEvent('keydown', {key: 's', metaKey: true, bubbles: true}))`)
-  await waitFor(live, `${alertText}?.includes('无法读取编辑器中的最新内容')`)
+  await waitFor(live, `${alertText}?.includes(${literal('writing.snapshotSaveBlocked')})`)
   assert.equal(await evalOn(live, `window.requestDocumentLeave()`), false)
   await clickProjectFile('editor-acceptance.txt')
-  await waitFor(live, `${status} === '未保存修改'`)
+  await waitFor(live, `${status} === ${literal('textDocument.unsaved')}`)
   assert.equal(await evalOn(live, `${writingEditor}?.textContent`), '序列化失败时的草稿')
   assert.equal(readFileSync(chapterFile, 'utf8'), '')
   await evalOn(live, `window.__restoreMarkdownSerializer()`)
   assert.equal(await evalOn(live, `window.requestDocumentLeave()`), true)
   assert.equal(readFileSync(chapterFile, 'utf8'), '序列化失败时的草稿')
-  await waitFor(live, `!${alertText} && ${status} === '已保存'`)
+  await waitFor(live, `!${alertText} && ${status} === ${literal('textDocument.saved')}`)
   console.log('PASS: an unavailable Markdown snapshot blocks save and leave, retains the draft and can be retried')
 
   // Opening, switching views and following a disk change must never rewrite untouched bytes.
@@ -355,14 +357,14 @@ try {
   writeFileSync(irregularFile, irregular)
   await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
   await waitFor(live, `document.querySelector('[data-panel-role="writing-file-tabs"]')`)
-  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('irregular.md'))`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes('irregular.md')).click()`)
   await waitFor(live, `${doc}?.dataset.documentView === 'writing' && ${doc}.querySelector('[contenteditable="true"]')?.textContent.includes('星号列表')`)
   await new Promise(resolve => setTimeout(resolve, 2000))
-  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent===${literal('textDocument.viewSource')}).click()`)
   await waitFor(live, `${doc}.dataset.documentView === 'source'`)
-  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent===${literal('textDocument.viewWriting')}).click()`)
   const irregularExternal = irregular + '\n外部追加\n'
   writeFileSync(irregularFile, irregularExternal)
   await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
