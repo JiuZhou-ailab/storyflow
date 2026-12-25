@@ -1,6 +1,3 @@
-import { rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, it, expect } from 'bun:test'
 import { parseArgs, resolveApiKey, shouldSetupLlmConnection } from './index.ts'
 
@@ -385,37 +382,76 @@ describe('getValidateSteps', () => {
     expect(names).toContain('webhook:verify failure')
   })
 
-  it('automation:create writes automations.json through the file RPC so the server reloads config', async () => {
-    const step = getValidateSteps().find((s) => s.name === 'automation:create')
-    expect(step).toBeDefined()
-
-    const root = await import('node:fs/promises').then(({ mkdtemp }) =>
-      mkdtemp(join(tmpdir(), 'craft-cli-automation-create-')),
-    )
-    const calls: Array<{ channel: string; args: unknown[] }> = []
+  it('uses a fresh workspace even when the server already has a project', async () => {
+    const step = getValidateSteps().find(s => s.name === 'workspaces:create')!
+    const calls: unknown[][] = []
     const client = {
-      invoke: async (channel: string, ...args: unknown[]) => {
-        calls.push({ channel, args })
-        if (channel === 'file:write') {
-          await writeFile(args[0] as string, args[1] as string, 'utf-8')
-        }
-        return undefined
+      async invoke(channel: string, ...args: unknown[]) {
+        calls.push([channel, ...args])
+        if (channel === 'workspaces:get') return [{ id: 'existing', rootPath: '/existing' }]
+        return { id: 'new', rootPath: '/server/tmp', registered: true, matchers: { pass: 'abc123', blocked: 'def456' } }
       },
     }
+    const ctx = {}
+    await step.fn(client as never, ctx)
+    expect(ctx).toMatchObject({ workspaceId: 'new', workspaceRootPath: '/server/tmp', registeredForValidation: true })
+    expect(calls).toEqual([
+      ['workspaces:beginValidation', undefined],
+      ['window:switchWorkspace', 'new'],
+    ])
+  })
 
-    try {
-      await step!.fn(client as never, {
-        createdSessionId: 'session-1',
-        workspaceRootPath: root,
-      })
-    } finally {
-      await rm(root, { recursive: true, force: true })
+  for (const original of [null, '{ "version": 2 }\r\n']) {
+    it(`automation:create and cleanup restore ${original === null ? 'absence' : 'server text'} via RPC`, async () => {
+      const steps = getValidateSteps()
+      const config = '/project/automations.json'
+      const history = '/project/automations-history.jsonl'
+      const settings: unknown[] = []
+      const files = new Map<string, string>([[history, '']])
+      if (original !== null) files.set(config, original)
+      const client = {
+        async invoke(channel: string, path: string, content: string, value: unknown) {
+          if (channel === 'workspaceSettings:update') settings.push([path, content, value])
+          if (channel === 'file:read') {
+            if (!files.has(path)) throw new Error('Failed to read file: ENOENT: no such file or directory')
+            return files.get(path)
+          }
+          if (channel === 'file:write') files.set(path, content)
+          if (channel === 'file:delete') files.delete(path)
+        },
+      }
+      const ctx = {
+        createdSessionId: 'session-1', workspaceRootPath: '/project',
+        workspaceId: 'project', validationMatchers: { pass: 'abc123', blocked: 'def456' }, registeredForValidation: original === null,
+      }
+      await steps.find(s => s.name === 'automation:create')!.fn(client as never, ctx)
+      expect(files.get(config)).toContain('CLI Validate Condition Pass')
+      files.set(history, 'changed')
+      await steps.find(s => s.name === 'automation:cleanup')!.fn(client as never, ctx)
+      expect(files.get(config)).toBe(original ?? undefined)
+      expect(files.get(history)).toBe('')
+      expect(settings).toEqual(original === null ? [
+        ['project', 'automationsEnabled', true],
+        ['project', 'automationsEnabled', false],
+      ] : [])
+    })
+  }
+
+  it('restores both automation files and propagates a failed session stop', async () => {
+    const cleanup = getValidateSteps().find(s => s.name === 'automation:cleanup')!
+    const backup = { config: '{"version":2}\r\n', history: '{}\r\n{}\n' }
+    const writes = new Map<string, string>()
+    const client = {
+      async invoke(channel: string, path: string, content: string) {
+        if (channel === 'workspaces:validationAutomations') throw new Error('Could not delete Session')
+        if (channel === 'file:write') writes.set(path, content)
+      },
     }
-
-    expect(calls.some((call) =>
-      call.channel === 'file:write' &&
-      call.args[0] === join(root, 'automations.json')
-    )).toBe(true)
+    await expect(cleanup.fn(client as never, {
+      workspaceRootPath: '/project', automationBackup: backup,
+    })).rejects.toThrow('Could not delete Session')
+    expect(writes.get('/project/automations.json')).toBe(backup.config)
+    expect(writes.get('/project/automations-history.jsonl')).toBe(backup.history)
   })
 
   it('webhook:test passes an automation id so failed webhook tests are persisted to history', async () => {
@@ -430,7 +466,12 @@ describe('getValidateSteps', () => {
       },
     }
 
-    await step!.fn(client as never, { workspaceId: 'workspace-1' })
+    const ctx = { workspaceId: 'workspace-1', workspaceRootPath: '/project' }
+    for (const webhook of getValidateSteps().filter(s => s.name.startsWith('webhook:'))) {
+      expect(await webhook.fn(client as never, ctx)).toContain('skipped')
+    }
+    expect(calls).toHaveLength(0)
+    await step!.fn(client as never, { ...ctx, automationBackup: { config: null, history: null } })
 
     const payload = calls[0]?.args[0] as { automationId?: unknown; actions?: Array<{ method?: string }> }
     expect(calls[0]?.channel).toBe('automations:test')

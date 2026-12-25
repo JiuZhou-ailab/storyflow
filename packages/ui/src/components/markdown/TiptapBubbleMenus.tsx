@@ -182,13 +182,27 @@ function TextFormattingMenu({ editor }: { editor: Editor }) {
   )
 }
 
+function selectionIsCurrent(editor: Editor, original: Editor['state']) {
+  return !editor.isDestroyed && editor.isEditable
+    && editor.state.doc === original.doc && editor.state.selection.eq(original.selection)
+}
+
+export function applySelectionAiResult(editor: Editor, original: Editor['state'], replacement: string | void) {
+  if (!selectionIsCurrent(editor, original)) return false
+  if (typeof replacement === 'string') {
+    const { from, to } = original.selection
+    editor.chain().focus().insertContentAt({ from, to }, replacement, { contentType: 'markdown' }).run()
+  }
+  return true
+}
+
 function SelectionAiPrompt({
   editor,
   onAskAiForSelection,
   onAddSelectionToChat,
 }: {
   editor: Editor
-  onAskAiForSelection: (request: TiptapSelectionAiRequest) => Promise<string>
+  onAskAiForSelection: (request: TiptapSelectionAiRequest) => Promise<string | void>
   onAddSelectionToChat?: (request: TiptapSelectionChatRequest) => void
 }) {
   const { t } = useTranslation()
@@ -223,14 +237,12 @@ function SelectionAiPrompt({
     const instruction = selectionPrompt.trim()
     if (!instruction || !selectedText.trim() || !selectionRange || isSubmitting) return
 
+    const original = editor.state
+    if (original.selection.from !== selectionRange.from || original.selection.to !== selectionRange.to) return
     setIsSubmitting(true)
     try {
       const replacement = await onAskAiForSelection({ selectedText, instruction })
-      editor
-        .chain()
-        .focus()
-        .insertContentAt({ from: selectionRange.from, to: selectionRange.to }, replacement, { contentType: 'markdown' } as never)
-        .run()
+      if (!applySelectionAiResult(editor, original, replacement)) return
       clearSelectionPrompt()
       setSelectedText('')
       setSelectionRange(null)
@@ -239,7 +251,7 @@ function SelectionAiPrompt({
       console.error('[SelectionAiPrompt] Failed to rewrite selection:', error)
     } finally {
       setIsSubmitting(false)
-      requestAnimationFrame(() => editor.chain().focus().run())
+      requestAnimationFrame(() => { if (selectionIsCurrent(editor, original)) editor.chain().focus().run() })
     }
   }, [clearSelectionPrompt, editor, isSubmitting, onAskAiForSelection, selectedText, selectionPrompt, selectionRange])
 
@@ -722,7 +734,7 @@ export function TiptapBubbleMenus({
   editor: Editor
   appendTo?: HTMLElement | null
   scrollTarget?: HTMLElement | Window | null
-  onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string>
+  onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string | void>
   onAddSelectionToChat?: (request: TiptapSelectionChatRequest) => void
 }) {
   const [textSelectionDismissedByScroll, setTextSelectionDismissedByScroll] = React.useState(false)

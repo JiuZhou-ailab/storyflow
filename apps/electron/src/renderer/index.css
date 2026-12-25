@@ -1075,6 +1075,17 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   min-width: 0 !important;
 }
 
+/* Keep automation recovery instructions and partial deletion counts visible. */
+[data-sonner-toast].automation-notice [data-title] {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+
+[data-sonner-toast].automation-notice [data-description] {
+  -webkit-line-clamp: unset !important;
+  overflow-wrap: anywhere;
+}
+
 /* Ensure content area doesn't overflow toast bounds */
 [data-sonner-toast] [data-content] {
   min-width: 0 !important;

@@ -7,7 +7,6 @@ import { watch } from 'fs'
 import { join } from 'path'
 import { RPC_CHANNELS, type FileAttachment, type NovelSelectionRewriteRequest, type SendMessageOptions, type SessionEvent, type SessionFile, type SessionFileTree, type SessionRewindResult } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
-import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { perf } from '@craft-agent/shared/utils'
 import { assertChatGptPlanDesktopAccess } from '@craft-agent/server-core/domain'
 import { isValidThinkingLevel, THINKING_LEVEL_IDS } from '@craft-agent/shared/agent/thinking-levels'
@@ -128,7 +127,6 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.sessions.COMMAND,
   RPC_CHANNELS.sessions.GET_PENDING_PLAN_EXECUTION,
   RPC_CHANNELS.sessions.GET_PERMISSION_MODE_STATE,
-  RPC_CHANNELS.sessions.SEARCH_CONTENT,
   RPC_CHANNELS.sessions.GET_FILES,
   RPC_CHANNELS.sessions.GET_NOTES,
   RPC_CHANNELS.sessions.SET_NOTES,
@@ -270,11 +268,12 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.sessions.SEND_MESSAGE, async (ctx, sessionId: string, message: string, attachments?: FileAttachment[], storedAttachments?: StoredAttachment[], options?: SendMessageOptions) => {
     // Capture the caller's clientId for error routing
     const callerClientId = ctx.clientId
+    const { reportRejection, ...messageOptions } = options ?? {}
     const sendOptions: SendMessageOptions | undefined = ctx.desktopClient
-      ? options
-      : { ...options, externalTrigger: 'rpc' }
+      ? options && messageOptions
+      : { ...messageOptions, externalTrigger: 'rpc' }
 
-    return await new Promise<{ accepted: true; messageId: string }>((resolve, reject) => {
+    return await new Promise<{ accepted: true; messageId: string } | { accepted: false; error: string }>((resolve, reject) => {
       let acked = false
       const onAck = (messageId: string) => {
         if (!acked) {
@@ -297,9 +296,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         .catch(err => {
           log.error('Error in sendMessage:', err)
           if (!acked) {
-            // Pre-persist error — surface synchronously to the caller.
+            // Only the Host can distinguish a rejected write from a lost response.
             acked = true
-            reject(err)
+            if (reportRejection) resolve({ accepted: false, error: err instanceof Error ? err.message : String(err) })
+            else reject(err)
             return
           }
           // Post-persist error — route via the event stream as today.
@@ -438,6 +438,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.markCompactionComplete(sessionId)
       case 'markPendingPlanExecutionDispatched':
         return sessionManager.markPendingPlanExecutionDispatched(sessionId)
+      case 'releasePendingPlanExecution':
+        return sessionManager.releasePendingPlanExecution(sessionId, command.planPath, command.draftInputSnapshot)
       case 'clearPendingPlanExecution':
         return sessionManager.clearPendingPlanExecution(sessionId)
       case 'sendQueuedMessageNow':
@@ -473,45 +475,6 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     sessionId: string
   ) => {
     return sessionManager.getSessionPermissionModeState(sessionId)
-  })
-
-  // ============================================================
-  // Session Content Search
-  // ============================================================
-
-  // Search session content using ripgrep
-  server.handle(RPC_CHANNELS.sessions.SEARCH_CONTENT, async (_ctx, workspaceId: string, query: string, searchId?: string) => {
-    const id = searchId || Date.now().toString(36)
-    log.info('[search]','ipc:request', { searchId: id, queryLength: query.length })
-
-    const workspace = getWorkspaceByNameOrId(workspaceId)
-    if (!workspace) {
-      log.warn('SEARCH_SESSIONS: Workspace not found:', workspaceId)
-      return []
-    }
-
-    const { searchSessions } = await import('@craft-agent/server-core/services')
-    const { getWorkspaceSessionsPath } = await import('@craft-agent/shared/workspaces')
-
-    const sessionsDir = getWorkspaceSessionsPath(workspace.rootPath)
-    log.debug(`SEARCH_SESSIONS: Searching ${query.length} characters in ${sessionsDir}`)
-
-    const results = await searchSessions(query, sessionsDir, {
-      timeout: 5000,
-      maxMatchesPerSession: 3,
-      maxSessions: 50,
-      searchId: id,
-    })
-
-    // Filter out hidden sessions (e.g., mini edit sessions)
-    const allSessions = await sessionManager.getSessions(workspace.id)
-    const hiddenSessionIds = new Set(
-      allSessions.filter(s => s.hidden).map(s => s.id)
-    )
-    const filteredResults = results.filter(r => !hiddenSessionIds.has(r.sessionId))
-
-    log.info('[search]','ipc:response', { searchId: id, resultCount: filteredResults.length, totalFound: results.length })
-    return filteredResults
   })
 
   // ============================================================

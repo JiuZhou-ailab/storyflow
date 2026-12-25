@@ -487,6 +487,22 @@ async function collectFileSearchSnapshot(
 
 const MANUSCRIPT_MAX_BYTES = 20 * 1024 * 1024
 
+function looksLikeDamagedUtf8(bytes: Uint8Array): boolean {
+  // GB18030 can accept an entire damaged UTF-8 manuscript. Probe only after
+  // strict UTF-8 fails, and never return the replacement-filled text.
+  // ASCII is shared and GBK pairs can look like two-byte UTF-8. Require
+  // eight intact 3+ byte characters per replacement to avoid guessing from
+  // a few coincidental matches in short or mixed-language GB manuscripts.
+  const probe = new TextDecoder('utf-8').decode(bytes)
+  let intact = 0
+  let replacements = 0
+  for (const char of probe) {
+    if (char === '\uFFFD') replacements++
+    else if (char.charCodeAt(0) >= 0x800) intact++
+  }
+  return replacements > 0 && intact >= 8 * replacements
+}
+
 async function readManuscript(path: string): Promise<ManuscriptReadResult> {
   if (!/\.(md|txt)$/i.test(path)) return { error: 'unsupported' }
   const info = await stat(path)
@@ -495,14 +511,16 @@ async function readManuscript(path: string): Promise<ManuscriptReadResult> {
 
   const bytes = await readFile(path)
   if (bytes.length > MANUSCRIPT_MAX_BYTES) return { error: 'tooLarge' }
-  for (const encoding of ['utf-8', 'gb18030'] as const) {
-    try {
-      return { manuscriptText: new TextDecoder(encoding, { fatal: true }).decode(bytes) }
-    } catch {
-      // Try the next encoding without inserting replacement characters.
-    }
+  try {
+    return { manuscriptText: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  } catch {
+    if (looksLikeDamagedUtf8(bytes)) return { error: 'encoding' }
   }
-  return { error: 'encoding' }
+  try {
+    return { manuscriptText: new TextDecoder('gb18030', { fatal: true }).decode(bytes) }
+  } catch {
+    return { error: 'encoding' }
+  }
 }
 
 export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): void {

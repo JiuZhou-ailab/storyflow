@@ -3,6 +3,7 @@
 // pos: Guards chat composer behavior without importing heavyweight UI dependencies
 
 import { describe, expect, it } from 'bun:test'
+import { loadDraftFiles, seedDraftFiles } from '../../../../lib/drafts'
 import { readFileSync } from 'fs'
 import { THINKING_LEVELS } from '@craft-agent/shared/agent/thinking-levels'
 import {
@@ -302,10 +303,12 @@ describe('FreeFormInput attachment read path', () => {
     expect(source).not.toContain('shadow-tinted')
   })
 
-  it('restores a path-backed attachment with its persisted relative display name', () => {
-    const appSource = readFileSync(new URL('../../../../App.tsx', import.meta.url), 'utf-8')
-
-    expect(appSource).toContain('return { ...attachment, name: ref.name }')
+  it('restores a path-backed attachment with its persisted relative display name', async () => {
+    const seed = seedDraftFiles([{ path: '/tmp/dir/example.txt', name: 'dir/example.txt' }])
+    const merge = await loadDraftFiles(seed, async path => ({
+      path, name: 'example.txt', type: 'text', mimeType: 'text/plain', size: 1, text: 'x',
+    }))
+    expect(merge(seed)[0]).toMatchObject({ name: 'dir/example.txt', text: 'x' })
   })
 })
 
@@ -527,8 +530,8 @@ describe('composer attachment regressions', () => {
   })
 
   it('blocks both submit and the send button during enumeration', () => {
-    expect(composer).toContain('disabled={!hasContent || disabled || disableSend || attachmentsBusy}')
-    expect(composer).toContain('attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current')
+    expect(composer).toContain('disabled={!hasContent || disabled || disableSend || attachmentsBusy || unresolvedFiles}')
+    expect(composer).toContain('unresolvedFiles || attachmentsBusy || pendingAttachmentWork.current > 0 || submitInFlight.current')
   })
 
   it('gives the textbox a stable name independent of rotating tips', () => {

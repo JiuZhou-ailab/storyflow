@@ -18,7 +18,10 @@ import type { Getter, Setter } from 'jotai/vanilla'
 import { atomFamily } from 'jotai-family'
 import type { Session, Message, Workspace } from '../../shared/types'
 import { shouldApplyCreatedSessionSnapshot } from '../lib/session-load'
+import type { SessionDrafts } from '../lib/session-drafts'
 import { restoreUserQuestionsAtom } from './pending-requests'
+
+export const sessionDraftsAtom = atom<SessionDrafts | null>(null)
 
 /**
  * Session metadata for list display (lightweight, no messages)
@@ -569,6 +572,7 @@ export const applyCreatedSessionAtom = atom(
   null,
   (get, set, createdSession: Session, syncSessionOptionsFromSession: (session: Session) => void) => {
     const sessionId = createdSession.id
+    get(sessionDraftsAtom)?.confirmSnapshot(sessionId, createdSession.messages ?? [])
     const currentSession = get(sessionAtomFamily(sessionId))
     if (!shouldApplyCreatedSessionSnapshot(currentSession, createdSession)) {
       // Finish any joined load without replacing live messages or their final ID.
@@ -594,6 +598,7 @@ export const refreshSessionFromServerAtom = atom(
     let preserved = false
     const result = await requestSessionMessages(sessionId, fresh => {
       if (!fresh) return null
+      get(sessionDraftsAtom)?.confirmSnapshot(sessionId, fresh.messages ?? [])
       const messages = get(sessionAtomFamily(sessionId))?.messages
       let next = fresh
       if (messages?.length && !fresh.messages?.length) {
@@ -641,7 +646,11 @@ async function loadSessionMessages(
     }
   }
 
-  return requestSessionMessages(sessionId, snapshot => snapshot && set(mergeLoadedSessionAtom, snapshot))
+  return requestSessionMessages(sessionId, snapshot => {
+    if (!snapshot) return null
+    get(sessionDraftsAtom)?.confirmSnapshot(sessionId, snapshot.messages ?? [])
+    return set(mergeLoadedSessionAtom, snapshot)
+  })
 }
 
 const mergeLoadedSessionAtom = atom(

@@ -18,6 +18,7 @@ import {
   ensureSessionMessagesLoadedAtom,
   forceSessionMessagesReloadAtom,
   refreshSessionFromServerAtom,
+  sessionDraftsAtom,
   requestSessionMessages,
   applyCreatedSessionAtom,
   unloadSessionTranscriptAtom,
@@ -625,6 +626,8 @@ describe('session message loading atoms', () => {
   it('keeps the reconnect snapshot when an ordinary load returns late', async () => {
     const { store, id, requests } = setupLoads()
     const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+    const confirmed: Message[][] = []
+    store.set(sessionDraftsAtom, { confirmSnapshot: (_id: string, messages: Message[]) => confirmed.push(messages) } as never)
     const synced: Session[] = []
     const refresh = store.set(refreshSessionFromServerAtom, id, session => synced.push(session))
     const fresh = makeSession({ id, messages: [msg('old'), msg('new', 'assistant')] })
@@ -634,6 +637,7 @@ describe('session message loading atoms', () => {
     requests[0].resolve(makeSession({ id, messages: [msg('old', 'assistant')] }))
     expect(await initial).toBe(fresh)
     expect(synced).toEqual([fresh])
+    expect(confirmed).toEqual([fresh.messages])
     expect(store.get(sessionAtomFamily(id))).toBe(fresh)
     expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
     expect(store.get(loadedSessionsAtom)).toBe(loaded)
@@ -645,6 +649,8 @@ describe('session message loading atoms', () => {
       const live = [msg('first'), msg('live', 'assistant')]
       const current = makeSession({ id, messageCount: 2, messages: hasLiveMessages ? live : [] })
       store.set(sessionAtomFamily(id), current)
+      const confirmed: Message[][] = []
+      store.set(sessionDraftsAtom, { confirmSnapshot: (_id: string, messages: Message[]) => confirmed.push(messages) } as never)
       const initial = store.set(ensureSessionMessagesLoadedAtom, id)
       const created = requestSessionMessages(id, snapshot => snapshot && store.set(applyCreatedSessionAtom, snapshot, () => {
         throw new Error('Rejected snapshots must not sync session options')
@@ -658,6 +664,7 @@ describe('session message loading atoms', () => {
       expect(result?.sessionFolderPath).toBe('/session')
       expect(result?.messages).toBe(hasLiveMessages ? live : history)
       expect(store.get(sessionAtomFamily(id))).toBe(result)
+      expect(confirmed).toEqual([history])
       requests[0].resolve(null)
     })
   }

@@ -182,7 +182,12 @@ export interface PlatformConfig {
   [key: string]: unknown
 }
 
+/** The platform confirmed that the original message could not be edited. */
+export class EditRejectedError extends Error {}
+
 export interface PlatformAdapter {
+  /** Composite adapters that enforce the outbound deadline at each HTTP call. */
+  readonly perRequestTimeout?: boolean
   readonly platform: PlatformType
   readonly capabilities: AdapterCapabilities
 

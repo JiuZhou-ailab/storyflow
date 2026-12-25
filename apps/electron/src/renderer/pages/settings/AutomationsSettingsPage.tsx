@@ -30,7 +30,7 @@ export default function AutomationsSettingsPage() {
     automations, automationWorkspace: workspace,
     automationTestResults,
     automationPendingDelete,
-    getAutomationHistory,
+    retryLoad: refreshAutomations, getAutomationHistory,
     handleDeleteAutomation,
     handleDuplicateAutomation,
     handleReplayAutomation,
@@ -136,6 +136,7 @@ export default function AutomationsSettingsPage() {
                           onTestAutomation={handleTestAutomation}
                           onToggleAutomation={handleToggleAutomation}
                           onDuplicateAutomation={handleDuplicateAutomation}
+                          onRefresh={refreshAutomations}
                           onDeleteAutomation={handleDeleteAutomation}
                           selectedAutomationId={selectedAutomationId}
                           workspaceRootPath={workspace.rootPath}
