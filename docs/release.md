@@ -75,7 +75,11 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，两个 `build-macos`（arm64/x64），`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-arm64-1`、`build-x64`，`build-windows`，`check-packages`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+
+完整发版时，arm64 在同一轮内按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮公开 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询失败、已开始执行、构建或验签等失败、人工取消整轮都不会再排。两种平台 hotfix 仍只构建指定平台一次。
+
+`check-packages` 要求每个目标架构恰有一次成功上传，且运行 ID、尝试次数和提交 SHA 全部匹配，才允许 `verify-release` 核验草稿。4 次都未分配到机器会明确报错并停止发布。重跑时选择 **Re-run all jobs**，仅重跑失败任务不能沿用上一轮的包。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 
