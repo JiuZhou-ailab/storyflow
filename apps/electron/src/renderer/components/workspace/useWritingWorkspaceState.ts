@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import * as storage from '@/lib/local-storage'
 import { navigate, routes } from '@/lib/navigate'
@@ -17,6 +18,16 @@ import {
   openNovelDocumentTab, mapNovelDocumentTabs, filterNovelDocumentTabs,
   type NovelDocumentTabsState, type NovelWorkspaceFile,
 } from '@/lib/writing-workspace'
+
+function creationErrorReason(t: TFunction, kind: WorkspaceCreateEntryTarget['kind'], error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error)
+  if (/EACCES|EPERM|EROFS|permission denied/i.test(reason)) return t('textDocument.permission')
+  if (/ENOSPC|EDQUOT/.test(reason)) return t('textDocument.diskFull')
+  if (/EINVAL|ENAMETOOLONG|invalid (file ?)?name/i.test(reason)) {
+    return kind === 'file' ? t('writing.createFile.invalidName') : t('writing.createFolder.invalidName')
+  }
+  return reason
+}
 
 interface WritingWorkspaceStateOptions {
   activeWorkspaceId: string | null
@@ -181,7 +192,9 @@ export function useWritingWorkspaceState({
       console.error('[AppShell] Failed to create workspace entry:', error)
       toast.error(workspaceCreateEntryTarget.kind === 'file'
         ? t('writing.createFile.failed', '创建文件失败')
-        : t('writing.createFolder.failed', '创建文件夹失败'))
+        : t('writing.createFolder.failed', '创建文件夹失败'), {
+        description: creationErrorReason(t, workspaceCreateEntryTarget.kind, error),
+      })
     } finally {
       setWorkspaceCreatingEntry(false)
     }
