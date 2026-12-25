@@ -286,9 +286,9 @@ describe('LarkAdapter — definite card delivery failures', () => {
         await expect(boundedAdapter(adapter, 80).sendButtons(
           'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
         )).rejects.toBeDefined()
-        // The first definite failure gets the normal one retry. The second
-        // failure falls back to exactly one plain-text approval.
-        expect(calls).toEqual(['interactive', 'interactive', 'text'])
+        // A card-only definite failure falls back immediately. The card is
+        // never retried, and the plain-text approval is sent exactly once.
+        expect(calls).toEqual(['interactive', 'text'])
       } finally {
         await adapter.destroy()
         request.mockRestore()

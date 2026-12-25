@@ -101,13 +101,15 @@ export async function waitForRetry(
 export function skipCardFallback(error: unknown): boolean {
   const outcome = classifyError(error)
   const scope = signals.getStore()
+  const definitelyUndelivered = isDefinitelyUndeliveredCard(error)
   // The SDK catches token lookup failures and then attempts the message call
   // without a token. The request scope is the only reliable place to retain
   // that fact without mutating an SDK error object shared by concurrent calls.
   if (scope?.tokenRequestFailed && !scope.messageSent) return false
   // A timeout or ordinary disconnect leaves delivery unknown. Connection
-  // failures that prove no socket was established are classified as rejected
-  // below and may safely use the plain-text fallback.
+  // failures that prove no socket was established are card-specific definite
+  // failures and may safely use the plain-text fallback.
+  if (definitelyUndelivered) return false
   if (isOutboundTimeout(error) || outcome.kind === 'unknown') return true
   if (outcome.kind === 'rate-limited' && !canWaitForRetry(outcome.retryAfterMs, DEFAULT_EDIT_INTERVAL_MS)) {
     return false
@@ -166,26 +168,15 @@ export function classifyError(err: unknown):
   | { kind: 'rate-limited'; retryAfterMs: number | undefined } {
   if (isOutboundTimeout(err)) return { kind: 'unknown' }
   const error = err as {
-    code?: string | number
     error_code?: number
-    status?: number | string
-    response?: { status?: number | string; headers?: Record<string, string | number | undefined> }
-    cause?: { code?: string | number; message?: string }
+    status?: number
+    response?: { status?: number; headers?: Record<string, string | number | undefined> }
     parameters?: { retry_after?: number }
     description?: string
     message?: string
   } | null
-  const rawCode = error?.error_code ?? error?.status ?? error?.response?.status
-  const code = typeof rawCode === 'string' && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode
+  const code = error?.error_code ?? error?.status ?? error?.response?.status
   const description = error?.description ?? error?.message ?? ''
-  const transportCode = error?.code ?? error?.cause?.code
-  const transportDescription = `${description} ${error?.cause?.message ?? ''}`
-  if (typeof transportCode === 'string' && /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN)$/.test(transportCode)) {
-    return { kind: 'rejected' }
-  }
-  if (/(?:\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b)/.test(transportDescription)) {
-    return { kind: 'rejected' }
-  }
   if (code === 403) return { kind: 'forbidden' }
   if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
   if (code === 429 || /\b429\b|too many requests/i.test(description)) {
@@ -198,9 +189,35 @@ export function classifyError(err: unknown):
   }
   if (
     err instanceof EditRejectedError ||
-    (typeof code === 'number' && code >= 400 && code < 500 && code !== 408 && code !== 429) ||
+    code === 400 || code === 404 ||
     description === 'Not connected' || description === 'WhatsApp worker is not running' ||
     /message to edit not found|message can't be edited/i.test(description)
   ) return { kind: 'rejected' }
   return { kind: 'unknown' }
+}
+
+/**
+ * Card creation has a narrower safe-fallback policy than ordinary sends and
+ * edits. Keep this classification private to skipCardFallback so a transport
+ * error still takes the unknown-result edit recovery path in Renderer.
+ */
+function isDefinitelyUndeliveredCard(error: unknown): boolean {
+  const value = error as {
+    code?: string | number
+    status?: number | string
+    response?: { status?: number | string }
+    cause?: { code?: string | number; message?: string }
+    message?: string
+  } | null
+  const transportCode = value?.code ?? value?.cause?.code
+  const transportText = `${value?.message ?? ''} ${value?.cause?.message ?? ''}`
+  if (typeof transportCode === 'string'
+    && /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN)$/.test(transportCode)) return true
+  if (/(?:\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b)/.test(transportText)) return true
+
+  const rawStatus = value?.status ?? value?.response?.status
+  const status = typeof rawStatus === 'string' && /^\d+$/.test(rawStatus)
+    ? Number(rawStatus) : rawStatus
+  return typeof status === 'number'
+    && status >= 400 && status < 500 && status !== 408 && status !== 429
 }

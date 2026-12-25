@@ -1017,6 +1017,37 @@ describe('Renderer send backoff and confirmed previews', () => {
   const rejected = Object.assign(new Error('bad request'), { status: 400 })
   const forbidden = Object.assign(new Error('forbidden'), { status: 403 })
 
+  for (const responseMode of ['streaming', 'progress'] as const) {
+    for (const [label, error] of [
+      ['ECONNREFUSED', Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' })],
+      ['ENOTFOUND', Object.assign(new Error('lookup failed'), { code: 'ENOTFOUND' })],
+      ['EAI_AGAIN', Object.assign(new Error('lookup failed'), { code: 'EAI_AGAIN' })],
+      ['401', { response: { status: 401 } }],
+      ['413', { response: { status: 413 } }],
+    ] as const) {
+      it(`${responseMode}: retries a final edit after ${label} without duplicating the answer`, async () => {
+        const renderer = new Renderer()
+        const adapter = makeAdapter()
+        const edit = adapter.editMessage
+        let attempts = 0
+        adapter.editMessage = async (...args) => {
+          await edit(...args)
+          if (args[2] === 'complete answer' && ++attempts === 1) throw error
+        }
+        const binding = makeBinding({ responseMode })
+        if (responseMode === 'streaming') {
+          await renderer.handle(ev.delta('half'), binding, adapter)
+        } else {
+          await renderer.handle(ev.toolStart('Read'), binding, adapter)
+        }
+        await play(renderer, binding, adapter, [ev.final('complete answer'), ev.complete()])
+        expect(adapter.calls.filter(call => call.kind === 'sendText')).toHaveLength(1)
+        expect(adapter.calls.filter(call => call.kind === 'editMessage' && call.text === 'complete answer'))
+          .toHaveLength(2)
+      })
+    }
+  }
+
   for (const responseMode of ['streaming', 'progress', 'final_only'] as const) {
     it(`${responseMode}: waits for retry_after and retries only the failed chunk`, async () => {
       const adapter = makeAdapter({ messageEditing: false, maxMessageLength: 4 })
