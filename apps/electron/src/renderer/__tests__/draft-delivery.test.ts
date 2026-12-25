@@ -43,6 +43,11 @@ beforeAll(async () => {
 const empty = { text: '', files: [] }
 const oldMessage = { text: 'old question', files: ['old.txt'] }
 
+test('separate attachments finishing together keep pending text and every file on screen and in the immediate save', () => {
+  const draft = { text: 'hello', files: ['first.txt', 'second.txt', 'third.txt'] }
+  expect(results['draft: consecutive attachments while typing']).toEqual({ composer: draft, saved: draft })
+})
+
 test('a draft still being typed survives a project switch', () => {
   const draft = { text: 'hello', files: [] }
   expect(results['draft: switch project and back']).toEqual({ other: empty, kept: draft, composer: draft })

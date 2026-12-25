@@ -59,7 +59,7 @@ export class SessionDrafts {
   constructor(private readonly io: {
     save: (sessionId: string, draft: SessionDraft) => unknown
     /** Pull text still inside a mounted composer's typing debounce into this store. */
-    flush: (sessionId: string) => void
+    flush: (sessionId: string, mode?: 'store-only') => void
   }) {}
 
   load(drafts: Record<string, SessionDraft>) {
@@ -89,6 +89,15 @@ export class SessionDrafts {
   }
 
   setAttachments(sessionId: string, files: FileAttachment[]) {
+    // An attachment can be the last edit before quit. Include any typing still in the composer.
+    // A synchronous render here would reset the composer's pending file list between reads.
+    this.io.flush(sessionId, 'store-only')
+    this.putAttachments(sessionId, files)
+    this.cancelSave(sessionId)
+    this.io.save(sessionId, this.drafts.get(sessionId) ?? { text: '' })
+  }
+
+  private putAttachments(sessionId: string, files: FileAttachment[]) {
     const attachments: DraftAttachmentRef[] = []
     for (const file of files) {
       const ref = toDraftRef(file)
@@ -96,7 +105,6 @@ export class SessionDrafts {
       else console.warn('[drafts] attachment exceeds per-draft size cap, not persisted:', file.name, file.size)
     }
     this.put(sessionId, { text: this.getText(sessionId), attachments }, 'attachments')
-    this.scheduleSave(sessionId)
   }
 
   /** Write to disk now and drop the pending debounced save. The in-memory draft is unchanged. */
@@ -149,7 +157,8 @@ export class SessionDrafts {
   replace(sessionId: string, { text, attachments }: ComposerSnapshot, context?: ContentBadge): DraftRevision {
     this.editContexts.delete(sessionId)
     this.setText(sessionId, text)
-    this.setAttachments(sessionId, attachments)
+    this.putAttachments(sessionId, attachments)
+    this.scheduleSave(sessionId)
     if (context) this.editContexts.set(sessionId, context)
     this.show(sessionId, { text, attachments })
     return this.revision(sessionId)

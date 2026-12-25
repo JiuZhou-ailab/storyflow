@@ -178,3 +178,16 @@ describe('tiptap slash menu', () => {
     expect(calls).toContain('insertContentAt:5:{"type":"latexBlock","attrs":{"code":"E = mc^2"}}')
   })
 })
+
+it('searches translated slash titles and retains English shortcuts', () => {
+  const { editor } = createMockEditor()
+  const items = createSlashCommandItems(editor, (key, fallback) => {
+    if (key === 'editor.heading-1') return '一级标题'
+    if (key === 'editor.groupFormat') return '格式'
+    return fallback
+  })
+  const headings = filterSlashCommandItems(items, '标题')
+  expect(headings.map(item => [item.title, item.group])).toEqual([['一级标题', '格式']])
+  expect(filterSlashCommandItems(items, 'h1')).toEqual(headings)
+  expect(filterSlashCommandItems(items, 'Heading 1')).toEqual(headings)
+})

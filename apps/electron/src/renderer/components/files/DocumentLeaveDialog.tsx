@@ -3,6 +3,7 @@
 // pos: Application-level host for file-owned unsaved decisions
 import { useEffect, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog'
 import { answerLeavePrompt, getLeavePrompt, subscribeLeavePrompt, hasDirtyDocuments, requestDocumentLeave } from './text-document-state'
 
@@ -21,11 +22,15 @@ export function DocumentLeaveDialog() {
     }
   }, [])
   return <Dialog open={!!model} onOpenChange={open => { if (!open) answerLeavePrompt('cancel') }}>
-    <DialogContent><DialogHeader><DialogTitle>{t('textDocument.unsaved')}</DialogTitle><DialogDescription>{model?.target.path}</DialogDescription></DialogHeader>
-      <div className="flex justify-end gap-4">
-        <button type="button" onClick={() => answerLeavePrompt('cancel')}>{t('common.cancel')}</button>
-        <button type="button" onClick={() => answerLeavePrompt('discard')}>{t('textDocument.discard')}</button>
-        <button type="button" onClick={() => answerLeavePrompt('save')}>{t(model?.state.conflict ? 'textDocument.keepDraft' : 'textDocument.save')}</button>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{t('textDocument.unsaved')}</DialogTitle>
+        <DialogDescription className="break-all">{model?.target.path.split(/[\\/]/).pop()}</DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={() => answerLeavePrompt('cancel')}>{t('common.cancel')}</Button>
+        <Button type="button" variant="outline" className="text-destructive hover:bg-destructive/10" onClick={() => answerLeavePrompt('discard')}>{t('textDocument.discard')}</Button>
+        <Button type="button" onClick={() => answerLeavePrompt('save')}>{t(model?.state.conflict ? 'textDocument.keepDraft' : 'textDocument.save')}</Button>
       </div>
     </DialogContent>
   </Dialog>

@@ -11,29 +11,13 @@ import {
   formatNovelSelectionChatMessage,
   formatNovelSelectionContextForChat,
 } from '@craft-agent/shared/writing/selection-context'
-import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from '@/components/markdown'
+import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle, type TiptapMarkdownEditorProps } from '@/components/markdown'
+import { searchNotice, useSourceSearch, type DocumentSearchRequest } from '@/components/files/TextSource'
 import { cn } from '@/lib/utils'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
+import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from '../files/DocumentStatus'
 
-export function countMarkdownTextCharacters(markdown: string): number {
-  const text = markdown
-    .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, ''))
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[[^\]]*]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^>\s?/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, '')
-    .replace(/[*_~]/g, '')
-
-  return countTextCharacters(text)
-}
-
-function countTextCharacters(text: string) {
-  const foldedText = text.replace(/(?:\u2026+|\.{3,})/gu, '…')
-  return Array.from(foldedText).filter(character => !/\s/u.test(character)).length
-}
+export { countMarkdownTextCharacters } from '../files/DocumentStatus'
 
 export interface NovelSelectionAiRequest {
   selectedText: string
@@ -47,7 +31,8 @@ export interface NovelSelectionChatRequest {
 export interface NovelDocumentEditorPanelProps {
   file?: NovelWorkspaceFile
   content: string
-  searchTarget?: DocumentSearchTarget
+  positions?: TiptapMarkdownEditorProps['positions']
+  searchTarget?: DocumentSearchRequest | DocumentSearchTarget
   loading: boolean
   editable?: boolean
   saving: boolean
@@ -68,6 +53,7 @@ export type NovelDocumentEditorPanelHandle = TiptapMarkdownEditorHandle
 
 export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPanelHandle, NovelDocumentEditorPanelProps>(function NovelDocumentEditorPanel({
   file,
+  positions,
   content,
   searchTarget,
   loading,
@@ -84,10 +70,21 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   className,
 }, ref) {
   const { t } = useTranslation()
+  const sourceLocation = useSourceSearch(content, searchTarget)
   const [searchLocation, setSearchLocation] = React.useState<(DocumentSearchLocation & { requestId: string }) | null>(null)
-  const handleSearchLocation = React.useCallback((location: DocumentSearchLocation) => {
-    if (searchTarget) setSearchLocation({ ...location, requestId: searchTarget.requestId })
-  }, [searchTarget])
+  const [searchNoticeVisible, setSearchNoticeVisible] = React.useState(true)
+  const handleSearchLocation = React.useCallback((location: DocumentSearchLocation, source?: string) => {
+    if (!searchTarget) return
+    setSearchLocation({ ...location, requestId: searchTarget.requestId })
+    setSearchNoticeVisible(true)
+    if ('onResult' in searchTarget) {
+      searchTarget.onResult(location.status === 'not-visible' ? location : sourceLocation ?? location, source ?? content)
+    }
+  }, [content, searchTarget, sourceLocation])
+  const handleDocumentChanged = React.useCallback(() => {
+    setSearchNoticeVisible(false)
+    onDocumentChanged?.()
+  }, [onDocumentChanged])
   // Decided when text is loaded or changed outside. This editor's own snapshot coming
   // back as `content` must not lock the view while the author is typing.
   const emittedSnapshot = React.useRef<string | null>(null)
@@ -115,14 +112,6 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
   const headerHidden = Boolean(header)
   const [characterCount, setCharacterCount] = React.useState(() => countMarkdownTextCharacters(body))
   const handleText = React.useCallback((text: string) => setCharacterCount(countTextCharacters(text)), [])
-  const totalCharactersLabel = t('writing.totalCharacters', { defaultValue: 'Total {{count}} characters', count: characterCount })
-  const statusBadgeContent = documentStatus ? (
-    <>
-      {documentStatus}
-      <span aria-hidden="true" className="opacity-45">·</span>
-      <span>{totalCharactersLabel}</span>
-    </>
-  ) : totalCharactersLabel
   const handleAddSelectionToChat = React.useCallback(({ selectedText }: NovelSelectionChatRequest) => {
     if (!file || !onAddSelectionToChat) return
 
@@ -166,8 +155,8 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
     <div className={cn('flex h-full min-w-0 flex-col bg-background', className)}
       data-document-path={file.path}
       data-document-loading={loading ? 'true' : 'false'}
-      data-document-search-state={searchTarget ? (searchLocation?.requestId === searchTarget.requestId ? searchLocation.status : 'pending') : undefined}>
-      {searchLocation && searchLocation.requestId === searchTarget?.requestId && searchLocation.status !== 'located' ? (
+      data-document-search-state={searchTarget && searchNoticeVisible ? (searchLocation?.requestId === searchTarget.requestId ? searchLocation.status : (searchTarget.result ? searchNotice(content, sourceLocation, searchTarget.result) : 'pending')) : undefined}>
+      {searchNoticeVisible && searchLocation && searchLocation.requestId === searchTarget?.requestId && searchLocation.status !== 'located' ? (
         <div role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">
           {t(`globalSearch.location.${searchLocation.status}`)}
         </div>
@@ -205,17 +194,20 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             ref={editorRef}
             content={content}
             contentIdentity={file.path}
-            searchTarget={loading ? undefined : searchTarget}
+            ariaLabel={file.path.split(/[\\/]/).pop()}
+            loading={loading}
+            positions={positions}
+            searchTarget={loading || searchTarget?.result ? undefined : searchTarget}
             onSearchLocation={handleSearchLocation}
             onSyncedText={handleText}
-            onDocumentChanged={onDocumentChanged}
+            onDocumentChanged={handleDocumentChanged}
             placeholder={t('writing.emptySection')}
             editable={!loading && editable}
             showToolbar
             toolbarAccessory={toolbarAccessory}
             surface="manuscript"
             showLineNumbers
-            bottomRightAccessory={statusBadgeContent}
+            bottomRightAccessory={<DocumentStatus status={documentStatus} count={loading ? undefined : characterCount} />}
             onAskAiForSelection={onSendSelectionToChat || onAskAiForSelection ? handleAskAiForSelection : undefined}
             onAddSelectionToChat={onAddSelectionToChat ? handleAddSelectionToChat : undefined}
             className="min-h-0 flex-1"
