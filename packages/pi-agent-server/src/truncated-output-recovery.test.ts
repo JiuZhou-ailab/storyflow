@@ -139,7 +139,11 @@ test('does not restore a response when Pi compacts and retries successfully', as
     await f.session.prompt('After native recovery');
     await f.session.waitForIdle();
     expect(f.requests.length).toBeGreaterThanOrEqual(4);
-    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toBeNull();
+    const requestBodies = f.requests.map(request => JSON.stringify(request.body));
+    const summaryRequests = requestBodies.filter(body => body.includes('context summarization assistant'));
+    expect(summaryRequests.length).toBeGreaterThanOrEqual(1);
+    expect(summaryRequests.every(body => body.match(/VISIBLE-PARTIAL/g) === null)).toBe(true);
+    expect(requestBodies.slice(2).every(body => body.match(/VISIBLE-PARTIAL/g) === null)).toBe(true);
   }, (model, index) => {
     if (index === 1) return Promise.resolve(completion(model, 'VISIBLE-PARTIAL', 'length'));
     if (index === 2) return Promise.resolve(completion(model, 'COMPACTION-SUMMARY', 'stop'));
@@ -313,7 +317,7 @@ test('reproduces #616 when session.abort stops automatic compaction before settl
   }, undefined, { persistent: true });
 });
 
-test('does not resurrect an aborted truncated response after manual compaction', async () => {
+test('keeps an aborted truncated response in the retained range after manual compaction', async () => {
   let stopped = false;
   await fixture(async f => {
     f.session.subscribe(event => {
@@ -328,10 +332,10 @@ test('does not resurrect an aborted truncated response after manual compaction',
 
     await f.session.compact();
     const compactionBodies = f.requests.slice(1).map(request => JSON.stringify(request.body));
-    expect(compactionBodies.some(body => body.includes('VISIBLE-PARTIAL'))).toBe(true);
+    expect(compactionBodies.some(body => body.includes('VISIBLE-PARTIAL'))).toBe(false);
     await f.session.prompt('After manual compaction');
     await f.session.waitForIdle();
-    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toBeNull();
+    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
   }, async (model, index) => {
     if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
     return completion(model, index === 2 ? 'MANUAL-SUMMARY' : 'DONE', 'stop');

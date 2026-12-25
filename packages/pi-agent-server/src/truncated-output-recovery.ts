@@ -23,6 +23,11 @@ type ResolvedRecovery = {
   text: string;
 };
 
+type ProjectedEntry = {
+  sourceEntry: SessionEntry;
+  messages: Array<{ role: string }>;
+};
+
 const isAssistant = (message: unknown): message is AssistantMessage =>
   typeof message === 'object' && message !== null && (message as { role?: unknown }).role === 'assistant';
 
@@ -61,7 +66,14 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 
   pi.on('session_before_compact', (event, context) => {
+    // Pi has removed this failed answer specifically to retry the turn after an
+    // overflow compaction. It must not be copied into the summary input.
+    if (event.willRetry) return;
+
     const branch = context.sessionManager.getBranch();
+    const projection = context.sessionManager.buildSessionProjection();
+    const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
+    if (firstKeptIndex < 0) return;
     const durable = readDurableRecoveries(branch);
     const markerTargets = new Set(
       branch.flatMap(entry =>
@@ -73,36 +85,59 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     const candidates = [...pending, ...durable];
     const included = new Set<string>();
     for (const candidate of candidates) {
-      const recovery = resolveOmittedRecovery(branch, candidate);
+      const recovery = rememberResolvedRecovery(branch, candidate);
       if (!recovery || included.has(recovery.targetId)) continue;
       // A marker is authoritative after reload. If it became stale through a
       // later edit, do not let the in-memory message resurrect it.
       if (!candidate.targetId && markerTargets.has(recovery.targetId)) continue;
       included.add(recovery.targetId);
-      const alreadySummarized = [
-        ...event.preparation.messagesToSummarize,
-        ...event.preparation.turnPrefixMessages,
-      ].some(message => isAssistant(message) && message.timestamp === recovery.message.timestamp);
-      if (alreadySummarized) continue;
-      event.preparation.messagesToSummarize.push({
+      const targetIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === recovery.targetId);
+      // The target remains in the post-compaction context. Its durable marker
+      // is intentionally left alone and context() will put the visible text
+      // back at the original position.
+      if (targetIndex >= firstKeptIndex) continue;
+
+      const replacement = {
         ...recovery.message,
         content: [{ type: 'text' as const, text: recovery.text }],
-      });
+      };
+      const turnStartIndex = event.preparation.isSplitTurn
+        ? findTurnStartIndex(projection.entries, firstKeptIndex)
+        : -1;
+      const inTurnPrefix = turnStartIndex >= 0 && targetIndex >= turnStartIndex;
+      const messages = inTurnPrefix
+        ? event.preparation.turnPrefixMessages
+        : event.preparation.messagesToSummarize;
+      const rangeStart = inTurnPrefix ? turnStartIndex : findCompactionBoundaryIndex(projection.entries);
+      const rangeEnd = inTurnPrefix ? firstKeptIndex : (turnStartIndex >= 0 ? turnStartIndex : firstKeptIndex);
+      const insertionIndex = countCompactionMessages(projection.entries, rangeStart, Math.min(targetIndex, rangeEnd));
+      messages.splice(Math.min(insertionIndex, messages.length), 0, replacement);
     }
   });
 
   pi.on('session_compact_failed', (event, context) => {
-    if (!event.aborted || !context?.sessionManager) return;
+    if (!event.aborted || event.willRetry || !context?.sessionManager) return;
     const branch = context.sessionManager.getBranch();
+    const markerTargets = new Set(
+      branch.flatMap(entry =>
+        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
+          ? [entry.data.targetId]
+          : [],
+      ),
+    );
     for (const message of pending) {
-      const recovery = resolveOmittedRecovery(branch, message);
+      const recovery = rememberResolvedRecovery(branch, message);
       if (!recovery) continue;
+      if (markerTargets.has(recovery.targetId)) continue;
       pi.appendEntry(RECOVERY_MARKER, { targetId: recovery.targetId } satisfies RecoveryMarker);
+      markerTargets.add(recovery.targetId);
     }
   });
 
   pi.on('context', (event, context) => {
     if (pending.length === 0) return;
+    const branch = context.sessionManager.getBranch();
+    for (const recovery of pending) rememberResolvedRecovery(branch, recovery);
     const projection = context.sessionManager.buildSessionProjection();
     let inserted = 0;
     for (const recovery of pending) {
@@ -131,7 +166,7 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       const entry = event.context.contextEntries.find(candidate =>
         candidate.sourceEntry.type === 'message' &&
         isAssistant(candidate.sourceEntry.message) &&
-        (message.targetId === candidate.sourceEntry.id || candidate.sourceEntry.message.timestamp === message.message?.timestamp),
+        matchesTargetEntry(candidate.sourceEntry, message),
       );
       // A retained response was never removed by _omitRecoveryAttempt. This also
       // handles output that exactly reached the configured limit.
@@ -170,7 +205,10 @@ function readDurableRecoveries(branch: SessionEntry[]): PendingRecovery[] {
     // A later compaction or edit means the user or Pi changed the projection
     // after the stop. Do not resurrect content from before that change.
     if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
-    if (entriesAfterMarker.some(entry => entry.type === 'compaction' || (entry.type === 'context_edit' && entry.targetId === marker.targetId))) continue;
+    if (entriesAfterMarker.some(entry =>
+      (entry.type === 'context_edit' && entry.targetId === marker.targetId) ||
+      (entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry)),
+    )) continue;
     const text = visibleText(target.message);
     if (text) recoveries.push({ message: target.message, targetId: target.id, text });
   }
@@ -178,15 +216,72 @@ function readDurableRecoveries(branch: SessionEntry[]): PendingRecovery[] {
 }
 
 function resolveOmittedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
-  const targetIndex = branch.findIndex(entry =>
-    entry.type === 'message' &&
-    isAssistant(entry.message) &&
-    (entry.id === candidate.targetId || entry.message.timestamp === candidate.message?.timestamp),
-  );
+  const targetIndex = findTargetIndex(branch, candidate);
   const target = targetIndex < 0 ? undefined : branch[targetIndex];
   if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) return undefined;
   const edit = [...branch.slice(targetIndex + 1)].reverse().find(entry => entry.type === 'context_edit' && entry.targetId === target.id);
   if (!edit || edit.type !== 'context_edit' || edit.replacement !== null) return undefined;
   const text = candidate.text ?? visibleText(target.message);
   return text ? { message: target.message, targetId: target.id, text } : undefined;
+}
+
+function rememberResolvedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
+  const recovery = resolveOmittedRecovery(branch, candidate);
+  if (recovery) {
+    candidate.targetId = recovery.targetId;
+    candidate.text = recovery.text;
+  }
+  return recovery;
+}
+
+function findTargetIndex(branch: SessionEntry[], candidate: PendingRecovery): number {
+  if (candidate.targetId) return branch.findIndex(entry => entry.id === candidate.targetId);
+  const identityIndex = candidate.message
+    ? branch.findIndex(entry => entry.type === 'message' && entry.message === candidate.message)
+    : -1;
+  if (identityIndex >= 0) return identityIndex;
+  return branch.findIndex(entry =>
+    entry.type === 'message' && isAssistant(entry.message) &&
+    entry.message.timestamp === candidate.message?.timestamp,
+  );
+}
+
+function matchesTargetEntry(entry: SessionEntry, candidate: PendingRecovery): boolean {
+  if (entry.type !== 'message' || !isAssistant(entry.message)) return false;
+  if (candidate.targetId) return entry.id === candidate.targetId;
+  if (candidate.message && entry.message === candidate.message) return true;
+  return entry.message.timestamp === candidate.message?.timestamp;
+}
+
+function isTargetKeptAfterCompaction(branch: SessionEntry[], targetIndex: number, entry: SessionEntry): boolean {
+  if (entry.type !== 'compaction') return true;
+  const firstKeptIndex = branch.findIndex(candidate => candidate.id === entry.firstKeptEntryId);
+  return firstKeptIndex >= 0 && targetIndex >= firstKeptIndex;
+}
+
+function findCompactionBoundaryIndex(entries: ProjectedEntry[]): number {
+  const index = entries.findIndex(entry =>
+    entry.sourceEntry.type === 'compaction' && entry.messages.length > 0,
+  );
+  return index < 0 ? 0 : index + 1;
+}
+
+function findTurnStartIndex(entries: ProjectedEntry[], firstKeptIndex: number): number {
+  for (let index = firstKeptIndex - 1; index >= 0; index--) {
+    if (entries[index]?.messages.some(message =>
+      message.role === 'user' || message.role === 'bashExecution' || message.role === 'custom' ||
+      message.role === 'branchSummary' || message.role === 'compactionSummary',
+    )) return index;
+  }
+  return -1;
+}
+
+function countCompactionMessages(
+  entries: ProjectedEntry[],
+  start: number,
+  end: number,
+): number {
+  return entries
+    .slice(Math.max(0, start), Math.max(0, end))
+    .reduce((count, entry) => count + entry.messages.filter(message => message.role !== 'system').length, 0);
 }
