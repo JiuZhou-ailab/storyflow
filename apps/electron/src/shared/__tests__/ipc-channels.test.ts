@@ -334,12 +334,15 @@ const EXPECTED_CHANNELS: string[] = [
   'workspace:writeImage',
   'workspaceSettings:get',
   'workspaceSettings:update',
+  'workspaces:beginValidation',
   'workspaces:checkSlug',
   'workspaces:create',
+  'workspaces:endValidation',
   'workspaces:get',
   'workspaces:openRoot',
   'workspaces:relink',
   'workspaces:updateRemote',
+  'workspaces:validationAutomations',
 ]
 
 const EXPECTED_COUNT = EXPECTED_CHANNELS.length

@@ -502,6 +502,103 @@ describe('startWebuiHttpServer', () => {
     expect(configRes.status).toBe(200)
   })
 
+  it('preserves only the workspace as a query value on login redirects', async () => {
+    const { baseUrl } = await createServer()
+    const query = new URLSearchParams({ workspace: '//other.example/?a=1&b=2' })
+    const response = await fetch(`${baseUrl}/?${query}&next=https://other.example`, { redirect: 'manual' })
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe(`/login?${query}`)
+  })
+
+  it('verifies and resends registration codes without creating a session', async () => {
+    const calls: unknown[] = []
+    const { baseUrl } = await createServer({
+      neonAuth: createNeonAuthConfig({
+        emailSignUpEnabled: true,
+        fetch: async (url, init) => {
+          const body = JSON.parse(String(init?.body))
+          calls.push([String(url).split('/').pop(), body])
+          return body.otp === '111111' ? Response.json({ message: 'Expired' }, { status: 400 }) : Response.json({ success: true })
+        },
+      }),
+    })
+    const email = 'reader@example.com'
+    const post = (path: string, otp?: string) => fetch(`${baseUrl}/api/auth/neon/${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, otp }),
+    })
+    expect((await post('verify', '123')).status).toBe(400)
+    expect((await post('verify', '111111')).status).toBe(400)
+    for (const response of [await post('resend'), await post('verify', '012345')]) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(await response.json()).toEqual({ ok: true })
+    }
+    expect(calls).toEqual([
+      ['verify-email', { email, otp: '111111' }],
+      ['send-verification-otp', { email, type: 'email-verification' }],
+      ['verify-email', { email, otp: '012345' }],
+    ])
+    await post('verify', '123')
+    expect((await post('resend')).status).toBe(429)
+  })
+
+  it('resumes email verification after signing in again', async () => {
+    const replies = [
+      Response.json({ message: 'Email not verified' }, { status: 403 }),
+      Response.json({ code: 'EMAIL_NOT_VERIFIED' }, { status: 401 }),
+      Response.json({ access_token: 'pending' }),
+      Response.json({ user: { emailVerified: false } }),
+      Response.json({ message: 'Invalid password' }, { status: 401 }),
+    ]
+    const { baseUrl } = await createServer({
+      neonAuth: createNeonAuthConfig({
+        emailSignUpEnabled: true,
+        usernameEmailDomain: 'example.com',
+        fetch: async () => replies.shift()!,
+        tokenVerifier: async () => ({ sub: 'reader', email: 'reader@example.com', emailVerified: false }),
+      }),
+    })
+    const login = () => fetch(`${baseUrl}/api/auth/neon/email`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'sign-in', email: 'reader', password: 'test-password' }),
+    })
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const response = await login()
+      expect(response.status).toBe(202)
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(await response.json()).toEqual({ ok: false, status: 'verification-required', email: 'reader@example.com' })
+    }
+    expect((await login()).status).toBe(401)
+  })
+
+  it('handles verification responses from the provider', async () => {
+    const statuses = [429, 400, 404, 503, 429]
+    const { baseUrl } = await createServer({
+      neonAuth: createNeonAuthConfig({
+        emailSignUpEnabled: true,
+        fetch: async () => Response.json({ message: 'Rejected' }, { status: statuses.shift() }),
+      }),
+    })
+    const post = (action: string) => fetch(`${baseUrl}/api/auth/neon/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'reader@example.com', otp: '012345' }),
+    })
+    expect((await post('verify')).status).toBe(429)
+    for (const expected of [200, 200, 503, 429]) {
+      const response = await post('resend')
+      expect(response.status).toBe(expected)
+      expect(await response.json()).toEqual({ ok: expected === 200 })
+    }
+  })
+
+  it('blocks verification and resend when registration is disabled', async () => {
+    const { baseUrl } = await createServer({ neonAuth: createNeonAuthConfig({ emailSignUpEnabled: false }) })
+    for (const action of ['verify', 'resend']) {
+      const result = await fetch(`${baseUrl}/api/auth/neon/${action}`, { method: 'POST' })
+      expect(result.status).toBe(403)
+    }
+  })
+
   it('reports Neon Auth email sign-up verification without setting a local session', async () => {
     const { baseUrl } = await createServer({
       neonAuth: createNeonAuthConfig({
@@ -722,14 +819,16 @@ describe('startWebuiHttpServer', () => {
       }),
     })
 
-    const authUrl = await startFeishuLogin(baseUrl)
+    const start = await fetch(`${baseUrl}/api/auth/feishu/start?workspace=sample`, { redirect: 'manual' })
+    const authUrl = new URL(start.headers.get('location')!)
     const callbackRes = await fetch(
       `${baseUrl}/api/auth/feishu/callback?code=auth_code&state=${authUrl.searchParams.get('state')}`,
       { redirect: 'manual' },
     )
 
-    expect(callbackRes.status).toBe(302)
-    expect(callbackRes.headers.get('location')).toBe('/')
+    expect(callbackRes.status).toBe(200)
+    expect(callbackRes.headers.get('set-cookie')).toContain('SameSite=Strict')
+    expect(await callbackRes.text()).toContain('content="0;url=/?workspace=sample"')
     const cookie = extractSessionCookie(callbackRes)
 
     const configRes = await fetch(`${baseUrl}/api/config`, {
@@ -737,6 +836,24 @@ describe('startWebuiHttpServer', () => {
     })
 
     expect(configRes.status).toBe(200)
+  })
+
+  it('handles workspace parameters during Feishu login', async () => {
+    const { baseUrl } = await createServer({
+      feishuAuth: createFeishuAuthConfig({ openId: 'ou_internal', tenantKey: 'tenant_internal' }),
+    })
+    const start = (workspace: string) => fetch(`${baseUrl}/api/auth/feishu/start?workspace=${encodeURIComponent(workspace)}`, { redirect: 'manual' })
+    const complete = (response: Response) => {
+      const state = new URL(response.headers.get('location')!).searchParams.get('state')
+      return fetch(`${baseUrl}/api/auth/feishu/callback?code=test&state=${state}`)
+    }
+    const first = await start('sample_1-2')
+    for (const workspace of ['a'.repeat(129), 'bad/path']) {
+      expect(await (await complete(await start(workspace))).text()).toContain('content="0;url=/"')
+    }
+    for (let i = 3; i < 60; i++) expect((await start('sample')).status).toBe(302)
+    expect((await start('sample')).status).toBe(429)
+    expect(await (await complete(first)).text()).toContain('content="0;url=/?workspace=sample_1-2"')
   })
 
   it('exchanges desktop Feishu OAuth codes through the server-side auth broker', async () => {

@@ -37,6 +37,7 @@ export interface GlobalSearchWorkspaceResult {
 
 export interface GlobalSearchResults {
   workspaceCount: number
+  fileCount: number
   sessionCount: number
   workspaces: GlobalSearchWorkspaceResult[]
   sessions: GlobalSearchSessionResult[]
@@ -47,6 +48,7 @@ export interface BuildGlobalSearchResultsOptions {
   query: string
   expandWorkspaces?: boolean
   expandSessions?: boolean
+  expandFiles?: boolean
   workspaces?: Workspace[]
   sessions: SessionMeta[]
   novelFiles: NovelWorkspaceFile[]
@@ -112,6 +114,7 @@ export function buildGlobalSearchResults({
   workspaces = [],
   expandWorkspaces = false,
   expandSessions = false,
+  expandFiles = false,
   sessions,
   novelFiles,
   sessionContentResults,
@@ -120,7 +123,7 @@ export function buildGlobalSearchResults({
 }: BuildGlobalSearchResultsOptions): GlobalSearchResults {
   const normalizedQuery = normalize(query)
   if (normalizedQuery.length < MIN_QUERY_LENGTH) {
-    return { workspaceCount: 0, sessionCount: 0, workspaces: [], sessions: [], files: [] }
+    return { fileCount: 0, workspaceCount: 0, sessionCount: 0, workspaces: [], sessions: [], files: [] }
   }
 
   let workspaceCount = 0
@@ -168,6 +171,7 @@ export function buildGlobalSearchResults({
     }
   }
 
+  let fileCount = 0
   const fileResults: GlobalSearchFileResult[] = []
   const searchableFiles = new Map(novelFiles.map(file => [file.path, file]))
   for (const hit of documentContentResults.values()) {
@@ -185,14 +189,17 @@ export function buildGlobalSearchResults({
     )
 
     if (score > 0) {
-      insertBoundedResult(fileResults, {
+      fileCount++
+      const result = {
         file,
         title,
         score,
         preview: contentResult?.snippet,
         matchCount: contentResult?.matchCount,
         lineNumber: contentResult?.lineNumber,
-      }, compareFileResults)
+      }
+      if (expandFiles) fileResults.push(result)
+      else insertBoundedResult(fileResults, result, compareFileResults)
     }
   }
 
@@ -201,6 +208,7 @@ export function buildGlobalSearchResults({
     sessionCount,
     workspaces: expandWorkspaces ? workspaceResults.sort(compareWorkspaceResults) : workspaceResults,
     sessions: expandSessions ? sessionResults.sort(compareByScoreThenRecent) : sessionResults,
-    files: fileResults,
+    fileCount,
+    files: expandFiles ? fileResults.sort(compareFileResults) : fileResults,
   }
 }

@@ -19,7 +19,7 @@
  */
 
 import { autoUpdater, type UpdateInfo as ReleaseInfo } from 'electron-updater'
-import { app } from 'electron'
+import * as electron from 'electron'
 import { getAppCacheDir } from 'electron-updater/out/AppAdapter'
 import * as path from 'path'
 import * as fs from 'fs'
@@ -32,6 +32,11 @@ import {
 import { readJsonFileSync } from '@craft-agent/shared/utils/files'
 import { RPC_CHANNELS, type UpdateInfo } from '../shared/types'
 import type { EventSink } from '@craft-agent/server-core/transport'
+
+const { app } = electron
+const nativeAutoUpdater = Reflect.get(electron, 'autoUpdater') as {
+  on(event: 'error', listener: (error: Error) => void): unknown
+} | undefined
 
 // electron-builder lowercases extraMetadata.name when generating app-update.yml.
 const UPDATE_CACHE = 'storyflow-updater'
@@ -141,6 +146,7 @@ autoUpdater.on('update-available', (info) => {
       ...updateInfo,
       available: true,
       latestVersion: info.version,
+      error: undefined,
       downloadState: 'ready',
       downloadProgress: 100,
     }
@@ -156,6 +162,7 @@ autoUpdater.on('update-available', (info) => {
     ...updateInfo,
     available: true,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'downloading',
     downloadProgress: 0,
   }
@@ -169,6 +176,7 @@ autoUpdater.on('update-not-available', (info) => {
     ...updateInfo,
     available: false,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'idle',
   }
   broadcastUpdateInfo()
@@ -187,6 +195,7 @@ autoUpdater.on('update-downloaded', async (info) => {
     ...updateInfo,
     available: true,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'ready',
     downloadProgress: 100,
   }
@@ -197,16 +206,33 @@ autoUpdater.on('update-downloaded', async (info) => {
   rebuildMenu()
 })
 
-autoUpdater.on('error', (error) => {
-  mainLog.error('[auto-update] Error:', error.message)
+function handleUpdateError(error: unknown, nativeDownloadFailure = false): void {
+  const message = error instanceof Error && 'code' in error && error.code === 'ERR_UPDATER_NO_FILES_PROVIDED'
+    ? '这台电脑没有可用的新版本安装包'
+    : error instanceof Error ? error.message : 'Check failed'
+
+  // electron-updater emits an error and then rejects with the same failure.
+  if (updateInfo.downloadState === 'error' && updateInfo.error === message) return
+  mainLog.error('[auto-update] Error:', error)
+  if (updateInfo.downloadState === 'ready' && !nativeDownloadFailure) return
 
   updateInfo = {
     ...updateInfo,
     downloadState: 'error',
-    error: error.message,
+    error: message,
   }
   broadcastUpdateInfo()
-})
+}
+
+autoUpdater.on('error', error => handleUpdateError(error))
+
+// On macOS, electron-updater's `update-downloaded` event can precede the
+// native Squirrel fetch, verification, and staging. Those failures are emitted
+// by Electron's updater after electron-updater's download promise has resolved.
+// Keep this listener separate from electron-updater's ordinary check failures.
+if (process.platform === 'darwin' && nativeAutoUpdater) {
+  nativeAutoUpdater.on('error', error => handleUpdateError(error, true))
+}
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
@@ -341,6 +367,16 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
   try {
     // Check for updates - this returns a promise that resolves with the check result
     const result = await autoUpdater.checkForUpdates()
+    // Observe the separate background download before yielding to the event loop.
+    // Some download failures do not emit Electron's native error event, so the
+    // rejection remains an independent error path even after the update is ready.
+    const downloadPromise = result?.downloadPromise
+    if (downloadPromise) {
+      void downloadPromise.then(
+        undefined,
+        error => handleUpdateError(error, true),
+      )
+    }
 
     // If update is available and was already downloaded, the update-downloaded event
     // should fire. Wait a moment for events to settle before returning.
@@ -349,12 +385,7 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
       await new Promise(resolve => setTimeout(resolve, 500))
     }
   } catch (error) {
-    mainLog.error('[auto-update] Check failed:', error)
-    updateInfo = {
-      ...updateInfo,
-      downloadState: 'error',
-      error: error instanceof Error ? error.message : 'Check failed',
-    }
+    handleUpdateError(error)
   } finally {
     // Restore previous autoDownload setting
     autoUpdater.autoDownload = previousAutoDownload
@@ -443,7 +474,7 @@ export async function checkForUpdatesOnLaunch(): Promise<UpdateOnLaunchResult> {
 
   const info = await checkForUpdates({ autoDownload: true })
 
-  if (!info.available) {
+  if (!info.available || info.downloadState === 'error') {
     return { action: 'none' }
   }
 

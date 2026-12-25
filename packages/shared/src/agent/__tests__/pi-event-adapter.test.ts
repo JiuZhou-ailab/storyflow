@@ -1042,36 +1042,51 @@ describe('PiEventAdapter', () => {
       });
     });
 
-    it('should accumulate partial output from tool_execution_update', () => {
-      collect(adapter.adaptEvent({ type: 'turn_start' } as any));
-      collect(adapter.adaptEvent({
-        type: 'tool_execution_start',
-        toolCallId: 'call_1',
-        toolName: 'bash',
-        args: {},
-      } as any));
+    function startWithUpdates(toolName: string, updates: string[]) {
+      const call = { toolCallId: 'call_1', toolName, args: {} };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call }));
+      for (const text of updates) {
+        collect(adapter.adaptEvent({
+          type: 'tool_execution_update', ...call,
+          partialResult: { content: [{ type: 'text', text }] },
+        }));
+      }
+      return (text: string, isError = false) => collect(adapter.adaptEvent({
+        type: 'tool_execution_end', ...call, isError,
+        result: { content: text ? [{ type: 'text', text }] : [] },
+      }))[0];
+    }
 
-      // Partial updates
-      collect(adapter.adaptEvent({
-        type: 'tool_execution_update',
-        toolCallId: 'call_1',
-        partialResult: { content: [{ type: 'text', text: 'line 1\n' }] },
-      } as any));
-      collect(adapter.adaptEvent({
-        type: 'tool_execution_update',
-        toolCallId: 'call_1',
-        partialResult: { content: [{ type: 'text', text: 'line 2\n' }] },
-      } as any));
+    it('shows Pi Bash snapshots A, AB, ABC only once', () => {
+      const finish = startWithUpdates('bash', ['A', 'AB', 'ABC']);
+      expect(finish('ABC').result).toBe('ABC');
+    });
 
-      // End — should use accumulated output
-      const events = collect(adapter.adaptEvent({
-        type: 'tool_execution_end',
-        toolCallId: 'call_1',
-        result: 'ignored because accumulated',
-        isError: false,
-      } as any));
+    it('prefers the final Bash result when the preview is incomplete', () => {
+      const finish = startWithUpdates('bash', ['A', 'AB']);
+      expect(finish('ABC').result).toBe('ABC');
+    });
 
-      expect(events[0].result).toBe('line 1\nline 2\n');
+    it('uses only the latest Bash snapshot when final text is missing', () => {
+      const finish = startWithUpdates('bash', ['A', 'AB', 'ABC']);
+      expect(finish('').result).toBe('ABC');
+    });
+
+    it('keeps the final Bash tail, truncation notice and exit status', () => {
+      const finish = startWithUpdates('bash', ['first', 'last']);
+      const result = 'last\ntail\n\n[Showing lines 2-2001 of 2001. Full output: /tmp/out]\n\nCommand exited with code 1';
+      expect(finish(result, true)).toMatchObject({ result, isError: true });
+    });
+
+    it('preserves a block reason even after Bash progress', () => {
+      const finish = startWithUpdates('bash', ['preview']);
+      adapter.setBlockReason('call_1', 'blocked');
+      expect(finish('failed', true).result).toBe('blocked');
+    });
+
+    it('appends deltas even when one starts with the previous text', () => {
+      const finish = startWithUpdates('delta_tool', ['A', 'AB', 'ABC']);
+      expect(finish('done').result).toBe('AABABC');
     });
 
     it('should preserve the final result of an atomic subagent call', () => {
@@ -1082,6 +1097,14 @@ describe('PiEventAdapter', () => {
         toolName: 'subagent',
         args: { task: 'inspect', capability: 'read_only' },
       } as any));
+
+      collect(adapter.adaptEvent({
+        type: 'tool_execution_update',
+        toolCallId: 'subagent-call',
+        toolName: 'subagent',
+        args: {},
+        partialResult: { content: [{ type: 'text', text: 'working' }] },
+      }));
 
       const events = collect(adapter.adaptEvent({
         type: 'tool_execution_end',
