@@ -151,6 +151,25 @@ describe('novel writing workspace layout', () => {
     expect(html).not.toContain('Source')
   })
 
+  it('offers source view for hidden headers as well as read-only comments and footnotes', () => {
+    const render = (content: string) => renderLocalized(
+      <NovelDocumentEditorPanel
+        file={{ path: '/novel/a.md', relativePath: 'a.md' }}
+        content={content}
+        loading={false}
+        saving={false}
+        onSwitchToSource={() => {}}
+      />
+    )
+    expect(render('Body <!-- comment -->')).toContain('Switch to Source view</button>')
+    const withHeader = render('---\ntitle: Chapter\n---\n\n正文')
+    expect(withHeader).toContain('The file header is hidden.')
+    expect(withHeader).toContain('Switch to Source view</button>')
+    expect(render('正文')).not.toContain('Switch to Source view')
+    expect(render('---\n---')).toContain('The file header is hidden.')
+    expect(withHeader).toContain('Total 2 characters')
+  })
+
   it('counts punctuation while folding ellipsis variants as one writing character', () => {
     expect(countMarkdownTextCharacters('他说：“你好。”')).toBe(8)
     expect(countMarkdownTextCharacters('番茄……起点......结束。')).toBe(9)

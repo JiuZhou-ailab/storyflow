@@ -2092,6 +2092,7 @@
   "writing.fileLabels.storyHistory": "Handlungsverlauf",
   "writing.fileLabels.styleGuide": "Stilleitfaden",
   "writing.fileLabels.synopsis": "Zusammenfassung",
+  "writing.frontmatterHidden": "Der Dateikopf ist ausgeblendet. Du kannst ihn in der Quelltextansicht bearbeiten.",
   "writing.generalWorkspace": "Allgemeiner Workspace",
   "writing.importFile.encoding": "Unbekannte Kodierung. Bitte UTF-8 oder GB18030 verwenden.",
   "writing.importFile.failed": "Lesen oder Schreiben fehlgeschlagen",
@@ -2115,7 +2116,9 @@
   "writing.selectionRewrite.failed": "Failed to rewrite selected text",
   "writing.selectionRewrite.runtimeReloadRequired": "Restart the app to finish loading the selection rewrite bridge.",
   "writing.snapshotSaveBlocked": "Der aktuelle Editorinhalt konnte nicht gelesen werden. Versuche erneut zu speichern.",
+  "writing.sourceRequired": "Dieses Dokument enthält Kommentare oder Fußnoten und ist in der Schreibansicht schreibgeschützt.",
   "writing.switchBlockedByUnsavedEdits": "Speichere dieses Dokument, bevor du die Datei wechselst.",
+  "writing.switchToSource": "Zur Quelltextansicht wechseln",
   "writing.totalCharacters": "Gesamt {{count}} Zeichen",
   "writing.workspace": "Schreib-Workspace",
   "writing.workspaceUnavailable": "Projektverzeichnis nicht erkannt"

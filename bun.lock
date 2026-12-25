@@ -385,6 +385,7 @@
         "@uiw/react-json-view": "^2.0.0-alpha.40",
         "beautiful-mermaid": "*",
         "fflate": "^0.8.2",
+        "marked": "^17.0.1",
         "nice-ticks": "^1.0.2",
         "unified": "^11.0.0",
       },
