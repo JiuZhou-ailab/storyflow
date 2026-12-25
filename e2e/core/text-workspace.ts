@@ -8,6 +8,21 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
+
+async function preloadTransport(live: LaunchedApp) {
+  const contexts: Array<{ id: number; name: string }> = []
+  live.cdp.on('Runtime.executionContextCreated', event => contexts.push(event.context))
+  await live.cdp.send('Runtime.disable', {}, live.sid)
+  await live.cdp.send('Runtime.enable', {}, live.sid)
+  const preload = contexts.find(context => context.name === 'Electron Isolated Context')!
+  assert.ok(preload)
+  return async (expression: string) => {
+    const result = await live.cdp.send('Runtime.evaluate', { contextId: preload.id, expression, returnByValue: true }, live.sid)
+    assert.equal(result.exceptionDetails, undefined)
+    return result.result?.value
+  }
+}
+
 const fixture = mkdtempSync(join(tmpdir(), 'storyflow-text-workspace-'))
 let app: LaunchedApp | undefined
 const connection = 'perf-fixture-connection'
@@ -91,17 +106,7 @@ try {
   await waitDisk(path, '# 用户修改\n')
   await waitFor(live, `${status} === ${literal('textDocument.saved')}`)
   // Delay real RPC responses at the transport boundary to control race ordering.
-  const contexts: Array<{id:number;name:string}> = []
-  live.cdp.on('Runtime.executionContextCreated', event => contexts.push(event.context))
-  await live.cdp.send('Runtime.disable',{},live.sid)
-  await live.cdp.send('Runtime.enable',{},live.sid)
-  const preload = contexts.find(context => context.name === 'Electron Isolated Context')!
-  assert.ok(preload)
-  const transport = async (expression: string) => {
-    const result = await live.cdp.send('Runtime.evaluate',{contextId:preload.id,expression,returnByValue:true},live.sid)
-    assert.equal(result.exceptionDetails,undefined)
-    return result.result?.value
-  }
+  const transport = await preloadTransport(live)
   await transport(`(() => {
     const send=WebSocket.prototype.send;
     WebSocket.prototype.send=function(data) {
@@ -187,9 +192,17 @@ try {
   writeFileSync(projectFile,'# Project 原文\n')
   const chapterFile = join(project.rootPath,'chapter.md')
   writeFileSync(chapterFile,'# 第一章\n\n开头\n')
-  const longText = '长章节正文，记录阅读位置。\n'.repeat(500) + '这里有春风吹过。\n'
+  const paragraphs = '长章节正文，记录阅读位置。\n'.repeat(500)
+  const longText = paragraphs + '这里有春风吹过。\n'
   writeFileSync(join(project.rootPath, 'long.txt'), longText)
   writeFileSync(join(project.rootPath, 'long.md'), longText)
+  const pendingFile = join(project.rootPath, 'pending.txt')
+  writeFileSync(pendingFile, paragraphs + '等待跳转')
+  writeFileSync(join(project.rootPath, 'directory.txt'), paragraphs + '目录跳转')
+  writeFileSync(join(project.rootPath, 'pending.md'), paragraphs + '写作跳转')
+  for (const title of ['重建标题', '直接重建']) {
+    writeFileSync(join(project.rootPath, title + '.md'), '开头\n\n旧文中的' + title)
+  }
   const projectSessions = join(project.rootPath,'.craft-agent','sessions')
   const projectSession = readdirSync(projectSessions)[0]!
   const transcript = join(projectSessions,projectSession,'session.jsonl')
@@ -233,6 +246,114 @@ try {
     writeFileSync(join(process.env.CRAFT_E2E_SCREENSHOTS, name + '.png'), Buffer.from(shot.data, 'base64'))
   }
   const searchState = `${doc}?.querySelector('[data-document-search-state]')?.dataset.documentSearchState`
+  const clickTab = async (name: string) => {
+    const tab = `document.querySelector('[data-panel-role="writing-file-tabs"] [data-tab-id$="/${name}"] [role="tab"]')`
+    await waitFor(live, tab)
+    await evalOn(live, `${tab}.click()`)
+  }
+  // Hold outgoing reads until the search tab is inactive or deleted, including any refresh
+  // triggered by a file watcher while the first read is pending.
+  const projectTransport = await preloadTransport(live)
+  await projectTransport(`(() => {
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function(data) {
+      if (globalThis.heldReads && data.includes(globalThis.heldFile) && JSON.parse(data).channel === 'file:readDocument') {
+        globalThis.heldReads.push(() => send.call(this, data))
+        return
+      }
+      return send.call(this, data)
+    }
+  })()`)
+  const otherReady = `${doc} && ${source}?.value.startsWith('# Project')`
+  const pendingReady = `${doc} && ${source}?.value.endsWith('等待跳转')`
+  await clickProjectFile('editor-acceptance.txt')
+  await waitFor(live, otherReady)
+  const holdSearch = async (name: string, query: string) => {
+    const hit = await findHit(name, query)
+    // A filename match can appear before the content hit has a line number.
+    await waitFor(live, `${hit}?.textContent.includes('${name}:')`)
+    await projectTransport(`globalThis.heldFile = ${JSON.stringify(name)}; globalThis.heldReads = []`)
+    await evalOn(live, `${hit}.click()`)
+    // Two Markdown files can share the same mounted editor while the second loads.
+    const deadline = Date.now() + 5000
+    while (!await projectTransport('globalThis.heldReads.length')) {
+      if (Date.now() > deadline) throw new Error(`No pending read for ${name}`)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    await waitFor(live, `${doc} && !${source}`, 5000)
+  }
+  const releaseReads = () => projectTransport('globalThis.heldReads.forEach(send => send()); globalThis.heldReads = null')
+  const leavePendingSearch = async (name: string, query: string) => {
+    await holdSearch(name, query)
+    await clickTab('editor-acceptance.txt')
+    await waitFor(live, otherReady)
+    await releaseReads()
+  }
+  await leavePendingSearch('pending.txt', '等待跳转')
+  await clickTab('pending.txt')
+  await waitFor(live, pendingReady)
+  const selection = `${source}.value.slice(${source}.selectionStart, ${source}.selectionEnd)`
+  await waitFor(live, `${selection} === '等待跳转' && ${source}.scrollTop > 1000`, 5000, 'tab return resumes pending search')
+  await capturePosition('pending-return')
+  await evalOn(live, `${source}.setSelectionRange(103,103); ${source}.scrollTop = 1000`)
+  await clickTab('editor-acceptance.txt')
+  await waitFor(live, otherReady)
+  await clickTab('pending.txt')
+  await waitFor(live, pendingReady)
+  assert.deepEqual(await evalOn(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`), [103, 103, 1000])
+  await evalOn(live, `${source}.focus()`)
+  await live.cdp.send('Input.insertText', { text: '续写' }, live.sid)
+  await waitDisk(pendingFile, paragraphs.slice(0, 103) + '续写' + paragraphs.slice(103) + '等待跳转')
+  console.log('PASS: tab return resumes pending search once and preserves typing position')
+
+  await leavePendingSearch('pending.md', '写作跳转')
+  await clickTab('pending.md')
+  const writingSelection = `((state) => state && state.doc.textBetween(state.selection.from, state.selection.to))(${writingEditor}?.editor.state)`
+  await waitFor(live, `${writingSelection} === '写作跳转'`, 5000, 'writing view resumes pending search')
+  await evalOn(live, `${writingEditor}.editor.commands.setTextSelection(103)`)
+  await clickTab('editor-acceptance.txt')
+  await waitFor(live, otherReady)
+  await clickTab('pending.md')
+  await waitFor(live, `${writingEditor}?.textContent.endsWith('写作跳转') && ${writingEditor}.editor.state.selection.from === 103`)
+  assert.equal(await evalOn(live, writingSelection), '')
+  console.log('PASS: writing view resumes a delayed search only once')
+
+  for (const [title, switchTabs] of [['重建标题', true], ['直接重建', false]] as const) {
+    const name = title + '.md'
+    if (switchTabs) await leavePendingSearch(name, title)
+    else await holdSearch(name, title)
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
+    const row = `document.querySelector('[role="treeitem"] [title="${name}"]')`
+    await waitFor(live, row)
+    await evalOn(live, `${row}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))`)
+    const remove = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${literal('writing.deleteFile.title')})`
+    await waitFor(live, remove)
+    await evalOn(live, `(() => {
+      const confirm = window.confirm
+      window.confirm = () => true
+      try { ${remove}.click() } finally { window.confirm = confirm }
+    })()`)
+    await waitFor(live, `!document.querySelector('[data-tab-id$="/${name}"]') && !${row}`)
+    if (!switchTabs) await releaseReads()
+    await evalOn(live, `document.querySelector('[data-workspace-action="create-file"]').click()`)
+    await waitFor(live, `document.activeElement.matches('[role="dialog"] input')`)
+    await live.cdp.send('Input.insertText', { text: name }, live.sid)
+    await evalOn(live, `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
+    await waitFor(live, `${writingEditor}?.textContent === '${title}' && !document.querySelector('[role="dialog"]')`)
+    assert.equal(await evalOn(live, writingSelection), '', name + ' must not inherit a search selection')
+    assert.equal(await evalOn(live, searchState), undefined)
+    assert.equal(await evalOn(live, `${writingEditor}.contains(document.activeElement)`), false)
+    console.log('PASS: deleted search target does not select a new title', name)
+  }
+
+  // Use a fresh file so the previous edit cannot satisfy the read from a cached draft.
+  await leavePendingSearch('directory.txt', '目录跳转')
+  await clickProjectFile('directory.txt')
+  await waitFor(live, `${doc} && ${source}?.value.endsWith('目录跳转')`)
+  assert.equal(await evalOn(live, selection), '', 'directory open cancels pending search')
+  assert.equal(await evalOn(live, searchState), undefined)
+  console.log('PASS: explicit directory open cancels pending search')
+
   for (const name of ['remove.md', 'remove.txt', 'move.md', 'move.txt']) {
     const file = join(project.rootPath, name)
     await clickProjectFile(name)

@@ -2391,7 +2391,13 @@ function AppShellContent({
     [novelDocumentTabs.paths, novelWorkspaceFileByPath, novelWorkspaceRoot],
   )
 
-  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string }) | null>(null)
+  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string; scopeKey: string }) | null>(null)
+  React.useEffect(() => {
+    // Switching projects hides the tab. Closing, deleting or moving it retires the search.
+    if (novelSearchTarget && !rightWorkspaceTabsByScope[novelSearchTarget.scopeKey]?.paths.includes(novelSearchTarget.path)) {
+      setNovelSearchTarget(null)
+    }
+  }, [novelSearchTarget, rightWorkspaceTabsByScope])
   const [novelDocumentReloadVersion, setNovelDocumentReloadVersion] = React.useState(0)
   // One draft per file; the view is only how it is shown. Markdown opens in the writing view.
   const [novelSourceViewPaths, setNovelSourceViewPaths] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -2535,13 +2541,14 @@ function AppShellContent({
   const handleSelectNovelFile = React.useCallback(async (
     file: NovelWorkspaceFile,
     openMode: NovelDocumentOpenMode = 'append',
+    origin: 'open' | 'tab' = 'open',
   ): Promise<boolean> => {
     const liveShellWidth = syncShellWidth()
     const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
     if (liveCompact) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
     const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (file.path === selectedNovelFilePath) {
-      setNovelSearchTarget(null)
+      if (origin === 'open') setNovelSearchTarget(null)
       setNarrowProjectDirectoryOverride(null)
       if (root) {
         const scopeKey = getProjectScopeKey(root)
@@ -2562,7 +2569,7 @@ function AppShellContent({
       durationMs: performance.now() - saveStartedAt,
     })
     if (!saved) return false
-    setNovelSearchTarget(null)
+    if (origin === 'open') setNovelSearchTarget(null)
     setNarrowProjectDirectoryOverride(null)
 
     novelDocumentSwitchStartRef.current = {
@@ -2618,9 +2625,10 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? {
+    if (selected) setNovelSearchTarget(target && root ? {
       ...target,
       path: filePath,
+      scopeKey: getProjectScopeKey(root),
       // Completion belongs to this search across editor remounts and view changes.
       onResult: (result, source) => setNovelSearchTarget(current => {
         if (current?.requestId !== target.requestId) return current
@@ -3730,7 +3738,7 @@ function AppShellContent({
     <NovelDocumentTabStrip
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
-      onActivate={(file) => { void handleSelectNovelFile(file) }}
+      onActivate={(file) => { void handleSelectNovelFile(file, 'append', 'tab') }}
       onClose={handleCloseNovelFileTab}
       onReorder={(nextPaths) => {
         const root = novelWorkspaceRootRef.current
