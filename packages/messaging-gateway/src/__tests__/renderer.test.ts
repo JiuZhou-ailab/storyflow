@@ -1149,6 +1149,27 @@ describe('Renderer send backoff and confirmed previews', () => {
     expect(adapter.calls.map(c => c.text)).toEqual(['ANSWER\n', '\nTAIL'])
   })
 
+  // Regression: a8840387 had no coverage for an uncertain edit followed by a
+  // rejection after the confirmed first chunk. The tail must still be sent
+  // without duplicating HEAD1234.
+  it('sends each tail after an uncertain then rejected final edit of a confirmed chunk', async () => {
+    const adapter = makeAdapter({ maxMessageLength: 8 })
+    const rejectedEdit = Object.assign(new Error('bad request'), { status: 400 })
+    let attempts = 0
+    adapter.editMessage = async () => {
+      attempts++
+      if (attempts === 1) throw new Error('ECONNRESET')
+      throw rejectedEdit
+    }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming' }), adapter, [
+      ev.delta('HEAD1234'),
+      ev.final('HEAD1234MIDD5678TAIL'),
+      ev.complete(),
+    ])
+    expect(adapter.calls.map(c => c.text)).toEqual(['HEAD1234', 'MIDD5678', 'TAIL'])
+    expect(attempts).toBe(2)
+  })
+
   it('keeps the previous confirmed text when a preview edit times out', async () => {
     const adapter = makeAdapter()
     let attempts = 0

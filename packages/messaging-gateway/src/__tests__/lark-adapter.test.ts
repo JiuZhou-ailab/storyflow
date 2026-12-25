@@ -122,4 +122,30 @@ describe('LarkAdapter — card fallback', () => {
         : ['interactive', 'text'])
     })
   }
+
+  // Regression: a8840387 treated a timed-out card create as a definite
+  // failure and sent a second plain-text approval that could duplicate a card
+  // accepted by Feishu before the receipt was lost.
+  it('does not send a plain-text fallback after a card create timeout', async () => {
+    const adapter = new LarkAdapter()
+    const calls: string[] = []
+    Object.assign(adapter, {
+      // The real SDK observes the AbortSignal. This fake transport does not,
+      // so let boundedAdapter supply the deadline for this regression test.
+      perRequestTimeout: false,
+      client: { im: { message: {
+        create: async ({ data }: { data: { msg_type: string } }) => {
+          calls.push(data.msg_type)
+          if (data.msg_type === 'interactive') return new Promise<never>(() => {})
+          return { data: { message_id: 'text' } }
+        },
+        patch: async () => ({}),
+      } } },
+    })
+
+    await expect(boundedAdapter(adapter, 20).sendButtons(
+      'chat', 'Approval needed', [{ id: 'allow', label: 'Allow' }],
+    )).rejects.toBeDefined()
+    expect(calls).toEqual(['interactive'])
+  })
 })

@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Renderer, type SessionEvent } from '../renderer'
 import { PlanTokenRegistry } from '../plan-tokens'
+import { LarkAdapter } from '../adapters/lark'
 import {
   DEFAULT_BINDING_CONFIG,
   type AdapterCapabilities,
@@ -304,4 +305,30 @@ it('backs off independently for the plan card and its attachment', async () => {
   adapter.sendFile = async () => { adapter.sendFile = file; throw limited }
   await renderer.handle(planEvent('line\n'.repeat(900)), makeBinding('telegram'), adapter)
   expect(adapter.calls.map(c => c.kind)).toEqual(['sendButtons', 'sendFile'])
+})
+
+// Regression: a8840387 had no plan-specific check that a failed Lark card
+// still exposes the plan body through the adapter's plain-text fallback.
+it('keeps the plan body in the plain-text fallback after a Lark card rejection', async () => {
+  const adapter = new LarkAdapter()
+  const calls: Array<{ msgType: string; content: string }> = []
+  Object.assign(adapter, {
+    client: { im: { message: {
+      create: async ({ data }: { data: { msg_type: string; content: string } }) => {
+        calls.push({ msgType: data.msg_type, content: data.content })
+        if (data.msg_type === 'interactive') throw { response: { status: 403 } }
+        return { data: { message_id: String(calls.length) } }
+      },
+      patch: async () => ({}),
+    } } },
+  })
+  const renderer = new Renderer({ planTokens: new PlanTokenRegistry() })
+
+  await expect(renderer.handle(
+    planEvent('# Plan\n\nStep 1'),
+    makeBinding('lark'),
+    adapter,
+  )).rejects.toBeDefined()
+
+  expect(calls.some(call => call.msgType !== 'interactive' && call.content.includes('Step 1'))).toBe(true)
 })

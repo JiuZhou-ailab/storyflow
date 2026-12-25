@@ -71,6 +71,11 @@ export async function waitForRetry(
 export function skipCardFallback(error: unknown): boolean {
   const outcome = classifyError(error)
   const scope = signals.getStore()
+  // A timeout or disconnect leaves delivery unknown. Sending a plain-text
+  // fallback could duplicate a card that the platform accepted before the
+  // connection was lost, so leave the result unknown and let the caller report
+  // it instead.
+  if (isOutboundTimeout(error) || outcome.kind === 'unknown') return true
   if (outcome.kind === 'rate-limited' && outcome.retryAfterMs !== undefined
     && outcome.retryAfterMs > MAX_RETRY_AFTER_MS) return false
   // Retryable card requests get one silent retry. If that retry also fails,
