@@ -335,10 +335,13 @@ export function createClientAuthService(
     : null
   let currentToolAccessToken: string | undefined
   let pendingToolAccessToken: Promise<ClientAuthToolAccessTokenResult> | null = null
-  let activeFeishuLogin: {
-    close: () => void | Promise<void>
-    reject: (error: Error) => void
-  } | null = null
+  let activeFeishuLogin: AbortController | null = null
+
+  function cancelFeishuLogin() {
+    activeFeishuLogin?.abort(new Error('Feishu login was cancelled'))
+    activeFeishuLogin = null
+  }
+
   let service: ClientAuthService
   const tokenLifecycle = new ClientAuthTokenLifecycle<ClientAuthModelAccessTokenResult>({
     now: deps.now,
@@ -356,11 +359,12 @@ export function createClientAuthService(
     })
   }
 
-  async function saveCurrentSession(session: ClientAuthSession): Promise<void> {
+  async function saveCurrentSession(session: ClientAuthSession, signal?: AbortSignal): Promise<void> {
     if (tokenLifecycle.disposed) throw new Error('Client auth service is disposed')
     const generation = tokenLifecycle.beginTransition()
     await tokenLifecycle.runExclusive(async () => {
       tokenLifecycle.assertCurrent(generation)
+      signal?.throwIfAborted()
       await deps.sessionStore?.save(session)
       tokenLifecycle.assertCurrent(generation)
       currentToolAccessToken = undefined
@@ -673,29 +677,32 @@ export function createClientAuthService(
         throw new Error('Feishu login is not configured')
       }
 
-      const feishuBrokerAuth = await resolveFeishuBrokerAuthConfig(config.feishuBrokerAuth, authBrokerClient)
+      const attempt = new AbortController()
+      activeFeishuLogin = attempt
+      const { signal } = attempt
+      let callbackServer: CallbackServer | undefined
+      try {
+        const feishuBrokerAuth = await resolveFeishuBrokerAuthConfig(config.feishuBrokerAuth, authBrokerClient)
 
-      const createServer = deps.createCallbackServer
-        ?? ((options) => createCallbackServer({
-          appType: 'electron',
-          port: options.port,
-          callbackPaths: ['/callback'],
-        }))
-      const openExternal = deps.openExternal
-        ?? (async () => {
-          throw new Error('External browser opener is not available')
+        signal.throwIfAborted()
+        const createServer = deps.createCallbackServer
+          ?? ((options) => createCallbackServer({
+            appType: 'electron',
+            port: options.port,
+            callbackPaths: ['/callback'],
+          }))
+        const openExternal = deps.openExternal
+          ?? (async () => {
+            throw new Error('External browser opener is not available')
+          })
+
+        callbackServer = await createServer({
+          port: config.feishuCallbackPort ?? DEFAULT_FEISHU_CALLBACK_PORT,
         })
 
-      const callbackServer = await createServer({
-        port: config.feishuCallbackPort ?? DEFAULT_FEISHU_CALLBACK_PORT,
-      })
-
-      try {
+        signal.throwIfAborted()
         const cancelPromise = new Promise<never>((_, reject) => {
-          activeFeishuLogin = {
-            close: callbackServer.close,
-            reject,
-          }
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         })
         const redirectUri = `${callbackServer.url}/callback`
 
@@ -708,7 +715,7 @@ export function createClientAuthService(
           scope: feishuBrokerAuth.scope,
           authBaseUrl: feishuBrokerAuth.authBaseUrl,
         })
-        await openExternal(authUrl)
+        await Promise.race([openExternal(authUrl), cancelPromise])
         const callback = await withTimeout(
           Promise.race([callbackServer.promise, cancelPromise]),
           config.feishuLoginTimeoutMs ?? DEFAULT_FEISHU_LOGIN_TIMEOUT_MS,
@@ -730,42 +737,36 @@ export function createClientAuthService(
           throw new Error('Invalid or expired Feishu OAuth state')
         }
 
-        const brokerResult = await authBrokerClient.exchangeFeishuCode({
-          brokerUrl: feishuBrokerAuth.brokerUrl,
-          code,
-          redirectUri: consumedState.redirectUri,
-          codeVerifier: consumedState.codeVerifier,
-        })
+        const brokerResult = await Promise.race([
+          authBrokerClient.exchangeFeishuCode({
+            brokerUrl: feishuBrokerAuth.brokerUrl,
+            code,
+            redirectUri: consumedState.redirectUri,
+            codeVerifier: consumedState.codeVerifier,
+          }),
+          cancelPromise,
+        ])
+        signal.throwIfAborted()
         const user = normalizeBrokerClientAuthUser(brokerResult.user)
         const modelAccessToken = requireModelAccessToken(brokerResult)
         await saveCurrentSession({
           user,
           appSessionToken: requireAppSessionToken(brokerResult),
           modelAccessToken,
-        })
+        }, signal)
         return user
       } finally {
-        activeFeishuLogin = null
-        await callbackServer.close()
+        if (activeFeishuLogin === attempt) activeFeishuLogin = null
+        await callbackServer?.close()
       }
     },
 
-    cancelFeishuSignIn(): void {
-      if (!activeFeishuLogin) return
-
-      activeFeishuLogin.reject(new Error('Feishu login was cancelled'))
-      void activeFeishuLogin.close()
-      activeFeishuLogin = null
-    },
+    cancelFeishuSignIn: cancelFeishuLogin,
 
     async signOut(): Promise<void> {
       const previousSession = currentSession
       const generation = tokenLifecycle.beginTransition()
-      if (activeFeishuLogin) {
-        activeFeishuLogin.reject(new Error('Feishu login was cancelled'))
-        await activeFeishuLogin.close()
-        activeFeishuLogin = null
-      }
+      cancelFeishuLogin()
       await tokenLifecycle.runExclusive(async () => {
         if (!tokenLifecycle.isCurrent(generation)) return
         await deps.sessionStore?.clear()

@@ -24,7 +24,7 @@ function callback(name: string): string {
 function effect(containing: string): string {
   let result = ''
   function visit(node: ts.Node) {
-    if (ts.isCallExpression(node) && node.expression.getText(file) === 'React.useLayoutEffect'
+    if (ts.isCallExpression(node) && ['React.useLayoutEffect', 'React.useEffect'].includes(node.expression.getText(file))
       && node.arguments[0]?.getText(file).includes(containing)) result = node.arguments[0].getText(file)
     ts.forEachChild(node, visit)
   }
@@ -175,7 +175,7 @@ it('first entry B never borrows A and cancellation prevents late detection publi
   Object.assign(env, {
     novelWorkspaceCandidateRoots: ['/b'], novelWorkspaceCandidateKey: '/b',
     activeWritingWorkspaceRoot: '/b', rightWorkspaceVisible: true,
-    setNovelWorkspaceFiles: () => {}, setNovelWorkspaceDirectories: () => {}, setNovelWorkspaceTruncated: () => {},
+    setNovelWorkspaceFiles: () => {}, setNovelWorkspaceDirectories: () => {}, setCatalogStatus: () => {},
     setNovelWorkspaceDetecting: () => {}, setNovelWorkspaceDetectionSettledKey: () => {},
     markNovelWorkspaceFileChangesCovered: () => {},
   })
@@ -290,4 +290,36 @@ it('equivalent Windows separators and trailing slashes do not cancel a current r
   runEffect('catalogProjectLocatorsRef.current = next')
   requests[0].resolve(catalog('current.md'))
   expect(await pending).toBe(true)
+})
+
+it('forgets a missing chapter only after a complete catalog and ignores a later replacement', () => {
+  const { env, runEffect } = harness()
+  const path = '/a/1.md'
+  let remembered: string | null = path
+  let opened = false
+  Object.assign(env, {
+    projectScopeKey: 'project:/a', novelWorkspaceRoot: '/a', showNovelWorkspaceSidebar: true,
+    rightWorkspaceTabsByScope: {}, novelWorkspaceFileByPath: new Map(),
+    isTextDocumentPath: () => true,
+    storage: {
+      KEYS: { lastProjectDocument: 'last' },
+      get: () => remembered,
+      remove: () => { remembered = null },
+    },
+    setRightWorkspaceTabsByScope: () => { opened = true },
+  })
+  for (const status of ['pending', 'truncated']) {
+    env.catalogStatus = status
+    runEffect('storage.KEYS.lastProjectDocument')
+    expect(remembered).toBe(path)
+  }
+  env.catalogStatus = 'complete'
+  runEffect('storage.KEYS.lastProjectDocument')
+  expect(remembered).toBeNull()
+  env.novelWorkspaceFileByPath.set(path, { path })
+  runEffect('storage.KEYS.lastProjectDocument')
+  expect(opened).toBe(false)
+  remembered = path
+  runEffect('storage.KEYS.lastProjectDocument')
+  expect(opened).toBe(true)
 })

@@ -167,6 +167,7 @@ export interface AutomationsListPanelProps {
   automations: AutomationListItem[]
   automationFilter?: AutomationListFilter | null
   onAutomationClick: (automationId: string) => void
+  onRefresh?: () => void
   onDeleteAutomation?: (automationId: string) => void
   onToggleAutomation?: (automationId: string) => void
   onTestAutomation?: (automationId: string) => void
@@ -182,6 +183,7 @@ export function AutomationsListPanel({
   automations,
   automationFilter,
   onAutomationClick,
+  onRefresh,
   onDeleteAutomation,
   onToggleAutomation,
   onTestAutomation,
@@ -301,7 +303,7 @@ export function AutomationsListPanel({
                 <AutomationItem
                   key={automation.id}
                   automation={automation}
-                  batchMenu={<BatchAutomationMenu automations={automations} activeWorkspaceId={activeWorkspaceId} />}
+                  batchMenu={<BatchAutomationMenu onRefresh={onRefresh} automations={automations} activeWorkspaceId={activeWorkspaceId} />}
                   isSelected={selectedAutomationId === automation.id}
                   isInMultiSelect={isMultiSelectActive && isInSelection(automation.id)}
                   isMultiSelectActive={isMultiSelectActive}

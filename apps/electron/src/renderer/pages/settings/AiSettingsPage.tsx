@@ -603,6 +603,7 @@ export default function AiSettingsPage() {
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
+    defaultModel?: string
     activePreset?: string
     models?: string[]
     customApi?: CustomEndpointApi
@@ -803,6 +804,7 @@ export default function AiSettingsPage() {
       apiKey,
       baseUrl: connection.baseUrl,
       connectionDefaultModel: modelStr,
+      defaultModel: connection.defaultModel,
       activePreset: isCustomEndpointConnection ? 'custom' : (connection.piAuthProvider || undefined),
       models: modelIds,
       customApi: connection.customEndpoint?.api,
@@ -1110,6 +1112,10 @@ export default function AiSettingsPage() {
                   onSubmitAuthCode={apiSetupOnboarding.handleSubmitAuthCode}
                   onCancelOAuth={apiSetupOnboarding.handleCancelOAuth}
                   copilotDeviceCode={apiSetupOnboarding.copilotDeviceCode}
+                  onBrowseGitBash={apiSetupOnboarding.handleBrowseGitBash}
+                  onUseGitBashPath={apiSetupOnboarding.handleUseGitBashPath}
+                  onRecheckGitBash={apiSetupOnboarding.handleRecheckGitBash}
+                  onClearError={apiSetupOnboarding.handleClearError}
                   editInitialValues={editInitialValues}
                   className="h-full"
                 />

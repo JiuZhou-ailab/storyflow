@@ -27,7 +27,7 @@ try {
   await evalOn(app, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   await evalOn(app, `(() => { const url=new URL(location.href); url.search=new URLSearchParams({workspaceId:${JSON.stringify(workspace.id)},ws:${JSON.stringify(workspace.id)},route:'allSessions/session/${sessionId}'}).toString(); location.href=url.href })()`)
   await waitFor(app, `document.querySelector('[data-testid="chat-project-badge"]')`)
-  await evalOn(app, `(() => { const b=document.querySelector(${JSON.stringify(`button[aria-label="项目：${workspace.name}"]`)}); if(b?.getAttribute('aria-expanded')==='false') b.click() })()`)
+  await evalOn(app, `(() => { const b=document.querySelector(${JSON.stringify(`[data-project-id="${workspace.id}"] [data-project-action="toggle"]`)}); if(b?.getAttribute('aria-expanded')==='false') b.click() })()`)
   await waitFor(app, `document.querySelector('[data-session-id="${sessionId}"] [draggable]')`)
   await sleep(500)
   const menuSelector = '[role="menu"][data-state="open"]'
@@ -36,7 +36,7 @@ try {
     let shell: unknown
     for (const [name, selector] of [
       ['profile', '[data-tutorial="activity-profile"]'],
-      ['project', `button[aria-label="管理 ${workspace.name}"]`],
+      ['project', `[data-project-id="${workspace.id}"] [data-project-action="manage"]`],
       ['session', 'button[data-slot="dropdown-menu-trigger"].ml-1'],
       ['context', `[data-session-id="${sessionId}"] [draggable]`],
     ]) {

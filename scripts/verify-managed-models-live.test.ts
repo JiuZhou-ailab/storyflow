@@ -65,8 +65,8 @@ test('deployment gate calls every catalog model using the desktop native protoco
     }
     return protocolCompletion(model.api, id)
   } })
-  const verify = () => verifyManagedModelsLive(
-    { catalogToken: 'local-catalog', generationToken: 'local-canary' }, fetch, `http://127.0.0.1:${server.port}`,
+  const verify = (verifyGeneration = true) => verifyManagedModelsLive(
+    { catalogToken: 'local-catalog', generationToken: 'local-canary', verifyGeneration }, fetch, `http://127.0.0.1:${server.port}`,
   )
   try {
     await verify()
@@ -98,7 +98,14 @@ test('deployment gate calls every catalog model using the desktop native protoco
 
     failedModel = 'gpt-6.1-sol'
     await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error)')
+    // The same broken model must not be contacted during release.
+    calls.length = 0
+    catalogVersions.length = 0
+    await verify(false)
+    expect(calls).toHaveLength(0)
+    expect(catalogVersions).toEqual(['3', null, '2'])
     extraV2Model = true
+    await expect(verify(false)).rejects.toThrow('v2 desktop catalog changed unexpectedly')
     await expect(verify())
       .rejects.toThrow('v2 desktop catalog changed unexpectedly')
     staleV3Catalog = true

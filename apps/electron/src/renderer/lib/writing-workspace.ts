@@ -310,6 +310,14 @@ export function getNovelFileChangeActivityKey(session: { messages?: readonly {
   return parts.join('\n')
 }
 
+// A cached tree can cover a change only after a read for that session.
+export function getNovelFileChangeSignature(sessionId: string | null | undefined, changes: FileChange[]): string {
+  if (!changes.length) return ''
+  return [sessionId, ...changes.map(change =>
+    `${change.id}:${change.filePath}:${change.changeKind}:${change.error ?? ''}`
+  )].join('\n')
+}
+
 export interface LatestNovelFileChangesOptions {
   messages?: readonly Message[] | null
   basePath?: string
@@ -685,6 +693,15 @@ export function mapSearchResultsToNovelWorkspaceFiles(results: FileSearchResult[
 export interface NativeWorkspaceCatalog {
   files: NovelWorkspaceFile[]
   directories: string[]
+}
+
+export function mergeNewWorkspacePaths(current: NativeWorkspaceCatalog, next: NativeWorkspaceCatalog): NativeWorkspaceCatalog {
+  const known = new Set(current.files.map(file => file.path))
+  const files = [...current.files, ...next.files.filter(file => !known.has(file.path))]
+  const directories = [...new Set([...current.directories, ...next.directories])]
+  files.sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true, sensitivity: 'base' }))
+  directories.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+  return { files, directories }
 }
 
 export function mapNativeWorkspaceCatalog(results: FileSearchResult[]): NativeWorkspaceCatalog {

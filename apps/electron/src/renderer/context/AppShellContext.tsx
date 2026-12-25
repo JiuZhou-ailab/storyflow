@@ -86,7 +86,7 @@ export interface AppShellContextType {
   /** All label configs (tree) for label menu and badge display */
   labels?: import('@craft-agent/shared/labels').LabelConfig[]
   /** Callback when session labels change */
-  onSessionLabelsChange?: (sessionId: string, labels: string[]) => void
+  onSessionLabelsChange?: (sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange) => void
   /** Enabled permission modes for Shift+Tab cycling */
   enabledModes?: PermissionMode[]
   /** Dynamic todo states from workspace config (provided by AppShell, defaults to empty) */
@@ -212,7 +212,7 @@ export interface AppShellContextType {
   /** Fetch execution history for an automation by ID */
   getAutomationHistory?: (automationId: string) => Promise<import('../components/automations/types').ExecutionEntry[]>
   /** Replay (re-execute) webhook actions for a failed automation */
-  onReplayAutomation?: (automationId: string, event: string) => void
+  onReplayAutomation?: (entry: import('../components/automations/types').ExecutionEntry) => void
 }
 
 interface SessionInteractionActionsContextType {

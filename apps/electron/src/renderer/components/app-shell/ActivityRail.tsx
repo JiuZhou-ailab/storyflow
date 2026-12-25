@@ -4,7 +4,9 @@
 
 import * as React from 'react'
 import {
+  Archive,
   BookOpen,
+  ListFilter,
   ChevronDown,
   ChevronRight,
   Clock3,
@@ -98,6 +100,9 @@ export interface ActivityRailProps {
   onCreateConversationInProject?: (workspaceId: string) => void | Promise<void>
   onAddLocalProject?: () => void | Promise<void>
   isAddingLocalProject?: boolean
+  onBrowseSessions?: (archived: boolean) => void
+  openSessionList?: string
+  onOpenProject?: (workspaceId: string) => void
   onOpenProjectInNewWindow?: (workspaceId: string) => void
   onOpenProjectFolder?: (workspaceId: string) => void
   onRelinkProject?: (workspaceId: string) => void | Promise<void>
@@ -191,6 +196,9 @@ export function ActivityRail({
   onCreateConversationInProject,
   onAddLocalProject,
   isAddingLocalProject = false,
+  onBrowseSessions,
+  openSessionList,
+  onOpenProject,
   onOpenProjectInNewWindow,
   onOpenProjectFolder,
   onRelinkProject,
@@ -719,9 +727,9 @@ export function ActivityRail({
   const projectCreateTrigger = (
     <button
       type="button"
-      aria-label={isAddingLocalProject ? '正在添加本地项目' : '添加本地项目'}
+      aria-label={isAddingLocalProject ? t('rail.adding') : t('rail.add')}
       aria-busy={isAddingLocalProject || undefined}
-      title="添加本地项目"
+      title={t('rail.add')}
       disabled={isAddingLocalProject}
       onClick={() => { void onAddLocalProject?.() }}
       data-tutorial="activity-project-hub"
@@ -741,7 +749,7 @@ export function ActivityRail({
       tabIndex={-1}
       onFocus={handleNavigatorFocus}
       data-testid="activity-rail"
-      aria-label="工作区导航"
+      aria-label={t('rail.workspaceNav')}
       className="titlebar-no-drag relative flex h-full shrink-0 flex-col bg-foreground-1.5 font-medium"
       style={{ width: resolvedWidth }}
     >
@@ -762,7 +770,7 @@ export function ActivityRail({
 
         <button
           type="button"
-          aria-label="新建任务"
+          aria-label={t('rail.newTask')}
           aria-describedby={visibleNewTaskShortcut ? newTaskShortcutId : undefined}
           disabled={!canCreateTask}
           className={cn(
@@ -773,7 +781,7 @@ export function ActivityRail({
           onClick={handleCreateTask}
         >
           <SquarePen className="h-4 w-4" />
-          <span>新建任务</span>
+          <span>{t('rail.newTask')}</span>
           {visibleNewTaskShortcut && (
             <Kbd id={newTaskShortcutId} className="ml-auto shrink-0">
               {visibleNewTaskShortcut}
@@ -781,9 +789,9 @@ export function ActivityRail({
           )}
         </button>
 
-        <nav className="shrink-0 space-y-0.5 pb-4" aria-label="插件导航">
+        <nav className="shrink-0 space-y-0.5 pb-4" aria-label={t('rail.navigation')}>
           <SidebarNavItem
-            label="技能"
+            label={t('sidebar.skills')}
             icon={<Zap className="h-4 w-4" />}
             active={activeItem === 'skills'}
             disabled={!onOpenSkills}
@@ -791,7 +799,7 @@ export function ActivityRail({
             dataTutorial="activity-skills"
           />
           <SidebarNavItem
-            label="数据源"
+            label={t('sidebar.sources')}
             icon={<DatabaseZap className="h-4 w-4" />}
             active={activeItem === 'sources'}
             disabled={!onOpenSources}
@@ -806,6 +814,22 @@ export function ActivityRail({
             onClick={onOpenAutomations}
             dataTutorial="activity-automations"
           />
+          {onBrowseSessions && (
+            <>
+              <SidebarNavItem
+                label={t('sidebar.filterChats')}
+                icon={<ListFilter className="h-4 w-4" />}
+                expanded={openSessionList === 'allSessions'}
+                onClick={() => onBrowseSessions(false)}
+              />
+              <SidebarNavItem
+                label={t('rail.archivedSessions')}
+                icon={<Archive className="h-4 w-4" />}
+                expanded={openSessionList === 'archived'}
+                onClick={() => onBrowseSessions(true)}
+              />
+            </>
+          )}
         </nav>
 
         <div
@@ -815,8 +839,8 @@ export function ActivityRail({
           data-testid="activity-sidebar-scroll"
         >
           {fixedSessions.length > 0 ? (
-            <section aria-label="固定">
-              <SidebarSectionHeader label="固定" count={fixedSessions.length} expanded={fixedExpanded} onToggle={() => setFixedExpanded(!fixedExpanded)} />
+            <section aria-label={t('rail.pinned')}>
+              <SidebarSectionHeader label={t('rail.pinned')} count={fixedSessions.length} expanded={fixedExpanded} onToggle={() => setFixedExpanded(!fixedExpanded)} />
               {fixedExpanded ? <div ref={fixedListRef} className="space-y-0.5 pb-3" data-testid="activity-fixed-sessions" data-session-group="fixed">
                 {fixedSessions.map(meta => (
                   <RecentConversationRow key={`${meta.workspaceId}:${meta.id}`} meta={meta} active={runtimeWorkspaceId === meta.workspaceId && (selectedSessionId === meta.id || selectedProjectSessionId === meta.id)}
@@ -828,9 +852,9 @@ export function ActivityRail({
               </div> : null}
             </section>
           ) : null}
-          <section aria-label="自由">
+          <section aria-label={t('rail.free')}>
             <SidebarSectionHeader
-              label="自由"
+              label={t('rail.free')}
               count={freeSessionsFailed && !hasLoadedFreeSessions ? undefined : regularFreeSessions.length}
               expanded={recentExpanded}
               needsAttention={recentNeedsAttention}
@@ -840,8 +864,9 @@ export function ActivityRail({
               action={onOpenFreeConversations ? (
                 <button
                   type="button"
-                  aria-label="新建自由对话"
-                  title="新建自由对话"
+                  data-testid="activity-new-free"
+                  aria-label={t('rail.newFree')}
+                  title={t('rail.newFree')}
                   className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:ring-1 focus-visible:ring-ring"
                   onClick={() => { void onOpenFreeConversations({ createNew: true }) }}
                 >
@@ -877,7 +902,7 @@ export function ActivityRail({
                   </div>
                 ) : loadingFreeSessions && !hasLoadedFreeSessions ? (
                   <div className="px-3 py-2 text-xs text-muted-foreground/70" role="status">
-                    正在加载对话…
+                    {t('common.loading')}
                   </div>
                 ) : (
                   <ActivityRailSessionList
@@ -894,16 +919,16 @@ export function ActivityRail({
                     regularLimit={RECENT_SESSION_LIMIT}
                     showAll={showAllRecent}
                     onShowAllChange={setShowAllRecent}
-                    emptyLabel="暂无自由对话"
+                    emptyLabel={t('rail.emptyFree')}
                   />
                 )}
               </div>
             ) : null}
           </section>
 
-          <section aria-label="项目目录">
+          <section aria-label={t('rail.projects')}>
             <SidebarSectionHeader
-              label="项目"
+              label={t('rail.projects')}
               count={projectWorkspaces.length}
               expanded={projectsExpanded}
               onToggle={() => updateProjectsExpanded(!projectsExpanded)}
@@ -936,6 +961,7 @@ export function ActivityRail({
                           expandable={Boolean(onSelectSession && rootAvailable)}
                           expanded={expanded}
                           onToggleExpanded={() => toggleProjectExpanded(workspace.id)}
+                          onOpenProject={onOpenProject && rootAvailable ? () => onOpenProject(workspace.id) : undefined}
                           sessions={hasLoadedProjectSessions ? workspaceSessions : undefined}
                           onShowPinned={() => {
                             setFixedExpanded(true)
@@ -989,20 +1015,22 @@ export function ActivityRail({
                     <button
                       type="button"
                       className="mb-1 w-full rounded-[7px] px-3 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground"
+                      data-testid="activity-all-projects"
+                      aria-expanded={showAllProjects}
                       onClick={() => setShowAllProjects(value => !value)}
                     >
-                      {showAllProjects ? '收起项目' : `显示全部 ${projectWorkspaces.length} 个项目`}
+                      {showAllProjects ? t('rail.fewer') : t('rail.allProjects', { total: projectWorkspaces.length })}
                     </button>
                   ) : null}
                 </>
               ) : (
-                <div className="px-3 py-3 text-xs text-muted-foreground/60">暂无项目</div>
+                <div className="px-3 py-3 text-xs text-muted-foreground/60">{t('rail.noProjects')}</div>
               )
             ) : null}
             {archivedWorkspaces.length > 0 ? (
               <>
                 <SidebarSectionHeader
-                  label="归档"
+                  label={t('sessionMenu.archive')}
                   count={archivedWorkspaces.length}
                   expanded={archivedExpanded}
                   onToggle={() => setArchivedExpanded(value => !value)}
@@ -1025,7 +1053,7 @@ export function ActivityRail({
                           : undefined}
                         onRemove={onRemoveProject
                           ? () => {
-                            const ok = window.confirm(`从列表中移除「${workspace.name}」？不会删除磁盘文件。`)
+                            const ok = window.confirm(t('rail.remove', { name: workspace.name }))
                             if (ok) void onRemoveProject(workspace.id)
                           }
                           : undefined}
@@ -1067,12 +1095,12 @@ export function ActivityRail({
           </div>
         ) : null}
         <div className="flex items-center gap-1">
-          <nav aria-label="个人菜单" className="min-w-0 flex-1">
+          <nav aria-label={t('rail.profile')} className="min-w-0 flex-1">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  aria-label={`${profile?.name ?? '本地用户'}的个人菜单`}
+                  aria-label={`${t('rail.profile')} · ${profile?.name ?? t('rail.local')}`}
                   data-tutorial="activity-profile"
                   className={cn(
                     'flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left outline-none transition-colors',
@@ -1083,19 +1111,19 @@ export function ActivityRail({
                   {profile?.avatarUrl ? (
                     <CrossfadeAvatar
                       src={profile.avatarUrl}
-                      alt={`${profile.name}的头像`}
+                      alt={profile.name}
                       className="size-7 rounded-full"
                       fallbackClassName="rounded-full bg-foreground/10 text-[11px] font-semibold text-foreground/80"
                       fallback={getProfileInitial(profile.name)}
                     />
                   ) : (
                     <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-[11px] font-semibold text-foreground/80">
-                      {getProfileInitial(profile?.name)}
+                      {getProfileInitial(profile?.name ?? t('rail.local'))}
                     </span>
                   )}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-medium leading-4 text-foreground/90">
-                      {profile?.name ?? '本地用户'}
+                      {profile?.name ?? t('rail.local')}
                     </span>
                     {profile?.detail ? (
                       <span className="block truncate text-[10px] leading-4 text-muted-foreground/65">
@@ -1135,15 +1163,15 @@ export function ActivityRail({
                     const url = 'https://story.zjding.com/'
                     try {
                       await navigator.clipboard.writeText(url)
-                      toast.success('邀请链接已复制，粘贴发送给好友即可')
+                      toast.success(t('rail.inviteCopied'))
                     } catch {
-                      toast.error('复制失败，请手动复制官网链接', { description: url })
+                      toast.error(t('toast.copyFailed'), { description: url })
                     }
                   }}
                   data-tutorial="activity-invite-friends"
                 >
                   <UserPlus className="size-4" />
-                  邀请好友
+                  {t('rail.invite')}
                 </StyledDropdownMenuItem>
                 {onSignOut ? <StyledDropdownMenuSeparator /> : null}
                 {onSignOut ? (
@@ -1159,13 +1187,13 @@ export function ActivityRail({
             </DropdownMenu>
           </nav>
 
-          <nav aria-label="帮助菜单">
+          <nav aria-label={t('menu.help')}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  aria-label="帮助菜单"
-                  title="帮助"
+                  aria-label={t('menu.help')}
+                  title={t('menu.help')}
                   data-tutorial="activity-help-menu"
                   className="relative flex size-10 shrink-0 items-center justify-center rounded-[10px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.045] hover:text-foreground data-[state=open]:bg-foreground/[0.07] data-[state=open]:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
                 >
@@ -1173,7 +1201,7 @@ export function ActivityRail({
                   {whatsNew?.unseen ? (
                     <span
                       className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-blue-500"
-                      aria-label="有未读更新"
+                      aria-label={t('rail.updates')}
                     />
                   ) : null}
                 </button>
@@ -1186,7 +1214,7 @@ export function ActivityRail({
                 >
                   <Gift className="size-4" />
                   <span className="min-w-0 flex-1">
-                    {whatsNew?.unseen ? '新功能（未读）' : '新功能'}
+                    {whatsNew?.unseen ? `${t('sidebar.whatsNew')} · ${t('rail.unread')}` : t('sidebar.whatsNew')}
                   </span>
                   {whatsNew?.unseen ? (
                     <span
@@ -1201,14 +1229,14 @@ export function ActivityRail({
                   data-tutorial="activity-beginner-guide"
                 >
                   <BookOpen className="size-4" />
-                  新手教程
+                  {t('chatOpening.tools.tutorial.label')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem
                   onClick={() => setFeedbackOpen(true)}
                   data-tutorial="activity-feedback"
                 >
                   <MessageSquarePlus className="size-4" />
-                  帮助与反馈
+                  {t('rail.feedback')}
                 </StyledDropdownMenuItem>
               </StyledDropdownMenuContent>
             </DropdownMenu>
@@ -1219,7 +1247,7 @@ export function ActivityRail({
       <div
         role="separator"
         tabIndex={0}
-        aria-label="调整侧边栏宽度"
+        aria-label={t('rail.resize')}
         aria-orientation="vertical"
         aria-valuemin={ACTIVITY_RAIL_MIN_WIDTH}
         aria-valuemax={ACTIVITY_RAIL_MAX_WIDTH}
@@ -1236,7 +1264,7 @@ export function ActivityRail({
           onOpenChange={(open) => {
             if (!open) setRenameTarget(null)
           }}
-          title={renameTarget.kind === 'project' ? '重命名项目' : '重命名对话'}
+          title={renameTarget.kind === 'project' ? t('rail.renameProject') : t('session.renameSession')}
           value={renameValue}
           onValueChange={setRenameValue}
           onSubmit={() => {
@@ -1250,7 +1278,7 @@ export function ActivityRail({
             }
             setRenameTarget(null)
           }}
-          placeholder={renameTarget.kind === 'project' ? '输入项目名称' : '输入对话名称'}
+          placeholder={renameTarget.kind === 'project' ? t('rail.projectName') : t('rail.chatName')}
         />
       ) : null}
     </aside>
@@ -1261,13 +1289,15 @@ function SidebarNavItem({
   label,
   icon,
   active,
+  expanded,
   onClick,
   dataTutorial,
   disabled,
 }: {
   label: string
   icon: React.ReactNode
-  active: boolean
+  active?: boolean
+  expanded?: boolean
   onClick?: () => void
   dataTutorial?: string
   disabled?: boolean
@@ -1275,6 +1305,7 @@ function SidebarNavItem({
   return (
     <button
       type="button"
+      aria-expanded={expanded}
       aria-current={active ? 'page' : undefined}
       disabled={disabled}
       data-tutorial={dataTutorial}
@@ -1282,7 +1313,7 @@ function SidebarNavItem({
         'flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] outline-none transition-colors',
         'text-foreground/75 hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring',
         'disabled:cursor-default disabled:opacity-45',
-        active && 'bg-foreground/[0.07] font-medium text-foreground',
+        (active || expanded) && 'bg-foreground/[0.07] font-medium text-foreground',
       )}
       onClick={onClick}
     >
@@ -1315,6 +1346,7 @@ function SidebarSectionHeader({
   hasError?: boolean
   errorLabel?: string
 }) {
+  const { t } = useTranslation()
   return (
     <div className="group flex items-center justify-between rounded-[7px] transition-colors hover:bg-foreground/[0.045] focus-within:bg-foreground/[0.045]">
       <button
@@ -1333,9 +1365,9 @@ function SidebarSectionHeader({
           <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-55 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" />
         )}
         {hasError && !expanded ? (
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={errorLabel ?? '加载对话失败'} />
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={errorLabel ?? t('sessions.load.failed')} />
         ) : needsAttention && !expanded ? (
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-info" aria-label="有对话等待处理" />
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-info" aria-label={t('rail.pending')} />
         ) : null}
       </button>
       {action}
@@ -1345,5 +1377,5 @@ function SidebarSectionHeader({
 
 function getProfileInitial(name: string | undefined): string {
   const normalized = name?.trim()
-  return normalized ? Array.from(normalized)[0].toLocaleUpperCase() : '本'
+  return normalized ? Array.from(normalized)[0].toLocaleUpperCase() : '?'
 }

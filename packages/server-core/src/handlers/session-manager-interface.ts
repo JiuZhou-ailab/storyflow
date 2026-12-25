@@ -34,6 +34,7 @@ import type {
   ShareResult,
 } from '@craft-agent/shared/protocol'
 import type { SessionBundle, DispatchMode } from '@craft-agent/shared/sessions'
+import type { ValidationAutomations } from '../sessions/validation-automations'
 import type { EventSink } from '../transport'
 
 export type SessionCreationOrigin = 'interactive' | 'background' | 'external'
@@ -93,6 +94,7 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<void>
   updateWorkingDirectory(sessionId: string, path: string): Promise<void>
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
+  updateSessionLabel(sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): Promise<void>
   setSessionConnection(sessionId: string, connectionSlug: string): Promise<void>
   updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan?: boolean): Promise<void>
@@ -229,12 +231,15 @@ export interface ISessionManager {
   getWorkspaces(): Workspace[]
   /** Return client-safe workspace list (no rootPath) for remote clients. */
   getWorkspacesInfo(): WorkspaceInfo[]
-  /** Register, index, observe, and activate one Project under its lifecycle lock. */
+  /** Register, index and observe under the lifecycle lock. Validation skips Host activation. */
   registerProject(
     name: string,
     rootPath: string,
     remoteServer?: RemoteServerConnectionInput,
+    validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace>
+  beginValidationAutomations(workspaceId: string): ValidationAutomations
+  endValidationAutomations(workspaceId: string): void
   /** Resolve and start local observers atomically with Project removal/relink. */
   activateProject(projectId: string): Promise<Workspace>
   /** Reconnect an existing remote Project without racing Host lifecycle commits. */

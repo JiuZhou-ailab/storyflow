@@ -25,6 +25,7 @@ export const KEYS = {
   rightWorkspaceWidth: 'right-workspace-width',
   // Workspace directory column (left of the document surface inside the right workspace).
   workspaceDirectoryWidth: 'workspace-directory-width',
+  lastProjectDocument: 'last-project-document',
   writingWorkspaceVisible: 'writing-workspace-visible',
   workspaceDirectoryVisible: 'workspace-directory-visible',
   sidebarMode: 'sidebar-mode',

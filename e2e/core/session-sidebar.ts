@@ -1,9 +1,10 @@
 // input: Isolated Electron fixture and real sidebar drag/button events
 // output: Native bidirectional drag, sidebar cursors, project ownership, and persisted pin/order checks
 // pos: Offline regression for the global conversation rail
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { launchApp, evalOn, type LaunchedApp } from '../perf/launch'
@@ -18,7 +19,20 @@ async function waitFor(expression: string) {
   const state = await evalOn(app!, `({url:location.href,body:document.body.innerText.slice(0,2500)})`)
   assert.fail(`Timed out: ${expression}; ${JSON.stringify(state)}`)
 }
-async function drag(from: string, to: string, position: 'before' | 'after' = 'before') {
+// The rows touch vertically. Hit the exposed group just outside a rounded row corner.
+async function groupPoint(id: string) {
+  return evalOn<{ x: number; y: number }>(app!, `(() => {
+    const row = document.querySelector('[data-session-id="${id}"]')
+    const group = row.closest('[data-session-group]')
+    const r = row.getBoundingClientRect()
+    const x = Math.ceil(r.left)
+    for (const y of [Math.ceil(r.top), Math.floor(r.bottom) - 1]) {
+      if (document.elementFromPoint(x, y) === group) return { x, y }
+    }
+    throw new Error('No exposed session group drop target')
+  })()`)
+}
+async function drag(from: string, to: string, position: 'before' | 'after' | 'group' = 'before') {
   const point = (id: string, fraction: number) => evalOn<{ x: number; y: number }>(app!, `(() => {
     const row=document.querySelector('[data-session-id="${id}"] [draggable]');
     row.scrollIntoView({block:'nearest'});
@@ -40,7 +54,7 @@ async function drag(from: string, to: string, position: 'before' | 'after' = 'be
     for (let i=0; !dragData && i<20; i++) await pause(50)
     assert.ok(dragData, 'A mouse gesture must start a native session drag')
     assert.equal((await point(from, 0.5)).y, source.y, 'Starting a drag must not shift session rows')
-    const target = await point(to, position === 'before' ? 0.25 : 0.75)
+    const target = position === 'group' ? await groupPoint(to) : await point(to, position === 'before' ? 0.25 : 0.75)
     for (const type of ['dragEnter', 'dragOver', 'drop']) {
       await app!.cdp.send('Input.dispatchDragEvent', { type, ...target, data:dragData }, app!.sid)
     }
@@ -72,7 +86,9 @@ try {
   await evalOn(app, `window.electronAPI.switchWorkspace(${JSON.stringify(workspaceId)})`)
   await evalOn(app, `(() => { const url=new URL(location.href); url.search=new URLSearchParams({workspaceId:${JSON.stringify(workspaceId)},ws:${JSON.stringify(workspaceId)},route:'allSessions/session/${ids[2]}'}).toString(); location.href=url.href })()`)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[0]}"]')`)
-  await evalOn(app, `Array.from(document.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===${JSON.stringify('项目：'+config.workspaces[0].name)})?.click()`)
+  const projectSelector = `[data-project-id="${workspaceId}"] [data-project-action="toggle"]`
+  const expandProject = `document.querySelector('${projectSelector}[aria-expanded="false"]')?.click()`
+  await evalOn(app, expandProject)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[2]}"]')`)
   await drag(ids[0]!, ids[1]!)
   const orderExpression = `Array.from(document.querySelectorAll('[data-testid="activity-fixed-sessions"] [data-session-id]')).map(e=>e.dataset.sessionId)`
@@ -103,14 +119,68 @@ try {
   const regularOrder = await evalOn<string[]>(app, regularOrderExpression)
   assert.ok(regularOrder.indexOf(ids[0]!) > regularOrder.indexOf(ids[2]!), 'Regular project rows must also move down')
   await evalOn(app, `location.reload()`)
-  const projectSelector = `button[aria-label="项目：${config.workspaces[0].name}"]`
   await waitFor(`!!document.querySelector(${JSON.stringify(projectSelector)})`)
-  await evalOn(app, `(() => {const button=document.querySelector(${JSON.stringify(projectSelector)}); if(button.getAttribute('aria-expanded')==='false') button.click()})()`)
+  await evalOn(app, expandProject)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[0]}"]')`)
   assert.deepEqual(await evalOn(app, regularOrderExpression), regularOrder, 'Manual order must survive reload')
+
+  // The new empty conversation has no file tree. Select a populated fixture session.
+  const populated = regularOrder.find(id => !ids.includes(id))
+  assert.ok(populated)
+  await evalOn(app, `document.querySelector('[data-session-id="${populated}"] [draggable]').click()`)
+  const tree = `document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`
+  const expand = `document.querySelector('button[aria-label="展开右侧栏"]')`
+  const collapse = `document.querySelector('button[aria-label="收起右侧栏"]')`
+  await waitFor(`!!(${expand} || ${tree})`)
+  await evalOn(app, `${expand}?.click()`)
+  await waitFor(`!!${tree}`)
+  async function reopenTree() {
+    await evalOn(app!, `${collapse}.click()`)
+    await waitFor(`${expand} && !${tree}`)
+    await evalOn(app!, `${expand}.click()`)
+    await waitFor(`!!${tree}`)
+  }
+
+  await drag(ids[0]!, ids[2]!, 'group')
+  assert.equal((await evalOn<string[]>(app, regularOrderExpression))[0], ids[0])
+  await reopenTree()
+  await drag(ids[0]!, ids[2]!, 'after')
+  assert.deepEqual(await evalOn(app, regularOrderExpression), regularOrder, 'Row drop must not also move to group start')
+  await reopenTree()
+
+  const file = join(fixture, 'ignored.txt')
+  writeFileSync(file, 'ignored')
+  const state = `(async () => ({
+    url: location.href,
+    sessions: (await window.electronAPI.listSessionsByWorkspace(${JSON.stringify(workspaceId)})).map(s => s.id).sort(),
+    sources: (await window.electronAPI.getSources(${JSON.stringify(workspaceId)})).map(s => s.config.slug),
+    order: ${regularOrderExpression},
+    opened: document.body.innerText.includes('ignored.txt') || !!document.querySelector('[title="ignored.txt"]'),
+  }))()`
+  const before = await evalOn(app, state)
+  for (const group of [false, true]) {
+    const target = group ? await groupPoint(ids[2]!) : await evalOn<{ x: number; y: number }>(app, `(() => {
+      const r = document.querySelector('[data-session-id="${ids[2]}"]').getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    await evalOn(app, `window.addEventListener('drop', event => {
+      window.lastRailDrop = {
+        group: event.target.matches('[data-session-group]'),
+        prevented: event.defaultPrevented,
+      }
+    }, { once: true })`)
+    const data = { items: [], files: [file], dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await app.cdp.send('Input.dispatchDragEvent', { type, ...target, data }, app.sid)
+    }
+    await reopenTree()
+    assert.deepEqual(await evalOn(app, 'window.lastRailDrop'), { group, prevented: true })
+    assert.deepEqual(await evalOn(app, state), before)
+  }
+
   await evalOn(app, `document.querySelector('[data-session-id="${ids[0]}"] [data-session-action="pin"]').click()`)
   await waitFor(`document.querySelector('[data-session-id="${ids[0]}"]')?.dataset.sessionFixed==='true'`)
-  await evalOn(app, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
+  await evalOn(app, `document.querySelector('button[data-testid="activity-new-free"]').click()`)
   await waitFor(`!!document.querySelector('[contenteditable="true"]') && !document.querySelector('[data-testid="chat-project-badge"]')`)
   const freeIds = await evalOn<string[]>(app, `(async () => {
     const ids=[];
@@ -128,12 +198,15 @@ try {
   assert.ok(freeOrder.indexOf(freeIds[0]!) > freeOrder.indexOf(freeIds[1]!), 'Free sessions must also reorder')
   console.log('PASS: native bidirectional drag, persisted order/unpin, default cursors, project badge, and free-chat exclusion')
   // Exercise clipboard success/failure without replacing the user's system clipboard.
+  const { literal } = await rendererLanguage(app)
   for (const fail of [false, true]) {
     await evalOn(app, `navigator.clipboard.writeText=async text=>{window.__inviteLink=text; if(${fail}) throw new Error('Clipboard denied')}`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-profile"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`)
     await waitFor(`!!document.querySelector('[data-tutorial="activity-invite-friends"]')`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-invite-friends"]').click()`)
-    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast]')).some(e=>e.textContent.includes(${JSON.stringify(fail ? '复制失败，请手动复制官网链接' : '邀请链接已复制，粘贴发送给好友即可')}))`)
+    const message = literal(fail ? 'toast.copyFailed' : 'rail.inviteCopied')
+    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast][data-type="${fail ? 'error' : 'success'}"]'))
+      .some(e => e.textContent.includes(${message}) && (!${fail} || e.textContent.includes('https://story.zjding.com/')))`)
     assert.equal(await evalOn(app, `window.__inviteLink`), 'https://story.zjding.com/')
   }
   await evalOn(app, `delete navigator.clipboard.writeText`)

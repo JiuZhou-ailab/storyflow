@@ -62,7 +62,7 @@ import type { RichTextInputHandle } from "@/components/ui/rich-text-input"
 import { useTurnCardExpansion } from "@/hooks/useTurnCardExpansion"
 import { useNavigationActions } from "@/contexts/NavigationContext"
 import { routes } from "@/lib/navigate"
-import { loadSendMessageKeySetting } from "@/lib/input-settings"
+import { subscribeSendMessageKey } from "@/lib/input-settings"
 import { CHAT_LAYOUT } from "@craft-agent/ui"
 import { collectFileChangesFromActivities, getFirstFileChangeIdForActivity } from "@/lib/file-changes"
 import { resolveBranchNewPanelOption } from "./branching"
@@ -212,7 +212,7 @@ interface ChatDisplayProps {
   /** Available label configs (tree) for label menu and badge display */
   labels?: import('@craft-agent/shared/labels').LabelConfig[]
   /** Callback when labels change */
-  onLabelsChange?: (labels: string[]) => void
+  onLabelsChange?: (change: import('@craft-agent/shared/labels').SessionLabelChange) => void
   // State/status selection for the # command menu.
   /** Available workflow states */
   sessionStatuses?: import('@/config/session-status-config').SessionStatus[]
@@ -239,9 +239,10 @@ interface ChatDisplayProps {
   // Tutorial
   /** Disable send action (for tutorial guidance) */
   disableSend?: boolean
-  // Search highlighting (from session list search)
-  /** Search query for highlighting matches - passed from session list */
+  // Search highlighting from session list or global navigation
   searchQuery?: string
+  /** Global results should locate the first match even on a fresh mount. */
+  locateSearchHit?: boolean
   /** Whether search mode is active (prevents focus stealing to chat input) */
   isSearchModeActive?: boolean
   /** Callback when match info changes - for immediate UI updates */
@@ -612,13 +613,18 @@ function scrollElementWithinViewport(
 /** Scrolls the owned viewport before browser paint. */
 function ScrollOnMount({
   viewportRef,
+  onMount,
   onScroll,
   skip = false
 }: {
   viewportRef: React.RefObject<HTMLDivElement | null>
+  onMount?: () => void
   onScroll?: () => void
   skip?: boolean
 }) {
+  React.useLayoutEffect(() => {
+    onMount?.()
+  }, [])
   React.useLayoutEffect(() => {
     if (skip) return
     scrollViewportToBottom(viewportRef.current)
@@ -793,6 +799,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   disableSend = false,
   // Search highlighting
   searchQuery: externalSearchQuery,
+  locateSearchHit = false,
   isSearchModeActive = false,
   onMatchInfoChange,
   // Compact mode (for EditPopover embedding)
@@ -819,8 +826,16 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Reverse pagination: show last N turns initially, load more on scroll up
   const TURNS_PER_PAGE = 20
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
+  // Start each session on its last page. Resetting during render rather than in an effect keeps
+  // the previous session's count, and this reset, from overriding the search expansion below.
+  const [pagedSessionId, setPagedSessionId] = React.useState(session?.id)
+  if (pagedSessionId !== session?.id) {
+    setPagedSessionId(session?.id)
+    setVisibleTurnCount(TURNS_PER_PAGE)
+  }
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
+  const bottomScrollTimerRef = React.useRef<number | undefined>(undefined)
   // Mirror isFocusedPanel into a ref so the ResizeObserver closure reads the latest value
   const isFocusedPanelRef = React.useRef(isFocusedPanel)
   isFocusedPanelRef.current = isFocusedPanel
@@ -1027,40 +1042,21 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
   }, [session?.id, isFocused, isSearchModeActive, isFocusedPanel])
 
-  useEffect(() => {
-    let isMounted = true
+  useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
 
-    const loadSendMessageKey = async () => {
-      if (!window.electronAPI) return
-
-      try {
-        const key = await loadSendMessageKeySetting()
-        if (!isMounted) return
-        setSendMessageKey(key)
-      } catch (error) {
-        console.error('Failed to load send message key for follow-up view:', error)
-      }
-    }
-
-    loadSendMessageKey()
-
-    return () => {
-      isMounted = false
-    }
-  }, [])
+  // On a session switch the new turns mount only after the old ones have faded out, which is
+  // later than the search effects first run. Counting mounts lets those effects run again.
+  const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
 
   // Reset match state when session or search query changes
   useEffect(() => {
     const isSessionSwitch = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
     prevSessionIdForScrollRef.current = session?.id ?? null
 
-    // If session switched with search active, trigger scroll to first match
-    if (isSessionSwitch && isSearchActive) {
-      shouldScrollToMatchRef.current = true
-    }
+    shouldScrollToMatchRef.current = isSearchActive && (isSessionSwitch || locateSearchHit)
 
     setCurrentMatchIndex(0)
-  }, [session?.id, searchQuery, isSearchActive])
+  }, [session?.id, searchQuery, isSearchActive, locateSearchHit])
 
   // Find ALL individual match occurrences (not just turns)
   // Returns array with unique matchId for each occurrence
@@ -1131,19 +1127,20 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Scroll the turn into view
       const turnEl = turnRefs.current.get(turnId)
       const viewport = scrollViewportRef.current
-      if (turnEl && viewport) {
-        const rect = turnEl.getBoundingClientRect()
-        const viewportRect = viewport.getBoundingClientRect()
-        const buffer = 128
-        const isVisible = rect.top >= viewportRect.top + buffer
-          && rect.bottom <= viewportRect.bottom - buffer
-        if (!isVisible) {
-          scrollElementWithinViewport(viewport, turnEl, 'auto')
-        }
+      if (!turnEl || !viewport) return // Not mounted yet; keep the request for transcriptMounts.
+      const rect = turnEl.getBoundingClientRect()
+      const viewportRect = viewport.getBoundingClientRect()
+      const buffer = 128
+      const isVisible = rect.top >= viewportRect.top + buffer
+        && rect.bottom <= viewportRect.bottom - buffer
+      isStickToBottomRef.current = false
+      window.clearTimeout(bottomScrollTimerRef.current)
+      if (!isVisible) {
+        scrollElementWithinViewport(viewport, turnEl, 'auto')
       }
       shouldScrollToMatchRef.current = false
     }
-  }, [validMatches, currentMatchIndex, session?.id, visibleTurnCount])
+  }, [validMatches, currentMatchIndex, session?.id, visibleTurnCount, transcriptMounts])
 
   // ---------------------------------------------------------------------------
   // CSS Custom Highlight API — non-destructive text highlighting
@@ -1276,8 +1273,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       }
     })
 
-    return () => cancelAnimationFrame(rafId)
-  }, [searchQuery, isSearchActive, matchingTurnIdSet, session?.id, visibleTurnCount])
+    return () => {
+      cancelAnimationFrame(rafId)
+      cssHighlights.delete('search-active')
+      cssHighlights.delete('search-passive')
+    }
+  }, [searchQuery, isSearchActive, matchingTurnIdSet, session?.id, visibleTurnCount, transcriptMounts])
 
   // Effect 2: Update active/passive highlight split when navigation index changes
   // Lightweight — just reshuffles existing Range objects between two Highlight instances
@@ -1495,11 +1496,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     // On session switch: reset UI state (scroll handled by ScrollOnMount)
     if (isSessionSwitch) {
       isStickToBottomRef.current = true
-      setVisibleTurnCount(TURNS_PER_PAGE)
     }
-
-    // Debounced scroll for streaming - waits for layout to settle
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
     const resizeObserver = new ResizeObserver(() => {
       // Unfocused panels: always scroll to bottom instantly (user isn't reading them)
@@ -1512,8 +1509,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       if (!isStickToBottomRef.current) return
 
       // Clear pending scroll and wait for layout to settle
-      if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(() => {
+      window.clearTimeout(bottomScrollTimerRef.current)
+      // Evicting an old turn can fire a scroll event before this runs. Search
+      // cancels the timer explicitly so that layout shifts don't cancel following.
+      bottomScrollTimerRef.current = window.setTimeout(() => {
         // Skip smooth scroll if we just did an instant scroll (session switch/lazy load)
         if (Date.now() < skipSmoothScrollUntilRef.current) return
         scrollViewportToBottom(viewport, 'smooth')
@@ -1528,7 +1527,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     return () => {
       resizeObserver.disconnect()
-      if (debounceTimer) clearTimeout(debounceTimer)
+      window.clearTimeout(bottomScrollTimerRef.current)
     }
   }, [session?.id])
 
@@ -2085,6 +2084,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   <ScrollOnMount
                     viewportRef={scrollViewportRef}
                     skip={skipScrollToBottom}
+                    onMount={isSearchActive ? noteTranscriptMount : undefined}
                     onScroll={() => {
                       skipSmoothScrollUntilRef.current = Date.now() + 500
                     }}

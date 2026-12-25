@@ -67,6 +67,7 @@ interface OnboardingWizardProps {
     apiKey?: string
     baseUrl?: string
     connectionDefaultModel?: string
+    defaultModel?: string
     activePreset?: string
     models?: string[]
     customApi?: CustomEndpointApi

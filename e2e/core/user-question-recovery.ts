@@ -1,6 +1,7 @@
 // input: Built Electron app and a deterministic local model that asks one question
 // output: Visible prompt recovery after page/project reload and a completed answer round trip
 // pos: Offline desktop regression check for ask_user_question; no external model calls
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -48,6 +49,7 @@ try {
   writeFileSync(configPath, JSON.stringify(config))
   app = await launchApp(fixture)
   const live = app
+  const { literal } = await rendererLanguage(live)
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   const session = await callOn<{ id: string }>(live, `async function(workspaceId, rootPath, connection) {
@@ -88,8 +90,8 @@ try {
     await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 }, live.sid)
   }
   await clickVisible(`Array.from(document.querySelectorAll('input[type="radio"]')).find(e=>getComputedStyle(e).visibility==='visible')`)
-  await waitFor(live, `Array.from(document.querySelectorAll('button')).some(e=>/^(提交|Submit)$/.test(e.textContent.trim()) && !e.disabled && getComputedStyle(e).visibility==='visible')`)
-  await clickVisible(`Array.from(document.querySelectorAll('button')).find(e=>/^(提交|Submit)$/.test(e.textContent.trim()) && getComputedStyle(e).visibility==='visible')`)
+  await waitFor(live, `Array.from(document.querySelectorAll('button')).some(e=>e.textContent.trim() === ${literal('common.submit')} && !e.disabled && getComputedStyle(e).visibility==='visible')`)
+  await clickVisible(`Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim() === ${literal('common.submit')} && getComputedStyle(e).visibility==='visible')`)
   await waitFor(live, `!(${visiblePrompt})`, 10000, 'Answered question disappears')
   await waitFor(live, `document.body.textContent.includes('Question answered.')`, 30000, 'Pi resumes with the answer')
   assert.ok(answered, 'Local model receives the actual selected answer')

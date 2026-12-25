@@ -61,7 +61,7 @@ import {
 } from '@/components/ui/styled-dropdown'
 import { cn } from '@/lib/utils'
 import { coerceInputText } from '@/lib/input-text'
-import { loadSendMessageKeySetting } from '@/lib/input-settings'
+import { subscribeSendMessageKey } from '@/lib/input-settings'
 import { getManagedModelDisplayName } from '@/lib/managed-model-display-name'
 import { isMac } from '@/lib/platform'
 import { applySmartTypography } from '@/lib/smart-typography'
@@ -692,18 +692,18 @@ export function FreeFormInput({
   const [sendMessageKey, setSendMessageKey] = React.useState<'enter' | 'cmd-enter'>('enter')
   const [spellCheck, setSpellCheck] = React.useState(false)
 
-  // Load input settings on mount
+  React.useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
+
+  // Load other input settings on mount
   React.useEffect(() => {
     const loadInputSettings = async () => {
       if (!window.electronAPI) return
       try {
-        const [autoCapEnabled, sendKey, spellCheckEnabled] = await Promise.all([
+        const [autoCapEnabled, spellCheckEnabled] = await Promise.all([
           window.electronAPI.getAutoCapitalisation(),
-          loadSendMessageKeySetting(),
           window.electronAPI.getSpellCheck(),
         ])
         setAutoCapitalisation(autoCapEnabled)
-        setSendMessageKey(sendKey ?? 'enter')
         setSpellCheck(spellCheckEnabled)
       } catch (error) {
         console.error('Failed to load input settings:', error)
@@ -1419,9 +1419,10 @@ export function FreeFormInput({
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
-    e.stopPropagation()
+    // Let drop reach React DnD on window so it can unregister the native file source.
     dragCounterRef.current = 0
     setIsDraggingOver(false)
+    if (!e.currentTarget.contains(e.target as Node)) return
     if (disabled) return
 
     const draftVersion = attachmentDraftVersion.current

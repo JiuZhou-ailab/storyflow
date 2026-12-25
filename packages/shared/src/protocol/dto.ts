@@ -226,7 +226,7 @@ export type SessionEvent =
   | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
   | { type: 'task_completed'; sessionId: string; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; sessionId: string; shellId: string }
-  | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; optimisticMessageId?: string }
+  | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; waitingForStop?: boolean; optimisticMessageId?: string }
   | { type: 'session_flagged'; sessionId: string }
   | { type: 'session_unflagged'; sessionId: string }
   | { type: 'session_pinned'; sessionId: string }
@@ -323,6 +323,7 @@ export type SessionCommand =
   | { type: 'setThinkingLevel'; level: ThinkingLevel }
   | { type: 'updateWorkingDirectory'; dir: string }
   | { type: 'setSources'; sourceSlugs: string[] }
+  | { type: 'updateLabel'; change: import('../labels/values.ts').SessionLabelChange }
   | { type: 'setLabels'; labels: string[] }
   | { type: 'showInFinder' }
   | { type: 'copyPath' }
@@ -606,6 +607,7 @@ export interface SessionSearchResult {
 }
 
 export interface WorkspaceSearchRequest {
+  documentOffset?: number
   query: string
   requestId?: string
 }
@@ -629,6 +631,8 @@ export interface WorkspaceDocumentSearchHit {
 export type WorkspaceSearchHit = WorkspaceSessionSearchHit | WorkspaceDocumentSearchHit
 
 export interface WorkspaceSearchResponse {
+  remainingDocuments?: number
+  skippedDocuments?: string[]
   status: 'complete' | 'unavailable' | 'cancelled'
   hits: WorkspaceSearchHit[]
   message?: string
@@ -731,6 +735,20 @@ export interface ClaudeOAuthResult {
 export type TestAutomationAction =
   | { type: 'prompt'; prompt: string; llmConnection?: string; model?: string; thinkingLevel?: ThinkingLevel }
   | { type: 'webhook'; url: string; method?: string; headers?: Record<string, string>; bodyFormat?: 'json' | 'form' | 'raw'; body?: unknown; captureResponse?: boolean; auth?: { type: 'basic'; username: string; password: string } | { type: 'bearer'; token: string } }
+
+/** Compare the selected matcher with the current file without persisting a revision. */
+export interface AutomationTarget {
+  event: string
+  /** Only deletion can use an ID-less snapshot. */
+  id?: string
+  snapshot: string
+}
+
+export interface WebhookReplayTarget {
+  ts: number
+  method: string
+  url: string
+}
 
 export interface TestAutomationPayload {
   sessionId?: string

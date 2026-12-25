@@ -46,6 +46,16 @@ it('preserves parser, context limit and authentication diagnostics', () => {
   expect(redactErrorDetails(text)).toBe(text)
 })
 
+it('redacts secrets across the preview boundary without slowing on hyphen-heavy errors', () => {
+  const secret = 'cross-boundary-secret'
+  const text = `${'segment-'.repeat(25_000)} api_key=${secret} ${'tail-'.repeat(25_000)}`
+  const started = performance.now()
+  const safe = redactErrorDetails(text)
+  const elapsed = performance.now() - started
+  expect(safe).not.toContain(secret)
+  expect(elapsed).toBeLessThan(2_000)
+})
+
 describe('getErrorMessageBody', () => {
   it('strips one exact legacy title prefix', () => {
     expect(getErrorMessageBody({

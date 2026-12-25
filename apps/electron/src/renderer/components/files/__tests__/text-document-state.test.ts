@@ -46,6 +46,25 @@ afterEach(async () => {
 })
 
 describe('text document lifecycle', () => {
+  it('explains the editing limit and preserves the draft when the disk file grows', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    installApi()
+    const model = await loadedModel('/p/grown.txt')
+    updateDocument(model, { content: 'draft' })
+    const { saveTextDocument } = installApi({
+      readTextDocument: async () => ({ content: 'preview', version: 'v1', readOnly: true, page: { index: 0, count: 81 } }),
+    })
+    await reloadDocument(model)
+    try {
+      expect(await keepDraft(model)).toBe(false)
+      expect(saveTextDocument).not.toHaveBeenCalled()
+      expect(model.state).toMatchObject({ error: 'limit', content: 'draft', conflict: true })
+    } finally {
+      updateDocument(model, { content: 'saved', conflict: false })
+      releaseDocument(model)
+    }
+  })
+
   it('saves an autosave document silently when leaving', async () => {
     disk = { content: 'a', version: 'v0' }
     const { saveTextDocument } = installApi()

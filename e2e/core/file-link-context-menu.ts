@@ -1,6 +1,7 @@
 // input: Built Electron app and an offline conversation with an encoded relative file link
 // output: Native file menu, side-panel preview, clipboard path, and Finder selection assertions
 // pos: Desktop regression check for file actions linked in chat messages
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,6 +32,7 @@ try {
   writeFileSync(sessionPath, [JSON.stringify({ ...header, name: '文件右键验收', workingDirectory: directory, messageCount: 2, lastFinalMessageId: 'assistant-menu', lastMessageRole: 'assistant' }), ...messages.map(m => JSON.stringify(m))].join('\n') + '\n')
   app = await launchApp(fixture)
   const live = app
+  const { t, literal } = await rendererLanguage(live)
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   await evalOn(live, `(() => {const url=new URL(location.href); url.search=new URLSearchParams({workspaceId:${JSON.stringify(workspace.id)},ws:${JSON.stringify(workspace.id)},route:'allSessions/session/${sessionId}'}).toString(); location.href=url.href})()`)
@@ -44,9 +46,9 @@ try {
     await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button, clickCount: 1 }, live.sid)
   }
   await click(`document.querySelector(${JSON.stringify(selector)})`, 'right')
-  const menuItem = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='打开文件位置')`
+  const menuItem = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('chat.openFileLocation')})`
   await waitFor(live, menuItem, 5000, 'File context menu offers 打开文件位置')
-  assert.deepEqual(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).map(e=>e.textContent.trim())`), ['打开文件', '打开文件位置', '复制文件路径'])
+  assert.deepEqual(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).map(e=>e.textContent.trim())`), [t('chat.openLinkedFile'), t('chat.openFileLocation'), t('chat.copyFilePath')])
   assert.equal(await evalOn(live, `document.querySelector('a[href="https://example.com/report.md"]').hasAttribute('data-state')`), false)
   if (process.env.CRAFT_E2E_SCREENSHOTS) {
     const shot = await live.cdp.send('Page.captureScreenshot', { format: 'png' }, live.sid)
@@ -54,16 +56,16 @@ try {
   }
   // Capture the clipboard boundary without overwriting the user's system clipboard.
   await evalOn(live, `window.__copiedFilePath = null; navigator.clipboard.writeText = async text => { window.__copiedFilePath = text }`)
-  await click(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='复制文件路径')`, 'left')
+  await click(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('chat.copyFilePath')})`, 'left')
   await waitFor(live, `window.__copiedFilePath === ${JSON.stringify(filePath)}`, 5000, 'Copy uses the decoded absolute file path')
   await waitFor(live, `!document.querySelector('[role="menu"]')`)
   await click(`document.querySelector(${JSON.stringify(selector)})`, 'right')
   await waitFor(live, menuItem)
-  await click(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='打开文件')`, 'left')
+  await click(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('chat.openLinkedFile')})`, 'left')
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('节拍表')`, 10000, 'Open file displays its contents in the side panel')
-  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="text-document"] [role="radio"]')).find(b=>b.textContent==='原文')?.click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="text-document"] [role="radio"]')).find(b=>b.textContent===${literal('textDocument.viewSource')})?.click()`)
   await waitFor(live, `document.querySelector('[data-testid="text-source"]')?.value.includes('节拍表')`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="text-document"] [role="radio"]')).find(b=>b.textContent==='写作')?.click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="text-document"] [role="radio"]')).find(b=>b.textContent===${literal('textDocument.viewWriting')})?.click()`)
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('节拍表')`, 10000)
   assert.ok(await evalOn(live, `document.querySelector('.ProseMirror').getBoundingClientRect().left > document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().right`), 'The document opens to the right of the conversation')
   if (process.env.CRAFT_E2E_SCREENSHOTS) {
@@ -102,7 +104,6 @@ try {
     };
   })()` }, live.sid)
   assert.equal(captured.exceptionDetails, undefined)
-  const headerButton = (label: string) => `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="${label}"]')`
   const moreTrigger = `document.querySelector('[data-testid="workspace-file-actions-trigger"]')`
   const openMenu = async () => {
     await evalOn(live, `(() => {
@@ -137,34 +138,34 @@ try {
     return disabled
   }
   assert.ok(await evalOn(live, `!!${moreTrigger}`), 'Project header includes compact file actions menu')
-  assert.ok(await evalOn(live, `!!(${headerButton('展开目录')} || ${headerButton('收起目录')})`), 'Project header includes directory toggle')
+  assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="writing-file-tabs"] [data-testid="toggle-directory"]')`), 'Project header includes directory toggle')
   await openMenu()
-  for (const label of ['重试', '打开', '打开文件位置']) {
+  for (const label of [t('common.retry'), t('common.open'), t('conversationFiles.reveal')]) {
     assert.ok(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${JSON.stringify(label)})`), `Project header menu includes ${label}`)
   }
   await dismissMenu()
-  assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')`), 'Unified shell header includes 收起右侧栏')
+  assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="collapse-right-workspace"]')`), 'Unified shell header includes 收起右侧栏')
   writeFileSync(filePath, '# 刷新后的节拍表\n')
-  await clickMenuAction('重试')
+  await clickMenuAction(t('common.retry'))
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('刷新后的节拍表')`)
   chmodSync(filePath, 0o444)
   try {
     await evalOn(live, `(() => { const editor=document.querySelector('.ProseMirror'); editor.focus(); const range=document.createRange(); range.selectNodeContents(editor); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range) })()`)
     await live.cdp.send('Input.insertText', {text:' 未保存的修改'}, live.sid)
-    await clickMenuAction('重试')
+    await clickMenuAction(t('common.retry'))
     await waitFor(live, `document.body.textContent.includes('自动保存失败') || document.body.textContent.includes('EACCES')`)
     assert.ok(await evalOn(live, `document.querySelector('.ProseMirror').textContent.includes('未保存的修改')`), 'Failed save must not discard edits during refresh')
-    for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
-    await clickMenuAction('打开')
+    for (let i = 0; i < 40 && await isMenuActionDisabled(t('common.open')); i++) await sleep(50)
+    await clickMenuAction(t('common.open'))
     await sleep(300)
     const blocked = await live.cdp.send('Runtime.evaluate', {contextId:preload.id, expression:'globalThis.__fileActions', returnByValue:true},live.sid)
     assert.deepEqual(blocked.result.value, [], 'Failed save must not open a stale disk file')
     assert.ok(!readFileSync(filePath, 'utf8').includes('未保存的修改'))
   } finally { chmodSync(filePath, 0o644) }
-  for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
-  await clickMenuAction('打开')
-  for (let i = 0; i < 40 && await isMenuActionDisabled('打开'); i++) await sleep(50)
-  await clickMenuAction('打开文件位置')
+  for (let i = 0; i < 40 && await isMenuActionDisabled(t('common.open')); i++) await sleep(50)
+  await clickMenuAction(t('common.open'))
+  for (let i = 0; i < 40 && await isMenuActionDisabled(t('common.open')); i++) await sleep(50)
+  await clickMenuAction(t('conversationFiles.reveal'))
   await sleep(300)
   const actions = await live.cdp.send('Runtime.evaluate', {contextId:preload.id, expression:'globalThis.__fileActions', returnByValue:true},live.sid)
   assert.deepEqual(actions.result.value, [

@@ -70,10 +70,13 @@ export const RPC_CHANNELS = {
   workspaces: {
     GET: 'workspaces:get',
     CREATE: 'workspaces:create',
+    BEGIN_VALIDATION: 'workspaces:beginValidation',
+    END_VALIDATION: 'workspaces:endValidation',
     RELINK: 'workspaces:relink',
     OPEN_ROOT: 'workspaces:openRoot',
     CHECK_SLUG: 'workspaces:checkSlug',
     UPDATE_REMOTE: 'workspaces:updateRemote',
+    VALIDATION_AUTOMATIONS: 'workspaces:validationAutomations',
   },
   window: {
     GET_WORKSPACE: 'window:getWorkspace',

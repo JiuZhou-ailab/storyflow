@@ -2,6 +2,7 @@
 // output: Queued-message edit, Stop, resend, and attachment-read failure assertions
 // pos: Desktop regression check through the composer and real Session Host
 
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -40,6 +41,7 @@ try {
   writeFileSync(configPath, JSON.stringify(config))
   app = await launchApp(fixture)
   const live = app
+  const { literal } = await rendererLanguage(live)
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   const sessionId = await callOn<string>(live, `async function(workspaceId, connection) {
     await window.electronAPI.switchWorkspace(workspaceId);
@@ -53,7 +55,7 @@ try {
   }`, [workspace.id, connection])
 
   const composer = `document.querySelector('[data-tutorial="chat-input"][contenteditable="true"]')`
-  const editButtons = `document.querySelectorAll('button[aria-label="编辑排队消息"],button[aria-label="Edit queued message"]')`
+  const editButtons = `document.querySelectorAll('button[aria-label=${literal('chat.editQueuedMessage')}]')`
   const preview = (name: string) => `(${composer})?.closest('form')?.querySelector('img[alt="${name}"],span[title="${name}"]')`
   const getQueued = async (expectedSize: number) => {
     // The renderer can show the optimistic queue row before the Host commits it.
@@ -124,8 +126,8 @@ try {
   await send()
   await waitForQueueSize(2)
   const queuedBeforeEdit = await getQueued(2)
-  const keepDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(保留草稿|Keep draft)$/.test(button.textContent))`
-  const replaceDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => /^(替换草稿|Replace draft)$/.test(button.textContent))`
+  const keepDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => button.textContent === ${literal('chat.keepDraft')})`
+  const replaceDraft = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => button.textContent === ${literal('chat.replaceDraft')})`
   const openDraftConfirmation = async () => {
     await evalOn(live, `${editButtons}[1].click()`)
     await waitFor(live, `(${keepDraft})?.closest('[role="dialog"]')?.dataset.state === 'open'`)
@@ -304,7 +306,7 @@ try {
   }
   await waitForQueueSize(0)
 
-  const stopButton = `document.querySelector('button[aria-label="停止回复"],button[aria-label="Stop response"]')`
+  const stopButton = `document.querySelector('button[aria-label=${literal('chat.stopResponse')}]')`
   const stop = async () => {
     await waitFor(live, stopButton)
     await evalOn(live, `(${stopButton}).click()`)
@@ -411,7 +413,7 @@ try {
   assert.equal(retained?.content, '可重试的排队正文')
   assert.deepEqual(retained?.attachments, failed?.attachments)
   await waitForHostIdle()
-  const retryButton = `document.querySelector('button[aria-label="放入输入框"],button[aria-label="Place in input"]')`
+  const retryButton = `document.querySelector('button[aria-label=${literal('chat.restoreToInput')}]')`
   await waitFor(live, retryButton)
   assert.equal(await evalOn(live, `(${composer}).textContent`), '保留现有草稿')
   await capture('read-failure')

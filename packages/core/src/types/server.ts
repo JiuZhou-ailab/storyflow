@@ -45,7 +45,6 @@ export interface ServerHealth {
 
 /** Session processing state — typed union, not stringly. */
 export type SessionProcessingStatus =
-  | 'idle'
   | 'processing'
   | 'waiting_input'
   | 'error'

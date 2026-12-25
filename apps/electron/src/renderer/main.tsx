@@ -85,43 +85,71 @@ function ClientAuthBootstrap({ children }: { children: React.ReactNode }) {
   const [state, setState] = React.useState<ClientAuthState | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
 
+  const { t, i18n } = useTranslation()
+  const retry = React.useRef<() => void>(() => {})
+
   React.useEffect(() => {
-    let cancelled = false
+    let generation = 0
+    let timer: number | undefined
     const accept = (nextState: ClientAuthState) => {
-      if (cancelled) return
+      generation++
+      window.clearTimeout(timer)
       setLoadError(null)
       setState(nextState)
     }
 
-    if (!window.electronAPI?.getClientAuthState) {
-      setLoadError('客户端鉴权不可用')
-      return () => { cancelled = true }
+    const load = async () => {
+      const attempt = ++generation
+      setLoadError(null)
+      if (!window.electronAPI?.getClientAuthState) {
+        setLoadError('客户端鉴权不可用')
+        return
+      }
+      timer = window.setTimeout(() => {
+        if (attempt !== generation) return
+        generation++
+        setLoadError(i18n.t('auth.initializationTimeout'))
+      }, 5000)
+      try {
+        const nextState = await window.electronAPI.getClientAuthState()
+        if (attempt === generation) accept(nextState)
+      } catch (error) {
+        if (attempt !== generation) return
+        window.clearTimeout(timer)
+        setLoadError(error instanceof Error ? error.message : String(error))
+      }
     }
-
-    window.electronAPI.getClientAuthState()
-      .then(accept)
-      .catch((error) => {
-        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error))
-      })
-    const unsubscribe = window.electronAPI.onClientAuthStateChanged?.(accept)
+    retry.current = load
+    void load()
+    const unsubscribe = window.electronAPI?.onClientAuthStateChanged?.(accept)
     return () => {
-      cancelled = true
+      generation++
+      window.clearTimeout(timer)
       unsubscribe?.()
     }
-  }, [])
+  }, [i18n])
 
   const gateActive = loadError != null || !state || (state.required && !state.authenticated)
   React.useEffect(() => {
     if (!gateActive) return
-    return window.electronAPI.onCloseRequested?.(() => {
+    return window.electronAPI?.onCloseRequested?.(() => {
       window.electronAPI.confirmCloseWindow?.()
     })
   }, [gateActive])
 
-  if (loadError) {
+  if (loadError !== null) {
     return (
-      <div className="flex h-screen items-center justify-center px-6 text-sm text-destructive">
-        鉴权初始化失败：{loadError}
+      <div className="flex h-screen flex-col items-center justify-center gap-3 px-6 text-sm">
+        <p role="alert" className="max-w-md break-words text-center text-destructive">
+          {t('auth.initializationFailed', { error: loadError })}
+        </p>
+        <button
+          type="button"
+          className="cursor-pointer rounded-md bg-background px-4 py-1.5 text-foreground shadow-minimal hover:bg-foreground/5"
+          onClick={() => retry.current()}
+        >
+          {t('common.retry')}
+        </button>
       </div>
     )
   }
