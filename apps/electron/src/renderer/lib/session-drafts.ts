@@ -46,9 +46,10 @@ export interface PendingRewind {
   settled?: boolean
 }
 
-// One irreversible flag per pending send. The suffix may shrink or grow freely.
+// Only the still-visible prefix is eligible for removal. Null means the user
+// touched it, even if the replacement happens to start with the same text.
 class PendingTextEdits {
-  private readonly bySession = new Map<string, { claim: DraftClaim; touched: boolean }[]>()
+  private readonly bySession = new Map<string, { claim: DraftClaim; prefix: string | null }[]>()
 
   get(sessionId: string) {
     return this.bySession.get(sessionId) ?? []
@@ -61,7 +62,7 @@ class PendingTextEdits {
 
   start(claim: DraftClaim) {
     const edits = this.get(claim.sessionId)
-    edits.push({ claim, touched: false })
+    edits.push({ claim, prefix: claim.text })
     this.bySession.set(claim.sessionId, edits)
   }
 
@@ -123,10 +124,17 @@ export class SessionDrafts {
     this.scheduleSave(sessionId)
   }
 
+  /** Check the original range before a single edit can replace like with like. */
+  observeEditStart(sessionId: string, start: number) {
+    for (const edit of this.textEdits.get(sessionId)) {
+      if (edit.prefix !== null && start < edit.prefix.length) edit.prefix = null
+    }
+  }
+
   /** Observe intermediate edits even when the composer debounces the actual value. */
   observeText(sessionId: string, text: string) {
     for (const edit of this.textEdits.get(sessionId)) {
-      if (!edit.touched && !text.startsWith(edit.claim.text)) edit.touched = true
+      if (edit.prefix !== null && !text.startsWith(edit.prefix)) edit.prefix = null
     }
   }
 
@@ -374,11 +382,19 @@ export class SessionDrafts {
     const edit = this.textEdits.finish(claim)
     // A late receipt after release can only clear an unchanged revision. If the
     // prefix was touched, keep text and attachments together as a new draft.
-    if (edit ? edit.touched : current.revision.text !== claim.revision.text) return
-    if (!current.text.startsWith(claim.text)) return
+    if (!edit && current.revision.text !== claim.revision.text) return
+    const prefix = edit ? edit.prefix : claim.text
+    if (prefix === null || !current.text.startsWith(prefix)) return
 
-    const text = current.text.slice(claim.text.length)
-    this.setText(sessionId, text)
+    const text = current.text.slice(prefix.length)
+    if (prefix.length) {
+      // A plan and a composer send may cover the same characters. Both
+      // untouched prefixes start at zero, so remove their overlap only once.
+      for (const other of this.textEdits.get(sessionId)) {
+        if (other.prefix !== null) other.prefix = other.prefix.slice(prefix.length)
+      }
+      this.put(sessionId, { text, attachments: this.getAttachmentRefs(sessionId) }, 'text')
+    }
     if (claim.scope === 'text') {
       this.show(sessionId, { text })
     } else {

@@ -53,7 +53,7 @@ app.whenReady().then(async () => {
       await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
         query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
       })
-      if (name === 'send: composition survives confirmation') {
+      if (name === 'send: composition survives confirmation' || name === 'send: select all and compose') {
         // Exercise Chromium's IME-owned DOM and native composition events in the hidden window.
         const cdp = win.webContents.debugger
         cdp.attach('1.3')
@@ -64,7 +64,7 @@ app.whenReady().then(async () => {
           if (params.payload === 'start') {
             void cdp.sendCommand('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 })
           } else {
-            void cdp.sendCommand('Input.insertText', { text: '你好' })
+            void cdp.sendCommand('Input.insertText', { text: params.payload === 'replace' ? '好的，我知道了' : '你好' })
           }
         })
       }
@@ -192,6 +192,25 @@ test('confirmation during IME composition keeps the composed text', () => {
 test.each(['rejected', 'unknown'])('send outcome %s preserves edits made while it was pending', outcome => {
   expect(results['send: ' + outcome + ' while typing']).toEqual({
     before: pendingEdits, composer: pendingEdits, saved: pendingEdits,
+  })
+})
+
+test.each([
+  ['paste', 'hello world'],
+  ['compose', '好的，我知道了'],
+])('select all and %s keeps a replacement starting with the sent text', (action, text) => {
+  const draft = { text, files: [] }
+  expect(results['send: select all and ' + action]).toEqual({ composer: draft, saved: draft })
+})
+
+test('the next character lands at the live caret within the addition after confirmation', () => {
+  const draft = { text: 'world', files: [] }
+  expect(results['send: caret in the addition']).toEqual({ composer: draft, saved: draft })
+})
+
+test.each(['plan', 'composer'])('overlapping sends clear the draft with %s confirmed first', first => {
+  expect(results['plan: overlapping sends, ' + first + ' first']).toEqual({
+    after: empty, saved: empty, sent: 2, message: 'shorter please and faster',
   })
 })
 

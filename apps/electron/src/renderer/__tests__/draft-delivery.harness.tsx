@@ -131,8 +131,8 @@ window.electronAPI = new Proxy(demo, {
 
 // --- User ---------------------------------------------------------------------
 
-// Bound by the Electron main process only for the IME scenario.
-declare function ime(phase: 'start' | 'commit'): void
+// Bound by the Electron main process only for the IME scenarios.
+declare function ime(phase: 'start' | 'commit' | 'replace'): void
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 // Longer than the 300 ms typing debounce and the 250 ms panel transition.
@@ -368,6 +368,31 @@ async function editDuringSend(outcome: 'accepted' | 'rejected' | 'unknown') {
   pressEnter()
   await until('second send', () => sent.length === 2)
   return { before, after, caret, saved: savedAfter, sent: sent.map(({ text, files }) => ({ text, files })) }
+}
+
+async function overlappingSends(first: 'plan' | 'composer') {
+  const plan = deferred()
+  const message = deferred()
+  host.send = () => sent.length === 1 ? plan.promise : message.promise
+  await type('shorter please')
+  approvePlan('craft:approve-plan')
+  await until('plan approval', () => sent.length)
+  textbox().focus()
+  window.getSelection()!.collapse(textbox(), textbox().childNodes.length)
+  document.execCommand('insertText', false, ' and faster')
+  await pause(50)
+  pressEnter()
+  await until('composer send', () => sent.length === 2)
+  const [earlier, later] = first === 'plan' ? [plan, message] : [message, plan]
+  earlier.resolve()
+  await settle()
+  later.resolve()
+  await settle()
+  const after = composer()
+  const saved = await savedDraft('chat')
+  pressEnter()
+  await settle()
+  return { after, saved, sent: sent.length, message: sent[1]!.text }
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
@@ -790,6 +815,54 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     return { active, composer: composer(), saved: await savedDraft('chat'), sent: sent.map(item => item.text) }
   },
 
+  async 'send: select all and paste'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    textbox().focus()
+    document.execCommand('selectAll')
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'hello world')
+    textbox().dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    answer.resolve()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: select all and compose'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('好的')
+    pressEnter()
+    await until('send', () => sent.length)
+    textbox().focus()
+    document.execCommand('selectAll')
+    ime('start')
+    await until('replacement composition', () => composer().text === 'nihao')
+    ime('replace')
+    await until('committed replacement', () => composer().text === '好的，我知道了')
+    answer.resolve()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: caret in the addition'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    document.execCommand('insertText', false, 'wold')
+    window.getSelection()!.collapse(textbox().firstChild!, 'hellowo'.length)
+    answer.resolve()
+    await settle()
+    document.execCommand('insertText', false, 'r')
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
   async 'send: clear and retype before debounce'() {
     const answer = deferred()
     host.send = () => answer.promise
@@ -873,6 +946,9 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await settle()
     return { stop: Boolean(button('Stop response')), composer: composer() }
   },
+
+  'plan: overlapping sends, plan first': () => overlappingSends('plan'),
+  'plan: overlapping sends, composer first': () => overlappingSends('composer'),
 
   async 'plan: note sent once'() {
     const answer = deferred()

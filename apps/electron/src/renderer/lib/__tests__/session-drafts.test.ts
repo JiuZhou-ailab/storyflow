@@ -191,6 +191,30 @@ test('a plan note leaves the attachments, which never travel with an approval', 
   expect(content()).toEqual({ text: '', files: ['a.txt'] })
 })
 
+test.each(['plan', 'composer'])('overlapping claims remove shared text once with %s accepted first', first => {
+  const plan = drafts.claim('s1', 'text')
+  drafts.setText('s1', 'hello again')
+  const composer = drafts.claim('s1', 'composer')
+  const [earlier, later] = first === 'plan' ? [plan, composer] : [composer, plan]
+  drafts.accept({ draft: earlier })
+  drafts.release(earlier)
+  // More typing between receipts, including the same words as the original note.
+  drafts.setText('s1', drafts.getText('s1') + 'hello again!')
+  drafts.accept({ draft: later })
+  expect(content()).toEqual({ text: 'hello again!', files: [] })
+})
+
+test('a replacement starting at the end of the note touches only the longer composer claim', () => {
+  const plan = drafts.claim('s1', 'text')
+  drafts.setText('s1', 'hello again')
+  const composer = drafts.claim('s1', 'composer')
+  drafts.observeEditStart('s1', 'hello'.length)
+  drafts.setText('s1', 'hello again!')
+  drafts.accept({ draft: plan })
+  drafts.accept({ draft: composer })
+  expect(content()).toEqual({ text: ' again!', files: ['a.txt'] })
+})
+
 test('a held plan note blocks Enter until the user writes something new', () => {
   const note = drafts.claim('s1', 'text')
   drafts.holdForCompaction(note)

@@ -45,7 +45,7 @@ import {
 import type { LabelConfig } from '@craft-agent/shared/labels'
 import type { NextMessageSuggestion } from '@craft-agent/shared/protocol'
 import { parseMentions } from '@/lib/mentions'
-import { RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
+import { getCursorPosition, RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import {
   DropdownMenu,
@@ -630,6 +630,12 @@ export function FreeFormInput({
     if (finish) queueMicrotask(finish)
   }, [])
   React.useEffect(() => endComposition, [sessionId, endComposition])
+
+  const beforeTextEdit = React.useCallback((element: HTMLDivElement, target?: StaticRange) => {
+    if (sessionId && sessionDrafts?.isClaimed(sessionId)) {
+      sessionDrafts.observeEditStart(sessionId, getCursorPosition(element, 0, target))
+    }
+  }, [sessionDrafts, sessionId])
 
   // Debounced sync to parent (saves draft without blocking typing)
   const syncTimeoutRef = React.useRef<NodeJS.Timeout | null>(null)
@@ -2221,6 +2227,7 @@ export function FreeFormInput({
           value={input}
           onChange={handleInputChange}
           onInput={handleRichInput}
+          onBeforeTextEdit={beforeTextEdit}
           onCompositionStartCapture={() => {
             if (sessionId) finishComposition.current = sessionDrafts?.beginComposition(sessionId)
           }}
