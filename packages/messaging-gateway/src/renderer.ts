@@ -444,6 +444,7 @@ export class Renderer {
     const chunks = splitText(text, adapter.capabilities.maxMessageLength)
     const opts = bindingOpts(binding)
     let start = 1
+    let uncertainEdit = false
     for (let attempt = 0; ; attempt++) {
       try {
         await adapter.editMessage(binding.channelId, messageId, chunks[0]!, opts)
@@ -451,17 +452,22 @@ export class Renderer {
       } catch (err) {
         const outcome = classifyError(err)
         if (outcome.kind === 'unchanged') break
-        if (outcome.kind === 'rate-limited' && attempt === 0) {
+        if (this.states.get(binding.id) !== state) return
+        if (outcome.kind === 'rejected') {
+          // A rejected retry cannot rule out that the first edit committed.
+          if (uncertainEdit) throw err
+          start = 0
+          break
+        }
+        if (attempt > 0) throw err
+        if (outcome.kind === 'rate-limited') {
           const delay = outcome.retryAfterMs || state.currentEditIntervalMs
           if (!Number.isFinite(delay) || delay > MAX_RETRY_AFTER_MS) throw err
           await sleep(delay, undefined, { signal: state.lifetime.signal })
           if (this.states.get(binding.id) !== state) return
-          continue
+        } else {
+          uncertainEdit = true
         }
-        // A timeout may have committed the edit. Only replay a confirmed rejection.
-        if (outcome.kind !== 'rejected') throw err
-        start = 0
-        break
       }
     }
     for (const chunk of chunks.slice(start)) {

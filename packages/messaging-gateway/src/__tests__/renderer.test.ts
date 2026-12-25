@@ -243,6 +243,61 @@ describe('Renderer — progress mode (default)', () => {
     expect(adapter.calls.slice(1).map(c => c.text)).toEqual(['b'])
   })
 
+  for (const responseMode of ['streaming', 'progress'] as const) {
+    for (const failure of ['timeout', 'disconnect']) {
+      it(`${responseMode}: retries a final edit after ${failure} and sends the tail once`, async () => {
+        const renderer = new Renderer({ requestTimeoutMs: 30 })
+        const binding = makeBinding({ responseMode })
+        const adapter = makeAdapter({ maxMessageLength: 6 })
+        const edit = adapter.editMessage
+        let attempts = 0
+        adapter.editMessage = async (...args) => {
+          await edit(...args)
+          if (++attempts === 1) {
+            if (failure === 'timeout') return new Promise<never>(() => {})
+            throw new Error('ECONNRESET')
+          }
+          if (failure === 'timeout') throw new Error('message is not modified')
+        }
+        if (responseMode === 'streaming') await renderer.handle(ev.delta('part'), binding, adapter)
+        await play(renderer, binding, adapter, [ev.final('abcdefmiddletail'), ev.complete()])
+        expect(adapter.calls.slice(1).map(c => [c.kind, c.messageId, c.text])).toEqual([
+          ['editMessage', '1', 'abcdef'],
+          ['editMessage', '1', 'abcdef'],
+          ['sendText', '2', 'middle'],
+          ['sendText', '3', 'tail'],
+        ])
+      })
+    }
+  }
+
+  it('does not send a duplicate if the retry is rejected after an uncertain edit', async () => {
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    let attempts = 0
+    adapter.editMessage = async (...args) => {
+      await edit(...args)
+      if (++attempts === 1) throw new Error('ECONNRESET')
+      throw Object.assign(new Error('rejected'), { status: 400 })
+    }
+    await expect(play(renderer, makeBinding(), adapter, [ev.final('answer'), ev.complete()]))
+      .rejects.toThrow('rejected')
+    expect(adapter.calls.map(c => c.kind)).toEqual(['sendText', 'editMessage', 'editMessage'])
+  })
+
+  it('does not retry a final edit after binding removal', async () => {
+    const binding = makeBinding()
+    const adapter = makeAdapter()
+    const edit = adapter.editMessage
+    adapter.editMessage = async (...args) => {
+      await edit(...args)
+      renderer.removeBinding(binding.id)
+      throw new Error('ECONNRESET')
+    }
+    await play(renderer, binding, adapter, [ev.final('answer'), ev.complete()])
+    expect(adapter.calls.map(c => c.kind)).toEqual(['sendText', 'editMessage'])
+  })
+
   it('retries a rate-limited edit on the same bubble', async () => {
     const adapter = makeAdapter()
     const edit = adapter.editMessage
@@ -281,13 +336,12 @@ describe('Renderer — progress mode (default)', () => {
     expect(adapter.calls.map(c => c.text)).toEqual(['💭 thinking…', 'a'.repeat(4096), '💭 thinking…', 'next'])
   })
 
-  it('reports unknown delivery without replaying it or poisoning the next run', async () => {
+  it('reports two uncertain edits without sending a replacement or poisoning the next run', async () => {
     const adapter = makeAdapter()
     const edit = adapter.editMessage
     adapter.editMessage = async (...args) => {
       await edit(...args)
-      adapter.editMessage = edit
-      throw new Error('timeout')
+      if (args[2] === 'first') throw new Error('timeout')
     }
     const binding = makeBinding()
     await renderer.handle(ev.final('first'), binding, adapter)
@@ -295,7 +349,7 @@ describe('Renderer — progress mode (default)', () => {
     const next = play(renderer, binding, adapter, [ev.final('second'), ev.complete()])
     await expect(failed).rejects.toThrow('timeout')
     await next
-    expect(adapter.calls.map(c => c.text)).toEqual(['💭 thinking…', 'first', '💭 thinking…', 'second'])
+    expect(adapter.calls.map(c => c.text)).toEqual(['💭 thinking…', 'first', 'first', '💭 thinking…', 'second'])
   })
 
   it('waits for a late receipt across runs while other bindings proceed', async () => {
@@ -631,6 +685,7 @@ describe('Renderer — outbound deadlines', () => {
       expect(adapter.calls.at(-1)?.messageId).toBe(adapter.calls.at(-2)?.messageId)
       expect(adapter.calls.slice(0, -3).map(c => c.text)).toEqual([
         '💭 thinking…', 'abcdef',
+        ...(blocked === 'edit' ? ['abcdef'] : []),
         ...(['placeholder', 'continuation'].includes(blocked) ? ['middle'] : []),
         ...(blocked === 'placeholder' ? ['tail'] : []),
       ])
@@ -809,7 +864,7 @@ describe('Renderer — outbound deadlines', () => {
   }, 6000)
 
   for (const operation of ['send', 'edit']) {
-    it(`does not retry a timed-out final streaming ${operation} or drop the next segment`, async () => {
+    it(`bounds attempts for a timed-out final streaming ${operation} and delivers the next segment`, async () => {
       const renderer = new Renderer({ requestTimeoutMs: 30 })
       const binding = makeBinding({ responseMode: 'streaming' })
       const adapter = makeAdapter()
@@ -826,7 +881,7 @@ describe('Renderer — outbound deadlines', () => {
       await expect(renderer.handle(ev.final('first'), binding, adapter)).rejects.toThrow('timed out')
       await play(renderer, binding, adapter, [ev.final('second'), ev.complete()])
       expect(adapter.calls.map(c => c.text)).toEqual(operation === 'edit'
-        ? ['part', 'first', 'second'] : ['first', 'second'])
+        ? ['part', 'first', 'first', 'second'] : ['first', 'second'])
     })
   }
 
