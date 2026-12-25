@@ -172,10 +172,11 @@ export function LabelValuePopover({
         className="w-56 p-0"
         onOpenAutoFocus={handleOpenAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
-        // Stop pointer events from bubbling through React's synthetic event system.
-        // Without this, events inside the portaled popover bubble up the React tree
-        // to the session button's onMouseDown handler, causing unintended session selection.
+        // Portal events still reach the session row. Keep its selection and
+        // keyboard navigation handlers from stealing focus or cancelling clicks.
         onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
       >
         {/* Date value editor — natural language input with nested calendar popover */}
         {label.valueType === 'date' && (
@@ -198,7 +199,8 @@ export function LabelValuePopover({
                       handleDateKeyDown(e)
                     }
                   }}
-                  onBlur={() => {
+                  onBlur={(e) => {
+                    if (e.relatedTarget === removeButtonRef.current) return
                     // Commit parsed date on blur, or clear if empty
                     if (parsedDate) {
                       onValueChange?.(format(parsedDate, 'yyyy-MM-dd'))
@@ -272,7 +274,10 @@ export function LabelValuePopover({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
-              onBlur={commitValue}
+              onBlur={(e) => {
+                // Tab and mouse both move focus before Remove fires its click.
+                if (e.relatedTarget !== removeButtonRef.current) commitValue()
+              }}
               placeholder={label.valueType === 'number' ? 'Enter number...' : 'Enter value...'}
               className={cn(
                 'w-full h-7 px-2 text-[13px]',

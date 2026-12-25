@@ -311,8 +311,8 @@ try {
   // Narrow desktop (900px with activity rail) conversation file link must directly maximize right workspace
   // both immediately after shrink AND once the 900px layout has settled.
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 850, deviceScaleFactor: 1, mobile: false }, live.sid)
-  await evalOn(live, `document.querySelector('button[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="false"]')?.click()`)
-  await waitFor(live, `!!document.querySelector('button[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="true"]') && !!document.querySelector('button[data-testid="expand-right-workspace"]')`, 5000, '900px desktop with activity rail ready')
+  await evalOn(live, `document.querySelector('[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="false"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="true"]') && !!document.querySelector('button[data-testid="expand-right-workspace"]')`, 5000, '900px desktop with activity rail ready')
   await evalOn(live, `${link}.click()`)
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5000, 'Immediate 900px conversation file link maximizes right workspace')
   await waitFor(live, reportVisible, 5000, 'Immediate 900px conversation file link renders file content')

@@ -114,8 +114,10 @@ async function navigateAndAwaitSessionSwitch(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for Session switch complete (${targetId})`)
 }
 
+const expandedSidebar = `(${hasVisibleExpandedRightSidebarButton.toString()})(document)`
+
 async function isRightSidebarActuallyExpanded(live: LaunchedApp): Promise<boolean> {
-  return evalOn<boolean>(live, `(${hasVisibleExpandedRightSidebarButton.toString()})(document)`)
+  return evalOn<boolean>(live, expandedSidebar)
 }
 
 async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchReport['longSessionSwitches']> {
@@ -126,8 +128,8 @@ async function measureLongSessionSwitches(live: LaunchedApp): Promise<SwitchRepo
   await waitFor(live, `(async () => (await window.electronAPI.getSessions()).length >= 2)()`, 60_000, 'sessions loaded')
 
   // Keep the right sidebar expanded while switching long sessions so sidebar effects are exercised too.
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
-  await waitFor(live, `Array.from(document.querySelectorAll('button[aria-label="收起右侧栏"]')).some((btn) => btn.getAttribute('aria-expanded') === 'true' && !btn.closest('[aria-hidden="true"]') && btn.getClientRects().length > 0)`, 5_000, 'Right sidebar expanded (collapse button visible & aria-expanded=true)')
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
+  await waitFor(live, expandedSidebar, 5_000, 'Right sidebar expanded (collapse button visible & aria-expanded=true)')
   const rightSidebarOpen = await isRightSidebarActuallyExpanded(live)
   if (!rightSidebarOpen) {
     throw new Error('Right sidebar failed to expand before long-session switch test')
@@ -222,7 +224,7 @@ async function measureMultiTabSwitches(live: LaunchedApp): Promise<SwitchReport[
     const label = writingChapterLabel(ch)
     await evalOn(
       live,
-      `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+      `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`,
     )
     await waitFor(live, `!!document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`, 5_000, 'Directory panel visible')
     await evalOn(live, expandWritingChapterDirectoryExpression())

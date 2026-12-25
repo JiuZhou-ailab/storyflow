@@ -32,6 +32,12 @@ try {
   const detail = { ...summary, skillMarkdown: markdown, manifest: JSON.parse(Buffer.from(bundle.resources.skills![0]!.files.find(file => file.relativePath === 'storyflow.json')!.contentBase64, 'base64').toString()), downloadPath: '/unused', installUrl: buildSkillInstallDeepLink(summary as never) }
   app = await launchApp(fixture)
   const live = app
+  const language = process.env.E2E_LANGUAGE
+  if (language) {
+    await waitFor(live, 'document.querySelector("[data-tutorial=activity-profile]")')
+    await evalOn(live, `localStorage.setItem('i18nextLng', ${JSON.stringify(language)}); location.reload()`)
+    await waitFor(live, `document.documentElement.lang === ${JSON.stringify(language)}`)
+  }
   const { t, literal } = await rendererLanguage(live)
   await waitFor(live, 'window.electronAPI && document.querySelector("[data-tutorial=activity-profile]")')
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
@@ -191,6 +197,9 @@ try {
   await waitFor(live, 'document.body.textContent.includes("QA Consumption")')
   const card = 'Array.from(document.querySelectorAll("article")).find(e=>e.textContent.includes("QA Consumption"))'
   const catalogAlert = 'document.querySelector("main [role=alert]")'
+  // Only the timestamp varies. Check the same translated text before and after sign-out.
+  const parts = t('skillsHub.lastRefreshed', { time: '__TIME__' }).split('__TIME__').filter(Boolean)
+  const showsLastRefresh = `${JSON.stringify(parts)}.every(part => ${catalogAlert}.textContent.includes(part))`
   const searchInput = 'document.querySelector("#skills-hub-search")'
   await click(t('skillsHub.company'))
   await evalOn(live, `${searchInput}.focus()`)
@@ -211,7 +220,7 @@ try {
   await marketFixture(`qa => { qa.listError = 'QA offline'; }`)
   await click(t('skillsHub.refresh'))
   await waitFor(live, `${catalogAlert}?.textContent.includes("QA offline")`)
-  assert.ok(await evalOn(live, `Boolean(${card}) && ${catalogAlert}.textContent.includes("成功刷新的结果")`))
+  assert.ok(await evalOn(live, `Boolean(${card}) && ${showsLastRefresh}`))
   await marketFixture('qa => { qa.listError = null; qa.catalog = qa.catalog.slice(0, 1); }')
   await click(t('common.retry'))
   await waitFor(live, `!${catalogAlert} && !document.body.textContent.includes("QA New")`)
@@ -251,7 +260,7 @@ try {
   await waitFor(live, `${catalogAlert}?.textContent.includes("QA anonymous offline")`)
   await marketFixture('qa => qa.releaseList()')
   await evalOn(live, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-  assert.ok(await evalOn(live, `!${card} && !document.querySelector('[role=dialog]') && !${catalogAlert}.textContent.includes('成功刷新的结果')`))
+  assert.ok(await evalOn(live, `!${card} && !document.querySelector('[role=dialog]') && !${showsLastRefresh}`))
   await evalOn(live, 'marketClock.restore()')
   await marketFixture('qa => { qa.listError = null; qa.setSignedIn(true); }')
   await waitFor(live, card)
