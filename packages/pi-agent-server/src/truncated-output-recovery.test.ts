@@ -81,6 +81,20 @@ function responsesLength(
   );
 }
 
+function occurrences(value: string, needle: string): number {
+  return value.split(needle).length - 1;
+}
+
+function expectRecoveryPosition(body: string, user: string, recovery: string, continuation: string): void {
+  expect(occurrences(body, recovery)).toBe(1);
+  const userIndex = body.indexOf(user);
+  const recoveryIndex = body.indexOf(recovery);
+  const continuationIndex = body.indexOf(continuation);
+  expect(userIndex).toBeGreaterThanOrEqual(0);
+  expect(userIndex).toBeLessThan(recoveryIndex);
+  expect(recoveryIndex).toBeLessThan(continuationIndex);
+}
+
 test('restores a removed length response exactly once in the next arbitrary request', async () => {
   let turn = 0;
   await fixture(async f => {
@@ -149,6 +163,97 @@ test('does not restore a response when Pi compacts and retries successfully', as
     if (index === 2) return Promise.resolve(completion(model, 'COMPACTION-SUMMARY', 'stop'));
     return Promise.resolve(completion(model, 'RECOVERED', 'stop'));
   });
+});
+
+test('keeps a stopped response through threshold compaction, restart, and the next round', async () => {
+  const history = 'HISTORY '.repeat(50_000);
+  let shouldStop = false;
+  let stopped = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && shouldStop && stopped === 0) {
+        stopped++;
+        void f.session.abort();
+      }
+    });
+    for (const user of ['HISTORY-USER-1', 'HISTORY-USER-2', 'HISTORY-USER-3']) {
+      await f.session.prompt(`${user} ${'question '.repeat(2_000)}`);
+      await f.session.waitForIdle();
+    }
+    shouldStop = true;
+    await f.session.prompt(`P-USER ${'current question '.repeat(2_000)}`);
+    await f.session.waitForIdle();
+    expect(stopped).toBe(1);
+
+    await f.session.reload();
+    await f.session.prompt('CONTINUE-ONE');
+    await f.session.waitForIdle();
+    const first = f.requests.map(request => JSON.stringify(request.body)).findLast(body =>
+      body.includes('CONTINUE-ONE') && !body.includes('context summarization assistant'),
+    );
+    expect(first).toBeDefined();
+    expectRecoveryPosition(first!, 'P-USER', 'VISIBLE-PARTIAL', 'CONTINUE-ONE');
+    expect(f.requests.map(request => JSON.stringify(request.body)).some(body => body.includes('context summarization assistant'))).toBe(true);
+
+    await f.session.reload();
+    await f.session.prompt('CONTINUE-TWO');
+    await f.session.waitForIdle();
+    const second = f.requests.map(request => JSON.stringify(request.body)).findLast(body =>
+      body.includes('CONTINUE-TWO') && !body.includes('context summarization assistant'),
+    );
+    expect(second).toBeDefined();
+    expectRecoveryPosition(second!, 'P-USER', 'VISIBLE-PARTIAL', 'CONTINUE-TWO');
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
+    if (body.includes('CONTINUE-ONE') || body.includes('CONTINUE-TWO')) return completion(model, 'DONE', 'stop');
+    if (body.includes('P-USER')) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    if (body.includes('HISTORY-USER-1')) return completion(model, history, 'stop');
+    if (body.includes('HISTORY-USER-2')) return completion(model, history, 'stop');
+    if (body.includes('HISTORY-USER-3')) return completion(model, history, 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, contextWindow: 60_000 });
+});
+
+test('summarizes a stopped response once when it falls in the compacted range', async () => {
+  const history = 'LATER-HISTORY '.repeat(50_000);
+  let stopped = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt(`P-USER ${'initial context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+    await f.session.reload();
+    for (const user of ['LATER-USER-1', 'LATER-USER-2']) {
+      await f.session.prompt(user);
+      await f.session.waitForIdle();
+    }
+    const beforeCompact = f.requests.length;
+    await f.session.compact();
+    const summaryBodies = f.requests.slice(beforeCompact).map(request => JSON.stringify(request.body))
+      .filter(body => body.includes('context summarization assistant'));
+    expect(summaryBodies.length).toBeGreaterThanOrEqual(1);
+    const summary = summaryBodies.join('\n');
+    expect(occurrences(summary, 'VISIBLE-PARTIAL')).toBe(1);
+    expect(summary.indexOf('P-USER')).toBeLessThan(summary.indexOf('VISIBLE-PARTIAL'));
+
+    await f.session.prompt('AFTER-COMPACTION');
+    await f.session.waitForIdle();
+    expect(occurrences(JSON.stringify(f.requests.at(-1)!.body), 'VISIBLE-PARTIAL')).toBe(0);
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
+    if (body.includes('AFTER-COMPACTION')) return completion(model, 'DONE', 'stop');
+    if (body.includes('LATER-USER-2')) return completion(model, history, 'stop');
+    if (body.includes('LATER-USER-1')) return completion(model, history, 'stop');
+    if (body.includes('P-USER')) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true });
 });
 
 test('keeps a truncated tool-call response structurally valid', async () => {
@@ -392,4 +497,80 @@ test('keeps an aborted truncated response through a model switch', async () => {
     if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
     return completion(model, 'DONE', 'stop');
   }, undefined, { persistent: true });
+});
+
+test('matches the stopped response by identity when an earlier answer shares its timestamp', async () => {
+  let stopped = false;
+  let timestampAligned = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'message_end' && event.message.role === 'assistant' &&
+        JSON.stringify(event.message).includes('VISIBLE-SAME-TIME')) {
+        const earlier = f.session.sessionManager.getBranch().find(entry =>
+          entry.type === 'message' && entry.message.role === 'assistant' &&
+          JSON.stringify(entry.message).includes('EARLIER-ANSWER'),
+        );
+        if (earlier?.type === 'message') {
+          earlier.message.timestamp = event.message.timestamp;
+          timestampAligned = true;
+        }
+      }
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('EARLIER-USER');
+    await f.session.waitForIdle();
+    await f.session.prompt(`P-SAME-TIME ${'current context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+    expect(timestampAligned).toBe(true);
+    await f.session.reload();
+    await f.session.prompt('CONTINUE-SAME-TIME');
+    await f.session.waitForIdle();
+    const body = JSON.stringify(f.requests.at(-1)!.body);
+    expect(occurrences(body, 'VISIBLE-SAME-TIME')).toBe(1);
+    expect(body.indexOf('P-SAME-TIME')).toBeLessThan(body.indexOf('VISIBLE-SAME-TIME'));
+    expect(body.indexOf('VISIBLE-SAME-TIME')).toBeLessThan(body.indexOf('CONTINUE-SAME-TIME'));
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return completion(model, 'SUMMARY', 'stop');
+    }
+    if (body.includes('CONTINUE-SAME-TIME')) return completion(model, 'DONE', 'stop');
+    if (body.includes('P-SAME-TIME')) return completion(model, 'VISIBLE-SAME-TIME', 'length');
+    return completion(model, 'EARLIER-ANSWER', 'stop');
+  }, undefined, { persistent: true });
+});
+
+test('persists the marker when the user aborts a willRetry compaction', async () => {
+  let sawWillRetry = false;
+  const abortRetryCompaction = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
+    pi.on('session_before_compact', (event, context) => {
+      if (event.willRetry) {
+        sawWillRetry = true;
+        context.abort();
+      }
+    });
+  };
+  await fixture(async f => {
+    await f.session.prompt(`WILL-RETRY-USER ${'overflow context '.repeat(12_000)}`);
+    await f.session.waitForIdle();
+    expect(sawWillRetry).toBe(true);
+    await f.session.reload();
+    await f.session.prompt('WILL-RETRY-CONTINUE');
+    await f.session.waitForIdle();
+    const body = JSON.stringify(f.requests.at(-1)!.body);
+    expect(occurrences(body, 'WILL-RETRY-PARTIAL')).toBe(1);
+  }, async (model, _index, requestBody) => {
+    const body = JSON.stringify(requestBody);
+    if (body.includes('context summarization assistant')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return completion(model, 'SUMMARY', 'stop');
+    }
+    if (body.includes('WILL-RETRY-CONTINUE')) return completion(model, 'DONE', 'stop');
+    return completion(model, 'WILL-RETRY-PARTIAL', 'length');
+  }, abortRetryCompaction, { persistent: true });
 });

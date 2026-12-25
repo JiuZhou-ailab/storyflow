@@ -58,18 +58,26 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     if (isAssistant(event.message) && event.message.stopReason === 'length') pending.push({ message: event.message });
   });
 
-  pi.on('session_compact', () => {
-    // Any successful compaction changes the projection. The length response was
-    // either retained by a non-retry compaction or already handled by recovery.
-    // In both cases it must not be restored at the settle boundary.
-    pending = [];
+  pi.on('session_compact', (_event, context) => {
+    // A threshold compaction can happen in the middle of a continuation with
+    // tool calls. Re-read durable markers so later provider requests in the
+    // same run keep a retained recovery in the context. Markers whose targets
+    // were summarized are filtered out by readDurableRecoveries().
+    if (!context?.sessionManager) {
+      pending = [];
+      return;
+    }
+    const validTargets = new Set(
+      readDurableRecoveries(context.sessionManager.getBranch()).flatMap(recovery =>
+        recovery.targetId ? [recovery.targetId] : [],
+      ),
+    );
+    pending = pending.filter(recovery => recovery.targetId !== undefined && validTargets.has(recovery.targetId));
   });
 
   pi.on('session_before_compact', (event, context) => {
     // Pi has removed this failed answer specifically to retry the turn after an
     // overflow compaction. It must not be copied into the summary input.
-    if (event.willRetry) return;
-
     const branch = context.sessionManager.getBranch();
     const projection = context.sessionManager.buildSessionProjection();
     const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
@@ -82,8 +90,11 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
           : [],
       ),
     );
+    for (const candidate of pending) rememberResolvedRecovery(branch, candidate);
+    if (event.willRetry) return;
     const candidates = [...pending, ...durable];
     const included = new Set<string>();
+    const summarizedTargets = new Set<string>();
     for (const candidate of candidates) {
       const recovery = rememberResolvedRecovery(branch, candidate);
       if (!recovery || included.has(recovery.targetId)) continue;
@@ -96,6 +107,7 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       // is intentionally left alone and context() will put the visible text
       // back at the original position.
       if (targetIndex >= firstKeptIndex) continue;
+      summarizedTargets.add(recovery.targetId);
 
       const replacement = {
         ...recovery.message,
@@ -113,10 +125,15 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       const insertionIndex = countCompactionMessages(projection.entries, rangeStart, Math.min(targetIndex, rangeEnd));
       messages.splice(Math.min(insertionIndex, messages.length), 0, replacement);
     }
+    pending = pending.filter(recovery =>
+      recovery.targetId === undefined || !summarizedTargets.has(recovery.targetId),
+    );
   });
 
   pi.on('session_compact_failed', (event, context) => {
-    if (!event.aborted || event.willRetry || !context?.sessionManager) return;
+    // An aborted overflow compaction may still advertise willRetry. The user
+    // stopped that retry path, so persist the marker for the visible answer.
+    if (!event.aborted || !context?.sessionManager) return;
     const branch = context.sessionManager.getBranch();
     const markerTargets = new Set(
       branch.flatMap(entry =>
@@ -149,7 +166,11 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
         .slice(0, targetIndex)
         .flatMap(entry => entry.messages)
         .filter(message => message.role !== 'system').length;
-      if (event.messages.some(message => message.role === 'assistant' && message.timestamp === target.message.timestamp)) continue;
+      if (event.messages.some(message =>
+        isAssistant(message) &&
+        message.timestamp === target.message.timestamp &&
+        visibleText(message) === recovery.text,
+      )) continue;
       event.messages.splice(Math.min(insertionIndex + inserted, event.messages.length), 0, {
         ...target.message,
         content: [{ type: 'text' as const, text: recovery.text }],
