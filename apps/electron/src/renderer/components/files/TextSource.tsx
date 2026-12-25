@@ -22,7 +22,7 @@ export function searchNotice(_content: string, location?: DocumentSearchLocation
   if (!result) return location?.status
   // The owning document state advances this result through every content
   // change. Its status is the source of truth across remounts.
-  return result.status === 'missing' || result.status === 'not-visible' ? result.status : undefined
+  return result.status
 }
 
 export type SourcePositions = Map<string, {

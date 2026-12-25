@@ -213,7 +213,7 @@ try {
     await evalOn(live, `document.querySelector('[data-tutorial="activity-search"]').click()`)
     await waitFor(live, `document.activeElement.matches('[cmdk-input]')`)
     await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
-    const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value === ${JSON.stringify('file:' + join(project.rootPath, name))})`
+    const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value?.startsWith('file:') && item.textContent?.includes(${JSON.stringify(name)}))`
     await waitFor(live, hit, 5000)
     return hit
   }
