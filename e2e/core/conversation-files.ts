@@ -149,7 +149,7 @@ try {
   writeFileSync(transcript, '{invalid')
   await waitFor(live, `document.querySelector('[data-testid="conversation-files"] [role="alert"]')`)
   writeFileSync(transcript, backup)
-  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] button')).find(e=>e.textContent===${literal('textDocument.reloadFile')}).click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] button')).find(e=>e.textContent===${literal('common.retry')}).click()`)
   await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
   await waitFor(live, originalButton)
   console.log('PASS: sent originals only, deduplication, read-only attachment, error/retry')
