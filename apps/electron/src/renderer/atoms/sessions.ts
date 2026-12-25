@@ -577,11 +577,12 @@ async function loadSessionMessages(
     return existingPromise
   }
 
-  // Create the loading promise with all the fetch and update logic
+  // A forced refresh can replace this request while IPC is pending.
+  const isCurrentRequest = (): boolean => sessionLoadingPromises.get(sessionId) === loadPromise
   const loadPromise = (async (): Promise<Session | null> => {
     // Fetch messages from main process
     const loadedSession = await window.electronAPI.getSessionMessages(sessionId)
-    if (!loadedSession) {
+    if (!isCurrentRequest() || !loadedSession) {
       return get(sessionAtomFamily(sessionId))
     }
     set(restoreUserQuestionsAtom, loadedSession)
@@ -652,8 +653,9 @@ async function loadSessionMessages(
   try {
     return await loadPromise
   } finally {
-    // Always clean up the cache, whether success or failure
-    sessionLoadingPromises.delete(sessionId)
+    if (isCurrentRequest()) {
+      sessionLoadingPromises.delete(sessionId)
+    }
   }
 }
 

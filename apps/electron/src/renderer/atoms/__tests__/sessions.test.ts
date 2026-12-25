@@ -527,6 +527,66 @@ describe('session message loading atoms', () => {
     expect(store.get(loadedSessionsAtom).has(sessionId)).toBe(true)
   })
 
+  function startOverlappingLoads() {
+    const store = createStore()
+    const id = 'overlap'
+    const requests: Array<(session: Session) => void> = []
+    globalThis.window = {
+      electronAPI: {
+        getSessionMessages: () => new Promise<Session>(resolve => requests.push(resolve)),
+      },
+    } as unknown as typeof window
+    store.set(initializeSessionsAtom, [makeSession({ id })])
+    const initial = store.set(ensureSessionMessagesLoadedAtom, id)
+    const refresh = store.set(forceSessionMessagesReloadAtom, id)
+    return { store, id, requests, initial, refresh }
+  }
+
+  it('ignores a late initial response after a forced refresh completes', async () => {
+    const { store, id, requests, initial, refresh } = startOverlappingLoads()
+    requests[1](makeSession({ id, messages: [msg('old', 'assistant'), msg('new', 'assistant')] }))
+    const current = await refresh
+    const loaded = store.get(loadedSessionsAtom)
+
+    requests[0](makeSession({ id, messages: [msg('old', 'assistant')] }))
+    await initial
+    expect(store.get(sessionAtomFamily(id))).toBe(current)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBe('new')
+    expect(store.get(loadedSessionsAtom)).toBe(loaded)
+  })
+
+  it('keeps a pending refresh shared when the superseded request finishes first', async () => {
+    const { store, id, requests, initial, refresh } = startOverlappingLoads()
+    requests[0](makeSession({ id, messages: [msg('old', 'assistant')] }))
+    await initial
+    expect(store.get(loadedSessionsAtom).has(id)).toBe(false)
+    expect(store.get(sessionMetaMapAtom).get(id)?.lastFinalMessageId).toBeUndefined()
+
+    const joined = store.set(ensureSessionMessagesLoadedAtom, id)
+    expect(requests).toHaveLength(2)
+    requests[1](makeSession({ id, messages: [msg('new', 'assistant')] }))
+    expect(await joined).toBe(await refresh)
+  })
+
+  it('accepts a shorter transcript after rollback but preserves streaming messages', async () => {
+    const store = createStore()
+    const id = 'rollback'
+    const messages = [msg('first', 'assistant'), msg('second', 'assistant')]
+    globalThis.window = {
+      electronAPI: {
+        getSessionMessages: async () => makeSession({ id, messages: messages.slice(0, 1) }),
+      },
+    } as unknown as typeof window
+
+    store.set(sessionAtomFamily(id), makeSession({ id, messages, isProcessing: true }))
+    await store.set(forceSessionMessagesReloadAtom, id)
+    expect(store.get(sessionAtomFamily(id))?.messages).toBe(messages)
+
+    store.set(sessionAtomFamily(id), makeSession({ id, messages, isProcessing: false }))
+    await store.set(forceSessionMessagesReloadAtom, id)
+    expect(store.get(sessionAtomFamily(id))?.messages).toEqual([messages[0]])
+  })
+
   it('uses loaded lastFinalMessageId without scanning loaded messages', async () => {
     const store = createStore()
     const sessionId = 'session-1'
