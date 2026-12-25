@@ -470,6 +470,67 @@ test('marks recovery when the second queued compaction is stopped', async () => 
   });
 });
 
+test('keeps a marked recovery through an ordinary compaction failure during tool continuation', async () => {
+  const lookup = defineTool({
+    name: 'big',
+    label: 'big',
+    description: 'Large fixture output',
+    parameters: Type.Object({}),
+    execute: async () => ({ content: [{ type: 'text', text: 'TOOLOUT '.repeat(40_000) }], details: {} }),
+  });
+  let stopInitialCompaction = true;
+  let toolResponses = 0;
+  const failures: boolean[] = [];
+  const observeCompaction = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
+    pi.on('session_compact_failed', event => failures.push(event.aborted));
+  };
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && stopInitialCompaction) {
+        stopInitialCompaction = false;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt(`U1-ASK ${'xyz '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    const markers = () => f.session.sessionManager.getBranch().filter(entry =>
+      entry.type === 'custom' && entry.customType === 'storyflow-truncated-output-recovery',
+    );
+    expect(markers()).toHaveLength(1);
+
+    await f.session.prompt('U2-CONT');
+    await f.session.waitForIdle();
+    expect(failures.some(aborted => aborted === false)).toBe(true);
+    const continuationRequests = f.requests.map(request => JSON.stringify(request.body)).filter(body =>
+      !body.includes('context summarization assistant') && body.includes('U2-CONT'),
+    );
+    expect(continuationRequests.length).toBeGreaterThanOrEqual(2);
+    for (const body of continuationRequests) expect(occurrences(body, 'P1-VISIBLE')).toBe(1);
+
+    f.session.setAutoCompactionEnabled(false);
+    await f.session.prompt('U3-NEXT');
+    await f.session.waitForIdle();
+    expect(occurrences(JSON.stringify(f.requests.at(-1)!.body), 'P1-VISIBLE')).toBe(1);
+  }, async (model, index, body) => {
+    const serialized = JSON.stringify(body);
+    if (serialized.includes('context summarization assistant')) return compactionFailure();
+    if (index === 1) return responsesLength(model, { text: 'P1-VISIBLE' });
+    if (serialized.includes('U2-CONT')) {
+      toolResponses++;
+      return toolResponses <= 3
+        ? responsesLength(model, { call: { id: `call-tool-${toolResponses}`, name: 'big' }, text: `CALLTEXT${toolResponses}` }, 'completed')
+        : responsesLength(model, { text: 'ANS9' }, 'completed');
+    }
+    return responsesLength(model, { text: 'ANS9' }, 'completed');
+  }, observeCompaction, {
+    api: 'openai-responses',
+    tools: [lookup],
+    persistent: true,
+    contextWindow: 82_000,
+    maxRetries: 0,
+  });
+});
+
 test('does not duplicate recovery when projection already contains the target text', async () => {
   let prepared = false;
   const restoreTargetInProjection = (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => {
