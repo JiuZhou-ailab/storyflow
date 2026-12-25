@@ -4,7 +4,7 @@
 import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, realpathSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, realpathSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
@@ -200,7 +200,7 @@ try {
   writeFileSync(pendingFile, paragraphs + '等待跳转')
   writeFileSync(join(project.rootPath, 'directory.txt'), paragraphs + '目录跳转')
   writeFileSync(join(project.rootPath, 'pending.md'), paragraphs + '写作跳转')
-  for (const title of ['重建标题', '直接重建']) {
+  for (const title of ['重建标题', '直接重建', '导入标题']) {
     writeFileSync(join(project.rootPath, title + '.md'), '开头\n\n旧文中的' + title)
   }
   const projectSessions = join(project.rootPath,'.craft-agent','sessions')
@@ -345,6 +345,38 @@ try {
     assert.equal(await evalOn(live, `${writingEditor}.contains(document.activeElement)`), false)
     console.log('PASS: deleted search target does not select a new title', name)
   }
+
+  // Importing a replacement must retire the same pending search target as creating one.
+  const importTitle = '导入标题'
+  const importName = importTitle + '.md'
+  await holdSearch(importName, importTitle)
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
+  const importRow = `document.querySelector('[role="treeitem"] [title="${importName}"]')`
+  await waitFor(live, importRow)
+  await evalOn(live, `${importRow}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))`)
+  const removeImport = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${literal('writing.deleteFile.title')})`
+  await waitFor(live, removeImport)
+  await evalOn(live, `(() => {
+    const confirm = window.confirm
+    window.confirm = () => true
+    try { ${removeImport}.click() } finally { window.confirm = confirm }
+  })()`)
+  await waitFor(live, `!document.querySelector('[data-tab-id$="/${importName}"]') && !${importRow}`)
+  await releaseReads()
+  const importSourceDir = join(fixture, 'import-source')
+  mkdirSync(importSourceDir, { recursive: true })
+  const importSource = join(importSourceDir, importName)
+  writeFileSync(importSource, '开头\n\n' + importTitle)
+  await evalOn(live, `window.electronAPI.openFileDialog = async () => [${JSON.stringify(importSource)}]`)
+  await evalOn(live, `document.querySelector('[data-tutorial="writing-catalog"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))`)
+  const importAction = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${literal('writing.importFile.menu')})`
+  await waitFor(live, importAction)
+  await evalOn(live, `${importAction}.click()`)
+  await waitFor(live, `${writingEditor}?.textContent === '${importTitle}' && !document.querySelector('[role="menuitem"]')`)
+  assert.equal(await evalOn(live, writingSelection), '', 'imported replacement must not inherit a search selection')
+  assert.equal(await evalOn(live, searchState), undefined)
+  assert.equal(await evalOn(live, `${writingEditor}.contains(document.activeElement)`), false)
+  console.log('PASS: imported replacement does not select a deleted search target')
 
   // Use a fresh file so the previous edit cannot satisfy the read from a cached draft.
   await leavePendingSearch('directory.txt', '目录跳转')
