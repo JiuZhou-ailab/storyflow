@@ -1,11 +1,46 @@
 import { describe, expect, it, mock } from 'bun:test'
 import {
   findRetryTargetUserMessage,
+  redactErrorDetails,
   runRetry,
   getErrorMessageBody,
   handleErrorMessageAction,
   type ErrorMessageAction,
 } from '../error-message-actions'
+
+describe('redactErrorDetails', () => {
+  const secret = 'FAKE_TEST_ONLY_SECRET'
+
+  it('redacts credential fields, prefixed names, URLs, JWTs, and platform keys', () => {
+    const samples = [
+      `MY_OPENAI_API_KEY=${secret}`, `x-my-corp-api-key: ${secret}`, `"2nd_api_key":"${secret}"`,
+      `APP_CLIENT_SECRET=${secret}`, `aws_secret_access_key=${secret}`, `Authorization: Bearer ${secret}`,
+      `cookie: a=${secret}; b=${secret}`, `https://user:${secret}@host.example/path`,
+      `x://${secret}:${secret}@h`, `${'s'.repeat(40)}://u:${secret}@h`,
+      `api_key=${secret}`, `eyJ${'a'.repeat(20)}.${'b'.repeat(20)}.${'c'.repeat(20)}`,
+      `AIza${'A'.repeat(20)}`, `ghp_${'a'.repeat(20)}`,
+    ]
+    for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(secret)
+  })
+
+  it('keeps ordinary diagnostics readable', () => {
+    const text = [
+      'max_completion_token: 4096', 'pad_token: 0', '"next_page_token": null',
+      'Unexpected key: temperature', 'Unrecognized key: "max_tokens"',
+      'Invalid token: expected string', 'invalid_token: The access token expired',
+    ].join('\n')
+    expect(redactErrorDetails(text)).toBe(text)
+  })
+
+  it('redacts a value beyond the preview boundary in linear time', () => {
+    const text = `${'a-'.repeat(25_000)} api_key=${secret} ${'b-'.repeat(25_000)}`
+    const started = performance.now()
+    const safe = redactErrorDetails(text)
+    const elapsed = performance.now() - started
+    expect(safe).not.toContain(secret)
+    expect(elapsed).toBeLessThan(200)
+  })
+})
 
 describe('getErrorMessageBody', () => {
   it('strips one exact legacy title prefix', () => {
