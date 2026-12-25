@@ -66,4 +66,20 @@ describe('getKeybindingContext', () => {
     const context = getKeybindingContext(event)
     expect(context.menuOpen).toBe(false)
   })
+
+  it('marks controls inside a structured request so Tab stays native', () => {
+    ;(globalThis as unknown as { document: { querySelector: (_selector: string) => null } }).document = {
+      querySelector: () => null,
+    }
+
+    const event = {
+      target: {
+        tagName: 'BUTTON',
+        isContentEditable: false,
+        closest: (selector: string) => selector === '[data-structured-input]' ? {} : null,
+      },
+    } as unknown as KeyboardEvent
+
+    expect(getKeybindingContext(event).structuredInputFocus).toBe(true)
+  })
 })

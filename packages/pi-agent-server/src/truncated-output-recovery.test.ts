@@ -4,7 +4,7 @@
 
 import { expect, test } from 'bun:test';
 import { Type } from 'typebox';
-import { type AgentSession, defineTool } from '@earendil-works/pi-coding-agent';
+import { type AgentSession, defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fixture } from './managed-fallback.fixture.ts';
 
 function completion(model: string, text: string, reason: 'stop' | 'length', output = 1, input = 1): Response {
@@ -1061,6 +1061,11 @@ test('respects a rewrite of the recovered reply during a tool continuation', asy
   }, undefined, { api: 'openai-responses', tools: [rewrite] });
 });
 
+function separateCompactionTimestamps(pi: ExtensionAPI) {
+  // Pi ignores replies timestamped at or before the compaction millisecond.
+  pi.on('session_compact', async () => { await Bun.sleep(2); });
+}
+
 test('keeps retained truncation when the next threshold compaction is stopped', async () => {
   let session: AgentSession;
   let summaries = 0;
@@ -1098,10 +1103,7 @@ test('keeps retained truncation when the next threshold compaction is stopped', 
       return completion(model, 'HISTORY-SUMMARY', 'stop');
     }
     return completion(model, 'QUEUED-DONE', 'stop', 1, 55_000);
-  }, pi => {
-    // Pi ignores replies timestamped at or before the compaction millisecond.
-    pi.on('session_compact', async () => { await Bun.sleep(2); });
-  }, { persistent: true, contextWindow: 65_000, maxRetries: 0 });
+  }, separateCompactionTimestamps, { persistent: true, contextWindow: 65_000, maxRetries: 0 });
 });
 
 test('summarizes the marked reply when Pi retries an older assistant message after reopening', async () => {
@@ -1203,6 +1205,95 @@ test('keeps an already restored length reply when reopening triggers another com
     if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'FIRST-SUMMARY', 'stop');
     return completion(model, 'DONE', 'stop');
   }, undefined, { persistent: true, maxRetries: 0 });
+});
+
+async function promptsAfterRestart(f: {
+  reopenSession(): Promise<AgentSession>;
+  requests: Array<{ body: unknown }>;
+}) {
+  const before = f.requests.length;
+  const reopened = await f.reopenSession();
+  for (const prompt of ['AFTER-REOPEN', 'NEXT-ASK']) {
+    await reopened.prompt(prompt);
+    await reopened.waitForIdle();
+  }
+  const next = await f.reopenSession();
+  await next.prompt('REOPEN-AGAIN');
+  await next.waitForIdle();
+  const bodies = f.requests.slice(before).map(request => JSON.stringify(request.body));
+  const summaries = bodies.filter(body => body.includes('context summarization assistant'));
+  const requests = bodies.filter(body => !body.includes('context summarization assistant'));
+  expect(requests).toHaveLength(3);
+  expect(requests[0]).toContain('AFTER-REOPEN');
+  expect(requests[1]).toContain('NEXT-ASK');
+  expect(requests[2]).toContain('REOPEN-AGAIN');
+  return { requests, summaries };
+}
+
+test('#633 keeps a short truncated reply across restarts without compaction', async () => {
+  await fixture(async f => {
+    await f.session.prompt('SHORT-ASK');
+    await f.session.waitForIdle();
+    expect(f.requests).toHaveLength(1);
+    const { requests, summaries } = await promptsAfterRestart(f);
+    expect(summaries).toHaveLength(0);
+    for (const body of requests) expectRecoveryPosition(body, 'SHORT-ASK', 'SHORT-PARTIAL', 'AFTER-REOPEN');
+  }, async (model, index) => index === 1
+    ? completion(model, 'SHORT-PARTIAL', 'length')
+    : completion(model, 'DONE', 'stop'), undefined, { persistent: true });
+});
+
+test('#633 keeps only the second truncation after a compact-and-retry and restart', async () => {
+  await fixture(async f => {
+    const compactions = observeCompactions(f.session);
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    expect(compactions).toEqual(['overflow retry', 'failed']);
+    expect(f.session.getLastAssistantText()).toBe('RETRY-PARTIAL');
+    const { requests, summaries } = await promptsAfterRestart(f);
+    expect(summaries.join('')).not.toContain('RETRY-PARTIAL');
+    for (const body of requests) {
+      expect(body).not.toContain('FIRST-ATTEMPT');
+      expectRecoveryPosition(body, 'INITIAL-SUMMARY', 'RETRY-PARTIAL', 'AFTER-REOPEN');
+    }
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'FIRST-ATTEMPT', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'INITIAL-SUMMARY', 'stop');
+    if (index === 3) return completion(model, 'RETRY-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, separateCompactionTimestamps, { persistent: true });
+});
+
+test.each(['retained', 'summarized'])('#633 keeps only the rewritten truncated reply when %s', async range => {
+  await fixture(async f => {
+    await f.session.prompt('ORIGINAL-ASK');
+    await f.session.waitForIdle();
+    const manager = f.session.sessionManager;
+    const target = manager.getBranch().find(entry => entry.type === 'message' && entry.message.role === 'assistant');
+    if (!target) throw new Error('Expected a reply to rewrite');
+    manager.appendContextEdit(target.id, { content: 'REWRITTEN-REPLY' });
+    // Keep an intervening user message so Pi cuts after the omitted reply.
+    if (range === 'summarized') {
+      manager.appendMessage({ role: 'user', content: 'LATER-ASK', timestamp: Date.now() });
+      manager.appendMessage({ role: 'user', content: 'Later context '.repeat(12_000), timestamp: Date.now() });
+    }
+    const { requests, summaries } = await promptsAfterRestart(f);
+    expect(occurrences(summaries.join(''), 'REWRITTEN-REPLY')).toBe(range === 'summarized' ? 1 : 0);
+    expect(summaries.join('')).not.toContain('ORIGINAL-REPLY');
+    for (const body of requests) {
+      expect(body).not.toContain('ORIGINAL-REPLY');
+      if (range === 'summarized') {
+        expect(occurrences(body, 'REWRITE-SUMMARY')).toBe(1);
+        expect(body).not.toContain('REWRITTEN-REPLY');
+      } else {
+        expectRecoveryPosition(body, 'ORIGINAL-ASK', 'REWRITTEN-REPLY', 'AFTER-REOPEN');
+      }
+    }
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'ORIGINAL-REPLY', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'REWRITE-SUMMARY', 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true });
 });
 
 test('resends after invalid encrypted reasoning with a pending truncated reply exactly once', async () => {

@@ -1361,7 +1361,7 @@ function AppShellContent({
   }, [navState, navigate])
 
   // Focus zone management
-  const { focusZone, focusNextZone, focusPreviousZone } = useFocusActions()
+  const { focusZone, focusNextZone, focusPreviousZone, canCycleZones } = useFocusActions()
 
   // Register focus zones
   const { zoneRef: sidebarRef, isFocused: sidebarFocused } = useFocusZone({ zoneId: 'sidebar' })
@@ -1375,13 +1375,9 @@ function AppShellContent({
   useAction('nav.focusChat', () => focusZone('chat', { intent: 'keyboard' }))
 
   // Tab navigation between zones
-  useAction('nav.nextZone', () => {
-    focusNextZone()
-  }, { enabled: () => !hasBlockingFocusDialog() })
-
-  useAction('nav.previousZone', () => {
-    focusPreviousZone()
-  }, { enabled: () => !hasBlockingFocusDialog() })
+  const zoneNavigation = { enabled: () => !hasBlockingFocusDialog() && canCycleZones() }
+  useAction('nav.nextZone', focusNextZone, zoneNavigation)
+  useAction('nav.previousZone', focusPreviousZone, zoneNavigation)
 
   // Shift+Tab cycles permission mode through enabled modes (textarea handles its own, this handles when focus is elsewhere)
   // In multi-panel, targets the focused panel's session
