@@ -237,7 +237,7 @@ function DownloadMenu({ marked = false }: { marked?: boolean }) {
               </span>
             </a>
           ))}
-          <small className="intel-notice">Intel Mac 不再提供新版本。</small>
+          <small className="intel-notice"><a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">Intel Mac 不再提供新版本。</a></small>
         </div>
       ) : null}
     </div>

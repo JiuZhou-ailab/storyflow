@@ -318,8 +318,16 @@ export function planR2ReleaseRetention(input: R2ReleaseRetentionInput): R2Releas
   }
 
   const sortedTags = Array.from(tags).sort(compareReleaseTagsDesc);
-  const keptTags = sortedTags.slice(0, input.retainReleases);
-  const deletedTags = sortedTags.slice(input.retainReleases);
+  // v0.26.13 is the final Intel release. Keep its immutable R2 prefix even
+  // after newer releases exceed the rolling retention window.
+  const protectedTag = "v0.26.13";
+  const rollingTags = sortedTags.filter((tag) => tag !== protectedTag);
+  const keptRollingTags = rollingTags.slice(0, input.retainReleases);
+  const keptTags = sortedTags.includes(protectedTag)
+    ? [...keptRollingTags, protectedTag]
+    : keptRollingTags;
+  const keptTagSet = new Set(keptTags);
+  const deletedTags = sortedTags.filter((tag) => !keptTagSet.has(tag));
   const deletedTagSet = new Set(deletedTags);
   const deleteKeys = input.objectKeys
     .filter((key) => {

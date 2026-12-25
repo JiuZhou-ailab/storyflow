@@ -214,7 +214,6 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 360
     env: &arm-env
-      MAC_ARCH: arm64
     outputs: &package-outputs
       build: ${{ steps.upload.outputs.build }}
 

@@ -100,7 +100,7 @@ export const docsChapters = [
             <p>Mac：点屏幕左上角苹果菜单，打开“关于本机”。芯片是 Apple M 系列就选 Apple Silicon。Windows 电脑选择 Windows 版。</p>
             <details className="docs-more">
               <summary>Intel Mac 不再提供新版本</summary>
-              <p>v0.26.13 是最后仍提供 Intel Mac 安装包的版本，之后的新版本不再提供 Intel Mac 下载。如果这个版本因检查更新而反复提示“Storyflow 无法启动”，请先完全退出应用。若已安装在“应用程序”目录，可在“终端”运行下方命令，仅在本次启动时关闭更新检查。请保持终端窗口打开，直到退出应用。需要重新安装时，请使用 <a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">v0.26.13 的 GitHub Release</a>，不要使用后续版本的 latest 下载。</p>
+              <p>v0.26.13 是最后仍提供 Intel Mac 安装包的版本，之后的新版本不再提供 Intel Mac 下载。v0.26.12 及更早版本在 Intel Mac 上检查更新时可能反复提示“Storyflow 无法启动”。请先用现有命令启动应用，再安装 v0.26.13。若已安装在“应用程序”目录，可在“终端”运行下方命令，仅在本次启动时关闭更新检查。请保持终端窗口打开，直到退出应用。需要重新安装时，请使用 <a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">v0.26.13 的 GitHub Release</a>，不要使用后续版本的 latest 下载。</p>
               <p><code>CRAFT_DISABLE_AUTO_UPDATE=1 /Applications/Storyflow.app/Contents/MacOS/Storyflow</code></p>
             </details>
             <div className="installer-grid">

@@ -125,4 +125,17 @@ describe("upload-r2-release-assets", () => {
     expect(plan.deleteKeys).toContain("releases/v0.9.8/latest.yml");
     expect(plan.deleteKeys).toContain("releases/v0.9.9/Storyflow-x64.exe");
   });
+
+  test("always keeps v0.26.13 outside the rolling retention count", () => {
+    const tags = ["v0.26.12", "v0.26.13", "v0.26.14", "v0.26.15", "v0.26.16", "v0.26.17", "v0.26.18", "v0.26.19"];
+    const plan = planR2ReleaseRetention({
+      objectKeys: tags.map((tag) => `releases/${tag}/Storyflow-arm64.dmg`),
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+
+    expect(plan.keptTags).toEqual(["v0.26.19", "v0.26.18", "v0.26.17", "v0.26.16", "v0.26.15", "v0.26.13"]);
+    expect(plan.deletedTags).toEqual(["v0.26.14", "v0.26.12"]);
+    expect(plan.deleteKeys).toEqual(["releases/v0.26.12/Storyflow-arm64.dmg", "releases/v0.26.14/Storyflow-arm64.dmg"]);
+  });
 });
