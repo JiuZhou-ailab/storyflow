@@ -1,7 +1,7 @@
 // input: Real ChatDisplay and global-hit target hook with loaded transcripts longer than one page
 // output: The active highlight and scroll position after each way of opening a hit
 // pos: Guards locating the first match across mount order and session exit animations
-import { expect, it } from 'bun:test'
+import { beforeAll, describe, expect, it } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,17 +22,20 @@ const entry = `
     get: (api, name) => api[name] ?? (async () => undefined),
   })
   // 80 turns; only the last 20 render by default.
-  const session = id => ({
+  const session = (id, matches = [1, 20, 39]) => ({
     id, workspaceId: 'w', workspaceName: 'W', isProcessing: false, lastMessageAt: 1,
     messages: Array.from({length: 40}, (_, i) => {
-      const word = i === 1 || i === 20 || i === 39 ? '苏白' : '路人'
+      const word = matches.includes(i) ? '苏白' : '路人'
       return [
         {id: id + '-u' + i, role: 'user', content: '第 ' + i + ' 问 ' + word, timestamp: i * 2},
-        {id: id + '-a' + i, role: 'assistant', content: '第 ' + i + ' 答', timestamp: i * 2 + 1, turnId: id + '-t' + i},
+        {id: id + '-a' + i, role: 'assistant', content: id + ' 第 ' + i + ' 答', timestamp: i * 2 + 1, turnId: id + '-t' + i},
       ]
     }).flat(),
   })
   const sessions = {a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy')}
+  // Both transcripts put the first hit in the initial page, several screens above the bottom.
+  sessions.recent = session('recent', [33, 34])
+  sessions.peer = session('peer', [33])
   sessions.empty = {...session('empty'), messages: [], messageCount: 0}
   sessions.streaming = {...session('streaming'), isProcessing: true}
   const noop = () => {}
@@ -52,6 +55,7 @@ const entry = `
     window.leave = () => setId(null)
     window.filterList = setListQuery
     window.focusSession = setId
+    React.useLayoutEffect(() => { window.committedSession = id }, [id])
     window.openHit = next => {
       setTarget({workspaceId: 'w', sessionId: next, query: '苏白'})
       setTimeout(() => setId(next), 10)
@@ -88,7 +92,7 @@ const buildScript = (outfile: string) => `
   })
 `
 
-const checks = `async () => {
+const helpers = `
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const located = () => {
     const ranges = [...(CSS.highlights.get('search-active') ?? [])]
@@ -102,6 +106,10 @@ const checks = `async () => {
   }
   // Long enough for the exit animation and for a delayed scroll to the bottom to undo the location.
   const settle = async () => { await wait(1200); return located() }
+`
+
+const checks = `async () => {
+  ${helpers}
   const result = {}
   window.openHit('a'); result.fromOtherPage = await settle()
   // Simulate late layout growth in the transcript observed by ChatDisplay.
@@ -182,7 +190,49 @@ const checks = `async () => {
   return result
 }`
 
-it('keeps the active transcript, first search match and new replies visible across session switches', async () => {
+const switchChecks = `async () => {
+  ${helpers}
+  const result = {}
+  const focus = async id => {
+    window.focusSession(id)
+    const deadline = performance.now() + 2000
+    while (window.committedSession !== id) {
+      if (performance.now() >= deadline) throw new Error('Session did not switch to ' + id)
+      await new Promise(requestAnimationFrame)
+    }
+  }
+
+  await focus('a')
+  const chat = document.querySelector('[data-radix-scroll-area-viewport]')
+  window.openHit('recent')
+  result.openHit = await settle()
+  window.filterList('苏白')
+  await focus('peer')
+  result.listFilter = await settle()
+  // Switch back as soon as the intermediate transcript is committed.
+  await focus('recent')
+  await focus('peer')
+  result.quickReturn = await settle()
+  window.filterList('')
+  await focus('streaming')
+  const count = text => chat.textContent.split(text).length - 1
+  const counts = () => ({
+    streaming: count('streaming 第 39 答'),
+    history: count('a 第 39 答'),
+    welcome: count('chatOpening.general.title'),
+  })
+  result.running = counts()
+  result.atBottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
+  await focus('a')
+  result.history = counts()
+  await focus('empty')
+  result.empty = counts()
+  await focus('streaming')
+  result.returned = counts()
+  return result
+}`
+
+async function runChecks(checks: string) {
   const dir = await mkdtemp(join(tmpdir(), 'chat-search-highlight-'))
   try {
     // A separate process avoids esbuild's shared Node subprocess pipes under Bun.
@@ -216,12 +266,40 @@ app.whenReady().then(async()=>{
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     clearTimeout(timer)
     expect(exit, stdout + stderr).toBe(0)
-    const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
-    expect(JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!), stdout).toEqual({
-      beforeSwitch: true, historyAfterReturn: true,
-      beforeReply: true, afterReply: true, duringPendingScroll: first,
-      fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
-      fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
-    })
+    return JSON.parse(stdout.split('RESULT:')[1]!.split('\n')[0]!)
   } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
+it('keeps the active transcript, first search match and new replies visible across session switches', async () => {
+  const first = { turn: '第 1 问 苏白', passive: 3, onScreen: true }
+  expect(await runChecks(checks)).toEqual({
+    beforeSwitch: true, historyAfterReturn: true,
+    beforeReply: true, afterReply: true, duringPendingScroll: first,
+    fromOtherPage: first, afterGrowth: first, grew: true, followingAgain: true, whileStreaming: first,
+    fromLoadedSession: first, returnedDuringExit: first, loadedLater: first, listFilter: first, cleared: 0,
+  })
 }, 60_000)
+
+describe('switching loaded transcripts', () => {
+  let result: Record<string, unknown>
+  beforeAll(async () => { result = await runChecks(switchChecks) }, 60_000)
+
+  const single = { turn: '第 33 问 苏白', passive: 1, onScreen: true }
+  it('locates initial-page hits from a search result and a filtered list', () => {
+    expect(result.openHit).toEqual({ ...single, passive: 2 })
+    expect(result.listFilter).toEqual(single)
+  })
+
+  it('keeps an already visible initial-page hit on screen after a rapid round trip', () => {
+    expect(result.quickReturn).toEqual(single)
+  })
+
+  it('shows just one transcript when leaving and returning to a running session', () => {
+    const running = { streaming: 1, history: 0, welcome: 0 }
+    expect(result.atBottom).toBe(true)
+    expect(result.running).toEqual(running)
+    expect(result.history).toEqual({ streaming: 0, history: 1, welcome: 0 })
+    expect(result.empty).toEqual({ streaming: 0, history: 0, welcome: 1 })
+    expect(result.returned).toEqual(running)
+  })
+})
