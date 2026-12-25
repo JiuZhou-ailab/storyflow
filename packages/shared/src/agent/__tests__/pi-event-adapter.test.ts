@@ -1503,6 +1503,29 @@ describe('PiEventAdapter', () => {
         reason: 'overflow',
         errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
       } as any))).toEqual([]);
+
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([]);
+    });
+
+    it('should keep a real context overflow failure after agent_start', () => {
+      adapter.startTurn();
+      collect(adapter.adaptEvent({ type: 'agent_start' } as any));
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      }]);
     });
 
     it('should keep an exhausted-recovery failure after agent_start', () => {

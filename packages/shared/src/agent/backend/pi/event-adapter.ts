@@ -38,6 +38,8 @@ import { createLogger } from '../../../utils/debug.ts';
  * raw stack until the upstream fix lands. See plans/fix-pi-gpt-compaction.md.
  */
 const SDK_AUTOCOMPACT_RACE_SIGNATURE = /_autoCompactionAbortController\.signal/;
+const CONTEXT_OVERFLOW_RECOVERY_FAILURE =
+  'Context overflow recovery failed after one compact-and-retry attempt.';
 
 /**
  * Combined event type the adapter can handle.
@@ -666,7 +668,8 @@ export class PiEventAdapter {
           if (
             !this.agentStarted &&
             compactionEvent.reason === 'overflow' &&
-            compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.'
+            (compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.' ||
+              compactionEvent.errorMessage.startsWith(CONTEXT_OVERFLOW_RECOVERY_FAILURE))
           ) {
             this.pendingOverflowError = null;
             break;
