@@ -22,8 +22,8 @@ export function ErrorMessage({
 }) {
   const { t } = useTranslation()
   const hasDetails = (message.errorDetails && message.errorDetails.length > 0) || message.errorOriginal
+  const body = redactErrorDetails(getErrorMessageBody(message))
   const title = message.errorTitle && redactErrorDetails(message.errorTitle)
-  const body = getErrorMessageBody({ content: redactErrorDetails(message.content), errorTitle: title })
   const original = React.useMemo(
     () => message.errorOriginal && redactErrorDetails(message.errorOriginal),
     [message.errorOriginal],

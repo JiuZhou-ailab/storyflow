@@ -26,3 +26,16 @@ it('renders only masked card text and keeps technical details closed initially',
   expect(html).not.toContain('Trace data')
   expect(html).not.toContain('Long diagnostic output')
 })
+
+it('removes a legacy title before interpreting the body as a separate message', () => {
+  const errorTitle = 'Invalid token'
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={setupI18n()}>
+      <ErrorMessage message={{
+        id: 'legacy', role: 'error', timestamp: 1, errorTitle,
+        content: errorTitle + ': Please try again',
+      }} />
+    </I18nextProvider>,
+  )
+  expect(html).toContain('>Please try again</p>')
+})

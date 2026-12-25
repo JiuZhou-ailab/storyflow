@@ -102,7 +102,7 @@ describe('redactErrorDetails', () => {
   const shapes = [
     'a-', 'a://', 'a://b:c@', '"', '\\"', ' ', '\n', 'eyJ-', 'eyJ.', ':', '=',
     'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
-    'cookie: a\n', 'sk-', 'authorization: ',
+    'cookie: a\n', 'sk-', 'authorization: ', 'token="a\nb" ', 'secret=\\"a\n',
   ]
 
   it.each(shapes)('scans repeated %j in linear time through 320 KiB', shape => {
