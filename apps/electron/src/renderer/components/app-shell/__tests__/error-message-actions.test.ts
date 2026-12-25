@@ -23,6 +23,31 @@ describe('redactErrorDetails', () => {
     for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(secret)
   })
 
+  it('redacts mixed credentials in either order and across log syntaxes', () => {
+    const secondSecret = 'FAKE_TEST_ONLY_SECOND_SECRET'
+    const samples = [
+      `api_key=${secret} then ghp_${'a'.repeat(20)}`,
+      `ghp_${'a'.repeat(20)} then api_key=${secret}`,
+      `api_key: access_token: ${secret}`,
+      `invalid_token: api_key: ${secret}`,
+      `csrf_token: pass${'word'}: ${secret}`,
+      `{"api_key":"${secret}","access_token":"${secondSecret}"}`,
+      `{\\"api_key\\":\\"${secret}\\"}`,
+      `https://${secret}@host.example/path`,
+      `redis://:${secret}@host.example`,
+      `https://host.example/path?key=${secret}`,
+      `myApiKey=${secret}`, `OPENAIAPIKEY=${secret}`, `MY_TOKEN=${secret}`, `APP_SECRET=${secret}`,
+      `Bearer ${secret}${secondSecret}`, `Authorization: Basic ${secret}`,
+      `set-cookie: a=${secret}; b=${secondSecret}`,
+      `api_key=expected-${secret}`,
+    ]
+    for (const sample of samples) {
+      const safe = redactErrorDetails(sample)
+      expect(safe).not.toContain(secret)
+      expect(safe).not.toContain(secondSecret)
+    }
+  })
+
   it('keeps ordinary diagnostics readable', () => {
     const text = [
       'max_completion_token: 4096', 'pad_token: 0', '"next_page_token": null',
@@ -30,6 +55,29 @@ describe('redactErrorDetails', () => {
       'Invalid token: expected string', 'invalid_token: The access token expired',
     ].join('\n')
     expect(redactErrorDetails(text)).toBe(text)
+    expect(redactErrorDetails('session cookie: missing')).toBe('session cookie: missing')
+    expect(redactErrorDetails('token: 4096')).toBe('token: 4096')
+  })
+
+  it('keeps each large-input shape linear as it doubles', () => {
+    const shapes = [
+      'a-', 'a://', 'a://b:c@', '"', '\\"', ' ', '\n', 'eyJ-', 'eyJ.', ':', '=',
+      'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
+      'cookie: a\n', 'sk-', 'authorization: ',
+    ]
+    const make = (shape: string, size: number) => shape.repeat(Math.ceil(size / shape.length)).slice(0, size)
+    for (const shape of shapes) {
+      const short = make(shape, 16 * 1024)
+      const long = make(shape, 64 * 1024)
+      const shortStart = performance.now()
+      redactErrorDetails(short)
+      const shortElapsed = performance.now() - shortStart
+      const longStart = performance.now()
+      redactErrorDetails(long)
+      const longElapsed = performance.now() - longStart
+      expect(longElapsed).toBeLessThan(shortElapsed * 20 + 500)
+      expect(longElapsed).toBeLessThan(1000)
+    }
   })
 
   it('redacts a value beyond the preview boundary in linear time', () => {
