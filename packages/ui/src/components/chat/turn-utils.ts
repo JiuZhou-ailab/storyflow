@@ -221,12 +221,15 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     toolName: message.toolName,
     toolUseId: message.toolUseId,  // For parent-child matching
     toolInput: message.toolInput,
-    content: message.toolResult || message.content,
+    // An empty tool result is a completed result and must stay empty. Nullish
+    // fallback preserves the startup text only for messages without a result,
+    // which is how older persisted sessions represent missing tool output.
+    content: message.toolResult ?? message.content,
     intent: message.toolIntent,
     displayName: message.toolDisplayName,  // LLM-generated human-friendly name
     toolDisplayMeta: message.toolDisplayMeta,  // Embedded metadata with base64 icon for viewer
     timestamp: message.timestamp,
-    error: message.isError ? stripErrorTags(message.toolResult || message.content) : undefined,
+    error: message.isError ? stripErrorTags(message.toolResult ?? message.content) : undefined,
     // parentId: The toolUseId of the parent tool (e.g., Task subagent).
     // This is tracked by session manager's parentToolStack, NOT the SDK's
     // parent_tool_use_id which is for result-matching, not hierarchy.

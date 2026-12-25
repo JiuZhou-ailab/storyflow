@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'bun:test'
+import { groupMessagesByTurn } from '../turn-utils'
+import type { Message } from '@craft-agent/core'
+
+function toolTurn(tool: Partial<Message>): Message[] {
+  return [
+    { id: 'user-1', role: 'user', content: 'Read the file', timestamp: 1 },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      content: 'Running Read...',
+      toolName: 'Read',
+      toolUseId: 'tool-use-1',
+      toolStatus: 'completed',
+      timestamp: 2,
+      ...tool,
+    },
+  ]
+}
+
+function firstActivity(messages: Message[]) {
+  const turn = groupMessagesByTurn(messages).find(candidate => candidate.type === 'assistant')
+  if (!turn || turn.type !== 'assistant') throw new Error('assistant turn not found')
+  return turn.activities[0]
+}
+
+describe('tool result display', () => {
+  it('keeps a completed empty result empty instead of falling back to startup text', () => {
+    const activity = firstActivity(toolTurn({ toolResult: '' }))
+
+    expect(activity?.status).toBe('completed')
+    expect(activity?.content).toBe('')
+  })
+
+  it('keeps startup text for old sessions with no saved tool result', () => {
+    const activity = firstActivity(toolTurn({ toolResult: undefined }))
+
+    expect(activity?.content).toBe('Running Read...')
+  })
+
+  it('keeps an explicitly saved normal result', () => {
+    const activity = firstActivity(toolTurn({ toolResult: 'file contents' }))
+
+    expect(activity?.content).toBe('file contents')
+  })
+
+  it('keeps an explicitly saved empty error result empty', () => {
+    const activity = firstActivity(toolTurn({ toolResult: '', isError: true }))
+
+    expect(activity?.error).toBe('')
+  })
+})
