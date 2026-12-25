@@ -111,6 +111,10 @@ export class PiEventAdapter {
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
+  // Pi emits a stale exhausted-recovery event after an overflow compaction is
+  // aborted. Suppress only that paired event. Real compaction failures remain
+  // visible through the normal error path.
+  private abortedOverflowCompaction = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
@@ -634,6 +638,10 @@ export class PiEventAdapter {
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        if (compactionEvent.aborted && compactionEvent.reason === 'overflow') {
+          this.abortedOverflowCompaction = true;
+          break;
+        }
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',
@@ -658,6 +666,15 @@ export class PiEventAdapter {
             };
           }
         } else if (compactionEvent.errorMessage) {
+          if (
+            this.abortedOverflowCompaction &&
+            compactionEvent.reason === 'overflow' &&
+            compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.'
+          ) {
+            this.abortedOverflowCompaction = false;
+            this.pendingOverflowError = null;
+            break;
+          }
           // Defensive handler for the Pi SDK auto-compaction race (cause A
           // in plans/fix-pi-gpt-compaction.md). The raw stack
           // `undefined is not an object (evaluating 'this._autoCompactionAbortController.signal')`

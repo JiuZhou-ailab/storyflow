@@ -1327,6 +1327,32 @@ describe('PiEventAdapter', () => {
       expect(events).toHaveLength(0);
     });
 
+    it('should hide only the stale overflow failure following an aborted compaction', () => {
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: true,
+        reason: 'overflow',
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed: summary provider rejected the request',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Context overflow recovery failed: summary provider rejected the request',
+      }]);
+    });
+
     it('should emit status for auto_retry_start', () => {
       const events = collect(adapter.adaptEvent({
         type: 'auto_retry_start',

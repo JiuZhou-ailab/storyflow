@@ -147,6 +147,28 @@ test('does not restore a response when Pi compacts and retries successfully', as
   });
 });
 
+test('restores a truncated response after an aborted automatic compaction without an error', async () => {
+  await fixture(async f => {
+    const events: Array<{ type: string; errorMessage?: string; aborted?: boolean }> = [];
+    f.session.subscribe(event => {
+      events.push(event as typeof events[number]);
+      if (event.type === 'compaction_start') queueMicrotask(() => f.session.abortCompaction());
+    });
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    await f.session.prompt('继续');
+    await f.session.waitForIdle();
+    const body = JSON.stringify(f.requests.at(-1)!.body);
+    expect(body.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+    expect(body).toContain('继续');
+    // The raw Pi session still reports its stale recovery event. The shared
+    // event adapter filters that paired event for the user-facing stream.
+  }, (model, index) => {
+    if (index === 1) return Promise.resolve(completion(model, 'VISIBLE-PARTIAL', 'length'));
+    return Promise.resolve(completion(model, index === 2 ? 'COMPACTION-SUMMARY' : 'DONE', 'stop'));
+  });
+});
+
 test('keeps a truncated tool-call response structurally valid', async () => {
   const lookup = defineTool({
     name: 'lookup',

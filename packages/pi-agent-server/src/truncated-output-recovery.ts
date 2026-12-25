@@ -25,10 +25,6 @@ function visibleText(message: AssistantMessage): string {
 export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   let pending: AssistantMessage[] = [];
 
-  pi.on('before_agent_start', () => {
-    pending = [];
-  });
-
   pi.on('message_end', event => {
     if (isAssistant(event.message) && event.message.stopReason === 'length') pending.push(event.message);
   });

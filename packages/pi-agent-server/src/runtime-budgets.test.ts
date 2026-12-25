@@ -83,6 +83,26 @@ for (const outcome of ['cancel', 'failure', 'empty', 'whitespace'] as const) {
   });
 }
 
+test('manual compaction cancellation leaves history unchanged and emits no error', async () => {
+  const { fixture, completion } = await import('./managed-fallback.fixture.ts');
+  await fixture(async f => {
+    await f.session.prompt('manual source ' + 'word '.repeat(35000));
+    await f.session.prompt('manual continuation ' + 'word '.repeat(35000));
+    const before = f.session.sessionManager.getEntries();
+    const events: Array<{ type: string; errorMessage?: string; aborted?: boolean }> = [];
+    const unsubscribe = f.session.subscribe(event => {
+      events.push(event as typeof events[number]);
+      if (event.type === 'compaction_start') queueMicrotask(() => f.session.abortCompaction());
+    });
+    await expect(f.session.compact()).rejects.toThrow();
+    unsubscribe();
+    expect(f.session.sessionManager.getEntries()).toEqual(before);
+    expect(events.filter(event => event.type === 'compaction_end' && event.errorMessage)).toHaveLength(0);
+  }, async model => {
+    return new Response((await completion(model).text()), { headers: { 'content-type': 'text/event-stream' } });
+  });
+});
+
 test('native model selection and reload preserve explicit settings', async () => {
   const { fixture, completion } = await import('./managed-fallback.fixture.ts');
   await fixture(async f => {
