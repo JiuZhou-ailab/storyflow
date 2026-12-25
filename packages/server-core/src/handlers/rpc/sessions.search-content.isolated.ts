@@ -24,6 +24,8 @@ mock.module('@craft-agent/shared/workspaces', () => ({
 }))
 
 mock.module('@craft-agent/server-core/services', () => ({
+  SearchUnavailableError: class extends Error {},
+  searchWorkspaceDocuments: async () => [],
   searchSessions: async (query: string, sessionsDir: string) => {
     searchCalls.push({ query, sessionsDir })
     return [
@@ -33,7 +35,7 @@ mock.module('@craft-agent/server-core/services', () => ({
   },
 }))
 
-const { registerSessionsHandlers } = await import('./sessions')
+const { registerSearchHandlers } = await import('./search')
 
 function createSearchHarness() {
   const handlers = new Map<string, HandlerFn>()
@@ -78,7 +80,7 @@ function createSearchHarness() {
     },
   }
 
-  registerSessionsHandlers(server, deps)
+  registerSearchHandlers(server, deps)
 
   const searchContent = handlers.get(RPC_CHANNELS.sessions.SEARCH_CONTENT)
   if (!searchContent) {
