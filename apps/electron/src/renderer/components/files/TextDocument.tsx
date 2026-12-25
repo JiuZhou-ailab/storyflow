@@ -2,6 +2,7 @@
 // output: Shared document bar (status, conflict choice), autosave and the original-text view
 // pos: Text file views using the shared renderer document lifecycle and versioned RPC
 import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { DocumentSearchTarget } from '@craft-agent/ui'
 import { classifyFile } from '@craft-agent/ui/file-classification'
@@ -32,18 +33,36 @@ export function useDocumentAutosave(state: DocumentState | null, save: () => Pro
 
 const barButton = 'inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
 
-export type TextDocumentStatusKey = 'saving' | 'readOnly' | 'unsaved' | 'saved'
+function documentErrorKey(error: string, dirty: boolean) {
+  if (error === 'conflict' || error === 'readOnly' || error === 'limit') return error
+  if (error === 'missing' || /ENOENT/.test(error)) return dirty ? 'missing' : 'notFound'
+  if (/EACCES|EPERM|EROFS|permission denied/i.test(error)) return 'permission'
+  if (/ENOSPC|EDQUOT/.test(error)) return 'diskFull'
+  if (/EBUSY|ETXTBSY/.test(error)) return 'busy'
+  if (/Unsupported text encoding/.test(error)) return 'encoding'
+  if (/Mixed or unsupported line endings/.test(error)) return 'lineEndings'
+  if (/Binary content/.test(error)) return 'binary'
+  if (/Attachment originals are immutable/.test(error)) return 'attachment'
+  if (/text editing limit|too large to read as text/.test(error)) return 'limit'
+  return 'failed'
+}
+
+export function documentErrorMessage(t: TFunction, error: string, dirty = false) {
+  const code = /unsupported control character (U\+[0-9A-F]{4})/i.exec(error)?.[1]
+  if (code) return t('textDocument.controlCharacter', { code })
+  const key = documentErrorKey(error, dirty)
+  return key === 'failed' ? t('textDocument.failed', { reason: error }) : t(`textDocument.${key}`)
+}
+
+export type TextDocumentStatusKey = 'loading' | 'saving' | 'readOnly' | 'unsaved' | 'saved'
 
 export function getTextDocumentStatus(model: DocumentModel, state: DocumentState): {
   status: TextDocumentStatusKey
   dirty: boolean
-  errorKey: string | null
 } {
-  const documentError = state.error ?? state.saveFailure?.message
-  const errorKey = state.snapshotError ?? documentError ?? null
   const dirty = !!state.snapshotError || dirtyDocument(model)
-  const status: TextDocumentStatusKey = state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
-  return { status, dirty, errorKey }
+  const status: TextDocumentStatusKey = state.loading ? 'loading' : state.saving ? 'saving' : state.readOnly ? 'readOnly' : dirty ? 'unsaved' : 'saved'
+  return { status, dirty }
 }
 
 /** Conditional alert strip shown only on conflict, missing file, read-only, or save failure. */
@@ -51,14 +70,16 @@ export function TextDocumentAlertBanner({ model, state, save }: {
   model: DocumentModel; state: DocumentState; save: () => Promise<boolean>
 }) {
   const { t } = useTranslation()
-  const { dirty, errorKey } = getTextDocumentStatus(model, state)
-  if (!errorKey) return null
-  const error = errorKey === 'conflict' || errorKey === 'missing' || errorKey === 'readOnly'
-    ? t(`textDocument.${errorKey}`)
-    : errorKey
+  const { dirty } = getTextDocumentStatus(model, state)
+  const reason = state.error ?? state.saveFailure?.message
+  const error = state.snapshotError ?? (reason && documentErrorMessage(t, reason, dirty))
+  if (!error) return null
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
-      <span role="alert" className="mr-auto">{error}</span>
+      <span role="alert" className="mr-auto min-w-0 break-words">{error}</span>
+      {!dirty && state.readOnly && !state.loading && (
+        <button type="button" className={barButton} onClick={() => { void reloadDocument(model) }}>{t('common.retry')}</button>
+      )}
       {state.conflict && <>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => {
@@ -93,6 +114,16 @@ export function TextDocumentBar({ model, state, save, leading, trailing }: {
 /** Original-text view of a document; the bar is supplied by the host when it owns one. */
 export function TextDocumentSource({ model, state, searchTarget }: { model: DocumentModel; state: DocumentState; searchTarget?: DocumentSearchTarget }) {
   const { t } = useTranslation()
+  const page = state.page
+  if (page) return <>
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+      <span className="mr-auto">{t('textDocument.preview')}</span>
+      <button type="button" className={barButton} disabled={!page.index} onClick={() => void reloadDocument(model, { page: page.index - 1 })}>{t('table.previousPage')}</button>
+      <span role="status">{page.index + 1} / {page.count}</span>
+      <button type="button" className={barButton} disabled={page.index + 1 >= page.count} onClick={() => void reloadDocument(model, { page: page.index + 1 })}>{t('table.nextPage')}</button>
+    </div>
+    <pre key={page.index} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-sm leading-6">{state.content}</pre>
+  </>
   return state.loading
     ? <div role="status">{t('fileViewer.loadingContent')}</div>
     : <TextSource label={model.target.path} wrap={classifyFile(model.target.path).type === 'markdown'} content={state.content} searchTarget={searchTarget} onChange={state.readOnly ? undefined : content => updateDocument(model, { content })} />

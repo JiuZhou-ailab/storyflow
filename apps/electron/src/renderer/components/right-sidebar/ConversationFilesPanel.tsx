@@ -122,7 +122,7 @@ function ConversationFilesContent({
   const selectedPath = sessionTabs.activePath ?? undefined
 
   const [content, setContent] = React.useState<ConversationFiles>({ groups: [], truncated: false })
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState(false)
   const [loading, setLoading] = React.useState(Boolean(sessionId))
   const [expanded, setExpanded] = React.useState(() => new Set(['work', 'downloads', 'attachments'].map(kind => `${kind}/writing:project:conversation:${kind}`)))
   const [filter, setFilter] = React.useState('')
@@ -166,9 +166,9 @@ function ConversationFilesContent({
         const next = await window.electronAPI.getSessionFiles(sessionId, 'conversation')
         if (!alive || version !== request) return
         setContent(next)
-        setError(null)
-      } catch (cause) {
-        if (alive && version === request) setError(cause instanceof Error ? cause.message : String(cause))
+        setError(false)
+      } catch {
+        if (alive && version === request) setError(true)
       } finally {
         if (alive && version === request) setLoading(false)
       }
@@ -179,8 +179,8 @@ function ConversationFilesContent({
         // A close while subscribing must not resurrect a listener after cleanup.
         if (!alive) { await window.electronAPI.unwatchSessionFiles(consumerId); return }
         await reload()
-      } catch (cause) {
-        if (alive) { setError(String(cause)); setLoading(false) }
+      } catch {
+        if (alive) { setError(true); setLoading(false) }
       }
     }
     setLoading(true)
@@ -216,7 +216,7 @@ function ConversationFilesContent({
   })
 
   const empty = !loading && !error && content.groups.length === 0
-  const hasFiles = content.groups.some(group => group.files.length > 0)
+  const hasFiles = error || content.groups.some(group => group.files.length > 0)
   const directoryMode = compact
     ? (compactDirectoryVisible ? 'docked' : 'hidden')
     : resolveWorkspaceDirectoryMode({
@@ -259,6 +259,14 @@ function ConversationFilesContent({
 
   const directory = (
     <nav aria-label={t('conversationFiles.title')} className="flex min-h-full flex-col font-sans">
+      {error && (
+        <div role="alert" className="px-3 py-2 text-sm text-destructive">
+          <p>{t('conversationFiles.loadFailed')}</p>
+          <Button variant="ghost" size="sm" onClick={() => setRetry(value => value + 1)}>
+            {t('conversationFiles.retry')}
+          </Button>
+        </div>
+      )}
       <input
         aria-label={t('fileViewer.filterFiles')}
         placeholder={t('fileViewer.filterFiles')}
@@ -362,7 +370,7 @@ function ConversationFilesContent({
       {useHostHeaderSlot && visible && headerSlotEl ? createPortal(header, headerSlotEl) : null}
       <WorkspaceDockLayout
         header={useHostHeaderSlot ? undefined : header}
-        directory={directoryVisible && !loading && !error ? directory : undefined}
+        directory={directoryVisible ? directory : undefined}
         directoryMode={directoryMode}
         directoryWidth={directoryWidth}
         overlayWidth={overlayDirectoryWidth}
@@ -373,15 +381,7 @@ function ConversationFilesContent({
         compact={compact}
       >
         <div data-testid="conversation-preview" className="h-full min-h-0">
-          {error ? (
-            <div role="alert" className="px-3 py-2 text-sm text-destructive">
-              <p>{t('conversationFiles.loadFailed')}</p>
-              <p className="break-words">{error}</p>
-              <Button variant="ghost" size="sm" onClick={() => setRetry(value => value + 1)}>
-                {t('conversationFiles.retry')}
-              </Button>
-            </div>
-          ) : loading ? (
+          {loading && !selected ? (
             <div role="status" className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
               {t('conversationFiles.loading')}
             </div>

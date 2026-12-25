@@ -26,17 +26,57 @@ async function serial<T>(path: string, operation: () => Promise<T>): Promise<T> 
   try { return await current } finally { if (pending.get(path) === current) pending.delete(path) }
 }
 
-async function bytesAt(path: string): Promise<Buffer> {
+async function documentSize(path: string) {
   const info = await lstat(path)
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Not a regular file')
-  if (info.size > MAX_BYTES) throw new Error('File exceeds the 5 MB text editing limit')
+  return info.size
+}
+
+async function bytesAt(path: string, size?: number): Promise<Buffer> {
+  if ((size ?? await documentSize(path)) > MAX_BYTES) throw new Error('File exceeds the 5 MB text editing limit')
   const bytes = await readFile(path)
   if (bytes.length > MAX_BYTES) throw new Error('File exceeds the 5 MB text editing limit')
   return bytes
 }
 
-function decode(bytes: Buffer) {
-  const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))
+const PAGE_BYTES = 64 * 1024
+
+// Both neighbours choose the same boundary, just before a split UTF-8 character or CRLF.
+async function previewPage(path: string, size: number, index: number) {
+  const count = Math.ceil(size / PAGE_BYTES)
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid preview page')
+  // A refresh may request a page that disappeared after an external edit.
+  index = Math.min(index, count - 1)
+  const start = index * PAGE_BYTES
+  const offset = Math.max(0, start - 3)
+  const buffer = Buffer.alloc(Math.min(size, start + PAGE_BYTES + 1) - offset)
+  const file = await open(path, 'r')
+  try {
+    let read = 0
+    while (read < buffer.length) {
+      const { bytesRead } = await file.read(buffer, read, buffer.length - read, offset + read)
+      if (!bytesRead) throw new Error('File changed during preview')
+      read += bytesRead
+    }
+  } finally { await file.close() }
+  function boundary(position: number) {
+    let i = position - offset
+    if (position === 0 || position >= size) return Math.min(i, buffer.length)
+    if (buffer[i - 1] === 13 && buffer[i] === 10) return i - 1
+    while (i > position - offset - 3 && (buffer[i]! & 0xc0) === 0x80) i--
+    return i
+  }
+  const bytes = buffer.subarray(boundary(start), boundary(start + PAGE_BYTES))
+  const decoded = decode(bytes, index === 0)
+  return {
+    content: decoded.content, version: hash(bytes), readOnly: true,
+    format: { bom: decoded.bom, crlf: decoded.crlf }, reason: decoded.reason,
+    page: { index, count },
+  }
+}
+
+function decode(bytes: Buffer, first = true) {
+  const bom = first && bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bom ? bytes.subarray(3) : bytes) }
   catch { return { content: '', bom, crlf: false, reason: 'Unsupported text encoding' } }
@@ -104,15 +144,19 @@ async function durableFile(path: string, bytes: Buffer, mode = 0o600) {
 
 export function registerTextDocumentHandlers(server: RpcServer, deps: HandlerDeps) {
   server.handle(RPC_CHANNELS.file.READ_DOCUMENT, (ctx, target: TextDocumentTarget) => scope(ctx, deps, target, async (path, readOnly) => {
-    const bytes = await bytesAt(path)
+    const size = await documentSize(path)
+    if (size > MAX_BYTES) return previewPage(path, size, target.page ?? 0)
+    const bytes = await bytesAt(path, size)
     const decoded = decode(bytes)
     let writable = true
     try { await access(path, constants.W_OK) } catch { writable = false }
-    return { content: decoded.content, version: hash(bytes), format: { bom: decoded.bom, crlf: decoded.crlf }, readOnly: readOnly || !writable || !!decoded.reason, reason: decoded.reason }
+    const reason = decoded.reason ?? (readOnly ? 'Attachment originals are immutable' : !writable ? 'EACCES' : undefined)
+    return { content: decoded.content, version: hash(bytes), format: { bom: decoded.bom, crlf: decoded.crlf }, readOnly: !!reason, reason }
   }))
   server.handle(RPC_CHANNELS.file.SAVE_DOCUMENT, (ctx, request: TextDocumentSave) => scope(ctx, deps, request, async (path, readOnly, recheck) => {
     if (readOnly) throw new Error('Attachment originals are immutable')
-    if (typeof request.content !== 'string' || typeof request.version !== 'string' || Buffer.byteLength(request.content) > MAX_BYTES) throw new Error('Invalid text save')
+    if (typeof request.content !== 'string' || typeof request.version !== 'string') throw new Error('Invalid text save')
+    if (Buffer.byteLength(request.content) > MAX_BYTES) throw new Error('File exceeds the 5 MB text editing limit')
     if (Buffer.from(request.content).toString('utf8') !== request.content || request.content.includes('\r')) throw new Error('Text must be valid Unicode with LF line endings')
     const controlCharacter = unsupportedControlCharacter.exec(request.content)?.[0]
     if (controlCharacter) {

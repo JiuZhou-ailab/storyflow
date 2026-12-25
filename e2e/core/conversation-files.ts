@@ -98,7 +98,7 @@ try {
   writeFileSync(file, '第二版报告')
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('第二版报告')`)
   rmSync(file)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('文件已不存在')`)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('找不到文件')`)
   assert.equal(await evalOn(live, `!!document.querySelector('[data-testid="conversation-preview"] [contenteditable="true"]')`), false)
   console.log('PASS: projectless empty panel, right resizable directory, single collapse button, clean label → refresh → deletion')
 
@@ -276,7 +276,7 @@ try {
   await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="展开目录"]')?.click()`)
   await waitFor(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[data-testid="conversation-files"] [role="treeitem"]')).find(e=>e.textContent==='读取重试.txt').click()`)
-  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('EACCES')`)
+  await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('权限不足')`)
   chmodSync(denied, 0o600)
   await clickActionsTrigger()
   await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()==='重试')`)
