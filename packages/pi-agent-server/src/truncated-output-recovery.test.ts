@@ -4,10 +4,10 @@
 
 import { expect, test } from 'bun:test';
 import { Type } from 'typebox';
-import { defineTool } from '@earendil-works/pi-coding-agent';
+import { type AgentSession, defineTool } from '@earendil-works/pi-coding-agent';
 import { fixture } from './managed-fallback.fixture.ts';
 
-function completion(model: string, text: string, reason: 'stop' | 'length', output = 1): Response {
+function completion(model: string, text: string, reason: 'stop' | 'length', output = 1, input = 1): Response {
   const chunk = (delta: object, finish_reason: string | null, usage?: object) => ({
     id: 'fixture',
     object: 'chat.completion.chunk',
@@ -19,7 +19,7 @@ function completion(model: string, text: string, reason: 'stop' | 'length', outp
   return new Response(
     [
       chunk({ role: 'assistant', content: text }, null),
-      chunk({}, reason, { prompt_tokens: 1, completion_tokens: output, total_tokens: output + 1 }),
+      chunk({}, reason, { prompt_tokens: input, completion_tokens: output, total_tokens: output + input }),
     ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n',
     { headers: { 'content-type': 'text/event-stream' } },
   );
@@ -882,4 +882,259 @@ test('summarizes earlier marked recovery while omitting the retry attempt', asyn
     if (body.includes('P1-USER')) return completion(model, 'P1-PARTIAL', 'length');
     return completion(model, 'DONE', 'stop');
   }, undefined, { persistent: true, contextWindow: 60_000 });
+});
+
+function observeCompactions(session: AgentSession): string[] {
+  const outcomes: string[] = [];
+  session.subscribe(event => {
+    if (event.type !== 'compaction_end') return;
+    if (event.aborted) outcomes.push('aborted');
+    else if (!event.result) outcomes.push('failed');
+    else outcomes.push(event.willRetry ? `${event.reason} retry` : event.reason);
+  });
+  return outcomes;
+}
+
+test('summarizes unmarked truncation when a queued request overflows and retries', async () => {
+  let session: AgentSession;
+  let summaries = 0;
+  let overflowed = false;
+  await fixture(async f => {
+    session = f.session;
+    const compactions = observeCompactions(session);
+    await session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await session.waitForIdle();
+    const beforeNext = f.requests.length;
+    await session.reload();
+    await session.prompt('AFTER-RETRY');
+    await session.waitForIdle();
+
+    const bodies = f.requests.map(request => JSON.stringify(request.body));
+    expect(compactions).toEqual(['failed', 'overflow retry']);
+    expectRecoveryPosition(bodies[2]!, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+    const successfulSummaries = bodies.slice(3, beforeNext - 1);
+    for (const body of successfulSummaries) expect(body).toContain('context summarization assistant');
+    expect(occurrences(successfulSummaries.join('\n'), 'PARTIAL-ONE')).toBe(1);
+    expect(bodies).toHaveLength(beforeNext + 1);
+    for (const body of bodies.slice(beforeNext - 1)) {
+      expect(occurrences(body, 'FIRST-SUMMARY')).toBe(1);
+      expect(body).not.toContain('PARTIAL-ONE');
+    }
+    expect(bodies.at(-1)).toContain('RETRY-DONE');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'PARTIAL-ONE', 'length');
+    const serialized = JSON.stringify(body);
+    if (serialized.includes('context summarization assistant')) {
+      if (++summaries === 1) {
+        await session.steer(`QUEUED-ASK ${'xyz '.repeat(25_000)}`);
+        return compactionFailure();
+      }
+      return completion(model, serialized.includes('FIRST-ASK') ? 'FIRST-SUMMARY' : 'TURN-SUMMARY', 'stop');
+    }
+    if (!overflowed) {
+      overflowed = true;
+      return Response.json({ error: { message: 'maximum context length is 50000 tokens' } }, { status: 400 });
+    }
+    return completion(model, 'RETRY-DONE', 'stop');
+  }, undefined, { persistent: true, maxRetries: 0 });
+});
+
+test('retains unmarked truncation through threshold compaction before a queued request', async () => {
+  let session: AgentSession;
+  let summaries = 0;
+  await fixture(async f => {
+    session = f.session;
+    const compactions = observeCompactions(session);
+    await session.prompt(`HISTORY-ASK ${'old '.repeat(30_000)}`);
+    await session.waitForIdle();
+    await session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await session.waitForIdle();
+    await session.reload();
+    await session.prompt('AFTER-THRESHOLD');
+    await session.waitForIdle();
+
+    const bodies = f.requests.map(request => JSON.stringify(request.body));
+    expect(compactions).toEqual(['failed', 'threshold']);
+    expect(bodies).toHaveLength(7);
+    expectRecoveryPosition(bodies[3]!, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+    expect(bodies[4]).toContain('HISTORY-ASK');
+    expect(bodies[4]).not.toContain('PARTIAL-ONE');
+    for (const body of bodies.slice(5)) {
+      expect(body).toContain('HISTORY-SUMMARY');
+      expect(body).toContain('SECOND-QUEUED');
+      expectRecoveryPosition(body, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+    }
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'HISTORY-DONE', 'stop');
+    if (index === 2) return completion(model, 'PARTIAL-ONE', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) {
+      if (++summaries === 1) {
+        await session.steer('QUEUED-ASK');
+        return compactionFailure();
+      }
+      await session.steer('SECOND-QUEUED');
+      return completion(model, 'HISTORY-SUMMARY', 'stop');
+    }
+    // Report enough input usage to trigger threshold compaction before settle.
+    if (index === 4) return completion(model, 'QUEUED-DONE', 'stop', 1, 55_000);
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, contextWindow: 65_000, maxRetries: 0 });
+});
+
+test('inserts two omitted replies in order in the same summary before another turn settles', async () => {
+  let stopped = 0;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && stopped < 2) {
+        stopped++;
+        void f.session.abort();
+      }
+    });
+    for (const user of ['FIRST-USER', 'SECOND-USER']) {
+      await f.session.prompt(`${user} ${'abc '.repeat(25_000)}`);
+      await f.session.waitForIdle();
+    }
+    expect(stopped).toBe(2);
+    // Fill the retained range without settling a third turn, which would
+    // already have restored both replies via context edits.
+    f.session.sessionManager.appendMessage({ role: 'user', content: 'THIRD-USER', timestamp: Date.now() });
+    f.session.sessionManager.appendMessage({ role: 'user', content: 'xyz '.repeat(25_000), timestamp: Date.now() });
+    const before = f.requests.length;
+    await f.session.compact();
+    const summaries = f.requests.slice(before).map(request => JSON.stringify(request.body));
+    expect(summaries).toHaveLength(1);
+    const summary = summaries[0]!;
+    expectRecoveryPosition(summary, 'FIRST-USER', 'FIRST-PARTIAL', 'SECOND-USER');
+    expectRecoveryPosition(summary, 'SECOND-USER', 'SECOND-PARTIAL', 'THIRD-USER');
+  }, async (model, _index, body) => {
+    const serialized = JSON.stringify(body);
+    if (serialized.includes('context summarization assistant')) return completion(model, 'SUMMARY', 'stop');
+    return completion(model, serialized.includes('SECOND-USER') ? 'SECOND-PARTIAL' : 'FIRST-PARTIAL', 'length');
+  });
+});
+
+test('respects a rewrite of the recovered reply during a tool continuation', async () => {
+  let session: AgentSession;
+  const rewrite = defineTool({
+    name: 'rewrite',
+    label: 'rewrite',
+    description: 'Replace the first reply',
+    parameters: Type.Object({}),
+    execute: async () => {
+      const target = session.sessionManager.getBranch().find(entry =>
+        entry.type === 'message' && entry.message.role === 'assistant',
+      );
+      if (!target) throw new Error('Expected a reply to rewrite');
+      session.sessionManager.appendContextEdit(target.id, { content: 'REWRITTEN-REPLY' });
+      return { content: [{ type: 'text', text: 'EDIT-DONE' }], details: {} };
+    },
+  });
+  await fixture(async f => {
+    session = f.session;
+    session.subscribe(event => {
+      if (event.type === 'compaction_start') void session.abort();
+    });
+    await session.prompt('Earlier context '.repeat(12_000));
+    await session.waitForIdle();
+    const before = f.requests.length;
+    await session.prompt('CONTINUE-AND-EDIT');
+    await session.waitForIdle();
+    await session.prompt('AFTER-EDIT');
+    await session.waitForIdle();
+
+    const bodies = f.requests.slice(before).map(request => JSON.stringify(request.body));
+    expect(bodies).toHaveLength(3);
+    expect(occurrences(bodies[0]!, 'ORIGINAL-REPLY')).toBe(1);
+    expect(bodies[1]).toContain('EDIT-DONE');
+    for (const body of bodies.slice(1)) {
+      expect(occurrences(body, 'REWRITTEN-REPLY')).toBe(1);
+      expect(occurrences(body, 'ORIGINAL-REPLY')).toBe(0);
+    }
+  }, async (model, index, body) => {
+    if (index === 1) return responsesLength(model, { text: 'ORIGINAL-REPLY' });
+    const serialized = JSON.stringify(body);
+    if (serialized.includes('CONTINUE-AND-EDIT') && !serialized.includes('EDIT-DONE')) {
+      return responsesLength(model, { call: { id: 'call-edit', name: 'rewrite' } }, 'completed');
+    }
+    return responsesLength(model, { text: 'DONE' }, 'completed');
+  }, undefined, { api: 'openai-responses', tools: [rewrite] });
+});
+
+test('keeps retained truncation when the next threshold compaction is stopped', async () => {
+  let session: AgentSession;
+  let summaries = 0;
+  await fixture(async f => {
+    session = f.session;
+    const compactions = observeCompactions(session);
+    session.subscribe(event => {
+      if (event.type === 'compaction_start' && compactions.length === 2) void session.abort();
+    });
+    await session.prompt(`HISTORY-ASK ${'old '.repeat(30_000)}`);
+    await session.waitForIdle();
+    await session.prompt(`FIRST-ASK ${'abc '.repeat(25_000)}`);
+    await session.waitForIdle();
+    expect(compactions).toEqual(['failed', 'threshold', 'aborted']);
+    const beforeStop = JSON.stringify(f.requests.at(-1)!.body);
+    expect(beforeStop).toContain('HISTORY-SUMMARY');
+    expectRecoveryPosition(beforeStop, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+
+    const reopened = await f.reopenSession();
+    reopened.setAutoCompactionEnabled(false);
+    await reopened.prompt('AFTER-STOP');
+    await reopened.waitForIdle();
+    const afterStop = JSON.stringify(f.requests.at(-1)!.body);
+    expect(afterStop).toContain('AFTER-STOP');
+    expectRecoveryPosition(afterStop, 'FIRST-ASK', 'PARTIAL-ONE', 'QUEUED-ASK');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'HISTORY-DONE', 'stop');
+    if (index === 2) return completion(model, 'PARTIAL-ONE', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) {
+      if (++summaries === 1) {
+        await session.steer('QUEUED-ASK');
+        return compactionFailure();
+      }
+      await session.steer(`SECOND-QUEUED ${'xyz '.repeat(25_000)}`);
+      return completion(model, 'HISTORY-SUMMARY', 'stop');
+    }
+    return completion(model, 'QUEUED-DONE', 'stop', 1, 55_000);
+  }, pi => {
+    // Pi ignores replies timestamped at or before the compaction millisecond.
+    pi.on('session_compact', async () => { await Bun.sleep(2); });
+  }, { persistent: true, contextWindow: 65_000, maxRetries: 0 });
+});
+
+test('summarizes the marked reply when Pi retries an older assistant message after reopening', async () => {
+  await fixture(async f => {
+    const compactions = observeCompactions(f.session);
+    await f.session.prompt(`FIRST-USER ${'abc '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start') void f.session.abort();
+    });
+    await f.session.prompt(`SECOND-USER ${'def '.repeat(25_000)}`);
+    await f.session.waitForIdle();
+    expect(compactions.at(-1)).toBe('aborted');
+
+    // Simulate exit after two user messages were persisted but before the reply.
+    for (const content of ['THIRD-USER', 'xyz '.repeat(25_000)]) {
+      f.session.sessionManager.appendMessage({ role: 'user', content, timestamp: Date.now() });
+    }
+    const reopened = await f.reopenSession();
+    const retries = observeCompactions(reopened);
+    const before = f.requests.length;
+    await reopened.prompt('AFTER-REOPEN');
+    await reopened.waitForIdle();
+    expect(retries).toEqual(['overflow retry']);
+    const bodies = f.requests.slice(before).map(request => JSON.stringify(request.body));
+    const summaries = bodies.filter(body => body.includes('context summarization assistant'));
+    expect(occurrences(summaries.join('\n'), 'SECOND-PARTIAL')).toBe(1);
+    expect(bodies.at(-1)).toContain('REOPEN-SUMMARY');
+    expect(bodies.at(-1)).not.toContain('SECOND-PARTIAL');
+  }, async (model, index, body) => {
+    if (index === 1) return completion(model, 'FIRST-PARTIAL', 'length');
+    if (index === 2) return compactionFailure();
+    if (index === 3) return completion(model, 'SECOND-PARTIAL', 'length');
+    if (JSON.stringify(body).includes('context summarization assistant')) return completion(model, 'REOPEN-SUMMARY', 'stop');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true, maxRetries: 0 });
 });
