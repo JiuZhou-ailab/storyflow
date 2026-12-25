@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from '../perf/launch'
@@ -21,6 +21,8 @@ try {
   await waitFor(live, 'location.search.includes("allSessions%2Fsession")')
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   const id = await evalOn<string>(live, 'new URLSearchParams(location.search).get("route").split("/").pop()')
+  const otherId = readdirSync(join(state, 'sessions')).find(sessionId => sessionId !== id)
+  assert.ok(otherId, 'fixture must contain a second session')
   const initial = ['person::林', 'person::林', 'a']
   const resetLabels = (labels = initial) => evalOn(live, `window.electronAPI.sessionCommand("${id}", {type:'setLabels', labels:${JSON.stringify(labels)}}, "${ws.id}")`)
   await resetLabels()
@@ -35,6 +37,7 @@ try {
   const input = `document.querySelector('[role=dialog] input')`
   const remove = `document.querySelector('[role=dialog] button:has(.lucide-trash-2)')`
   const disk = () => JSON.parse(readFileSync(join(state, 'sessions', id, 'session.jsonl'), 'utf8').split('\n')[0]!).labels
+  const diskFor = (sessionId: string) => JSON.parse(readFileSync(join(state, 'sessions', sessionId, 'session.jsonl'), 'utf8').split('\n')[0]!).labels
   const key = async (key: string, windowsVirtualKeyCode: number, modifiers = 0) => {
     for (const type of ['keyDown', 'keyUp']) {
       await live.cdp.send('Input.dispatchKeyEvent', { type, key, text: type === 'keyDown' && key === 'Enter' ? '\r' : '', code: key, windowsVirtualKeyCode, modifiers }, live.sid)
@@ -158,6 +161,51 @@ try {
       }
     }
   }
+
+  // A focused-window notification path must save the draft to the session
+  // that opened it before navigation. Run text, empty text and date drafts,
+  // then repeat with a direct programmatic session switch without blur.
+  const otherRow = `[data-panel-role="navigator"] [data-session-id="${otherId}"] .entity-row-btn`
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await waitFor(live, `!!document.querySelector(${JSON.stringify(otherRow)})`)
+  const switchSession = async (sessionId: string) => {
+    await evalOn(live, `document.querySelector('[data-session-id="${sessionId}"] .entity-row-btn').dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}))`)
+    await waitFor(live, `new URLSearchParams(location.search).get('route')?.endsWith('/${sessionId}')`)
+  }
+  const originalRow = `[data-panel-role="navigator"] [data-session-id="${id}"] .entity-row-btn`
+  for (const [before, draft, after] of [
+    ['person::林', '新', 'person::新'],
+    ['person', '新', 'person::新'],
+    ['due::2026-01-10', '2026-02-11', 'due::2026-02-11'],
+  ] as const) {
+    await switchSession(id)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:[${JSON.stringify(before)},'a']}, ${JSON.stringify(ws.id)})`)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+    await waitFor(live, 'window.labelWrites.length > 0')
+    await openBadge(before.startsWith('due') ? 'Due' : 'Person', 'composer')
+    if (before === 'person') {
+      await evalOn(live, `${input}.select()`)
+      await key('Backspace', 8)
+    }
+    await typeValue(draft)
+    await evalOn(live, 'window.dispatchEvent(new Event("blur"))')
+    await switchSession(otherId)
+    await Bun.sleep(500)
+    assert.deepEqual(diskFor(id), [after, 'a'])
+    assert.deepEqual(diskFor(otherId), ['person::林', 'a'])
+  }
+  // Direct switching without a window blur must still unmount the old keyed
+  // popover without allowing its draft to target the new session.
+  await switchSession(id)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+  await waitFor(live, 'window.labelWrites.length > 0')
+  await openBadge('Person', 'composer')
+  await typeValue('程序切换')
+  await switchSession(otherId)
+  await Bun.sleep(500)
+  assert.deepEqual(diskFor(id), ['person::程序切换', 'a'])
+  assert.deepEqual(diskFor(otherId), ['person::林', 'a'])
   console.log('PASS: session label edits, cancellation and removal on both badge surfaces')
 } finally {
   await app?.close()

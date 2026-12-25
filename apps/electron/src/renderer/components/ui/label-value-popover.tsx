@@ -164,7 +164,7 @@ export function LabelValuePopover({
   // A session switch can unmount the popover before Radix sends an outside
   // press. Persist the draft through the callback captured by this instance.
   React.useEffect(() => () => {
-    if (openRef.current) closeRef.current('save')
+    closeRef.current('save')
     removePress.current?.abort()
   }, [])
 
@@ -175,7 +175,9 @@ export function LabelValuePopover({
     if (!open) return
     const handleWindowBlur = () => closeRef.current('save')
     window.addEventListener('blur', handleWindowBlur)
-    return () => window.removeEventListener('blur', handleWindowBlur)
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur)
+    }
   }, [open])
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
