@@ -3,7 +3,7 @@
 // pos: Pi extension compensation for truncated responses that cannot be retried
 
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
-import type { ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 
 const RECOVERY_MARKER = 'storyflow-truncated-output-recovery';
 
@@ -31,10 +31,11 @@ type ProjectedEntry = {
 const isAssistant = (message: unknown): message is AssistantMessage =>
   typeof message === 'object' && message !== null && (message as { role?: unknown }).role === 'assistant';
 
-function visibleText(message: AssistantMessage): string {
+function visibleText(message: { content: unknown }): string {
+  if (typeof message.content === 'string') return message.content;
   if (!Array.isArray(message.content)) return '';
   return message.content
-    .filter((block): block is TextContent => block.type === 'text' && typeof block.text === 'string')
+    .filter((block): block is TextContent => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('');
 }
@@ -47,10 +48,37 @@ function visibleText(message: AssistantMessage): string {
  */
 export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   let pending: PendingRecovery[] = [];
+  let inputLeafId: string | null = null;
+
+  // Pi checks the last assistant between input and before_agent_start. Only
+  // omissions added in this interval belong to the new prompt. Older null edits
+  // can be deliberate deletions or attempts Pi already retried successfully.
+  pi.on('input', (_event, context) => {
+    if (context.isIdle()) inputLeafId = context.sessionManager.getLeafId();
+  });
+
+  function markPromptOmission(manager: ExtensionContext['sessionManager']): boolean {
+    const leaf = inputLeafId;
+    inputLeafId = null;
+    if (!leaf || manager.getLeafId() === leaf) return false;
+    const branch = manager.getBranch();
+    const start = branch.findIndex(entry => entry.id === leaf);
+    if (start < 0) return false;
+    for (const edit of branch.slice(start + 1)) {
+      if (edit.type !== 'context_edit' || edit.replacement !== null) continue;
+      const target = manager.getEntry(edit.targetId);
+      if (target?.type !== 'message' || !isAssistant(target.message) || target.message.stopReason !== 'length') continue;
+      pi.appendEntry(RECOVERY_MARKER, { targetId: target.id } satisfies RecoveryMarker);
+      return true;
+    }
+    return false;
+  }
 
   pi.on('before_agent_start', (_event, context) => {
     pending = [];
     if (!context?.sessionManager) return;
+    // Short sessions can skip compaction altogether after the omission.
+    markPromptOmission(context.sessionManager);
     pending = readRecoveryMarkers(context.sessionManager.getBranch()).recoveries;
   });
 
@@ -78,19 +106,14 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 
   pi.on('session_before_compact', (event, context) => {
-    let branch = context.sessionManager.getBranch();
+    // A new prompt replaces Pi's planned retry. Include the omitted reply in
+    // this summary or recover it at before_agent_start if retained.
+    const promptOmission = event.willRetry && markPromptOmission(context.sessionManager);
+    const branch = context.sessionManager.getBranch();
     const projection = context.sessionManager.buildSessionProjection();
     const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
     if (firstKeptIndex < 0) return;
-    let retryId = retryTargetId(branch, event.willRetry);
-    // Before a new prompt Pi may omit an already restored length reply again.
-    // The new prompt replaces that retry. Keep the reply available to both
-    // this summary and before_agent_start if it survives in the retained tail.
-    if (retryId && wasRestoredBeforeOmission(branch, retryId)) {
-      pi.appendEntry(RECOVERY_MARKER, { targetId: retryId } satisfies RecoveryMarker);
-      branch = context.sessionManager.getBranch();
-      retryId = undefined;
-    }
+    const retryId = retryTargetId(branch, event.willRetry && !promptOmission);
     const { recoveries, staleTargets } = readRecoveryMarkers(branch);
     const included = new Set<string>();
     const insertedByMessages = new Map<typeof event.preparation.messagesToSummarize, number>();
@@ -224,19 +247,6 @@ function retryTargetId(branch: SessionEntry[], willRetry: boolean): string | und
   return undefined;
 }
 
-function wasRestoredBeforeOmission(branch: SessionEntry[], targetId: string): boolean {
-  const target = branch.find(entry => entry.id === targetId);
-  if (target?.type !== 'message' || !isAssistant(target.message) || target.message.stopReason !== 'length') return false;
-  // Match only our omit → visible text → omit sequence. A rewrite is authoritative.
-  const edits = branch.flatMap(entry =>
-    entry.type === 'context_edit' && entry.targetId === targetId ? [entry.replacement] : [],
-  );
-  if (edits.at(-3) !== null || edits.at(-1) !== null) return false;
-  const content = edits.at(-2)?.content;
-  return Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' &&
-    content[0].text === visibleText(target.message);
-}
-
 function isRecoveryMarker(value: unknown): value is RecoveryMarker {
   return typeof value === 'object' && value !== null &&
     typeof (value as { targetId?: unknown }).targetId === 'string';
@@ -257,14 +267,23 @@ function readRecoveryMarkers(branch: SessionEntry[]) {
     const target = branch[targetIndex];
     if (target?.type !== 'message' || !isAssistant(target.message)) continue;
     // A retained reply can receive its marker after a successful compaction.
-    if (branch.slice(targetIndex + 1, index).some(entry =>
+    const beforeMarker = branch.slice(targetIndex + 1, index);
+    if (beforeMarker.some(entry =>
       entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry),
     )) continue;
     if (branch.slice(index + 1).some(entry =>
       (entry.type === 'context_edit' && entry.targetId === marker.targetId) ||
       (entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry)),
     )) continue;
-    const text = visibleText(target.message);
+    // Recover the content visible immediately before Pi's null edit. A rewrite
+    // supersedes the source message even when it has no visible text.
+    const edits = beforeMarker.flatMap(entry =>
+      entry.type === 'context_edit' && entry.targetId === target.id ? [entry.replacement] : [],
+    );
+    if (edits.at(-1) !== null) continue;
+    const previous = edits.at(-2);
+    if (previous === null) continue;
+    const text = visibleText(previous ?? target.message);
     if (text) recoveries.push({ message: target.message, targetId: target.id, text });
   }
   // A reopened reply can receive its marker after more recent replies.
