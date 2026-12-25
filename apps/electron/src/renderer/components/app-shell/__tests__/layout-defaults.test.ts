@@ -331,7 +331,7 @@ describe('app shell layout defaults', () => {
     expect(appShellSource).toContain('transition={shouldReduceMotion || isActivityRailResizing ? { duration: 0 } : PANEL_SPRING}')
     expect(appShellSource).not.toContain('activityRailLeadingAction')
     expect(activityRailSource).toContain('className="titlebar-drag-region shrink-0"')
-    expect(activityRailSource).toContain('aria-label="调整侧边栏宽度"')
+    expect(activityRailSource).toContain("aria-label={t('rail.resize')}")
     expect(activityRailSource).toContain('storage.KEYS.activityRailWidth')
     expect(panelHeaderSource).toContain('stoplightCompensation.leadingInset ?? STOPLIGHT_PADDING')
     expect(panelHeaderSource).toContain('transition={PANEL_SPRING}')

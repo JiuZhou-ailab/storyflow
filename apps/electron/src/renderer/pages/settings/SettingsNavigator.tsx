@@ -101,7 +101,6 @@ export default function SettingsNavigator({
   availableSubpages,
 }: SettingsNavigatorProps) {
   const { t } = useTranslation()
-  const [isProjectGroupExpanded, setIsProjectGroupExpanded] = useState(false)
 
   const settingsItems: SettingsItem[] = useMemo(() =>
     SETTINGS_ITEMS
@@ -127,7 +126,13 @@ export default function SettingsNavigator({
     return item ? [item] : []
   })
   const hasSelectedProjectItem = projectItems.some(item => item.id === selectedSubpage)
-  const isProjectGroupOpen = isProjectGroupExpanded || hasSelectedProjectItem
+  const projectPage = hasSelectedProjectItem ? selectedSubpage : null
+  const [group, setGroup] = useState({ page: projectPage, open: hasSelectedProjectItem })
+  // Expand once on entry, then let the user collapse even the selected page.
+  if (group.page !== projectPage) {
+    setGroup({ page: projectPage, open: hasSelectedProjectItem || group.open })
+  }
+  const isProjectGroupOpen = group.open
 
   return (
     <div className="flex flex-col h-full">
@@ -154,7 +159,7 @@ export default function SettingsNavigator({
                   hasSelectedProjectItem && 'text-foreground'
                 )}
                 aria-expanded={isProjectGroupOpen}
-                onClick={() => setIsProjectGroupExpanded(expanded => !expanded)}
+                onClick={() => setGroup({ page: projectPage, open: !group.open })}
               >
                 <FolderCog className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate max-[640px]:sr-only">

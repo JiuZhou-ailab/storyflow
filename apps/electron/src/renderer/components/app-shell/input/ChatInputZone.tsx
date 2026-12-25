@@ -9,7 +9,7 @@ import { Clock, Pencil, RotateCcw, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { CHAT_LAYOUT } from '@craft-agent/ui'
 import { useSessionChatResources } from '@/context/AppShellContext'
-import { flattenLabels, type LabelConfig } from '@craft-agent/shared/labels'
+import { extractLabelId, flattenLabels, type LabelConfig, type SessionLabelChange } from '@craft-agent/shared/labels'
 import type { PermissionMode } from '@craft-agent/shared/agent/modes'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
 import { Button } from '@/components/ui/button'
@@ -38,7 +38,7 @@ interface ChatInputZoneProps {
   sessionFolderPath?: string
   sessionLabels?: string[]
   labels?: LabelConfig[]
-  onLabelsChange?: (labels: string[]) => void
+  onLabelsChange?: (change: SessionLabelChange) => void
   sessionStatuses?: SessionStatus[]
   currentSessionStatus?: string
   onSessionStatusChange?: (stateId: string) => void
@@ -163,9 +163,9 @@ export function ChatInputZone({
 
   const handleLabelAdd = React.useCallback((labelId: string) => {
     const current = sessionLabels || []
-    if (current.includes(labelId)) return
+    if (current.some(entry => extractLabelId(entry) === labelId)) return
 
-    onLabelsChange?.([...current, labelId])
+    onLabelsChange?.({ action: 'add', entry: labelId })
 
     const config = labelById.get(labelId)
     if (config?.valueType) {

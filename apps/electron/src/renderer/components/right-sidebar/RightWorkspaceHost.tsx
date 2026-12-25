@@ -9,7 +9,7 @@ import { ArrowLeft, PanelRightClose } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui/tooltip'
 import { HeaderIconButton } from '../ui/HeaderIconButton'
-import { ResizableColumn, type ResizableColumnMode } from '../app-shell/ResizableColumn'
+import { ResizableColumn, type ResizableColumnMode, type ResizableColumnProps } from '../app-shell/ResizableColumn'
 import type {
   RightWorkspaceCapabilityId,
   RightWorkspaceCapabilityModule,
@@ -39,6 +39,7 @@ export interface RightWorkspaceHostProps {
   onReturnToChat?: () => void
   previewCollapse?: boolean
   stoplightLeadingInset?: number
+  keyboardResize?: ResizableColumnProps['keyboardResize']
   onResizeStart: (mode: ResizableColumnMode, event: React.MouseEvent<HTMLDivElement>) => void
   onClose: () => void
   panelRef?: React.Ref<HTMLDivElement>
@@ -68,6 +69,7 @@ export function RightWorkspaceHost({
   previewCollapse = false,
   stoplightLeadingInset,
   onResizeStart,
+  keyboardResize,
   onClose,
   panelRef,
   capabilities,
@@ -166,6 +168,7 @@ export function RightWorkspaceHost({
         <HeaderIconButton
           icon={<PanelRightClose className="h-4 w-4" strokeWidth={1.7} />}
           tooltip={t('rightWorkspace.collapse', '收起右侧栏')}
+          data-testid="collapse-right-workspace"
           aria-label={t('rightWorkspace.collapse', '收起右侧栏')}
           aria-expanded={isShown}
           onClick={onClose}
@@ -233,6 +236,7 @@ export function RightWorkspaceHost({
           role={isShown ? 'document' : 'document-hidden'}
           sashLabel={t('rightWorkspace.title', '右侧栏')}
           onResizeStart={onResizeStart}
+          keyboardResize={keyboardResize}
           resizable={isShown && !maximized}
           previewCollapse={previewCollapse}
           collapseHint={collapseHint}
@@ -260,6 +264,7 @@ export function RightWorkspaceHost({
           role="document"
           sashLabel={t('rightWorkspace.title', '右侧栏')}
           onResizeStart={onResizeStart}
+          keyboardResize={keyboardResize}
           resizable={!maximized}
           previewCollapse={previewCollapse}
           collapseHint={collapseHint}

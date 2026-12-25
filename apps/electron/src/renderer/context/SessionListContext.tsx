@@ -3,7 +3,7 @@
 // pos: Subscription boundary between SessionList and its row-level descendants
 
 import { createContext, useContext } from "react"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 import type { SessionStatusId, SessionStatus } from "@/config/session-status-config"
 import type { SessionMeta } from "@/atoms/sessions"
 
@@ -16,7 +16,7 @@ export interface SessionListContextValue {
   onArchive?: (sessionId: string) => void
   onUnarchive?: (sessionId: string) => void
   onDelete: (sessionId: string, skipConfirmation?: boolean) => Promise<boolean>
-  onLabelsChange?: (sessionId: string, labels: string[]) => void
+  onLabelsChange?: (sessionId: string, change: SessionLabelChange) => void
   onSendToWorkspace?: (sessionIds: string[]) => void
   onFocusZone: () => void
   onKeyDown: (e: React.KeyboardEvent, item: SessionMeta) => void

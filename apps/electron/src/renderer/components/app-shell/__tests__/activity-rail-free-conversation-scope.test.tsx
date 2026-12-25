@@ -4,11 +4,18 @@
 
 import { beforeAll, describe, expect, it, mock } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup as render } from 'react-dom/server'
+import { setupI18n } from '@craft-agent/shared/i18n/setupI18n'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { Provider, createStore } from 'jotai'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
 import { sessionMetadataReadyAtom, sessionMetaMapAtom, type SessionMeta } from '@/atoms/sessions'
 import { FocusProvider } from '@/context/FocusContext'
+
+const i18n = setupI18n([initReactI18next])
+const chinese = i18n.cloneInstance({ lng: 'zh-Hans' })
+const renderToStaticMarkup = (children: React.ReactNode) =>
+  render(<I18nextProvider i18n={chinese}>{children}</I18nextProvider>)
 
 const appSource = readFileSync(new URL('../../../App.tsx', import.meta.url), 'utf8')
 const appShellSource = readFileSync(new URL('../AppShell.tsx', import.meta.url), 'utf8')
@@ -66,6 +73,30 @@ beforeAll(async () => {
 })
 
 describe('ActivityRail free-conversation scope', () => {
+  it('exposes filtering and archived chats in English without requiring a compact window', () => {
+    installElectronApi()
+    const html = render(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'en' })}>
+        <Provider store={createStore()}>
+          <FocusProvider>
+            <ActivityRail activeItem="recent" onBrowseSessions={() => {}} openSessionList="archived" />
+          </FocusProvider>
+        </Provider>
+      </I18nextProvider>,
+    )
+    for (const name of ['New task', 'Skills', 'Sources', 'Scheduled', 'Projects', 'Free chats', 'Filter Chats', 'Archived chats']) {
+      expect(html).toContain(name)
+    }
+    expect(html).not.toMatch(/[一-龥]/)
+  })
+
+  it('waits for deletion before clearing the still-selected session', () => {
+    const handler = appShellSource.slice(appShellSource.indexOf('const handleDeleteSession'), appShellSource.indexOf('const activityRailSessionActions'))
+    expect(handler).toContain('const deleted = await onDeleteSession(')
+    expect(handler.indexOf('setSession(')).toBeGreaterThan(handler.indexOf('if (deleted &&'))
+    expect(handler).toContain('current.selected === sessionId ? createInitialState() : current')
+  })
+
   it('keeps top-level navigation exclusive from stale conversation selection', () => {
     installElectronApi()
     const store = createStore()

@@ -212,7 +212,7 @@ interface ChatDisplayProps {
   /** Available label configs (tree) for label menu and badge display */
   labels?: import('@craft-agent/shared/labels').LabelConfig[]
   /** Callback when labels change */
-  onLabelsChange?: (labels: string[]) => void
+  onLabelsChange?: (change: import('@craft-agent/shared/labels').SessionLabelChange) => void
   // State/status selection for the # command menu.
   /** Available workflow states */
   sessionStatuses?: import('@/config/session-status-config').SessionStatus[]

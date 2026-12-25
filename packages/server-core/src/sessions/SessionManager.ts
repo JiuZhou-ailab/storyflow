@@ -4877,6 +4877,11 @@ export class SessionManager implements ISessionManager {
     return this.crudMetadata.getSessionPermissionModeState(sessionId)
   }
 
+  async updateSessionLabel(sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange): Promise<void> {
+    await this.withSessionOperation(sessionId, undefined, () =>
+      this.crudMetadata.updateSessionLabel(sessionId, change))
+  }
+
   /** Set labels for a session (delegates to SessionCrudMetadata). */
   async setSessionLabels(sessionId: string, labels: string[]): Promise<void> {
     await this.withSessionOperation(sessionId, undefined, () =>

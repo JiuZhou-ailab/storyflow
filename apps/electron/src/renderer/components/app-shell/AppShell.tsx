@@ -125,7 +125,9 @@ import {
   readWorkspaceCatalogRevision,
   type WorkspaceCreateEntryKind,
 } from "@/components/workspace/workspace-file-tree-model"
-import { useSession } from "@/hooks/useSession"
+import { useSessionSelectionStore } from "@/hooks/useSession"
+import { createInitialState } from "@/hooks/useMultiSelect"
+import { sessionCycleIds } from './activity-rail-session-order'
 import { AppShellProvider, type AppShellContextType } from "@/context/AppShellContext"
 import { sessionOptionsAtomFamily } from "@/hooks/useSessionOptions"
 import { EscapeInterruptProvider, useEscapeInterruptActions } from "@/context/EscapeInterruptContext"
@@ -162,7 +164,7 @@ import { LabelIcon } from "@/components/ui/label-icon"
 import { filterSessionStatuses as filterLabelMenuStates } from "@/components/ui/label-menu"
 import { createLabelMenuItems, filterItems as filterLabelMenuItems, type LabelMenuItem } from "@/components/ui/label-menu-utils"
 import { getLabelDisplayName, sortLabelsForDisplay } from "@craft-agent/shared/labels"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 import * as storage from "@/lib/local-storage"
 import { toast } from "sonner"
 import { navigate, routes } from "@/lib/navigate"
@@ -853,7 +855,7 @@ function AppShellContent({
     }
   }, [isAutoCompact, rightWorkspaceMaximized])
 
-  const [session, setSession] = useSession()
+  const { state: session, setState: setSession } = useSessionSelectionStore()
   const { resolvedMode, isDark, setMode } = useTheme()
   const {
     goBack,
@@ -1115,6 +1117,28 @@ function AppShellContent({
     retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
+  const [sessionBrowserOpen, setSessionBrowserOpen] = React.useState(false)
+  // Keep the list reachable when widening a compact window after Back.
+  React.useEffect(() => {
+    if (isAutoCompact && sessionsContext && !sessionsContext.sessionId) setSessionBrowserOpen(true)
+  }, [isAutoCompact, sessionsContext])
+
+  const browseSessions = (archived: boolean) => {
+    const kind = archived ? 'archived' : 'allSessions'
+    if (!isAutoCompact && sessionBrowserOpen && sessionFilter?.kind === kind) {
+      setSessionBrowserOpen(false)
+      return
+    }
+    setSearchActive(false)
+    setSearchQuery('')
+    setRightWorkspaceMaximized(false)
+    setSessionBrowserOpen(true)
+    if (isAutoCompact) setIsActivityRailVisible(false)
+    if (isAutoCompact || sessionFilter?.kind !== kind) {
+      navigate(archived ? routes.view.archived() : routes.view.allSessions(), { skipAutoSelect: true })
+    }
+  }
+
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
   const hideSessionListNavigator = isSkillsNavigation(navState)
     || isSourcesNavigation(navState)
@@ -1123,7 +1147,7 @@ function AppShellContent({
       showActivityRail
       && !isAutoCompact
       && (
-        isSessionsNavigation(navState)
+        (isSessionsNavigation(navState) && !sessionBrowserOpen)
         || (isProjectRuntime && isWritingNavigation(navState))
       )
     )
@@ -1225,9 +1249,9 @@ function AppShellContent({
   }, [])
 
   // Handle session label changes (add/remove via # menu or badge X)
-  const handleSessionLabelsChange = React.useCallback(async (sessionId: string, labels: string[]) => {
+  const handleSessionLabelsChange = React.useCallback(async (sessionId: string, change: SessionLabelChange) => {
     try {
-      await window.electronAPI.sessionCommand(sessionId, { type: 'setLabels', labels })
+      await window.electronAPI.sessionCommand(sessionId, { type: 'updateLabel', change })
       // Session will emit a 'labels_changed' event that updates the session state
     } catch (err) {
       console.error('[Chat] Failed to set session labels:', err)
@@ -1395,13 +1419,12 @@ function AppShellContent({
   const cycleSession = useCallback((direction: 1 | -1) => {
     if (!activeWorkspaceId) return
 
-    const sessionIds = [...store.get(sessionMetaMapAtom).values()]
-      .filter(meta => meta.workspaceId === activeWorkspaceId
-        && !meta.hidden
-        && meta.isArchived !== true
-        && hasSessionHistoryContent(meta))
-      .sort((left, right) => (right.lastMessageAt ?? right.createdAt ?? 0) - (left.lastMessageAt ?? left.createdAt ?? 0))
-      .map(meta => meta.id)
+    const sessionIds = sessionCycleIds(
+      [...store.get(sessionMetaMapAtom).values()].filter(meta =>
+        (meta.workspaceId === activeWorkspaceId || (!!remoteWorkspaceId && meta.workspaceId === remoteWorkspaceId))
+        && !meta.hidden && !meta.isArchived && hasSessionHistoryContent(meta)),
+      storage.get<unknown>(storage.KEYS.activitySessionOrder, [], activeWorkspaceId),
+    )
 
     if (sessionIds.length < 2) return
 
@@ -1415,7 +1438,7 @@ function AppShellContent({
       navigateToSessionInPanel(nextSessionId)
       requestAnimationFrame(() => focusChatInputForSession(nextSessionId))
     }
-  }, [activeWorkspaceId, focusChatInputForSession, focusedSessionId, navigateToSessionInPanel, session.selected, store])
+  }, [activeWorkspaceId, remoteWorkspaceId, focusChatInputForSession, focusedSessionId, navigateToSessionInPanel, session.selected, store])
 
   useAction('nav.nextSession', () => cycleSession(1))
   useAction('nav.previousSession', () => cycleSession(-1))
@@ -2770,6 +2793,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={label}
+        data-testid="expand-right-workspace"
         aria-label={label}
         aria-expanded={false}
         onClick={handleExpandRightWorkspace}
@@ -2815,6 +2839,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={directoryToggleLabel}
+        data-testid="toggle-directory"
         aria-label={directoryToggleLabel}
         aria-expanded={effectiveProjectDirectoryVisible}
         data-state={effectiveProjectDirectoryVisible ? 'open' : 'closed'}
@@ -2891,15 +2916,13 @@ function AppShellContent({
     }
   }, [session.selected, panelStack, ensureMessagesLoaded, reconcileSessionTranscriptWorkingSet])
 
-  // Wrap delete handler to clear selection when deleting the currently selected session
-  // This prevents stale state during re-renders that could cause crashes
   const handleDeleteSession = useCallback(async (sessionId: string, skipConfirmation?: boolean, workspaceId?: string): Promise<boolean> => {
-    // Clear selection first if this is the selected session
-    if (session.selected === sessionId && (!workspaceId || workspaceId === activeWorkspaceId)) {
-      setSession({ selected: null })
+    const deleted = await onDeleteSession(sessionId, skipConfirmation, workspaceId)
+    if (deleted && (!workspaceId || workspaceId === activeWorkspaceId)) {
+      setSession(current => current.selected === sessionId ? createInitialState() : current)
     }
-    return onDeleteSession(sessionId, skipConfirmation, workspaceId)
-  }, [session.selected, setSession, onDeleteSession, activeWorkspaceId])
+    return deleted
+  }, [setSession, onDeleteSession, activeWorkspaceId])
 
   const activityRailSessionActions = React.useMemo(() => ({
     onRename: onRenameSession,
@@ -3285,7 +3308,7 @@ function AppShellContent({
         }] satisfies readonly WorkspaceFileTreeMenuAction[] : []),
         ...(activeProjectId && onSetProjectArchived ? [{
           id: 'archive-project',
-          label: '归档项目',
+          label: t('rail.archiveProject'),
           icon: <Archive className="h-3.5 w-3.5" />,
           onSelect: () => void onSetProjectArchived(activeProjectId, true),
         }] satisfies readonly WorkspaceFileTreeMenuAction[] : []),
@@ -3297,7 +3320,7 @@ function AppShellContent({
           variant: 'destructive' as const,
           onSelect: () => {
             const confirmed = window.confirm(
-              `从列表中移除「${activeWorkspace.name}」？不会删除磁盘文件。`
+              t('rail.remove', { name: activeWorkspace.name })
             )
             if (confirmed) void onRemoveProject(activeProjectId)
           },
@@ -3379,9 +3402,9 @@ function AppShellContent({
     >
       <button
         type="button"
-        aria-label={isActivityRailVisible ? '收起侧边栏' : '展开侧边栏'}
+        aria-label={isActivityRailVisible ? t('rail.collapse') : t('rail.expand')}
         aria-expanded={isActivityRailVisible}
-        title={isActivityRailVisible ? '收起侧边栏' : '展开侧边栏'}
+        title={isActivityRailVisible ? t('rail.collapse') : t('rail.expand')}
         className="titlebar-no-drag pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         onClick={() => setIsActivityRailVisible((visible) => !visible)}
       >
@@ -3389,8 +3412,8 @@ function AppShellContent({
       </button>
       <button
         type="button"
-        aria-label="搜索"
-        title="搜索"
+        aria-label={t('sidebar.search')}
+        title={t('sidebar.search')}
         data-tutorial="activity-search"
         className={cn(
           'titlebar-no-drag pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-colors',
@@ -3474,6 +3497,8 @@ function AppShellContent({
     if (!sessionFilter) return t("sidebar.allSessions")
 
     switch (sessionFilter.kind) {
+      case 'archived':
+        return t('rail.archivedSessions')
       case 'flagged':
         return t("sidebar.flagged")
       case 'state': {
@@ -3860,6 +3885,9 @@ function AppShellContent({
                   : null}
                 onAddLocalProject={onAddLocalProject}
                 isAddingLocalProject={isAddingLocalProject}
+                onBrowseSessions={browseSessions}
+                openSessionList={sessionBrowserOpen ? sessionFilter?.kind : undefined}
+                onOpenProject={onSelectWorkspace}
                 onOpenProjectInNewWindow={onOpenProjectInNewWindow}
                 onOpenProjectFolder={onOpenProjectFolder}
                 onRelinkProject={onRelinkProject}
@@ -3909,7 +3937,7 @@ function AppShellContent({
             {(
               <>
             <PanelHeader
-              title={isSidebarVisible ? listTitle : undefined}
+              title={isSidebarVisible || sessionFilter ? listTitle : undefined}
               compensateForStoplight={!isActivityRailVisible}
               badge={automationFilter?.automationType === 'scheduled' ? (
                 <Tooltip>
@@ -3932,6 +3960,7 @@ function AppShellContent({
                     <DropdownMenu onOpenChange={(open) => { if (!open) { setFilterDropdownQuery(''); setFilterAltHeld(false) } }}>
                       <DropdownMenuTrigger asChild>
                         <HeaderIconButton
+                          aria-label={t("sidebar.filterChats")}
                           icon={<ListFilter className="h-4 w-4" />}
                           className={(listFilter.size > 0 || labelFilter.size > 0) ? "bg-accent/5 text-accent rounded-[8px] shadow-tinted" : "rounded-[8px]"}
                           style={(listFilter.size > 0 || labelFilter.size > 0) ? { '--shadow-color': 'var(--accent-rgb)' } as React.CSSProperties : undefined}
@@ -4524,7 +4553,7 @@ function AppShellContent({
                 workspaces={workspaces}
               />
             )}
-            {isSessionsNavigation(navState) && (!showActivityRail || isAutoCompact) && (
+            {isSessionsNavigation(navState) && !hideSessionListNavigator && (
               /* Sessions List */
               <>
                 {/* SessionList: Scrollable list of session cards */}
@@ -4652,6 +4681,16 @@ function AppShellContent({
             />
           )}
           onResizeStart={beginResize}
+          keyboardResize={{
+            min: RIGHT_WORKSPACE_MIN_WIDTH,
+            max: getRightWorkspaceMaxWidth({ shellWidth, activityRailWidth: activityRailOffset, navigatorWidth: visibleSessionListWidth }),
+            onChange: width => {
+              lastExpandedRightWorkspaceWidthRef.current = width
+              latestRightWorkspaceWidthRef.current = width
+              setRightWorkspaceWidth(width)
+              storage.set(storage.KEYS.rightWorkspaceWidth, width)
+            },
+          }}
           onClose={handleToggleRightWorkspace}
           panelRef={navigatorPanelRef}
           capabilities={rightWorkspaceCapabilities}

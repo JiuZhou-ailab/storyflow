@@ -431,13 +431,7 @@ function SessionBatchActionsPanel() {
     )
 
     selectedMetas.forEach(meta => {
-      const labels = meta.labels || []
-      const hasLabel = labels.some(entry => extractLabelId(entry) === labelId)
-      const filtered = labels.filter(entry => extractLabelId(entry) !== labelId)
-      const nextLabels = allHaveLabel
-        ? filtered
-        : (hasLabel ? labels : [...labels, labelId])
-      onSessionLabelsChange(meta.id, nextLabels)
+      onSessionLabelsChange(meta.id, { action: allHaveLabel ? 'removeById' : 'add', entry: labelId })
     })
   }, [selectedMetas, onSessionLabelsChange])
 
