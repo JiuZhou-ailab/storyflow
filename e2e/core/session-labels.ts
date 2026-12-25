@@ -166,7 +166,7 @@ try {
             await waitFor(live, `document.activeElement.closest('[role=dialog]')?.querySelector('[role=grid]')`)
             await key('Escape', 27)
             await waitFor(live, `!document.querySelector('[role=grid]') &&
-              document.activeElement === document.querySelector('[role=dialog][data-state=open] button:has(.lucide-calendar-days)')`)
+              Array.from(document.querySelectorAll('[role=dialog][data-state=open] button:has(.lucide-calendar-days)')).includes(document.activeElement)`)
             await key('Escape', 27)
             break
           case 'cancel':
@@ -235,6 +235,8 @@ try {
     await switchSession(otherId)
     await waitForDisk(id, expected)
     await waitForDisk(otherId, ['due::2026-01-10', 'a'])
+    const expectedWrites = JSON.stringify(expected) === JSON.stringify(['due::2026-01-10', 'a']) ? [] : [expected]
+    assert.deepEqual(await evalOn(live, 'window.labelWrites'), expectedWrites, 'Session switch must write a complete date exactly once')
   }
 
   // Enter is an explicit confirmation, so it saves the date recognized by the

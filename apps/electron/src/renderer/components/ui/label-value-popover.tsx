@@ -17,6 +17,7 @@ import { Calendar } from './calendar'
 import { cn } from '@/lib/utils'
 import { parseDate } from 'chrono-node'
 import { format, parse } from 'date-fns'
+import { dispatchFocusInputEvent } from '@/components/app-shell/input/focus-input-events'
 import type { LabelConfig } from '@craft-agent/shared/labels'
 
 export interface LabelValuePopoverProps {
@@ -55,6 +56,7 @@ export function LabelValuePopover({
   const [calendarOpen, setCalendarOpen] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const removeButtonRef = React.useRef<HTMLButtonElement>(null)
+  const calendarTriggerRef = React.useRef<HTMLButtonElement>(null)
 
   const edited = React.useRef(false)
   const closing = React.useRef(false)
@@ -174,6 +176,11 @@ export function LabelValuePopover({
       }
     }
     onOpenChange(false)
+    if (!sessionId) {
+      // A list-row update can unmount the popover before Radix emits
+      // onCloseAutoFocus. Restore focus while the current input is mounted.
+      dispatchFocusInputEvent({})
+    }
   }
   closeRef.current = close
 
@@ -236,8 +243,12 @@ export function LabelValuePopover({
         className="w-56 p-0"
         onEscapeKeyDown={e => {
           e.preventDefault()
-          if (calendarOpen) setCalendarOpen(false)
-          else close('cancel')
+          if (calendarOpen) {
+            setCalendarOpen(false)
+            requestAnimationFrame(() => calendarTriggerRef.current?.focus())
+          } else {
+            close('cancel')
+          }
         }}
         onOpenAutoFocus={handleOpenAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
@@ -270,6 +281,7 @@ export function LabelValuePopover({
                 <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
                   <PopoverTrigger asChild>
                     <button
+                      ref={calendarTriggerRef}
                       type="button"
                       aria-label="Select date"
                       className={cn(
@@ -287,6 +299,10 @@ export function LabelValuePopover({
                     side="top"
                     align="end"
                     sideOffset={8}
+                    onCloseAutoFocus={event => {
+                      event.preventDefault()
+                      calendarTriggerRef.current?.focus()
+                    }}
                   >
                     <Calendar
                       mode="single"

@@ -33,9 +33,6 @@ export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }:
         tabIndex={0}
         className="shrink-0 h-[18px] max-w-[120px] px-1.5 text-[10px] font-medium rounded flex items-center whitespace-nowrap gap-0.5 cursor-pointer"
         onMouseDown={(e) => { e.stopPropagation(); e.preventDefault() }}
-        // The session row also handles click to open a session. Keep a badge
-        // click scoped to its editor instead of changing the active session.
-        onClick={(e) => e.stopPropagation()}
         style={color ? {
           backgroundColor: `color-mix(in srgb, ${color} 6%, transparent)`,
           color: `color-mix(in srgb, ${color} 75%, var(--foreground))`,
