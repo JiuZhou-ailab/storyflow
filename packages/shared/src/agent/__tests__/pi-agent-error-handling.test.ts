@@ -423,4 +423,62 @@ describe('PiAgent subprocess error handling', () => {
 
     agent.destroy()
   })
+
+  it('does not surface an empty manual compaction result after stop', async () => {
+    const agent = new PiAgent(createConfig())
+    ;(agent as any).ensureSubprocess = async () => {}
+    let compactSent!: () => void
+    const compact = new Promise<void>(resolve => { compactSent = resolve })
+    ;(agent as any).send = (message: { type: string }) => {
+      if (message.type === 'compact') compactSent()
+    }
+
+    const collecting = (async () => {
+      const events = []
+      for await (const event of agent.chat('/compact')) events.push(event)
+      return events
+    })()
+
+    await compact
+    agent.forceAbort(AbortReason.UserStop)
+    ;(agent as any).handleLine(JSON.stringify({
+      type: 'compact_result',
+      id: 'compact-1',
+      success: false,
+      errorMessage: 'Compaction failed: summary is empty',
+    }))
+
+    expect(await collecting).toEqual([])
+    agent.destroy()
+  })
+
+  it('still reports an empty manual compaction result without stop', async () => {
+    const agent = new PiAgent(createConfig())
+    ;(agent as any).ensureSubprocess = async () => {}
+    let compactSent!: () => void
+    const compact = new Promise<void>(resolve => { compactSent = resolve })
+    ;(agent as any).send = (message: { type: string }) => {
+      if (message.type === 'compact') compactSent()
+    }
+
+    const collecting = (async () => {
+      const events = []
+      for await (const event of agent.chat('/compact')) events.push(event)
+      return events
+    })()
+
+    await compact
+    ;(agent as any).handleLine(JSON.stringify({
+      type: 'compact_result',
+      id: 'compact-1',
+      success: false,
+      errorMessage: 'Compaction failed: summary is empty',
+    }))
+
+    expect(await collecting).toEqual([
+      { type: 'error', message: 'Compaction failed: summary is empty' },
+      { type: 'complete' },
+    ])
+    agent.destroy()
+  })
 })

@@ -1353,6 +1353,54 @@ describe('PiEventAdapter', () => {
       }]);
     });
 
+    it('should hide a preflight stale failure but keep a failure from this turn', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([]);
+
+      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
+    });
+
+    it('should expire an aborted-compaction suppression at settlement', () => {
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: true,
+        reason: 'overflow',
+      } as any))).toEqual([]);
+      collect(adapter.adaptEvent({ type: 'agent_settled' } as any));
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toHaveLength(1);
+    });
+
     it('should emit status for auto_retry_start', () => {
       const events = collect(adapter.adaptEvent({
         type: 'auto_retry_start',
