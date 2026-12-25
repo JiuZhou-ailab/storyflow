@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { openFixtureProjectExpression } from '../perf/navigation'
+import { expandFixtureProjectExpression } from '../perf/navigation'
 import { evalOn, launchApp, waitFor, type LaunchedApp } from '../perf/launch'
 
 const fixture = mkdtempSync(join(tmpdir(), 'storyflow-sidebar-browser-'))
@@ -63,14 +63,12 @@ try {
   await waitForVisibility(false)
   await evalOn(live, `${panes}.focus("${instance}")`)
   await waitForVisibility(true)
-  await click('[data-panel-role=right-workspace-header] button[aria-expanded=true]')
+  await click('[data-testid=collapse-right-workspace]')
   await waitForVisibility(false)
   await click('button[data-testid="expand-right-workspace"]')
   await waitForVisibility(true)
   const conversations = '[data-testid="activity-project-conversations"]'
-  if (!await evalOn(live, `document.querySelector('${conversations}') !== null`)) {
-    await evalOn(live, openFixtureProjectExpression('writing'))
-  }
+  await evalOn(live, expandFixtureProjectExpression('writing'))
   await click(`${conversations} [data-session-id]:not([data-session-id="${sessionId}"]) button`)
   await waitForVisibility(false)
   const other = await waitForTab(t => t.isVisible && !!t.boundSessionId && t.boundSessionId !== sessionId)

@@ -228,11 +228,13 @@ try {
   assert.ok(menuLabels.some((l) => l === t('common.close')), `Context menu has Close: ${menuLabels}`)
   assert.ok(menuLabels.some((l) => l === t('tabStrip.closeOthers')), `Context menu has Close Others: ${menuLabels}`)
   assert.ok(menuLabels.some((l) => l === t('tabStrip.closeAll')), `Context menu has Close All: ${menuLabels}`)
-  assert.ok(menuLabels.some((l) => /Finder|文件管理器|Explorer/.test(l)), `Context menu has Reveal in Finder: ${menuLabels}`)
+  const fileManager = process.platform === 'darwin' ? 'Finder' : process.platform === 'win32' ? 'Explorer' : 'File Manager'
+  const revealLabel = t('chat.showInFileManager', { fileManager })
+  assert.ok(menuLabels.includes(revealLabel), `Context menu has Reveal in Finder: ${menuLabels}`)
   await saveShot(live, 'after-03-tabs-context-menu.png')
 
   // Click "在 Finder 中显示"
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => /Finder|文件管理器|Explorer/.test(el.textContent || '')).click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => el.textContent.trim() === ${JSON.stringify(revealLabel)}).click()`)
   await sleep(100)
   const revealed = await live.cdp.send('Runtime.evaluate', { contextId: preload.id, expression: 'globalThis.__revealedPaths', returnByValue: true }, live.sid)
   assert.deepEqual(revealed.result.value, [activeTabCenter.path], 'Reveal in Finder sends exact file path')

@@ -1,6 +1,7 @@
 // input: Isolated Electron fixture and real sidebar drag/button events
 // output: Native bidirectional drag, sidebar cursors, project ownership, and persisted pin/order checks
 // pos: Offline regression for the global conversation rail
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -129,12 +130,15 @@ try {
   assert.ok(freeOrder.indexOf(freeIds[0]!) > freeOrder.indexOf(freeIds[1]!), 'Free sessions must also reorder')
   console.log('PASS: native bidirectional drag, persisted order/unpin, default cursors, project badge, and free-chat exclusion')
   // Exercise clipboard success/failure without replacing the user's system clipboard.
+  const { literal } = await rendererLanguage(app)
   for (const fail of [false, true]) {
     await evalOn(app, `navigator.clipboard.writeText=async text=>{window.__inviteLink=text; if(${fail}) throw new Error('Clipboard denied')}`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-profile"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`)
     await waitFor(`!!document.querySelector('[data-tutorial="activity-invite-friends"]')`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-invite-friends"]').click()`)
-    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast][data-type="${fail ? 'error' : 'success'}"]')).some(e=>${fail ? "e.textContent.includes('https://story.zjding.com/')" : "!!e.textContent"})`)
+    const message = literal(fail ? 'toast.copyFailed' : 'rail.inviteCopied')
+    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast][data-type="${fail ? 'error' : 'success'}"]'))
+      .some(e => e.textContent.includes(${message}) && (!${fail} || e.textContent.includes('https://story.zjding.com/')))`)
     assert.equal(await evalOn(app, `window.__inviteLink`), 'https://story.zjding.com/')
   }
   await evalOn(app, `delete navigator.clipboard.writeText`)
