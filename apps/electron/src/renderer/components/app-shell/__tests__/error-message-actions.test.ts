@@ -11,26 +11,33 @@ import {
 describe('redactErrorDetails', () => {
   const secret = 'FAKE_TEST_ONLY_SECRET'
 
-  it('redacts credential fields, prefixed names, URLs, JWTs, and platform keys', () => {
-    const samples = [
-      `MY_OPENAI_API_KEY=${secret}`, `x-my-corp-api-key: ${secret}`, `"2nd_api_key":"${secret}"`,
-      `APP_CLIENT_SECRET=${secret}`, `aws_secret_access_key=${secret}`, `Authorization: Bearer ${secret}`,
-      `cookie: a=${secret}; b=${secret}`, `https://user:${secret}@host.example/path`,
-      `x://${secret}:${secret}@h`, `${'s'.repeat(40)}://u:${secret}@h`,
-      `api_key=${secret}`, `eyJ${'a'.repeat(20)}.${'b'.repeat(20)}.${'c'.repeat(20)}`,
-      `AIza${'A'.repeat(20)}`, `ghp_${'a'.repeat(20)}`,
+  it('masks every credential regardless of its neighbors or order', () => {
+    const values = [
+      ['MY_OPENAI_API_KEY=' + secret, 'MY_OPENAI_API_KEY=[REDACTED]'],
+      ['x://user:' + secret + '@db.example/', 'x://[REDACTED]@db.example/'],
+      ['eyJtest.payload.' + secret, '[REDACTED]'],
+      ['ghp_' + secret, '[REDACTED]'],
     ]
-    for (const sample of samples) expect(redactErrorDetails(sample)).not.toContain(secret)
+    for (const [first, maskedFirst] of values) {
+      for (const [second, maskedSecond] of values) {
+        expect(redactErrorDetails(first + ' then ' + second)).toBe(maskedFirst + ' then ' + maskedSecond)
+      }
+    }
   })
 
-  it('redacts mixed credentials in either order and across log syntaxes', () => {
+  it('recognizes platform key formats without consuming surrounding text', () => {
+    for (const prefix of ['sk-', 'sf-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_',
+      'xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-', 'AIza', 'AKIA']) {
+      expect(redactErrorDetails('log-' + prefix + secret + ' status=403')).toBe('log-[REDACTED] status=403')
+    }
+  })
+
+  it('handles adjacent credential names and quoted or compound values', () => {
     const secondSecret = 'FAKE_TEST_ONLY_SECOND_SECRET'
     const samples = [
-      `api_key=${secret} then ghp_${'a'.repeat(20)}`,
-      `ghp_${'a'.repeat(20)} then api_key=${secret}`,
       `api_key: access_token: ${secret}`,
       `invalid_token: api_key: ${secret}`,
-      `csrf_token: pass${'word'}: ${secret}`,
+      `csrf_token: password: ${secret}`,
       `{"api_key":"${secret}","access_token":"${secondSecret}"}`,
       `{\\"api_key\\":\\"${secret}\\"}`,
       `https://${secret}@host.example/path`,
@@ -39,12 +46,15 @@ describe('redactErrorDetails', () => {
       `myApiKey=${secret}`, `OPENAIAPIKEY=${secret}`, `MY_TOKEN=${secret}`, `APP_SECRET=${secret}`,
       `Bearer ${secret}${secondSecret}`, `Authorization: Basic ${secret}`,
       `set-cookie: a=${secret}; b=${secondSecret}`,
+      `access_token: Bearer ${secret}`, `Bearer: ${secret}`,
       `api_key=expected-${secret}`,
     ]
     for (const sample of samples) {
       const safe = redactErrorDetails(sample)
-      expect(safe).not.toContain(secret)
-      expect(safe).not.toContain(secondSecret)
+      expect(safe).toContain('[REDACTED]')
+      for (const value of [secret, secondSecret]) {
+        if (sample.includes(value)) expect(safe).not.toContain(value)
+      }
     }
   })
 
@@ -53,40 +63,100 @@ describe('redactErrorDetails', () => {
       'max_completion_token: 4096', 'pad_token: 0', '"next_page_token": null',
       'Unexpected key: temperature', 'Unrecognized key: "max_tokens"',
       'Invalid token: expected string', 'invalid_token: The access token expired',
+      'control_token: 7', 'mask_token: "<mask>"', 'stop_token: null', '{"token":null}',
+      'token: false', 'token: true', 'token: ""', 'token: 4096', 'session cookie: missing',
+      'Missing bearer token', 'bearer authentication required', 'Secret: not found',
+      'Unexpected token: "name"', 'Unexpected token : in JSON', 'Unexpected token: }',
+      'See https://example.org/doc:7 or mail support@example.org', 'task-list: update',
     ].join('\n')
     expect(redactErrorDetails(text)).toBe(text)
-    expect(redactErrorDetails('session cookie: missing')).toBe('session cookie: missing')
-    expect(redactErrorDetails('token: 4096')).toBe('token: 4096')
   })
 
-  it('keeps each large-input shape linear as it doubles', () => {
-    const shapes = [
-      'a-', 'a://', 'a://b:c@', '"', '\\"', ' ', '\n', 'eyJ-', 'eyJ.', ':', '=',
-      'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
-      'cookie: a\n', 'sk-', 'authorization: ',
-    ]
-    const make = (shape: string, size: number) => shape.repeat(Math.ceil(size / shape.length)).slice(0, size)
-    for (const shape of shapes) {
-      const short = make(shape, 16 * 1024)
-      const long = make(shape, 64 * 1024)
-      const shortStart = performance.now()
-      redactErrorDetails(short)
-      const shortElapsed = performance.now() - shortStart
-      const longStart = performance.now()
-      redactErrorDetails(long)
-      const longElapsed = performance.now() - longStart
-      expect(longElapsed).toBeLessThan(shortElapsed * 20 + 500)
-      expect(longElapsed).toBeLessThan(1000)
+  it('does not exempt a field merely because it often holds diagnostic values', () => {
+    for (const name of ['pad_token', 'next_page_token', 'invalid_token', 'unk_token', 'pwd']) {
+      expect(redactErrorDetails(name + ': ' + secret)).toBe(name + ': [REDACTED]')
     }
   })
 
-  it('redacts a value beyond the preview boundary in linear time', () => {
-    const text = `${'a-'.repeat(25_000)} api_key=${secret} ${'b-'.repeat(25_000)}`
-    const started = performance.now()
-    const safe = redactErrorDetails(text)
-    const elapsed = performance.now() - started
-    expect(safe).not.toContain(secret)
-    expect(elapsed).toBeLessThan(200)
+  const shapes = [
+    'a-', 'a://', 'a://b:c@', '"', '\\"', ' ', '\n', 'eyJ-', 'eyJ.', ':', '=',
+    'a=', 'a:', 'api_key=a ', 'api_key= ', 'a b ', '"a":', 'token:', 'api_key="',
+    'cookie: a\n', 'sk-', 'authorization: ',
+  ]
+
+  it.each(shapes)('scans repeated %j in linear time through 320 KiB', shape => {
+    const inputs = [80, 160, 320].map(kib => {
+      const size = kib * 1024
+      return shape.repeat(Math.ceil(size / shape.length)).slice(0, size)
+    })
+    // Interleave sizes and compare CPU time to keep scheduling pauses out of
+    // the growth ratio. Check the latency budget separately in wall time.
+    const cpu = inputs.map(() => [] as number[])
+    const wall: number[] = []
+    for (const input of inputs) redactErrorDetails(input)
+    for (let run = 0; run < 5; run++) {
+      inputs.forEach((input, i) => {
+        const before = process.cpuUsage()
+        const start = performance.now()
+        redactErrorDetails(input)
+        const elapsed = performance.now() - start
+        const { user, system } = process.cpuUsage(before)
+        cpu[i].push((user + system) / 1000)
+        if (i === 2) wall.push(elapsed)
+      })
+    }
+    const median = (samples: number[]) => samples.sort((a, b) => a - b)[2]
+    const [small, medium, large] = cpu.map(median)
+    expect(medium).toBeLessThan(small * 3.25 + 1)
+    expect(large).toBeLessThan(medium * 3.25 + 1)
+    expect(median(wall)).toBeLessThan(200)
+  })
+
+  it('redacts each credential form across surrounding contexts', () => {
+    const forms = [
+      `api_key=${secret}`, `api_key = ${secret}`, `api_key: ${secret}`, `_api_key=${secret}`,
+      `2nd_api_key=${secret}`, `--api-key=${secret}`, `--api-key ${secret}`, `API key: ${secret}`, `password=${secret}`,
+      `sk-${secret}`, `eyJ${'a'.repeat(20)}.${'b'.repeat(20)}.${secret}`, `Bearer ${secret}${secret}`,
+      `Authorization: Bearer ${secret}`, `https://u:${secret}@h.example/x`,
+      `https://h.example/x?a=1&key=${secret}`, `https://h.example/x?access_token=${secret}`,
+      `cookie: a=${secret}`, `{"api_key": "${secret}"}`, `{'api_key': '${secret}'}`,
+      `api_key=["${secret}"]`, `key-sk-${secret}`,
+      `x-my-corp-api-key: ${secret}`, `APP_CLIENT_SECRET=${secret}`, `aws_secret_access_key=${secret}`,
+      `API key provided: ${secret}`, `Basic ${secret}`, `Authorization: Token ${secret}`,
+      `${'s'.repeat(60)}+v2://:${secret}@cache.example`, `api_key="value with spaces ${secret}"`,
+      `api_key=["first", "${secret}"]`, `set-cookie: token=first; data=${secret}`,
+    ]
+    const wrappers = [
+      (value: string) => value,
+      (value: string) => `warning "${value}" end`,
+      (value: string) => `request '${value}' end`,
+      (value: string) => `{"error": {"message": ${JSON.stringify(`cannot send ${value}`)}}}`,
+      (value: string) => `{"error":{"message":${JSON.stringify(`cannot send ${value}`)}}}`,
+      (value: string) => JSON.stringify({ e: JSON.stringify({ m: `bad ${value}` }) }),
+      (value: string) => `wasn't accepted, retry ${value}`,
+      (value: string) => `log "incomplete ${value}`,
+      (value: string) => `(${value})`,
+      (value: string) => `错误：${value}。`,
+      (value: string) => `\`${value}\``,
+      (value: string) => `line1\n${value}\nline3`,
+      (value: string) => `https://h.example/a?b=1 ${value}`,
+      (value: string) => `status: 429, ${value}`,
+      (value: string) => `token=opaque123 ${value}`,
+    ]
+    for (const form of forms) {
+      for (const wrap of wrappers) {
+        const text = wrap(form)
+        expect(text).toContain(secret)
+        expect(redactErrorDetails(text), text).not.toContain(secret)
+      }
+    }
+  })
+
+  it('redacts the entire value before slicing a preview at character 200', () => {
+    const prefix = 'x'.repeat(184) + ' api_key='
+    const safe = redactErrorDetails(prefix + secret + ' end')
+    expect(safe.slice(0, 200)).toBe((prefix + '[REDACTED]').slice(0, 200))
+    expect(safe).toBe(prefix + '[REDACTED] end')
   })
 })
 

@@ -22,8 +22,12 @@ export function ErrorMessage({
 }) {
   const { t } = useTranslation()
   const hasDetails = (message.errorDetails && message.errorDetails.length > 0) || message.errorOriginal
-  const body = redactErrorDetails(getErrorMessageBody(message))
-  const original = message.errorOriginal ? redactErrorDetails(message.errorOriginal) : undefined
+  const title = message.errorTitle && redactErrorDetails(message.errorTitle)
+  const body = getErrorMessageBody({ content: redactErrorDetails(message.content), errorTitle: title })
+  const original = React.useMemo(
+    () => message.errorOriginal && redactErrorDetails(message.errorOriginal),
+    [message.errorOriginal],
+  )
   const details = message.errorDetails?.map(redactErrorDetails)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const [retrying, setRetrying] = React.useState(false)
@@ -43,7 +47,7 @@ export function ErrorMessage({
         } as React.CSSProperties}
       >
         <div className="text-xs text-destructive/50 mb-0.5 font-semibold">
-          {message.errorTitle || t('common.error')}
+          {title || t('common.error')}
         </div>
         <p className="text-sm text-destructive">{body}</p>
 
@@ -66,7 +70,7 @@ export function ErrorMessage({
                 }}
                 className="text-xs px-2 py-0.5 rounded border border-destructive/20 text-destructive/70 hover:text-destructive hover:border-destructive/40 transition-colors"
               >
-                {action.label}{action.action === 'open_url' ? ' ↗' : ''}
+                {redactErrorDetails(action.label)}{action.action === 'open_url' ? ' ↗' : ''}
               </button>
             ))}
           </div>
@@ -88,7 +92,7 @@ export function ErrorMessage({
                 {details?.map((detail, i) => (
                   <div key={i}>{detail}</div>
                 ))}
-                {original && !details?.some(d => d.includes('Raw error:')) && (
+                {original && (
                   <details className="group/raw mt-1">
                     <summary className="cursor-pointer">
                       {t('chat.rawError')} <span className="group-open/raw:hidden">{original.slice(0, 200)}{original.length > 200 ? '…' : ''}</span>
