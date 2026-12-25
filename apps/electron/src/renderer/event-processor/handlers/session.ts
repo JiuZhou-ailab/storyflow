@@ -575,7 +575,7 @@ export function handleUserMessage(
   const { message, status } = event
   const nextIsQueued = status === 'queued'
   const nextIsProcessing = nextIsQueued
-    ? session.isProcessing
+    ? !event.waitingForStop && session.isProcessing
     : status === 'accepted' || status === 'processing'
 
   // Find existing message by ID match (backend ID, optimistic ID, or content+timestamp fallback)

@@ -22,7 +22,6 @@ import { generateMessageId } from '@craft-agent/shared/protocol'
 import type { Message } from '@craft-agent/core/types'
 import type { SessionStatus } from '@craft-agent/shared/sessions'
 import { readFileAttachment } from '@craft-agent/shared/utils'
-import { releaseBrowserOwnershipOnForcedStop } from '@craft-agent/server-core/domain'
 import {
   canAutoEnableSource,
   capPermissionMode,
@@ -45,7 +44,6 @@ export interface WireAgentCallbacksDeps {
   sendEvent(event: SessionEvent, workspaceId?: string): void
   persistSession(managed: ManagedSession): void
   monotonic(): number
-  setProcessing(managed: ManagedSession, processing: boolean): void
   getBrowserPaneManager(): IBrowserPaneManager | null
   hasActiveAdminRememberApproval(sessionId: string, commandHash: string): boolean
   privilegedExecutionBroker: PrivilegedExecutionBroker
@@ -241,26 +239,18 @@ export function wireAgentCallbacks(
     managed.pendingAuthRequestId = request.requestId
     managed.pendingAuthRequest = request
 
-    // Interrupt execution (like SubmitPlan)
-    if (managed.isProcessing && managed.agent) {
-      getSessionLog().info(`Interrupting for auth request in session ${managed.id}`)
-      managed.agent.interruptForHandoff(AbortReason.AuthRequest)
-      deps.setProcessing(managed, false)
-
-      // Release browser overlay + session binding because the agent is paused awaiting user auth.
-      void releaseBrowserOwnershipOnForcedStop(deps.getBrowserPaneManager(), managed.id)
-
-      // Send complete event so renderer knows processing stopped (include tokenUsage for real-time updates)
-      deps.sendEvent({ type: 'complete', sessionId: managed.id, tokenUsage: managed.tokenUsage }, managed.workspace.id)
-    }
-
-    // Emit auth_request event to renderer
-    deps.sendEvent({
+    // The renderer treats auth_request as a pause. Return from the tool
+    // callback immediately, but publish that pause only once Pi has stopped.
+    const publish = () => deps.sendEvent({
       type: 'auth_request',
       sessionId: managed.id,
       message: authMessage,
-      request: request,
+      request,
     }, managed.workspace.id)
+    if (managed.isProcessing) managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+    const pending = managed.agent?.waitForNativeTurn()
+    if (pending) void pending.then(publish)
+    else publish()
 
     // Persist session state
     deps.persistSession(managed)

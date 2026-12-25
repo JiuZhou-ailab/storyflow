@@ -98,16 +98,6 @@ describe('interaction perf contracts (ADR-0001 CI proxy)', () => {
     expect(appSource).not.toContain('setTimeout(() => handleInputChange(session.id, params.input!), 100)')
   })
 
-  it('scopes pending plan recovery to the session lifecycle', () => {
-    expect(freeFormInputSource).toContain('const onSubmitRef = React.useRef(onSubmit)')
-    expect(freeFormInputSource).toContain('onSubmitRef.current(executionMessage, undefined)')
-    expect(freeFormInputSource).toMatch(
-      /Reload recovery:[\s\S]*?React\.useEffect\([\s\S]*?\}, \[sessionId\]\)/,
-    )
-    expect(freeFormInputSource.match(/'craft:compaction-complete'/g)).toHaveLength(2)
-    expect(freeFormInputSource).not.toContain('await new Promise(resolve => setTimeout(resolve, 100))')
-  })
-
   it('does not refetch the global model catalog after a session model mutation', () => {
     const modelChangeHandler = chatPageSource.slice(
       chatPageSource.indexOf('const handleModelChange'),

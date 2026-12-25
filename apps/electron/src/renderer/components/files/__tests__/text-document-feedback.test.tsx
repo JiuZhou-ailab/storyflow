@@ -68,15 +68,6 @@ it('keeps the original reason for unrecognized failures', () => {
   expect(bar({ error: 'Error: Invalid Unicode' })).toContain('Error: Invalid Unicode')
 })
 
-it('counts plain text literally and excludes Markdown markers and hidden headers in source', () => {
-  expect(bar({ content: '*甲* 乙……' })).toContain('总字数 5')
-  expect(bar({ content: '---\ntitle: A\n---\n# 甲\n\n**乙**……' }, '/chapter.md')).toContain('总字数 3')
-  expect(bar({ content: '' })).toContain('总字数 0')
-  expect(bar({ loading: true })).not.toContain('总字数')
-  expect(bar({ error: 'missing' })).not.toContain('总字数')
-  expect(bar({ content: '第一页', page: { index: 0, count: 3 } })).not.toContain('总字数')
-})
-
 it('distinguishes external document, archive, video and unknown formats', async () => {
   const { externalFileIcon } = await import('../external-file-icon')
   const { FileText, FileArchive, FileVideo, File } = await import('lucide-react')

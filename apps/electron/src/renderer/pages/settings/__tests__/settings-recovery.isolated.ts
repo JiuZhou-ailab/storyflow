@@ -3,12 +3,26 @@
 // pos: Renderer integration tests without a real user profile or updater
 
 import { beforeAll, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+// Render the exact bindings from the settings overlay without booting the workspace.
+const settings = readFileSync(new URL('../AiSettingsPage.tsx', import.meta.url), 'utf8')
+const wizardElement = settings.match(/<OnboardingWizard[\s\S]*?\/>/)![0]
+
+const main = readFileSync(new URL('../../../main.tsx', import.meta.url), 'utf8')
+const bootstrap = main.slice(main.indexOf('function AppLoadingFallback'), main.indexOf('function Root()'))
+
 const entry = `
+  import React from 'react'
+  import { useTranslation } from 'react-i18next'
+  ${bootstrap}
+  import { OnboardingWizard } from '@/components/onboarding/OnboardingWizard'
+  import { useOnboarding } from '@/hooks/useOnboarding'
+  import { CredentialsStep } from '@/components/onboarding/CredentialsStep'
   import { createRoot } from 'react-dom/client'
   import { initReactI18next } from 'react-i18next'
   import { setupI18nLazy } from '@craft-agent/shared/i18n/lazy'
@@ -81,6 +95,104 @@ const entry = `
       installUpdate: async () => { throw Error('Update cancelled: unsaved document') },
     }
     const fields = () => all('textarea')
+    if (scenario === 'bootstrap') {
+      let notify, subscriptions = 0, reads = 0
+      api.onClientAuthStateChanged = fn => { subscriptions++; notify = fn; return () => { notify = null } }
+      api.getClientAuthState = async () => {
+        if (++reads === 1) throw Error('offline')
+        return new Promise(resolve => { release = resolve })
+      }
+      root.render(<ClientAuthBootstrap>workspace</ClientAuthBootstrap>)
+      const retry = () => button(i18n.t('common.retry'))
+      await until(() => text().includes('offline') && retry(), 'retry after error')
+      retry().click()
+      await until(() => reads === 2 && !retry(), 'retry pending')
+      const stale = release
+      await wait(5100)
+      await until(retry, 'retry after timeout')
+      retry().click()
+      await until(() => reads === 3, 'third read')
+      check(subscriptions === 1, 'stable subscription')
+      notify({ required: false })
+      await until(() => text() === 'workspace', 'auth event during retry')
+      stale({ required: true })
+      release({ required: true })
+      await wait(50)
+      check(text() === 'workspace', 'late reads ignored')
+    }
+    if (scenario === 'gitBash') {
+      let checks = 0
+      api.checkGitBash = async () => { checks++; return { platform: 'win32', found: false } }
+      api.browseForGitBash = async () => 'bad-path'
+      api.setGitBashPath = async path => ({ success: path === 'bash.exe', error: 'invalid fixture' })
+      api.onClaudeOAuthCompleted = () => () => {}
+      function Setup() {
+        const apiSetupOnboarding = useOnboarding({ onComplete() {} })
+        const isDirectEdit = false, editInitialValues = undefined, handleApiSetupFinish = () => {}
+        return (${wizardElement})
+      }
+      root.render(<Setup />)
+      const action = name => button(i18n.t('onboarding.gitBash.' + name))
+      await until(() => action('recheck'), 'Windows warning')
+      action('recheck').click()
+      await until(() => checks === 2 && action('browse'), 'recheck Git Bash')
+      action('browse').click()
+      await until(() => action('useThisPath'), 'browse path')
+      action('useThisPath').click()
+      await until(() => text().includes('invalid fixture'), 'path error')
+      edit(all('input')[0], 'bash.exe')
+      await until(() => !text().includes('invalid fixture'), 'clear path error')
+      action('useThisPath').click()
+      await until(() => document.querySelector('#api-key'), 'continue with valid path')
+    }
+    if (scenario === 'reset') {
+      let wizard
+      api.checkGitBash = async () => ({ platform: 'darwin', found: true })
+      api.clearClaudeOAuthState = async () => {}
+      api.onClaudeOAuthCompleted = () => () => {}
+      api.testLlmConnectionSetup = () => new Promise(resolve => { release = resolve })
+      api.setupLlmConnection = async data => { writes.push(data.slug); return { success: true } }
+      function Harness() {
+        wizard = useOnboarding({ onComplete() {} })
+        return wizard.state.step
+      }
+      root.render(<Harness />)
+      await until(() => wizard && !wizard.state.isCheckingGitBash, 'ready')
+      const pending = wizard.handleSubmitCredential({ apiKey: 'fixture' })
+      wizard.reset()
+      release({ success: true })
+      await pending
+      await wait(30)
+      check(!writes.length && text() === 'credentials', 'discard closed validation')
+    }
+    if (scenario === 'tiers' || scenario === 'defaultModel') {
+      const pending = {}
+      api.getPiProviderModels = provider => new Promise(resolve => { pending[provider] = resolve })
+      const models = ['pi/a', 'pi/b', 'pi/c']
+      const respond = (provider, ids) => pending[provider]({ models: ids.map(id => ({ id, name: id })) })
+      root.render(<CredentialsStep apiSetupMethod="pi_api_key" status="idle" onBack={() => {}}
+        editInitialValues={{ activePreset: 'groq', baseUrl: 'https://api.groq.com/openai/v1', models, defaultModel: 'pi/b' }}
+        onSubmit={data => writes.push(data)} />)
+      await until(() => pending.groq, 'Groq pending')
+      const submit = () => all('form')[0].requestSubmit()
+      if (scenario === 'tiers') {
+        edit(document.querySelector('#base-url'), 'https://api.deepseek.com')
+        await until(() => pending.deepseek, 'DeepSeek pending')
+        submit()
+        check(!writes.length && document.querySelector('[form=api-key-form]').disabled, 'locked while loading')
+        respond('deepseek', ['pi/deep'])
+        await until(() => text().includes('pi/deep'), 'DeepSeek loaded')
+        respond('groq', models)
+        await wait(50)
+        submit()
+        check(writes[0]?.piAuthProvider === 'deepseek' && writes[0].models.join() === 'pi/deep,pi/deep,pi/deep', 'ignore late Groq')
+      } else {
+        respond('groq', models)
+        await until(() => text().includes('pi/b'), 'tiers loaded')
+        submit()
+        check(writes[0]?.connectionDefaultModel === 'pi/b', 'preserve separate default')
+      }
+    }
     if (scenario === 'profile') {
       root.render(<AiContextSettings />)
       await until(() => button('Retry') && fields().length === 1, 'failed read locked independently')
@@ -189,6 +301,11 @@ beforeAll(async () => {
 }, 30000)
 
 const cases = {
+  bootstrap: 'retries failed and hung startup reads without losing auth events',
+  gitBash: 'wires Git Bash controls in the settings overlay',
+  reset: 'discards validation after closing setup',
+  tiers: 'ignores stale provider models and blocks pending submits',
+  defaultModel: 'retains a selected default independently of tier order',
   language: 'syncs document language on startup and switch',
   profile: 'locks unread profiles, serializes undo and identifies the prompt cutoff',
   draft: 'retains failed instruction drafts across navigation and retries',

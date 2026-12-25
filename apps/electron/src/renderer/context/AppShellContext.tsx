@@ -16,6 +16,7 @@ import { useAtomValue } from 'jotai'
 import type { ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
 import type { ChatOpeningCommand } from '@/components/app-shell/chat-opening'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
+import type { SendReceipt, SessionDrafts } from '@/lib/session-drafts'
 import type { MentionFileReference } from '@/components/ui/mention-menu'
 import type {
   Session,
@@ -68,8 +69,6 @@ export interface AppShellContextType {
   getDraft: (sessionId: string) => string
   /** Get persisted attachment refs (path + name) for a session's draft - no file IO */
   getDraftAttachmentRefs: (sessionId: string) => import('@craft-agent/shared/config').DraftAttachmentRef[]
-  /** Hydrate persisted attachment refs into full FileAttachment objects (async, reads files) */
-  hydrateDraftAttachments: (sessionId: string) => Promise<FileAttachment[]>
   /** All enabled sources for this workspace - provided by AppShell component */
   enabledSources?: LoadedSource[]
   /** All skills for this workspace - provided by AppShell component (for @mentions) */
@@ -95,7 +94,7 @@ export interface AppShellContextType {
 
   // Session callbacks
   onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
-  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & { forceQueuedUserMessage?: boolean }) => SessionSendResult | void | Promise<SessionSendResult | void>
+  onSendMessage: (sessionId: string, message: string, attachments?: FileAttachment[], skillSlugs?: string[], badges?: import('@craft-agent/core').ContentBadge[], options?: Pick<SendMessageOptions, 'oneTimeContext' | 'hideUserMessage'> & SendReceipt & { forceQueuedUserMessage?: boolean; restoreDraftOnRejection?: boolean }) => SessionSendResult | Promise<SessionSendResult>
   onRenameSession: (sessionId: string, name: string, workspaceId?: string) => void
   onFlagSession: (sessionId: string) => void
   onUnflagSession: (sessionId: string) => void
@@ -172,6 +171,9 @@ export interface AppShellContextType {
   // Attachment draft callback — persists attachment refs per session
   onAttachmentsChange: (sessionId: string, attachments: FileAttachment[]) => void
 
+  // Draft owner shared by every panel; settles sends and rewinds after a panel is gone
+  sessionDrafts: SessionDrafts
+
   // Source selection callback (per-session) - provided by AppShell component
   onSessionSourcesChange?: (sessionId: string, sourceSlugs: string[]) => void
 
@@ -210,7 +212,7 @@ export interface AppShellContextType {
   /** Fetch execution history for an automation by ID */
   getAutomationHistory?: (automationId: string) => Promise<import('../components/automations/types').ExecutionEntry[]>
   /** Replay (re-execute) webhook actions for a failed automation */
-  onReplayAutomation?: (automationId: string, event: string) => void
+  onReplayAutomation?: (entry: import('../components/automations/types').ExecutionEntry) => void
 }
 
 interface SessionInteractionActionsContextType {
@@ -237,9 +239,10 @@ const SessionReadActionsContext = createContext<SessionReadActionsContextType | 
 
 interface SessionDraftActionsContextType {
   getDraft: AppShellContextType['getDraft']
-  hydrateDraftAttachments: AppShellContextType['hydrateDraftAttachments']
+  getDraftAttachmentRefs: AppShellContextType['getDraftAttachmentRefs']
   onInputChange: AppShellContextType['onInputChange']
   onAttachmentsChange: AppShellContextType['onAttachmentsChange']
+  sessionDrafts: AppShellContextType['sessionDrafts']
 }
 
 const SessionDraftActionsContext = createContext<SessionDraftActionsContextType | null>(null)
@@ -364,14 +367,16 @@ export function AppShellProvider({
 
   const sessionDraftActions = React.useMemo<SessionDraftActionsContextType>(() => ({
     getDraft: value.getDraft,
-    hydrateDraftAttachments: value.hydrateDraftAttachments,
+    getDraftAttachmentRefs: value.getDraftAttachmentRefs,
     onInputChange: value.onInputChange,
     onAttachmentsChange: value.onAttachmentsChange,
+    sessionDrafts: value.sessionDrafts,
   }), [
     value.getDraft,
-    value.hydrateDraftAttachments,
+    value.getDraftAttachmentRefs,
     value.onInputChange,
     value.onAttachmentsChange,
+    value.sessionDrafts,
   ])
 
   const sessionChatResources = React.useMemo<SessionChatResourcesContextType>(() => ({

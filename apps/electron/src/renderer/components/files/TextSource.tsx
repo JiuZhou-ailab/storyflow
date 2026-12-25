@@ -6,13 +6,11 @@ import { useTranslation } from 'react-i18next'
 import { locateSourceSearch, searchNotice, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
-// The first attempt consumes the jump, even on a miss. A hidden Markdown
-// match still needs its first attempt in source view. Keep offsets in source units.
 export type DocumentSearchRequest = DocumentSearchTarget & {
   onResult: (result: DocumentSearchLocation, source?: string) => void
 }
 
-export function useSourceSearch(content: string, target?: DocumentSearchRequest) {
+export function useSourceSearch(content: string, target?: DocumentSearchRequest | DocumentSearchTarget) {
   return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
 }
 
@@ -30,7 +28,7 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   positions?: SourcePositions
   content: string
   onChange?: (content: string) => void
-  searchTarget?: DocumentSearchRequest
+  searchTarget?: DocumentSearchRequest | DocumentSearchTarget
   label: string
   /** Wrap long lines. Meant for prose; code keeps its columns. */
   wrap?: boolean
@@ -38,8 +36,6 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
   const gutter = useRef<HTMLDivElement>(null)
-  // The document key remounts the textarea before React can overwrite its selection.
-  // Restore without focus, before any explicit search request below.
   useLayoutEffect(() => {
     const element = input.current
     if (!positions || !element) return
@@ -62,14 +58,13 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   }, [positions, label])
 
   const lines = useMemo(() => content.split('\n'), [content])
-  const location = useSourceSearch(content, searchTarget)
+  const location = useSourceSearch(content, searchTarget) ?? null
+  const handledRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!searchTarget || !location || !input.current) return
-    if (searchTarget.result && (
-      searchTarget.result.status !== 'not-visible'
-      || (searchTarget.result.source !== undefined && searchTarget.result.source !== content)
-    )) return
-    searchTarget.onResult(location, content)
+    if (!searchTarget || searchTarget.result || handledRequest.current === searchTarget.requestId) return
+    if (!input.current || !location) return
+    handledRequest.current = searchTarget.requestId
+    if ('onResult' in searchTarget) searchTarget.onResult(location, content)
     if (location.from === undefined || location.to === undefined) return
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
@@ -85,11 +80,11 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
   }, [content, location, searchTarget, wrap])
-  const status = searchNotice(content, location, searchTarget?.result)
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.
   const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`
   const rowStyle = { paddingLeft: `calc(${gutterWidth} + 0.75rem)`, paddingRight: '0.75rem' }
+  const status = searchNotice(content, location ?? undefined, searchTarget?.result)
   return <div className="flex h-full min-h-0 flex-col" data-document-search-state={status}>
     {status && status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${status}`)}</div>}
     <div className="relative flex min-h-0 flex-1 font-mono text-sm leading-6">

@@ -226,7 +226,7 @@ export type SessionEvent =
   | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
   | { type: 'task_completed'; sessionId: string; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; sessionId: string; shellId: string }
-  | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; optimisticMessageId?: string }
+  | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; waitingForStop?: boolean; optimisticMessageId?: string }
   | { type: 'session_flagged'; sessionId: string }
   | { type: 'session_unflagged'; sessionId: string }
   | { type: 'session_pinned'; sessionId: string }
@@ -249,6 +249,8 @@ export type SessionEvent =
   | { type: 'messages_rewound'; sessionId: string; messages: Message[]; draftText?: string }
 
 export interface SendMessageOptions {
+  /** RPC only. Return a pre-ack rejection as data so it survives Electron's context bridge. */
+  reportRejection?: boolean
   skillSlugs?: string[]
   badges?: ContentBadge[]
   optimisticMessageId?: string
@@ -331,6 +333,7 @@ export type SessionCommand =
   | { type: 'setPendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
   | { type: 'markCompactionComplete' }
   | { type: 'markPendingPlanExecutionDispatched' }
+  | { type: 'releasePendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
   | { type: 'clearPendingPlanExecution' }
   | { type: 'sendQueuedMessageNow'; messageId: string }
   | { type: 'removeQueuedMessage'; messageId: string; activeOnly?: true }
@@ -603,6 +606,7 @@ export interface SessionSearchResult {
 }
 
 export interface WorkspaceSearchRequest {
+  documentOffset?: number
   query: string
   requestId?: string
 }
@@ -626,6 +630,8 @@ export interface WorkspaceDocumentSearchHit {
 export type WorkspaceSearchHit = WorkspaceSessionSearchHit | WorkspaceDocumentSearchHit
 
 export interface WorkspaceSearchResponse {
+  remainingDocuments?: number
+  skippedDocuments?: string[]
   status: 'complete' | 'unavailable' | 'cancelled'
   hits: WorkspaceSearchHit[]
   message?: string
@@ -728,6 +734,20 @@ export interface ClaudeOAuthResult {
 export type TestAutomationAction =
   | { type: 'prompt'; prompt: string; llmConnection?: string; model?: string; thinkingLevel?: ThinkingLevel }
   | { type: 'webhook'; url: string; method?: string; headers?: Record<string, string>; bodyFormat?: 'json' | 'form' | 'raw'; body?: unknown; captureResponse?: boolean; auth?: { type: 'basic'; username: string; password: string } | { type: 'bearer'; token: string } }
+
+/** Compare the selected matcher with the current file without persisting a revision. */
+export interface AutomationTarget {
+  event: string
+  /** Only deletion can use an ID-less snapshot. */
+  id?: string
+  snapshot: string
+}
+
+export interface WebhookReplayTarget {
+  ts: number
+  method: string
+  url: string
+}
 
 export interface TestAutomationPayload {
   sessionId?: string

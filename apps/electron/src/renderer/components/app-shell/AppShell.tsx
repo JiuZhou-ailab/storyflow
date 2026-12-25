@@ -79,7 +79,7 @@ import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type Nov
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
 import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
-import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -137,6 +137,7 @@ import { useFocusZone } from "@/hooks/keyboard"
 import { useFocusActions } from "@/context/FocusContext"
 import { createConversationWithFeedback } from "./ActivityRailRows"
 import { hasSessionHistoryContent } from "@/utils/session"
+import { sendNovelWorkspaceMessage } from './novel-workspace-send'
 import type { Session, LoadedSource, LoadedSkill, AutomationFilter, WhatsNewManifest } from "../../../shared/types"
 import {
   ensureSessionMessagesLoadedAtom,
@@ -146,6 +147,7 @@ import {
   sessionMetaAtomFamily,
   sendToWorkspaceAtom,
 } from "@/atoms/sessions"
+import { useSessionSearchTarget } from "@/hooks/useSessionSearchTarget"
 import { sessionListSearchActiveAtom, sessionListSearchQueryAtom } from "@/atoms/session-list-search"
 import { sourcesAtom } from "@/atoms/sources"
 import { skillsAtom } from "@/atoms/skills"
@@ -1018,6 +1020,7 @@ function AppShellContent({
   // Search state for session list
   const [searchActive, setSearchActive] = useAtom(sessionListSearchActiveAtom)
   const [searchQuery, setSearchQuery] = useAtom(sessionListSearchQueryAtom)
+  const { active: locatingHit, setTarget } = useSessionSearchTarget(activeWorkspaceId, focusedSessionId)
   const [globalSearchOpen, setGlobalSearchOpen] = React.useState(false)
   React.useEffect(() => {
     if (openGlobalSearchSignal > 0) {
@@ -1061,7 +1064,7 @@ function AppShellContent({
 
   // Reset match info when search is deactivated
   React.useEffect(() => {
-    if (!searchActive || !searchQuery) {
+    if (!locatingHit && (!searchActive || !searchQuery)) {
       setChatMatchInfo(prev => {
         if (prev.sessionId === null && prev.count === 0 && prev.index === 0) {
           return prev
@@ -1069,7 +1072,7 @@ function AppShellContent({
         return { sessionId: null, count: 0, index: 0 }
       })
     }
-  }, [searchActive, searchQuery])
+  }, [locatingHit, searchActive, searchQuery])
 
   // Filter dropdown: inline search query for filtering statuses/labels in a flat list.
   // When empty, the dropdown shows hierarchical submenus. When typing, shows a flat filtered list.
@@ -1125,7 +1128,7 @@ function AppShellContent({
     automations, automationWorkspace, automationTestResults,
     automationPendingDelete, pendingDeleteAutomation, setAutomationPendingDelete,
     handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, confirmDeleteAutomation,
-    getAutomationHistory, handleReplayAutomation,
+    retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
@@ -1460,10 +1463,10 @@ function AppShellContent({
 
   // Search match navigation (CMD+G next, CMD+SHIFT+G prev)
   useAction('chat.nextSearchMatch', () => chatDisplayRef.current?.goToNextMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
   useAction('chat.prevSearchMatch', () => chatDisplayRef.current?.goToPrevMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
 
   // ESC to stop processing - requires double-press within 1 second
@@ -2592,17 +2595,15 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) {
-      setNovelSearchTarget(target ? {
-        ...target,
-        path: filePath,
-        // Completion belongs to this search across editor remounts and view changes.
-        onResult: (result, source) => setNovelSearchTarget(current => {
-          if (current?.requestId !== target.requestId) return current
-          return { ...current, result: { ...result, source } }
-        }),
-      } : null)
-    }
+    if (selected) setNovelSearchTarget(target ? {
+      ...target,
+      path: filePath,
+      // Completion belongs to this search across editor remounts and view changes.
+      onResult: (result, source) => setNovelSearchTarget(current => {
+        if (current?.requestId !== target.requestId) return current
+        return { ...current, result: { ...result, source } }
+      }),
+    } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
     }
@@ -2710,8 +2711,14 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved(true)) return 'rejected'
-    return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
+    return sendNovelWorkspaceMessage({
+      sessionId,
+      effectiveSessionId,
+      novelWorkspaceRoot,
+      payload: { message, attachments, skillSlugs, badges, options },
+      ensureNovelDocumentSaved,
+      send: payload => onSendMessage(sessionId, payload.message, payload.attachments, payload.skillSlugs, payload.badges, payload.options),
+    })
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 
   const handleSendNovelSelectionToChat = React.useCallback(async (message: string) => {
@@ -2902,7 +2909,10 @@ function AppShellContent({
     }
     reconcileSessionTranscriptWorkingSet(openIds)
     if (session.selected) {
-      void ensureMessagesLoaded(session.selected)
+      // ChatPage handles the shared request's error and retry UI.
+      void ensureMessagesLoaded(session.selected).catch(error => {
+        console.error('[AppShell] Failed to preload session messages:', error)
+      })
     }
   }, [session.selected, panelStack, ensureMessagesLoaded, reconcileSessionTranscriptWorkingSet])
 
@@ -3645,9 +3655,7 @@ function AppShellContent({
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
                         />
                         {writingDocumentStatusNode ? (
-                          <div className="tiptap-editor-status-badge">
-                            <SourceDocumentStatus model={selectedNovelDocumentModel} state={selectedNovelDocumentState} status={writingDocumentStatusNode} />
-                          </div>
+                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
                         ) : null}
                       </div>
                     </>
@@ -4310,6 +4318,7 @@ function AppShellContent({
                             <StyledDropdownMenuSeparator />
                             <StyledDropdownMenuItem
                               onClick={() => {
+                                setTarget(null)
                                 setSearchActive(true)
                               }}
                             >
@@ -4534,6 +4543,7 @@ function AppShellContent({
                 onTestAutomation={handleTestAutomation}
                 onToggleAutomation={handleToggleAutomation}
                 onDuplicateAutomation={handleDuplicateAutomation}
+                onRefresh={refreshAutomations}
                 onDeleteAutomation={handleDeleteAutomation}
                 selectedAutomationId={isAutomationsNavigation(navState) && navState.details ? navState.details.automationId : null}
                 workspaceRootPath={automationWorkspace?.rootPath}
@@ -4725,8 +4735,9 @@ function AppShellContent({
         formatNovelFileTitle={formatGlobalSearchNovelFileTitle}
         onOpenWorkspace={onSelectWorkspace}
         onOpenSession={(workspaceId, sessionId, query) => {
-          setSearchActive(true)
-          setSearchQuery(query)
+          setSearchActive(false)
+          setSearchQuery('')
+          setTarget({ workspaceId, sessionId, query })
           void handleActivitySessionSelect(sessionId, workspaceId)
         }}
         onOpenNovelFile={handleSelectNovelFileByPath}
