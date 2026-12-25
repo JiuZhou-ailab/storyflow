@@ -485,7 +485,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
           $releases = gh release list --repo $env:GH_REPO --exclude-drafts --exclude-pre-releases --limit 20 --json tagName | ConvertFrom-Json
           $baseline = $releases | Where-Object { $_.tagName -ne $env:RELEASE_TAG } | Select-Object -First 1
