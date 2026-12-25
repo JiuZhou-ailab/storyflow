@@ -14,6 +14,7 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import type { NodeRendererProps } from 'react-arborist'
 import { classifyFile } from '@craft-agent/ui/file-classification'
 import {
@@ -159,6 +160,7 @@ export function WorkspaceFileTreeRow({
   style,
   dragHandle,
 }: NodeRendererProps<WorkspaceFileTreeNode>) {
+  const { t } = useTranslation()
   const context = React.useContext(WorkspaceFileTreeRowContext)
   if (!context) throw new Error('WorkspaceFileTreeRow must be rendered inside WorkspaceFileTreeRowContext')
 
@@ -184,7 +186,7 @@ export function WorkspaceFileTreeRow({
       <button
         type="button"
         tabIndex={-1}
-        aria-label={node.isOpen ? 'Collapse folder' : 'Expand folder'}
+        aria-label={node.isOpen ? t('shortcuts.collapseFolder') : t('shortcuts.expandFolder')}
         className={cn(
           'flex h-4 w-4 shrink-0 items-center justify-center rounded text-foreground/65',
           node.isLeaf && 'invisible',

@@ -27,3 +27,4 @@ export { requiresSourceView, splitFrontmatter } from './manuscript-source'
 export type { TiptapSelectionAiRequest, TiptapSelectionChatRequest } from './TiptapBubbleMenus'
 
 export type { DocumentSearchTarget, DocumentSearchLocation } from './document-search'
+export { searchNotice } from './document-search'

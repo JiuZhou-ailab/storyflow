@@ -140,19 +140,19 @@ try {
   assert.ok(await evalOn(live, `!!${moreTrigger}`), 'Project header includes compact file actions menu')
   assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="writing-file-tabs"] [data-testid="toggle-directory"]')`), 'Project header includes directory toggle')
   await openMenu()
-  for (const label of [t('common.retry'), t('common.open'), t('conversationFiles.reveal')]) {
+  for (const label of [t('textDocument.reloadFile'), t('common.open'), t('conversationFiles.reveal')]) {
     assert.ok(await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${JSON.stringify(label)})`), `Project header menu includes ${label}`)
   }
   await dismissMenu()
   assert.ok(await evalOn(live, `!!document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="collapse-right-workspace"]')`), 'Unified shell header includes 收起右侧栏')
   writeFileSync(filePath, '# 刷新后的节拍表\n')
-  await clickMenuAction(t('common.retry'))
+  await clickMenuAction(t('textDocument.reloadFile'))
   await waitFor(live, `document.querySelector('.ProseMirror')?.textContent.includes('刷新后的节拍表')`)
   chmodSync(filePath, 0o444)
   try {
     await evalOn(live, `(() => { const editor=document.querySelector('.ProseMirror'); editor.focus(); const range=document.createRange(); range.selectNodeContents(editor); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range) })()`)
     await live.cdp.send('Input.insertText', {text:' 未保存的修改'}, live.sid)
-    await clickMenuAction(t('common.retry'))
+    await clickMenuAction(t('textDocument.reloadFile'))
     await waitFor(live, `document.body.textContent.includes('自动保存失败') || document.body.textContent.includes('EACCES')`)
     assert.ok(await evalOn(live, `document.querySelector('.ProseMirror').textContent.includes('未保存的修改')`), 'Failed save must not discard edits during refresh')
     for (let i = 0; i < 40 && await isMenuActionDisabled(t('common.open')); i++) await sleep(50)

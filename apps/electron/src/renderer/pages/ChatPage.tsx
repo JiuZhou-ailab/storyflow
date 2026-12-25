@@ -297,18 +297,13 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   // Persist the session selection and the global default used by new sessions.
   // ConfigWatcher owns refreshing the shared connection catalog after persistence.
   const handleModelChange = React.useCallback(async (model: string, connection?: string) => {
-    if (activeWorkspaceId) {
-      try {
-        await window.electronAPI.setSessionModel(sessionId, activeWorkspaceId, model, connection)
-        updateSession(sessionId, current => current && {
-          ...current,
-          model,
-          ...(connection ? { llmConnection: connection } : {}),
-        })
-      } catch (error) {
-        console.error('Failed to change model:', error)
-      }
-    }
+    if (!activeWorkspaceId) return
+    await window.electronAPI.setSessionModel(sessionId, activeWorkspaceId, model, connection)
+    updateSession(sessionId, current => current && {
+      ...current,
+      model,
+      ...(connection ? { llmConnection: connection } : {}),
+    })
   }, [sessionId, activeWorkspaceId, updateSession])
 
   // Session connection change handler - can only change before first message

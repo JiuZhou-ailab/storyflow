@@ -125,3 +125,19 @@ describe('document synchronization acknowledgement', () => {
     expect(events).toEqual(['setContent', 'resetHistory', { acknowledgement: { identity: '/new.md', content: '# New' }, prose: '# New' }])
   })
 })
+
+it('does not serialize the full Markdown document when there is no update consumer', () => {
+  const source = readFileSync(new URL('../TiptapMarkdownEditor.tsx', import.meta.url), 'utf8')
+  const updateBlock = source.slice(source.indexOf('onUpdate: ({ editor, transaction })'), source.indexOf('  }, [extensions])', source.indexOf('onUpdate: ({ editor, transaction })')))
+
+  expect(updateBlock).toContain('if (onUpdateRef.current)')
+  expect(updateBlock).not.toContain('onSearchContentChanged')
+})
+
+it('uses the document-change callback to dismiss a search notice after the first edit', () => {
+  const source = readFileSync(new URL('../../../../../../apps/electron/src/renderer/components/writing/NovelDocumentEditorPanel.tsx', import.meta.url), 'utf8')
+
+  expect(source).toContain('setSearchNoticeVisible(false)')
+  expect(source).toContain('onDocumentChanged?.()')
+  expect(source).not.toContain('onSearchContentChanged')
+})

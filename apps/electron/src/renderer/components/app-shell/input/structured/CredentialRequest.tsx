@@ -1,4 +1,5 @@
-import { useState, useCallback } from 'react'
+import { useId, useState, useCallback } from 'react'
+import { usePendingAction } from '../usePendingAction'
 import { useTranslation } from 'react-i18next'
 import { Key, User, Lock, Eye, EyeOff, Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -10,7 +11,7 @@ import { validateBasicAuthCredentials, getPasswordValue, getPasswordLabel, getPa
 
 interface CredentialRequestProps {
   request: CredentialRequestType
-  onResponse: (response: CredentialResponse) => void
+  onResponse: (response: CredentialResponse) => void | Promise<void>
   /** When true, removes container styling (shadow, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
 }
@@ -26,6 +27,8 @@ interface CredentialRequestProps {
  */
 export function CredentialRequest({ request, onResponse, unstyled = false }: CredentialRequestProps) {
   const { t } = useTranslation()
+  const { run: respond, pending } = usePendingAction(onResponse)
+  const fieldId = useId()
   const [value, setValue] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -56,7 +59,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
     if (!isValid) return
 
     if (isBasicAuth) {
-      onResponse({
+      respond({
         type: 'credential',
         username: username.trim(),
         password: getPasswordValue(password, passwordRequired),
@@ -68,23 +71,23 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
       for (const [key, val] of Object.entries(headerValues)) {
         trimmedHeaders[key] = val.trim()
       }
-      onResponse({
+      respond({
         type: 'credential',
         headers: trimmedHeaders,
         cancelled: false
       })
     } else {
-      onResponse({
+      respond({
         type: 'credential',
         value: value.trim(),
         cancelled: false
       })
     }
-  }, [isBasicAuth, isMultiHeader, username, password, value, headerValues, isValid, onResponse, passwordRequired])
+  }, [isBasicAuth, isMultiHeader, username, password, value, headerValues, isValid, respond, passwordRequired])
 
   const handleCancel = useCallback(() => {
-    onResponse({ type: 'credential', cancelled: true })
-  }, [onResponse])
+    respond({ type: 'credential', cancelled: true })
+  }, [respond])
 
   const handleFormSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault()
@@ -92,12 +95,10 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
   }, [handleSubmit])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && isValid) {
-      handleSubmit()
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       handleCancel()
     }
-  }, [isValid, handleSubmit, handleCancel])
+  }, [handleCancel])
 
   // Get field labels
   const credentialLabel = request.labels?.credential ||
@@ -143,18 +144,18 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
           </div>
 
           {/* Input fields */}
-          <div className="space-y-3">
+          <fieldset disabled={pending} className="min-w-0 space-y-3">
             {isBasicAuth ? (
               <>
                 {/* Username field */}
                 <div className="space-y-1.5">
-                  <Label htmlFor="credential-username" className="text-xs">
+                  <Label htmlFor={`${fieldId}-username`} className="text-xs">
                     {usernameLabel}
                   </Label>
                   <div className="relative">
                     <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
-                      id="credential-username"
+                      id={`${fieldId}-username`}
                       name="username"
                       autoComplete="username"
                       type="text"
@@ -169,13 +170,13 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                 </div>
                 {/* Password field */}
                 <div className="space-y-1.5">
-                  <Label htmlFor="credential-password" className="text-xs">
+                  <Label htmlFor={`${fieldId}-password`} className="text-xs">
                     {passwordLabel}
                   </Label>
                   <div className="relative">
                     <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
-                      id="credential-password"
+                      id={`${fieldId}-password`}
                       name="password"
                       autoComplete="current-password"
                       type={showPassword ? 'text' : 'password'}
@@ -201,13 +202,13 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
               <>
                 {request.headerNames.map((headerName, index) => (
                   <div key={headerName} className="space-y-1.5">
-                    <Label htmlFor={`credential-header-${index}`} className="text-xs">
+                    <Label htmlFor={`${fieldId}-header-${index}`} className="text-xs">
                       {headerName}
                     </Label>
                     <div className="relative">
                       <Key className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                       <Input
-                        id={`credential-header-${index}`}
+                        id={`${fieldId}-header-${index}`}
                         name={headerName}
                         autoComplete="off"
                         type={showPassword ? 'text' : 'password'}
@@ -236,7 +237,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
             ) : (
               /* Single credential field (API key, bearer token) */
               <div className="space-y-1.5">
-                <Label htmlFor="credential-value" className="text-xs">
+                <Label htmlFor={`${fieldId}-value`} className="text-xs">
                   {credentialLabel}
                   {request.mode === 'header' && request.headerName && (
                     <span className="text-muted-foreground ml-1">
@@ -247,7 +248,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                 <div className="relative">
                   <Key className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    id="credential-value"
+                    id={`${fieldId}-value`}
                     name="credential"
                     autoComplete="current-password"
                     type={showPassword ? 'text' : 'password'}
@@ -276,7 +277,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                 {request.hint}
               </p>
             )}
-          </div>
+          </fieldset>
         </div>
 
         {/* Action buttons */}
@@ -286,7 +287,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
             size="sm"
             variant="default"
             className="h-7 gap-1.5"
-            disabled={!isValid}
+            disabled={pending || !isValid}
           >
             <Check className="h-3.5 w-3.5" />
             {t('common.save')}
@@ -296,6 +297,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
             size="sm"
             variant="ghost"
             className="h-7 gap-1.5 text-muted-foreground hover:text-foreground"
+            disabled={pending}
             onClick={handleCancel}
           >
             <X className="h-3.5 w-3.5" />

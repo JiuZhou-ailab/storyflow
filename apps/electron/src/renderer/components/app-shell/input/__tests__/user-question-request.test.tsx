@@ -76,8 +76,8 @@ describe('UserQuestionRequest', () => {
     expect(inputContainerSource).not.toContain("structuredInput?.type === 'user_question'")
   })
 
-  it('enters free-form mode as soon as the other-answer input receives focus', () => {
-    expect(userQuestionSource).toContain(`onFocus={() => {
+  it('enters free-form mode when the other-answer input is clicked', () => {
+    expect(userQuestionSource).toContain(`onClick={() => {
                     setSelected(current => ({ ...current, [question.question]: [] }))`)
   })
 })

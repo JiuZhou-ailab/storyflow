@@ -1,3 +1,4 @@
+import { usePendingAction } from '../usePendingAction'
 import * as React from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ShieldAlert, Check, X } from 'lucide-react'
@@ -7,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 
 export interface AdminApprovalRequestData {
+  requestId?: string
   appName: string
   reason: string
   command: string
@@ -17,8 +19,8 @@ export interface AdminApprovalRequestData {
 
 interface AdminApprovalRequestProps {
   request: AdminApprovalRequestData
-  onApprove: (options: { rememberForMinutes?: number }) => void
-  onCancel: () => void
+  onApprove: (options: { rememberForMinutes?: number }) => void | Promise<void>
+  onCancel: () => void | Promise<void>
   /** When true, removes container styling (shadow, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
 }
@@ -39,9 +41,9 @@ export function AdminApprovalRequest({
 
   const rememberForMinutes = request.rememberForMinutes ?? 10
 
-  const handleApprove = () => {
-    onApprove({ rememberForMinutes: rememberChoice ? rememberForMinutes : undefined })
-  }
+  const { run: respond, pending } = usePendingAction((approve: boolean) =>
+    approve ? onApprove({ rememberForMinutes: rememberChoice ? rememberForMinutes : undefined }) : onCancel(),
+  )
 
   return (
     <div
@@ -85,7 +87,8 @@ export function AdminApprovalRequest({
           size="sm"
           variant="default"
           className="h-7 gap-1.5 cursor-pointer"
-          onClick={handleApprove}
+          disabled={pending}
+          onClick={() => respond(true)}
         >
           <Check className="h-3.5 w-3.5" />
           {t('chat.adminApprovalApprove')}
@@ -95,7 +98,8 @@ export function AdminApprovalRequest({
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5 text-destructive hover:text-destructive border border-dashed border-destructive/50 hover:bg-destructive/10 hover:border-destructive/70 active:bg-destructive/20"
-          onClick={onCancel}
+          disabled={pending}
+          onClick={() => respond(false)}
         >
           <X className="h-3.5 w-3.5" />
           {t('common.cancel')}
@@ -105,11 +109,12 @@ export function AdminApprovalRequest({
 
         <div className="flex items-center gap-2">
           <Switch
+            disabled={pending}
             checked={rememberChoice}
             onCheckedChange={setRememberChoice}
             aria-label={t('chat.adminApprovalRememberCommand', { minutes: rememberForMinutes })}
           />
-          <Label className="text-[11px] text-muted-foreground cursor-pointer" onClick={() => setRememberChoice(!rememberChoice)}>
+          <Label className="text-[11px] text-muted-foreground cursor-pointer" onClick={() => !pending && setRememberChoice(!rememberChoice)}>
             {t('chat.adminApprovalRemember', { minutes: rememberForMinutes })}
           </Label>
         </div>

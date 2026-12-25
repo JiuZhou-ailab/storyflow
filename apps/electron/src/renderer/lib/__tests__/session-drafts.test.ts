@@ -118,7 +118,27 @@ test('only a rewind this window started keeps the event from restoring the text'
   expect(drafts.noteRewound('s1', 'old')).toBe(false)
 })
 
-test('saves are debounced, and deleting the conversation drops its pending work', async () => {
+test('attachment edits persist before quit, including pending typing and removal', async () => {
+  const saved: SessionDraft[] = []
+  const session = new SessionDrafts({
+    save: (_, draft) => saved.push(draft),
+    flush: id => { if (typing !== undefined) session.setText(id, typing) },
+  })
+  const first = [{ ...file('one.txt'), path: '/one.txt' }, file('paste.txt')]
+  session.setAttachments('s1', first)
+  session.setText('s1', 'cap')
+  typing = 'caption'
+  session.setAttachments('s1', [...first, { ...file('last.txt'), path: '/last.txt' }])
+  expect(saved.at(-1)?.attachments?.map(ref => ref.name)).toEqual(['one.txt', 'paste.txt', 'last.txt'])
+  expect(saved.at(-1)?.text).toBe('caption')
+  typing = undefined
+  session.setAttachments('s1', first)
+  expect(saved.at(-1)?.attachments?.map(ref => ref.name)).toEqual(['one.txt', 'paste.txt'])
+  await Bun.sleep(550)
+  expect(saved).toHaveLength(3)
+})
+
+test('text saves are debounced, and deleting the conversation drops its pending work', async () => {
   const saved: [string, SessionDraft][] = []
   drafts = new SessionDrafts({ save: (id, draft) => saved.push([id, draft]), flush: () => {} })
   drafts.setText('s1', 'h')

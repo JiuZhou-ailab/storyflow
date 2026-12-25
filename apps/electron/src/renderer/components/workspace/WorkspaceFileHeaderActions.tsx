@@ -52,7 +52,7 @@ export function WorkspaceFileHeaderActions({ path, onRefresh, readOnly, busy, be
         <StyledDropdownMenuContent align="end" sideOffset={4}>
           <StyledDropdownMenuItem disabled={busy} onSelect={onRefresh}>
             <RefreshCw className="mr-2 h-3.5 w-3.5" />
-            {t('common.retry')}
+            {t('textDocument.reloadFile')}
           </StyledDropdownMenuItem>
           {!readOnly ? (
             <StyledDropdownMenuItem disabled={busy} onSelect={() => { void open() }}>
@@ -69,7 +69,7 @@ export function WorkspaceFileHeaderActions({ path, onRefresh, readOnly, busy, be
     )
   }
   return <>
-    <HeaderIconButton icon={<RefreshCw className="h-4 w-4" />} tooltip={t('common.retry')} aria-label={t('common.retry')} disabled={busy} onClick={onRefresh} />
+    <HeaderIconButton icon={<RefreshCw className="h-4 w-4" />} tooltip={t('textDocument.reloadFile')} aria-label={t('textDocument.reloadFile')} disabled={busy} onClick={onRefresh} />
     {!readOnly && <HeaderIconButton icon={<ExternalLink className="h-4 w-4" />} tooltip={t('common.open')} aria-label={t('common.open')} disabled={busy} onClick={() => { void open() }} />}
     <HeaderIconButton icon={<FolderOpen className="h-4 w-4" />} tooltip={t('conversationFiles.reveal')} aria-label={t('conversationFiles.reveal')} onClick={reveal} />
   </>

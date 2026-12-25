@@ -41,6 +41,15 @@ const changes = [
 ]
 
 describe('FileChangesSummary', () => {
+  it('targets each file’s first successful change even after repeated edits', () => {
+    const files = summarizeFileChanges([
+      { ...changes[0]!, id: 'failed', error: 'unavailable' },
+      ...changes,
+      { ...changes[0]!, id: 'later' },
+    ])
+    expect(files.map(file => file.firstChangeId)).toEqual(['one', 'two'])
+  })
+
   it('summarizes files and renders the review action', () => {
     expect(summarizeFileChanges(changes)).toHaveLength(2)
 
@@ -51,6 +60,7 @@ describe('FileChangesSummary', () => {
     )
     expect(html).toContain('已编辑 2 个文件')
     expect(html).toContain('查看')
+    expect(html).toContain('[&amp;_button:focus-visible]:outline-foreground')
     expect(html).toContain('/project/one.ts')
   })
 })

@@ -78,7 +78,8 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
+import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -241,6 +242,21 @@ import { FREE_CONVERSATION_WORKSPACE_ID } from "@craft-agent/shared/protocol"
 // Explicit file operations refresh directly. Passive refreshes retain a bounded replay history
 // and share in-flight keys so repeated notifications cannot trigger duplicate work.
 const novelFileChangeRefreshTracker = createNovelFileChangeRefreshTracker()
+
+// Keep only positions for the renderer lifetime. ProseMirror and source offsets differ.
+const workspacePositions = new Map<string, {
+  writing: Map<string, { head: number; scrollTop: number }>
+  source: SourcePositions
+}>()
+
+function positionsForWorkspace(id: string) {
+  let positions = workspacePositions.get(id)
+  if (!positions) {
+    positions = { writing: new Map(), source: new Map() }
+    workspacePositions.set(id, positions)
+  }
+  return positions
+}
 
 /**
  * AppShellProps - Minimal props interface for AppShell component
@@ -2375,7 +2391,7 @@ function AppShellContent({
     [novelDocumentTabs.paths, novelWorkspaceFileByPath, novelWorkspaceRoot],
   )
 
-  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchTarget & { path: string }) | null>(null)
+  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string }) | null>(null)
   const [novelDocumentReloadVersion, setNovelDocumentReloadVersion] = React.useState(0)
   // One draft per file; the view is only how it is shown. Markdown opens in the writing view.
   const [novelSourceViewPaths, setNovelSourceViewPaths] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -2387,6 +2403,7 @@ function AppShellContent({
     && !novelSourceViewPaths.has(selectedNovelDocumentPath)
     ? 'writing'
     : 'source'
+  const documentPositions = activeWorkspaceId ? positionsForWorkspace(activeWorkspaceId) : undefined
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
@@ -2601,7 +2618,15 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? { ...target, path: filePath } : null)
+    if (selected) setNovelSearchTarget(target ? {
+      ...target,
+      path: filePath,
+      // Completion belongs to this search across editor remounts and view changes.
+      onResult: (result, source) => setNovelSearchTarget(current => {
+        if (current?.requestId !== target.requestId) return current
+        return { ...current, result: { ...result, source } }
+      }),
+    } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
     }
@@ -3621,6 +3646,7 @@ function AppShellContent({
                   {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
+                      positions={documentPositions?.writing}
                       className="h-auto min-h-0 flex-1"
                       file={selectedNovelFile}
                       content={selectedNovelDocumentState.content}
@@ -3648,12 +3674,15 @@ function AppShellContent({
                       ) : null}
                       <div className="relative flex min-h-0 flex-1 flex-col">
                         <TextDocumentSource
+                          positions={documentPositions?.source}
                           model={selectedNovelDocumentModel}
                           state={selectedNovelDocumentState}
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
                         />
                         {writingDocumentStatusNode ? (
-                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
+                          <div className="tiptap-editor-status-badge">
+                            <SourceDocumentStatus model={selectedNovelDocumentModel} state={selectedNovelDocumentState} status={writingDocumentStatusNode} />
+                          </div>
                         ) : null}
                       </div>
                     </>

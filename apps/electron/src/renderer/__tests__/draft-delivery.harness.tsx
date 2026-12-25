@@ -2,12 +2,14 @@
 // output: What the composer showed and what the Host received while the real App ran the scenario
 // pos: Page half of draft-delivery.test.ts; only the Host is scripted
 
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'jotai'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 import { setupI18n } from '@craft-agent/shared/i18n'
 import type { SessionRewindResult } from '@craft-agent/shared/protocol'
+import { MultiDiffPreviewOverlay } from '@craft-agent/ui'
 import App from '@/App'
 import { buildEditPrompt, getEditConfig } from '@/components/ui/EditPopover'
 import { Toaster } from '@/components/ui/sonner'
@@ -75,7 +77,7 @@ const overrides: Partial<ElectronAPI> = {
   listSessionsByWorkspace: async id => sessionsIn(id),
   listLlmConnectionsWithStatus: async () => {
     const [connection] = await demo.listLlmConnectionsWithStatus()
-    return [connection!, { ...connection!, slug: 'storyflow-managed', isDefault: false }]
+    return [{ ...connection!, models: [...connection!.models!, 'alternative'] }, { ...connection!, slug: 'storyflow-managed', isDefault: false }]
   },
   getSessionMessages: async id => {
     if (sent.length > 0) await host.lookup()
@@ -163,10 +165,13 @@ async function type(text: string) {
   document.execCommand(text ? 'insertText' : 'delete', false, text)
   await pause(50)
 }
-const attach = async (name: string) => {
+const pasteFile = (name: string) => {
   window.dispatchEvent(new CustomEvent('craft:paste-files', {
     detail: { sessionId: 'chat', files: [new File([name], name, { type: 'text/plain' })] },
   }))
+}
+const attach = async (name: string) => {
+  pasteFile(name)
   await until(`attachment ${name}`, () => composer().files.includes(name))
 }
 const pressEnter = () => textbox().dispatchEvent(
@@ -319,6 +324,283 @@ async function retryFirstMessage(fromPopover = false) {
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
+  async 'cards: stop'() {
+    const ack = deferred()
+    let calls = 0
+    overrides.cancelProcessing = async () => { if (++calls === 1) await ack.promise }
+    await type('continue')
+    pressEnter()
+    const stop = await until('stop', () => button('Stop response') as HTMLButtonElement)
+    stop.click()
+    await pause(100)
+    const busy = stop.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const alert = document.querySelector('form [role=alert]')
+    alert?.querySelector('button')?.click()
+    await settle()
+    return { calls, busy, failure: alert?.textContent?.includes('Could not stop'), recovered: !document.querySelector('form [role=alert]') }
+  },
+
+  async 'cards: model'() {
+    const ack = deferred()
+    const calls: string[] = []
+    overrides.setSessionModel = async (_, __, model) => {
+      calls.push(model!)
+      if (calls.length === 1) await ack.promise
+    }
+    const trigger = all<HTMLButtonElement>('form button').find(item => item.textContent?.includes('本地演示'))!
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    const group = await until('model group', () => all('[role=menuitem][aria-haspopup=menu]').find(el => el.textContent === 'alternative'))
+    group.click()
+    const item = await until('alternative', () => all('[role=menuitem]:not([data-disabled]):not([aria-haspopup])').find(el => el.textContent?.includes('alternative')))
+    item.click()
+    await settle()
+    const busy = trigger.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const alert = document.querySelector('form [role=alert]')
+    const previous = alert?.textContent?.includes('本地演示')
+    alert?.querySelector('button')?.click()
+    await settle()
+    return { calls, busy, previous, changed: trigger.textContent?.includes('alternative') }
+  },
+
+  async 'cards: diff'() {
+    // The harness omits Tailwind. Give the embedded viewport a real scroll box.
+    const host = document.body.appendChild(document.createElement('div'))
+    const style = host.appendChild(document.createElement('style'))
+    host.id = 'diff-test'
+    style.textContent = '#diff-test .overflow-y-auto { height: 360px; overflow-y: auto }'
+    const mount = host.appendChild(document.createElement('div'))
+    const changes = Array.from({ length: 4 }, (_, i) => ({
+      id: String(i), filePath: '/fake/' + i + '.ts', toolType: 'Write' as const,
+      original: '', modified: 'const fake = 1;\n'.repeat(400),
+    }))
+    createRoot(mount).render(<MultiDiffPreviewOverlay embedded isOpen changes={changes}
+      focusedChangeId="2" onClose={() => {}} />)
+    const viewport = await until('diff viewport', () => mount.querySelector('.overflow-y-auto'))
+    const target = await until('long diffs', () => {
+      const files = all('diffs-container', viewport)
+      return files.length === 4 && files.every(file => file.getBoundingClientRect().height > 4000)
+        && files[2]
+    })
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const bounds = viewport.getBoundingClientRect()
+    const top = target.getBoundingClientRect().top
+    return top >= bounds.top && top < bounds.bottom
+  },
+
+  async 'cards: admin'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToPermission = async (_, id) => {
+      calls.push(id)
+      return calls.length === 1 ? ack.promise : true
+    }
+    for (const requestId of ['old', 'live']) {
+      emit({ type: 'permission_request', sessionId: 'chat', request: {
+        sessionId: 'chat', requestId, type: 'admin_approval', toolName: 'Bash', description: requestId, command: 'ls',
+      } })
+    }
+    const approve = () => button('Approve', document.querySelector('.input-container')!) as HTMLButtonElement
+    const first = await until('approve', approve)
+    const toggle = () => document.querySelector<HTMLElement>('.input-container [role=switch]')!
+    toggle().click()
+    await until('remember', () => toggle().getAttribute('aria-checked') === 'true')
+    first.click()
+    first.click()
+    await pause(50)
+    const busy = first.disabled
+    ack.resolve(false)
+    await settle()
+    const reset = toggle()?.getAttribute('aria-checked') === 'false'
+    approve()?.click()
+    await settle()
+    return { calls, busy, reset }
+  },
+
+  async 'cards: auth'() {
+    const late = deferred<boolean>()
+    let calls = 0
+    overrides.respondToCredential = async () => {
+      if (++calls === 1) throw new Error('fake offline')
+      return late.promise
+    }
+    emit({ type: 'auth_request', sessionId: 'chat', request: {
+      sessionId: 'chat', requestId: 'fake', sourceName: 'Demo', sourceSlug: 'demo', type: 'credential', mode: 'bearer',
+    }, message: {
+      id: 'auth', role: 'auth-request', content: 'Demo', timestamp: 3, authStatus: 'pending',
+      authRequestId: 'fake', authRequestType: 'credential', authSourceName: 'Demo', authCredentialMode: 'bearer',
+    } })
+    const input = await until('auth', () => document.querySelector<HTMLInputElement>('#auth-value-fake'))
+    input.focus()
+    document.execCommand('insertText', false, 'FAKE_TEST_VALUE')
+    await click('Save')
+    await settle()
+    const unknown = all('[data-sonner-toast]').some(item => item.innerText.includes('unknown'))
+    const retry = !input.disabled && input.value === 'FAKE_TEST_VALUE'
+    button('Save')?.click()
+    emit({ type: 'auth_completed', sessionId: 'chat', requestId: 'fake', success: true })
+    await settle()
+    const before = new Set(all('[data-sonner-toast]'))
+    late.reject(new Error('fake timeout'))
+    await settle()
+    return { calls, retry, unknown, lateNotice: all('[data-sonner-toast]').some(item => !before.has(item)) }
+  },
+
+  async 'cards: toc'() {
+    for (let index = 1; index < 30; index++) {
+      emit({ type: 'user_message', sessionId: 'chat', status: 'accepted', message: {
+        id: 'prompt-' + index, role: 'user', content: 'Question ' + index, timestamp: 2 + index,
+      } })
+    }
+    await settle()
+    const ticks = all('[data-toc-item-index]')
+    const entry = ticks.find(item => item.tabIndex === 0)!
+    entry.focus()
+    // A hidden BrowserWindow updates activeElement without sending native focus events.
+    if (!document.hasFocus()) entry.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await until('open prompt list', () => all('[data-toc-list-index]').length === 30)
+    const stops = all('[data-toc-item-index], [data-toc-list-index]').filter(item => item.tabIndex === 0).length
+    for (const key of ['Home', 'ArrowDown']) {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      await pause(50)
+    }
+    const selected = document.activeElement as HTMLButtonElement
+    // Check focus at the commit that mounts the paginated target, before another frame.
+    const preview = document.querySelector('[data-testid=prompt-toc-preview]')!
+    const skipped = preview.getAttribute('tabindex') === '-1'
+    flushSync(() => selected.click())
+    const focused = document.activeElement
+    await settle()
+    return { count: ticks.length, stops, skipped, stable: focused === document.activeElement, closed: !document.querySelector('[data-testid=prompt-toc-preview]'),
+      target: document.activeElement?.querySelector('.user-message-bubble')?.textContent }
+  },
+
+  async 'cards: permission'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToPermission = async (_, id) => {
+      calls.push(id)
+      return calls.length === 1 ? ack.promise : true
+    }
+    for (const requestId of ['first', 'second']) {
+      emit({ type: 'permission_request', sessionId: 'chat', request: {
+        sessionId: 'chat', requestId, toolName: 'Bash', description: requestId, command: 'ls',
+      } })
+    }
+    const allow = await until('permission', () => document.querySelector<HTMLButtonElement>('.input-container [data-tutorial="permission-allow-button"]'))
+    allow.click()
+    allow.click()
+    await pause(50)
+    const busy = allow.disabled
+    ack.resolve(false)
+    await settle()
+    const next = document.querySelector<HTMLButtonElement>('.input-container [data-tutorial="permission-allow-button"]')
+    const expired = all('[data-sonner-toast]').filter(item => item.innerText.includes('no longer')).length
+    next?.click()
+    await settle()
+    return { calls, busy, expired, restored: !!textbox() }
+  },
+
+  async 'cards: credential'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToCredential = async (_, id) => {
+      calls.push(id)
+      return ack.promise
+    }
+    for (const requestId of ['first', 'second']) {
+      emit({ type: 'credential_request', sessionId: 'chat', request: {
+        sessionId: 'chat', requestId, sourceName: requestId, sourceSlug: requestId, type: 'credential', mode: 'bearer',
+      } })
+    }
+    const field = () => document.querySelector<HTMLInputElement>('.input-container input[name="credential"]')
+    const input = await until('token input', field)
+    const labels = input.labels?.length
+    input.focus()
+    document.execCommand('insertText', false, 'test')
+    await pause(50)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    input.form!.requestSubmit()
+    input.form!.requestSubmit()
+    await pause(50)
+    const busy = input.form!.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled
+    ack.resolve(false)
+    await settle()
+    return { calls, busy, labels, next: field()?.value }
+  },
+
+  async 'cards: question'() {
+    const calls: string[] = []
+    const ack = deferred<boolean>()
+    overrides.respondToUserQuestion = async (_, __, response) => {
+      calls.push(response.cancelled ? 'cancel' : response.answers.Pick!)
+      return calls.length === 1 ? ack.promise : true
+    }
+    emit({ type: 'user_question_request', sessionId: 'chat', request: {
+      requestId: 'q', sessionId: 'chat', questions: [{ header: 'Q', question: 'Pick', multiSelect: true,
+        options: ['A', 'B'].map(label => ({ label, description: label })) }],
+    } })
+    const card = await until('question', () => document.querySelector('.input-container fieldset'))
+    const choice = card.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const other = card.querySelector<HTMLInputElement>('input[placeholder]')!
+    choice.click()
+    await pause(50)
+    choice.focus()
+    other.focus()
+    if (!document.hasFocus()) other.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await pause(50)
+    const kept = choice.checked
+    other.click()
+    await pause(50)
+    const cleared = !choice.checked
+    if (!choice.checked) choice.click()
+    await pause(50)
+    const submit = button('Submit', card.closest('.input-container')!) as HTMLButtonElement
+    submit.click()
+    await pause(50)
+    const busy = submit.disabled
+    ack.reject(new Error('offline'))
+    await settle()
+    const failure = document.querySelector('.input-container [role=alert]')?.textContent
+    submit.click()
+    await settle()
+    return { kept, cleared, busy, failure: failure?.includes('offline'), calls }
+  },
+
+  async 'cards: manuscript'() {
+    const text = '**Follow-ups** preface [#3] illustration → note and ending'
+    await type(text)
+    pressEnter()
+    await until('send', () => sent.length)
+    return sent[0]?.text
+  },
+
+  async 'cards: history'() {
+    const attachment = document.querySelector('button[aria-label*="old.txt"]')
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('denied') } } })
+    document.querySelector<HTMLButtonElement>('button[title="Copy"]')!.click()
+    await settle()
+    return { attachment: !!attachment, failure: all('[role=alert]').some(el => el.textContent?.includes('Failed to copy')) }
+  },
+
+  async 'draft: consecutive attachments while typing'() {
+    // Resolve separate reads in the same turn, before React commits the first attachment.
+    overrides.getFilePath = file => `/files/${file.name}`
+    overrides.readUserAttachment = (async (path: string) => ({
+      path, name: path.split('/').at(-1)!, type: 'text', mimeType: 'text/plain', text: 'x', size: 1,
+    })) as ElectronAPI['readUserAttachment']
+    await type('hello')
+    pasteFile('first.txt')
+    pasteFile('second.txt')
+    pasteFile('third.txt')
+    await until('last attachment', () => composer().files.includes('third.txt'))
+    const draft = saved.get('chat')
+    return { composer: composer(), saved: { text: draft?.text, files: draft?.attachments?.map(file => file.name) } }
+  },
+
   async 'draft: switch project and back'() {
     await type('hello')
     await openPinned('other-project')

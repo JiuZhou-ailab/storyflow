@@ -152,7 +152,7 @@ interface ChatDisplayProps {
   ) => void
   // Model selection
   currentModel: string
-  onModelChange: (model: string, connection?: string) => void
+  onModelChange: (model: string, connection?: string) => void | Promise<void>
   // Connection selection (locked after first message)
   /** Callback when LLM connection changes (only works when session is empty) */
   onConnectionChange?: (connectionSlug: string) => void
@@ -169,13 +169,13 @@ interface ChatDisplayProps {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('../../../shared/types').PermissionResponseOptions
-  ) => void
+  ) => void | Promise<void>
   /** Pending credential request for this session */
   pendingCredential?: CredentialRequest
   /** Callback to respond to credential request */
-  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void
+  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void | Promise<void>
   pendingUserQuestion?: UserQuestionRequest
-  onRespondToUserQuestion?: (sessionId: string, requestId: string, response: UserQuestionResponse) => void
+  onRespondToUserQuestion?: (sessionId: string, requestId: string, response: UserQuestionResponse) => void | Promise<void>
   // Thinking level (session-level setting)
   /** Current thinking level ('off', 'think', 'max') */
   thinkingLevel?: ThinkingLevel
@@ -1573,13 +1573,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Backend handles interruption and queueing if currently processing
   const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => {
     const hasBaseMessage = message.trim().length > 0
-    const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
+    // A manuscript can contain the same heading and examples as a generated section.
+    const followUpSection = normalizeFollowUpsMarkdown(formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
-    })
+    }))
     const messageWithFollowUps = followUpSection.length > 0
       ? (hasBaseMessage ? `${message}\n\n${followUpSection}` : followUpSection)
       : message
-    const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
 
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
@@ -1622,7 +1622,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     // Force stick-to-bottom when user sends a message
     isStickToBottomRef.current = true
-    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
+    const outcome = await onSendMessage(messageWithFollowUps, attachments, skillSlugs, {
       forceQueuePreview: session?.isProcessing === true,
       draft: receipt?.draft,
       onAccepted: () => {
@@ -1668,9 +1668,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // silent=true when redirecting (sending new message), silent=false when user clicks Stop button
   const handleStop = (silent = false) => {
     if (!session?.isProcessing) return
-    window.electronAPI.cancelProcessing(session.id, silent).catch(error => {
-      console.error('[ChatDisplay] Failed to cancel processing:', error)
-    })
+    return window.electronAPI.cancelProcessing(session.id, silent)
   }
 
   const removeQueuedMessage = useCallback((messageId: string, activeOnly?: true) => {
@@ -1748,18 +1746,17 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if ((response.type === 'permission' || response.type === 'admin_approval') && pendingPermission && onRespondToPermission) {
       if (response.type === 'permission') {
         const permResponse = response as PermissionResponse
-        onRespondToPermission(
+        return onRespondToPermission(
           pendingPermission.sessionId,
           pendingPermission.requestId,
           permResponse.allowed,
           permResponse.alwaysAllow,
           permResponse.options,
         )
-        return
       }
 
       const adminResponse = response as AdminApprovalResponse
-      onRespondToPermission(
+      return onRespondToPermission(
         pendingPermission.sessionId,
         pendingPermission.requestId,
         adminResponse.approved,
@@ -1768,13 +1765,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       )
     } else if (response.type === 'credential' && pendingCredential && onRespondToCredential) {
       const credResponse = response as CredentialResponse
-      onRespondToCredential(
+      return onRespondToCredential(
         pendingCredential.sessionId,
         pendingCredential.requestId,
         credResponse
       )
     } else if (response.type === 'user_question' && pendingUserQuestion && onRespondToUserQuestion) {
-      onRespondToUserQuestion(
+      return onRespondToUserQuestion(
         pendingUserQuestion.sessionId,
         pendingUserQuestion.requestId,
         {
@@ -1792,6 +1789,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         return {
           type: 'admin_approval',
           data: {
+            requestId: pendingPermission.requestId,
             appName: pendingPermission.appName || pendingPermission.toolName || 'System action',
             reason: pendingPermission.reason || pendingPermission.description,
             impact: pendingPermission.impact,
@@ -1908,43 +1906,31 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return map
   }, [allTurns, pendingFollowUpAnnotations.length])
 
+  // Pagination mounts older turns in a later commit. Focus after refs attach,
+  // even when a background window throttles animation frames.
+  const pendingTurn = React.useRef<string | null>(null)
+  const revealTurn = useCallback((key: string) => {
+    const container = turnRefs.current.get(key)
+    if (!container) return false
+    if (container.hasAttribute('tabindex')) container.focus({ preventScroll: true })
+    scrollElementWithinViewport(scrollViewportRef.current, container, 'smooth')
+    return true
+  }, [])
+
+  React.useLayoutEffect(() => {
+    if (pendingTurn.current && revealTurn(pendingTurn.current)) pendingTurn.current = null
+  }, [turns, revealTurn])
+
   const scrollToTurnIndex = useCallback((targetTurnIndex: number) => {
-    if (targetTurnIndex < 0 || targetTurnIndex >= allTurns.length) return
+    const target = allTurns[targetTurnIndex]
+    if (!target) return
     isStickToBottomRef.current = false
-    const ensureVisibleCount = allTurns.length - targetTurnIndex
-
-    const scrollToTurn = () => {
-      const targetTurn = allTurns[targetTurnIndex]
-      if (!targetTurn) return false
-
-      const turnKey = getTurnKey(targetTurn)
-      const turnContainer = turnRefs.current.get(turnKey)
-      if (!turnContainer) return false
-
-      scrollElementWithinViewport(scrollViewportRef.current, turnContainer, 'smooth')
-      return true
-    }
-
-    if (ensureVisibleCount > visibleTurnCount) {
-      setVisibleTurnCount(ensureVisibleCount)
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!scrollToTurn()) {
-            setTimeout(() => {
-              void scrollToTurn()
-            }, 80)
-          }
-        })
-      })
-      return
-    }
-
-    if (!scrollToTurn()) {
-      requestAnimationFrame(() => {
-        void scrollToTurn()
-      })
-    }
-  }, [allTurns, visibleTurnCount])
+    const key = getTurnKey(target)
+    pendingTurn.current = null
+    if (revealTurn(key)) return
+    pendingTurn.current = key
+    setVisibleTurnCount(count => Math.max(count, allTurns.length - targetTurnIndex))
+  }, [allTurns, revealTurn])
 
   const scrollToFollowUpTurn = useCallback((item: {
     messageId: string
@@ -2141,8 +2127,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                       return (
                         <div
                           key={turnKey}
+                          tabIndex={-1}
                           ref={el => { if (el) turnRefs.current.set(turnKey, el); else turnRefs.current.delete(turnKey) }}
                           className={cn(
+                            "focus-visible:outline-2 focus-visible:outline-info",
                             compactMode ? "pt-2 pb-1" : CHAT_LAYOUT.userMessagePadding,
                             "rounded-lg transition-all duration-200",
                             isCurrentMatch && "ring-2 ring-info ring-offset-2 ring-offset-background",
@@ -2412,15 +2400,16 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         footer={turnFileChanges.length > 0 ? (
                           <FileChangesSummary
                             changes={turnFileChanges}
-                            onOpen={() => {
+                            onOpen={focusedChangeId => {
                               if (onOpenFileChanges) {
-                                onOpenFileChanges(turnFileChanges, { consolidated: true })
+                                onOpenFileChanges(turnFileChanges, { consolidated: true, focusedChangeId })
                                 return
                               }
                               setOverlayState({
                                 type: 'multi-diff',
                                 changes: turnFileChanges,
                                 consolidated: true,
+                                focusedChangeId,
                               })
                             }}
                           />

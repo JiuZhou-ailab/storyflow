@@ -61,7 +61,7 @@ import {
 import { resolvePostSetupAppState, selectStartupWorkspaceId } from './lib/startup-flow'
 
 import { isProjectShellReady } from './lib/app-readiness'
-import { appendUniqueRequestForSession, removeFirstRequestForSession, removeRequestForSession } from './lib/request-queue'
+import { appendUniqueRequestForSession, removeRequestForSession } from './lib/request-queue'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
 import { CONTENT_LINK_ACTION_REFUSED } from '@craft-agent/shared/utils/url-safety'
 import {
@@ -154,11 +154,14 @@ const WORKSPACE_SWITCH_RPC_TIMEOUT_MS = 5000
 const WALLET_PREFLIGHT_TIMEOUT_MS = 1_000
 const SHELL_INTERACTIVE_FALLBACK_MS = 300
 
-/** Commits the flushed text before returning, so a panel told to replace it next sees a change. */
-function flushComposerDraft(sessionId: string) {
-  flushSync(() => {
-    window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
-  })
+function pullComposerText(sessionId: string) {
+  window.dispatchEvent(new CustomEvent('craft:flush-input-draft', { detail: { sessionId } }))
+}
+
+/** Commit the text before a panel replaces it, unless only the draft store needs it. */
+function flushComposerDraft(sessionId: string, mode?: 'store-only') {
+  if (mode === 'store-only') return pullComposerText(sessionId)
+  flushSync(() => pullComposerText(sessionId))
 }
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -326,6 +329,8 @@ function AppContent() {
   const setSessionOptions = useSetAtom(sessionOptionsAtom)
   const setPendingPermissions = useSetAtom(pendingPermissionsAtom)
   const setPendingCredentials = useSetAtom(pendingCredentialsAtom)
+  // Completion may arrive an entire resumed turn before the RPC settles.
+  const credentialReplies = useRef(new Set<{ sessionId: string; requestId: string }>())
   const setPendingUserQuestions = useSetAtom(pendingUserQuestionsAtom)
   const store = useStore()
   const activeViewingSessionIdRef = useRef<string | null>(null)
@@ -1199,6 +1204,14 @@ function AppContent() {
       const workspaceId = windowWorkspaceId ?? ''
       if ((event.type === 'user_question_request' || event.type === 'user_question_resolved')
         && !store.set(acceptUserQuestionRevisionAtom, sessionId, event.revision)) return
+      if (event.type === 'auth_completed') {
+        for (const reply of credentialReplies.current) {
+          if (reply.sessionId === sessionId && reply.requestId === event.requestId) {
+            credentialReplies.current.delete(reply)
+          }
+        }
+        setPendingCredentials(current => removeRequestForSession(current, sessionId, event.requestId))
+      }
       if (event.type === 'user_question_resolved') {
         setPendingUserQuestions(current => removeRequestForSession(current, sessionId, event.requestId))
         return
@@ -1949,29 +1962,54 @@ function AppContent() {
     options?: import('../shared/types').PermissionResponseOptions,
   ) => {
     try {
-      await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
-    } catch (error) {
-      toast.error(t('errors.somethingWentWrong'), {
-        description: error instanceof Error ? error.message : String(error),
-      })
+      const accepted = await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
+      if (!accepted) toast.error(t('chat.responseExpired'))
+    } catch {
+      toast.error(t('chat.responseUnknown'))
       return
     }
-    setPendingPermissions(prev => removeFirstRequestForSession(prev, sessionId))
+    setPendingPermissions(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t])
 
   const handleRespondToCredential = useCallback(async (sessionId: string, requestId: string, response: CredentialResponse) => {
-    await window.electronAPI.respondToCredential(sessionId, requestId, response)
-    setPendingCredentials(prev => removeFirstRequestForSession(prev, sessionId))
-  }, [])
+    const reply = { sessionId, requestId }
+    credentialReplies.current.add(reply)
+    let accepted: boolean
+    try {
+      accepted = await window.electronAPI.respondToCredential(sessionId, requestId, response)
+    } catch {
+      // Never surface RPC errors containing submitted values.
+      if (credentialReplies.current.delete(reply)) toast.error(t('chat.responseUnknown'))
+      return
+    }
+    if (!credentialReplies.current.delete(reply)) return
+    if (!accepted) {
+      const expired = t('chat.responseExpired')
+      toast.error(expired)
+      updateSessionDirect(sessionId, session => {
+        const pending = session?.messages.find(message =>
+          message.role === 'auth-request' && message.authRequestId === requestId && message.authStatus === 'pending')
+        if (!session || !pending) return session
+        return {
+          ...session,
+          messages: session.messages.map(message => message === pending
+            ? { ...message, authStatus: 'failed' as const, authError: expired }
+            : message),
+        }
+      })
+    }
+    setPendingCredentials(prev => removeRequestForSession(prev, sessionId, requestId))
+  }, [t, updateSessionDirect])
 
   const handleRespondToUserQuestion = useCallback(async (
     sessionId: string,
     requestId: string,
     response: import('../shared/types').UserQuestionResponse,
   ) => {
-    await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
+    const accepted = await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
+    if (!accepted) toast.error(t('chat.responseExpired'))
     setPendingUserQuestions(current => removeRequestForSession(current, sessionId, requestId))
-  }, [])
+  }, [t])
 
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old

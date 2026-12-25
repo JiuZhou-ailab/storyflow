@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
+import { usePendingAction } from './usePendingAction'
 import { toast } from 'sonner'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -198,13 +199,13 @@ export interface FreeFormInputProps {
   /** Callback when message is submitted (skillSlugs from slash-selected skill tokens) */
   onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => SessionSendResult | Promise<SessionSendResult>
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
-  onStop?: (silent?: boolean) => void
+  onStop?: (silent?: boolean) => void | Promise<void>
   /** External ref for the input */
   inputRef?: React.RefObject<RichTextInputHandle>
   /** Current model ID */
   currentModel: string
   /** Callback when model changes (includes connection slug for proper persistence) */
-  onModelChange: (model: string, connection?: string) => void
+  onModelChange: (model: string, connection?: string) => void | Promise<void>
   // Thinking level (session-level setting)
   /** Current thinking level ('off', 'think', 'max') */
   thinkingLevel?: ThinkingLevel
@@ -1529,9 +1530,9 @@ export function FreeFormInput({
     submitMessage()
   }
 
-  const handleStop = (silent = false) => {
-    onStop?.(silent)
-  }
+  const stop = usePendingAction(() => onStop?.(false), isProcessing)
+  const modelChange = usePendingAction(onModelChange)
+  const failedModel = modelChange.failure?.args
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // During IME composition, ESC should cancel composition, not trigger app/menu ESC behavior.
@@ -2019,6 +2020,20 @@ export function FreeFormInput({
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       >
+        {isProcessing && stop.failure && (
+          <div role="alert" className="flex items-center gap-2 px-3 pt-2 text-xs text-destructive">
+            {t('chat.stopFailed')}
+            <button type="button" className="underline" onClick={() => stop.run()}>{t('common.retry')}</button>
+          </div>
+        )}
+        {failedModel && (
+          <div role="alert" className="flex items-center gap-2 px-3 pt-2 text-xs text-destructive">
+            <span className="break-all">{t('chat.modelSwitchFailed', { model: currentModelDisplayName })}</span>
+            <button type="button" className="shrink-0 underline" onClick={() => modelChange.run(...failedModel)}>
+              {t('common.retry')}
+            </button>
+          </div>
+        )}
         {/* Inline Slash Command Autocomplete */}
         <InlineSlashCommand
           open={inlineSlash.isOpen}
@@ -2381,13 +2396,17 @@ export function FreeFormInput({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
+                    disabled={modelChange.pending}
+                    aria-busy={modelChange.pending}
                     className={cn(
                       "input-toolbar-btn inline-flex !h-7 min-w-0 max-w-[240px] select-none items-center gap-1 rounded-full px-2 text-[12px] transition-colors hover:bg-foreground/[0.07]",
                       modelDropdownOpen && "bg-foreground/[0.07]",
                       connectionUnavailable && "text-destructive",
                     )}
                   >
-                    {connectionUnavailable ? (
+                    {modelChange.pending ? (
+                      <span role="status" className="min-w-0 truncate">{t('chat.switchingModel')}</span>
+                    ) : connectionUnavailable ? (
                       <>
                         <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                         <span className="min-w-0 truncate">{t('common.unavailable')}</span>
@@ -2434,7 +2453,7 @@ export function FreeFormInput({
                     series,
                     connection,
                     selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
-                    selectModel: modelId => onModelChange(modelId, connection.slug),
+                    selectModel: modelId => modelChange.run(modelId, connection.slug),
                   }))}
                   {managedModelSeries.length > 0 && customConnectionsByProvider.length > 0 && (
                     <StyledDropdownMenuSeparator className="my-1" />
@@ -2484,7 +2503,7 @@ export function FreeFormInput({
                                       onConnectionChange(conn.slug)
                                     }
                                     // Always pass connection with model for proper persistence
-                                    onModelChange(modelId, conn.slug)
+                                    modelChange.run(modelId, conn.slug)
                                   },
                                 }))}
                               </StyledDropdownMenuSubContent>
@@ -2503,7 +2522,7 @@ export function FreeFormInput({
                   series,
                   connection,
                   selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
-                  selectModel: modelId => onModelChange(modelId, connection.slug),
+                  selectModel: modelId => modelChange.run(modelId, connection.slug),
                 }))
               ) : (
                 /* Flat model list (single connection or session started) */
@@ -2522,7 +2541,7 @@ export function FreeFormInput({
                     series,
                     connection: effectiveConnectionDetails ?? undefined,
                     selectedModelId: currentModel,
-                    selectModel: modelId => onModelChange(modelId, effectiveConnection),
+                    selectModel: modelId => modelChange.run(modelId, effectiveConnection),
                   }))}
                 </>
               )}
@@ -2603,12 +2622,13 @@ export function FreeFormInput({
               type="button"
               size="icon"
               variant="secondary"
-              aria-label={t('chat.stopResponse')}
-              disabled={disabled}
+              aria-label={stop.pending ? t('chat.stopping') : t('chat.stopResponse')}
+              aria-busy={stop.pending}
+              disabled={disabled || stop.pending}
               className="send-btn h-7 w-7 rounded-full shrink-0 hover:bg-foreground/15 active:bg-foreground/20 ml-2"
-              onClick={() => handleStop(false)}
+              onClick={() => stop.run()}
             >
-              <Square className="h-3 w-3 fill-current" />
+              {stop.pending ? <Spinner /> : <Square className="h-3 w-3 fill-current" />}
             </Button>
           ) : (
             <Button

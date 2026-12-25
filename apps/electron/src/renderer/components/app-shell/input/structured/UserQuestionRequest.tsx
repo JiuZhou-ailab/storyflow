@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { Check, CircleHelp, Send, X } from 'lucide-react'
+import { usePendingAction } from '../usePendingAction'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -13,7 +14,7 @@ import type { UserQuestionResponse } from './types'
 
 interface UserQuestionRequestProps {
   request: UserQuestionRequestType
-  onResponse: (response: UserQuestionResponse) => void
+  onResponse: (response: UserQuestionResponse) => void | Promise<void>
   unstyled?: boolean
 }
 
@@ -23,6 +24,7 @@ export function UserQuestionRequest({
   unstyled = false,
 }: UserQuestionRequestProps) {
   const { t } = useTranslation()
+  const { run: respond, pending, failure } = usePendingAction(onResponse)
   const [selected, setSelected] = React.useState<Record<string, string[]>>({})
   const [custom, setCustom] = React.useState<Record<string, string>>({})
   const [activeQuestion, setActiveQuestion] = React.useState('0')
@@ -83,7 +85,7 @@ export function UserQuestionRequest({
             value={String(index)}
             className="mt-0 min-h-0 flex-1 overflow-y-auto p-4"
           >
-            <fieldset className="space-y-2">
+            <fieldset disabled={pending} className="space-y-2">
               <legend className="text-xs font-medium text-foreground">
                 {question.question}
               </legend>
@@ -126,7 +128,7 @@ export function UserQuestionRequest({
                 })}
                 <input
                   value={custom[question.question] ?? ''}
-                  onFocus={() => {
+                  onClick={() => {
                     setSelected(current => ({ ...current, [question.question]: [] }))
                   }}
                   onChange={(event) => {
@@ -145,21 +147,28 @@ export function UserQuestionRequest({
         <Button
           size="sm"
           className="h-7 gap-1.5"
-          disabled={!canSubmit}
-          onClick={() => onResponse({ type: 'user_question', answers })}
+          disabled={pending || !canSubmit}
+          onClick={() => respond({ type: 'user_question', answers })}
         >
           <Send className="h-3.5 w-3.5" />
           {t('common.submit', '提交')}
         </Button>
         <Button
+          disabled={pending}
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5"
-          onClick={() => onResponse({ type: 'user_question', answers: {}, cancelled: true })}
+          onClick={() => respond({ type: 'user_question', answers: {}, cancelled: true })}
         >
           <X className="h-3.5 w-3.5" />
           {t('common.cancel', '取消')}
         </Button>
+        {pending && <span role="status" className="text-xs">{t('chat.submittingResponse')}</span>}
+        {failure && (
+          <span role="alert" className="max-h-16 min-w-0 overflow-y-auto break-words text-xs text-destructive">
+            {t('chat.responseUnknown')} {failure.reason}
+          </span>
+        )}
       </div>
     </div>
   )
