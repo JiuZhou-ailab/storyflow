@@ -600,7 +600,7 @@ export class PiEventAdapter {
         }
 
         // After tool completion, the assistant may generate new text
-        if (!event.isError) this.completedStepCount++;
+        if (!isError) this.completedStepCount++;
         this.hasEmittedFinalText = false;
         this.contentBlockTurnId = null;
 

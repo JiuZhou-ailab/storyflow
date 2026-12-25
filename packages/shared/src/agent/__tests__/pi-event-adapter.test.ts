@@ -22,20 +22,15 @@ function geminiModel(): Model<"google-generative-ai"> {
 }
 
 async function runGeminiResponse(chunk: Record<string, unknown>): Promise<AssistantMessage> {
-  const originalFetch = globalThis.fetch;
   const body = `data: ${JSON.stringify(chunk)}\n\n`;
-  globalThis.fetch = (async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
-  try {
-    const events = [];
-    for await (const event of streamGemini(geminiModel(), { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as any, { apiKey: 'fixture', maxRetries: 0 })) {
-      events.push(event);
-    }
-    const terminal = events.find((event) => event.type === 'error' || event.type === 'done');
-    if (!terminal) throw new Error('Gemini stream produced no terminal event');
-    return terminal.type === 'error' ? terminal.error : terminal.message;
-  } finally {
-    globalThis.fetch = originalFetch;
+  const fakeFetch = (async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+  const events = [];
+  for await (const event of streamGemini(geminiModel(), { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as any, { apiKey: 'fixture', maxRetries: 0, fetch: fakeFetch })) {
+    events.push(event);
   }
+  const terminal = events.find((event) => event.type === 'error' || event.type === 'done');
+  if (!terminal) throw new Error('Gemini stream produced no terminal event');
+  return terminal.type === 'error' ? terminal.error : terminal.message;
 }
 
 function adaptGeminiMessage(message: AssistantMessage): any[] {
@@ -1549,11 +1544,14 @@ test('real Pi Gemini stream conversion reaches the adapter unchanged', async () 
     expect(events.some((event) => event.message?.includes('no content'))).toBe(false);
   }
 
-  const blocked = await runGeminiResponse({ promptFeedback: { blockReason: 'SAFETY' } });
+  const blocked = await runGeminiResponse({ promptFeedback: { blockReason: 'JAILBREAK' } });
   const blockedEvents = adaptGeminiMessage(blocked);
-  expect(blockedEvents).toContainEqual({ type: 'error', message: 'Google prompt blocked: SAFETY' });
+  expect(blockedEvents).toContainEqual({ type: 'error', message: 'Google prompt blocked: JAILBREAK' });
   expect(blockedEvents).toContainEqual(expect.objectContaining({ type: 'complete', status: 'failed', stopReason: 'error' }));
   expect(blockedEvents.some((event) => event.message?.includes('no content'))).toBe(false);
+
+  const imageOther = await runGeminiResponse({ candidates: [{ finishReason: 'IMAGE_OTHER' }] });
+  expect(imageOther.stopReason).toBe('error');
 
   const empty = await runGeminiResponse({ candidates: [{ finishReason: 'STOP' }] });
   expect(empty.stopReason).toBe('stop');
@@ -1595,6 +1593,25 @@ describe('settled output integrity', () => {
       { type: 'complete', status: 'incomplete', stopReason: 'length' },
     ]);
     adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [
+      { type: 'toolCall', id: 'call-details-success', name: 'read', arguments: {} },
+      { type: 'toolCall', id: 'call-details-failure', name: 'web_search', arguments: {} },
+    ])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-success', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-details-success', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-failure', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-failure',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: expect.stringContaining('Previous completed steps') },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
     collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-2', name: 'read', arguments: {} }])));
     collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-2', toolName: 'read', args: {} } as any));
     collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-2', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
@@ -1617,6 +1634,34 @@ describe('settled output integrity', () => {
     collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-5', toolName: 'read', args: {} } as any));
     collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-5', result: { content: [{ type: 'text', text: 'failed' }] }, isError: true } as any));
     collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-details-error', name: 'web_search', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-error', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-error',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The model returned no content this time. Send “Continue”.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-details-error-length', name: 'web_search', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-error-length', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-error-length',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('length', [])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
       { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
       { type: 'complete', status: 'incomplete', stopReason: 'length' },

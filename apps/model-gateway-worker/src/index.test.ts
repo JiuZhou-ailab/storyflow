@@ -294,8 +294,9 @@ describe('model stream diagnostics', () => {
       ['prompt blocked', { promptFeedback: { blockReason: 'SAFETY' } }, { gemini_interception_reason: 'safety' }],
       ['unknown', { candidates: [{ finishReason: 'NEW_REASON' }] }, { gemini_interception_reason: 'unknown' }],
       ['max output', { candidates: [{ content: { parts: [{ thought: true, text: 'private thought' }] }, finishReason: 'MAX_TOKENS' }] }, { gemini_interception_reason: 'none' }],
-      ['jailbreak', { candidates: [{ finishReason: 'JAILBREAK' }] }, { gemini_interception_reason: 'safety' }],
+      ['jailbreak', { promptFeedback: { blockReason: 'JAILBREAK' } }, { gemini_interception_reason: 'safety' }],
       ['malformed response', { candidates: [{ finishReason: 'MALFORMED_RESPONSE' }] }, { gemini_interception_reason: 'other' }],
+      ['image other', { candidates: [{ finishReason: 'IMAGE_OTHER' }] }, { gemini_interception_reason: 'other' }],
     ] as const
     for (const [name, event, expected] of cases) {
       const log = spyOn(console, 'log').mockImplementation(() => {})
