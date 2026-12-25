@@ -194,3 +194,15 @@ it('does nothing when the import picker is cancelled', async () => {
   expect(h.error).not.toHaveBeenCalled()
   expect(h.success).not.toHaveBeenCalled()
 })
+
+for (const [reason, description] of [
+  ['EACCES', 'textDocument.permission'], ['ENOSPC', 'textDocument.diskFull'],
+  ['EINVAL', 'writing.createFile.invalidName'], ['Unknown volume', 'Unknown volume'],
+]) {
+  it(`explains creation failure for ${reason}`, async () => {
+    const h = harness()
+    h.api.createFile.mockRejectedValueOnce(new Error(reason))
+    await h.actions.handleSubmitWorkspaceCreateEntry()
+    expect(h.error).toHaveBeenCalledWith('writing.createFile.failed', { description })
+  })
+}

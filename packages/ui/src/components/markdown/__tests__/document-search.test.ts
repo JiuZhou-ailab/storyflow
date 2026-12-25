@@ -3,7 +3,7 @@ import { Editor } from '@tiptap/core'
 import { Fragment } from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
-import { locateDocumentSearch } from '../document-search'
+import { locateDocumentSearch, locateSourceSearch } from '../document-search'
 
 describe('source search navigation', () => {
   it('reveals the source occurrence through Markdown structure, not visual lines', () => {
@@ -39,5 +39,17 @@ describe('source search navigation', () => {
     const withTrailingParagraph = editor.state.doc.copy(editor.state.doc.content.append(Fragment.from(editor.schema.nodes.paragraph!.create())))
     expect(locateDocumentSearch(source, target, withTrailingParagraph, parse).status).toBe('relocated')
     editor.destroy()
+  })
+
+  it('returns the jump status without tracking later edits', () => {
+    const target = { lineNumber: 2, query: '春风', snippet: '这里有春风吹过', requestId: 'test' }
+    const source = '开头\n这里有春风吹过\n结尾'
+    expect(locateSourceSearch(source, target)).toEqual({
+      status: 'located',
+      from: 6,
+      to: 8,
+    })
+    expect(locateSourceSearch('开头\n这里有一阵春风吹过\n结尾', target).status).toBe('relocated')
+    expect(locateSourceSearch('没有命中', { ...target, query: '春风' }).status).toBe('missing')
   })
 })

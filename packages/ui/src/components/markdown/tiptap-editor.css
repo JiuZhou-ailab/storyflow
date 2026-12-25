@@ -114,6 +114,7 @@
   --tiptap-manuscript-width: min(100%, 1120px);
   --tiptap-manuscript-line-height: 1.75;
   --tiptap-manuscript-paragraph-spacing: 0.45em;
+  --tiptap-line-number: color-mix(in oklch, var(--foreground) 64%, transparent);
   --tiptap-manuscript-ink: color-mix(in oklch, var(--foreground) 95%, transparent);
   --tiptap-manuscript-muted: color-mix(in oklch, var(--foreground) 54%, transparent);
   --tiptap-manuscript-rule: color-mix(in oklch, var(--foreground) 6%, transparent);
@@ -226,13 +227,13 @@
   counter-increment: tiptap-line;
 }
 
-.tiptap-editor--line-numbers .tiptap-prose > *::before {
+.tiptap-editor--line-numbers .tiptap-prose > *::after {
   content: counter(tiptap-line);
   position: absolute;
   top: 0.2em;
   right: calc(100% + 14px);
   width: 2.4rem;
-  color: color-mix(in oklch, var(--foreground) 26%, transparent);
+  color: var(--tiptap-line-number, var(--muted-foreground));
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 400;
@@ -333,7 +334,7 @@
     padding-left: 44px;
   }
 
-  .tiptap-editor--line-numbers .tiptap-prose > *::before {
+  .tiptap-editor--line-numbers .tiptap-prose > *::after {
     right: calc(100% + 10px);
     width: 1.8rem;
   }
@@ -352,7 +353,7 @@
     box-shadow: none;
   }
 
-  .tiptap-editor--line-numbers .tiptap-prose > *::before {
+  .tiptap-editor--line-numbers .tiptap-prose > *::after {
     display: none;
   }
 

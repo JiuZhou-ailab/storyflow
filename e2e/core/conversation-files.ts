@@ -281,8 +281,8 @@ try {
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes(${literal('textDocument.permission')})`)
   chmodSync(denied, 0o600)
   await clickActionsTrigger()
-  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${literal('common.retry')})`)
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('common.retry')}).click()`)
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).some(e=>e.textContent.trim()===${literal('textDocument.reloadFile')})`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()===${literal('textDocument.reloadFile')}).click()`)
   await waitFor(live, `document.querySelector('[data-testid="conversation-preview"]')?.textContent.includes('重试读取成功')`)
   console.log('PASS: repeated chat link, JSON system-open action, stable preview, filesystem read retry')
 

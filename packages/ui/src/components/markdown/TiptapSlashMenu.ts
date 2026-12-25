@@ -14,7 +14,7 @@ export interface SlashCommandItem {
   title: string
   description?: string
   icon: SlashIconName
-  group: 'Format' | 'Lists' | 'Blocks'
+  group: string
   aliases?: string[]
   run: (editor: Editor, insertPos?: number) => void
 }
@@ -217,8 +217,10 @@ function insertCodeBlockWithPlaceholder(editor: Editor, insertPos?: number) {
   rememberCodeLanguage(editor, language)
 }
 
-export function createSlashCommandItems(_editor: Editor): SlashCommandItem[] {
-  return [
+type Translate = (key: string, fallback: string) => string
+
+export function createSlashCommandItems(_editor: Editor, translate?: Translate): SlashCommandItem[] {
+  const items: SlashCommandItem[] = [
     {
       id: 'paragraph',
       title: 'Text',
@@ -354,6 +356,13 @@ export function createSlashCommandItems(_editor: Editor): SlashCommandItem[] {
       },
     },
   ]
+  if (!translate) return items
+  return items.map(item => ({
+    ...item,
+    title: translate(`editor.${item.id}`, item.title),
+    group: translate(`editor.group${item.group}`, item.group),
+    aliases: [...(item.aliases ?? []), item.title],
+  }))
 }
 
 export function filterSlashCommandItems(items: SlashCommandItem[], query: string): SlashCommandItem[] {
@@ -495,7 +504,7 @@ class SlashMenuView {
   }
 }
 
-export const TiptapSlashMenu = Extension.create({
+export const TiptapSlashMenu = Extension.create<{ translate?: Translate }>({
   name: 'tiptapSlashMenu',
 
   addProseMirrorPlugins() {
@@ -508,7 +517,7 @@ export const TiptapSlashMenu = Extension.create({
         allowedPrefixes: null,
         allowSpaces: true,
         items: ({ editor, query }) => {
-          const items = createSlashCommandItems(editor)
+          const items = createSlashCommandItems(editor, this.options.translate)
           return filterSlashCommandItems(items, query)
         },
         allow: ({ editor, state, range }) => {
