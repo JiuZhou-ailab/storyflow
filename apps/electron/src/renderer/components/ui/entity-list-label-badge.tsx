@@ -10,10 +10,11 @@ interface EntityListLabelBadgeProps {
   entry: string
   label: LabelConfig
   rawValue?: string
+  sessionId?: string
   onLabelsChange?: (change: SessionLabelChange) => void
 }
 
-export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }: EntityListLabelBadgeProps) {
+export function EntityListLabelBadge({ entry, label, rawValue, sessionId, onLabelsChange }: EntityListLabelBadgeProps) {
   const [open, setOpen] = useState(false)
   const { isDark } = useTheme()
   const color = label.color ? resolveEntityColor(label.color, isDark) : null
@@ -25,6 +26,7 @@ export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }:
       value={rawValue}
       open={open}
       onOpenChange={setOpen}
+      sessionId={sessionId}
       onValueChange={value => onLabelsChange?.({ action: 'edit', original: entry, entry: formatLabelEntry(label.id, value) })}
       onRemove={() => onLabelsChange?.({ action: 'remove', entry })}
     >

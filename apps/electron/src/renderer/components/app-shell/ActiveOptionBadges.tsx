@@ -102,7 +102,7 @@ export function ActiveOptionBadges({
             >
               {resolvedLabels.map(({ config, rawValue, index }) => (
                 <LabelBadge
-                  key={`${config.id}-${index}`}
+                  key={`${sessionId ?? 'session'}-${config.id}-${index}`}
                   label={config}
                   value={rawValue}
                   autoOpen={config.id === autoOpenLabelId}

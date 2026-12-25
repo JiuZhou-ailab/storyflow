@@ -59,6 +59,17 @@ export function LabelValuePopover({
   const edited = React.useRef(false)
   const closing = React.useRef(false)
   const removePress = React.useRef<AbortController | null>(null)
+  const draftRef = React.useRef(draft)
+  const parsedDateRef = React.useRef<Date | null>(null)
+  const valueChangeRef = React.useRef(onValueChange)
+  const removeRef = React.useRef(onRemove)
+  const openRef = React.useRef(open)
+  const closeRef = React.useRef<(reason: 'save' | 'remove' | 'cancel') => void>(() => {})
+
+  draftRef.current = draft
+  valueChangeRef.current = onValueChange
+  removeRef.current = onRemove
+  openRef.current = open
 
   // Sync draft when popover opens or value prop changes.
   // For date labels with an existing YYYY-MM-DD value, show a human-readable form.
@@ -70,11 +81,15 @@ export function LabelValuePopover({
       if (label.valueType === 'date' && value) {
         try {
           const parsed = parse(value, 'yyyy-MM-dd', new Date())
-          setDraft(format(parsed, 'MMMM d, yyyy'))
+          const formatted = format(parsed, 'MMMM d, yyyy')
+          draftRef.current = formatted
+          setDraft(formatted)
         } catch {
+          draftRef.current = value
           setDraft(value)
         }
       } else {
+        draftRef.current = value ?? ''
         setDraft(value ?? '')
       }
     }
@@ -110,6 +125,7 @@ export function LabelValuePopover({
     if (label.valueType !== 'date' || !draft.trim()) return null
     return parseDate(draft.trim())
   }, [label.valueType, draft])
+  parsedDateRef.current = parsedDate
 
   // The date to highlight in the calendar: prefer the live-parsed draft,
   // fall back to the committed value prop (YYYY-MM-DD format).
@@ -130,21 +146,41 @@ export function LabelValuePopover({
   function close(reason: 'save' | 'remove' | 'cancel') {
     if (closing.current) return
     closing.current = true
+    openRef.current = false
     if (reason === 'remove') {
-      onRemove?.()
+      removeRef.current?.()
     } else if (reason === 'save' && edited.current) {
-      const trimmed = draft.trim()
+      const trimmed = draftRef.current.trim()
       if (label.valueType !== 'date' || !trimmed) {
-        onValueChange?.(trimmed || undefined)
-      } else if (parsedDate) {
-        onValueChange?.(format(parsedDate, 'yyyy-MM-dd'))
+        valueChangeRef.current?.(trimmed || undefined)
+      } else if (parsedDateRef.current) {
+        valueChangeRef.current?.(format(parsedDateRef.current, 'yyyy-MM-dd'))
       }
     }
     onOpenChange(false)
   }
+  closeRef.current = close
+
+  // A session switch can unmount the popover before Radix sends an outside
+  // press. Persist the draft through the callback captured by this instance.
+  React.useEffect(() => () => {
+    if (openRef.current) closeRef.current('save')
+    removePress.current?.abort()
+  }, [])
+
+  // Switching applications blurs the window before a notification can select
+  // another session. Save and close now so the draft remains scoped to the
+  // session that opened this popover.
+  React.useEffect(() => {
+    if (!open) return
+    const handleWindowBlur = () => closeRef.current('save')
+    window.addEventListener('blur', handleWindowBlur)
+    return () => window.removeEventListener('blur', handleWindowBlur)
+  }, [open])
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
     edited.current = true
+    draftRef.current = e.target.value
     setDraft(e.target.value)
   }
 
@@ -233,8 +269,10 @@ export function LabelValuePopover({
                         if (date) {
                           // Selection commits immediately. Dismissal must not write it again.
                           edited.current = false
-                          onValueChange?.(format(date, 'yyyy-MM-dd'))
-                          setDraft(format(date, 'MMMM d, yyyy'))
+                          valueChangeRef.current?.(format(date, 'yyyy-MM-dd'))
+                          const formatted = format(date, 'MMMM d, yyyy')
+                          draftRef.current = formatted
+                          setDraft(formatted)
                           setCalendarOpen(false)
                         }
                       }}
