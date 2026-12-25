@@ -48,6 +48,12 @@ let updateInfo: UpdateInfo = {
 
 let eventSink: EventSink | null = null
 
+// A macOS download can emit `update-downloaded` before Squirrel finishes
+// fetching, verifying, and staging the archive. Keep the promise around so an
+// error event in that window is treated as a native download failure instead
+// of an ordinary failed re-check.
+const pendingDownloadPromises = new Set<Promise<unknown>>()
+
 type UpdateInstallPreparation = () => Promise<void>
 let prepareForUpdateInstall: UpdateInstallPreparation = async () => {}
 
@@ -201,7 +207,7 @@ autoUpdater.on('update-downloaded', async (info) => {
   rebuildMenu()
 })
 
-function handleUpdateError(error: unknown): void {
+function handleUpdateError(error: unknown, nativeDownloadFailure = false): void {
   const message = error instanceof Error && 'code' in error && error.code === 'ERR_UPDATER_NO_FILES_PROVIDED'
     ? '这台电脑没有可用的新版本安装包'
     : error instanceof Error ? error.message : 'Check failed'
@@ -209,7 +215,7 @@ function handleUpdateError(error: unknown): void {
   // electron-updater emits an error and then rejects with the same failure.
   if (updateInfo.downloadState === 'error' && updateInfo.error === message) return
   mainLog.error('[auto-update] Error:', error)
-  if (updateInfo.downloadState === 'ready') return
+  if (updateInfo.downloadState === 'ready' && !nativeDownloadFailure) return
 
   updateInfo = {
     ...updateInfo,
@@ -219,7 +225,9 @@ function handleUpdateError(error: unknown): void {
   broadcastUpdateInfo()
 }
 
-autoUpdater.on('error', handleUpdateError)
+autoUpdater.on('error', error => {
+  handleUpdateError(error, pendingDownloadPromises.size > 0)
+})
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
@@ -355,7 +363,20 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
     // Check for updates - this returns a promise that resolves with the check result
     const result = await autoUpdater.checkForUpdates()
     // Observe the separate background download before yielding to the event loop.
-    void result?.downloadPromise?.catch(handleUpdateError)
+    // On macOS this promise can reject after update-downloaded has marked the
+    // update ready, when Squirrel's native fetch, verification, or staging
+    // phase fails.
+    const downloadPromise = result?.downloadPromise
+    if (downloadPromise) {
+      pendingDownloadPromises.add(downloadPromise)
+      void downloadPromise.then(
+        () => pendingDownloadPromises.delete(downloadPromise),
+        error => {
+          pendingDownloadPromises.delete(downloadPromise)
+          handleUpdateError(error, true)
+        },
+      )
+    }
 
     // If update is available and was already downloaded, the update-downloaded event
     // should fire. Wait a moment for events to settle before returning.

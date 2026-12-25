@@ -24,6 +24,7 @@ afterAll(() => {
 })
 
 let rosetta = false
+let setupCount = 0
 const probes: { execFileSync(cmd: string): string | Buffer } = childProcess
 const probe = spyOn(probes, 'execFileSync').mockImplementation((cmd: string) =>
   cmd === 'sysctl' && rosetta ? 'sysctl.proc_translated: 1' : '')
@@ -49,7 +50,7 @@ async function setup(cpu: 'intel' | 'apple' | 'rosetta', download: (url: URL) =>
     },
   })
   mock.module('electron-updater', () => ({ autoUpdater: updater }))
-  const updates = await import(`../auto-update.ts?cpu=${cpu}`) as typeof import('../auto-update')
+  const updates = await import(`../auto-update.ts?cpu=${cpu}-${++setupCount}`) as typeof import('../auto-update')
   return { updates, updater }
 }
 
@@ -84,4 +85,21 @@ test.each(['apple', 'rosetta'] as const)('%s selects arm64 and handles rejection
   await failed
   await new Promise(resolve => setImmediate(resolve))
   expect(updates.getUpdateInfo()).toMatchObject({ downloadState: 'error', error: failure })
+})
+
+test('native error event after ready changes ready to error', async () => {
+  const pending = Promise.withResolvers<void>()
+  const { updates, updater } = await setup('apple', () => pending.promise)
+  expect((await updates.checkForUpdatesOnLaunch()).action).toBe('downloading')
+
+  updater.emit('update-downloaded', {
+    version: '2.0.0', downloadedFile: 'cached.zip', files: [],
+    path: 'cached.zip', sha512: 'hash', releaseDate: '2026-05-29',
+  })
+  updater.emit('error', new Error('Cannot update while running on a read-only volume'))
+
+  expect(updates.getUpdateInfo()).toMatchObject({
+    downloadState: 'error', error: 'Cannot update while running on a read-only volume',
+  })
+  pending.resolve()
 })
