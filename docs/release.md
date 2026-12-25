@@ -71,11 +71,37 @@ dispatch checkout 是触发时该 ref 的 `github.sha`，不是 version 字符�
 gh run list --repo JiuZhou-ailab/storyflow --workflow release.yml --limit 10 \
   --json databaseId,headSha,event,status,conclusion,url
 # 找到 headSha 等于 RELEASE_SHA 的本次运行后填写 RUN_ID
-gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
+gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，两个 `build-macos`（arm64/x64），`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含打包后 core E2E、Pi loader、包内容和体积检查。macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。
+
+arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询任务用 `github.token`，仅授予 `actions: read`。限流、查询失败、已执行步骤、构建失败、人工取消整轮都停止补排。两种平台 hotfix 仍只构建指定平台一次，允许更新已有版本。
+
+**补排成功后整轮仍会显示失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
+
+- `preflight-release-secrets`、`validate`、`verify-managed-auth` 的各项必要检查、`verify-market-contracts`、`create-release`。
+- `build-x64`、`build-windows` 和恰好一个 `build-arm64-N`。此前的 arm64 任务均须为零步骤取消且对应的 `check-allocation-N` 成功，后续补排跳过。
+- `check-packages` 确认三个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 合并并核验清单和资产，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
+
+### 选择重跑方式
+
+先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
+
+| 失败位置或现象 | 在原 run 中选择 |
+| --- | --- |
+| `preflight-release-secrets` 或 `create-release` | **Re-run all jobs** |
+| `validate`、`verify-managed-auth` 或 `verify-market-contracts` | **Re-run all jobs**，否则验证会拒绝上一轮的包 |
+| `check-allocation-N` 查询失败或限流 | 确认读取权限、配额及连接恢复后 **Re-run all jobs** |
+| arm64 四次未分到机器、任一平台构建失败或取消 | **Re-run all jobs** |
+| `check-packages` 缺包或轮次不符、`verify-release` 失败 | **Re-run all jobs** |
+| 人工取消整轮且尚未通过验证 | 确认可以恢复后 **Re-run all jobs** |
+| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项 |
+| 下载文件与验证时的文件名或 SHA-256 不一致 | 暂停并排查。仍是草稿时 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖 |
+| 补排成功且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
+
+不要用整轮的 **Re-run failed jobs** 恢复补排后的发布，它可能选中之前取消的构建。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 

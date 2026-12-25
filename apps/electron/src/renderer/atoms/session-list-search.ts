@@ -10,3 +10,9 @@ export const sessionListSearchQueryAtom = atom('')
 export const activeSessionListSearchQueryAtom = atom((get) => {
   return get(sessionListSearchActiveAtom) ? get(sessionListSearchQueryAtom) : undefined
 })
+
+export const sessionSearchTargetAtom = atom<{
+  workspaceId: string
+  sessionId: string
+  query: string
+} | null>(null)

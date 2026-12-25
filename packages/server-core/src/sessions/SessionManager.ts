@@ -61,8 +61,6 @@ import {
   createSession as createStoredSession,
   deleteSession as deleteStoredSession,
   updateSessionMetadata,
-  markCompactionComplete as markStoredCompactionComplete,
-  clearPendingPlanExecution as clearStoredPendingPlanExecution,
   getSessionPath as getSessionStoragePath,
   sessionPersistenceQueue,
   getHeaderMetadataSignature,
@@ -97,7 +95,8 @@ import { type ThinkingLevel, normalizeThinkingLevel } from '@craft-agent/shared/
 import { evaluateAutoLabels } from '@craft-agent/shared/labels/auto'
 import { listLabels } from '@craft-agent/shared/labels/storage'
 import { ensureLabelsExist } from '@craft-agent/shared/labels/crud'
-import { AutomationSystem, canonicalizeSkillReferences, createPromptHistoryEntry, appendAutomationHistoryEntry } from '@craft-agent/shared/automations'
+import { ValidationAutomations } from './validation-automations'
+import { type PendingPrompt, AutomationSystem, canonicalizeSkillReferences, createPromptHistoryEntry, appendAutomationHistoryEntry } from '@craft-agent/shared/automations'
 import { filterAttachmentsForModelInput } from './runtime-config'
 import { captureWriteOriginalContent } from './write-original-content'
 import {
@@ -977,58 +976,84 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  private readonly validationAutomations = new Map<string, ValidationAutomations>()
+
+  beginValidationAutomations(workspaceId: string) {
+    if (this.validationAutomations.has(workspaceId)) throw new Error('Workspace validation already in progress')
+    const run = new ValidationAutomations(id => this.deleteSession(id))
+    this.validationAutomations.set(workspaceId, run)
+    return run
+  }
+
+  endValidationAutomations(workspaceId: string) {
+    this.validationAutomations.delete(workspaceId)
+  }
+
   private setupAutomationSystem(workspaceRootPath: string, workspaceId: string): void {
     if (this.shuttingDown) return
     if (this.automationSystems.has(workspaceRootPath)) return
+
+    const executeBatch = async (prompts: PendingPrompt[], validation?: ValidationAutomations) => {
+      const settled = await Promise.allSettled(
+        prompts.map((pending) =>
+          this.executePromptAutomation({
+            workspaceId,
+            workspaceRootPath,
+            prompt: pending.prompt,
+            sessionId: pending.sessionId,
+            labels: pending.labels,
+            permissionMode: pending.permissionMode,
+            mentions: pending.mentions,
+            llmConnection: pending.llmConnection,
+            model: pending.model,
+            thinkingLevel: pending.thinkingLevel,
+            automationName: pending.automationName,
+            telegramTopic: pending.telegramTopic,
+          }, validation?.onCreated(pending.matcherId))
+        )
+      )
+
+      for (const [idx, result] of settled.entries()) {
+        const pending = prompts[idx]
+        if (!pending.matcherId) continue
+
+        const entry = createPromptHistoryEntry({
+          matcherId: pending.matcherId,
+          ok: result.status === 'fulfilled',
+          sessionId: result.status === 'fulfilled' ? result.value.sessionId : undefined,
+          prompt: pending.prompt,
+          error: result.status === 'rejected' ? String(result.reason) : undefined,
+        })
+
+        try {
+          await appendAutomationHistoryEntry(workspaceRootPath, entry)
+        } catch (error) {
+          getSessionLog().warn('[Automations] Failed to write history:', error)
+        }
+
+        if (result.status === 'rejected') {
+          getSessionLog().error(`[Automations] Failed to execute prompt action ${idx + 1}:`, result.reason)
+        } else {
+          getSessionLog().info(`[Automations] Executed prompt action in session ${result.value.sessionId}`)
+        }
+      }
+    }
 
     const automationSystem = new AutomationSystem({
       workspaceRootPath,
       workspaceId,
       enableScheduler: true,
       onPromptsReady: async (prompts) => {
-        const settled = await Promise.allSettled(
-          prompts.map((pending) =>
-            this.executePromptAutomation({
-              workspaceId,
-              workspaceRootPath,
-              prompt: pending.prompt,
-              sessionId: pending.sessionId,
-              labels: pending.labels,
-              permissionMode: pending.permissionMode,
-              mentions: pending.mentions,
-              llmConnection: pending.llmConnection,
-              model: pending.model,
-              thinkingLevel: pending.thinkingLevel,
-              automationName: pending.automationName,
-              telegramTopic: pending.telegramTopic,
-            })
-          )
-        )
+        const run = this.validationAutomations.get(workspaceId)
+        if (!run) return executeBatch(prompts)
 
-        for (const [idx, result] of settled.entries()) {
-          const pending = prompts[idx]
-          if (!pending.matcherId) continue
-
-          const entry = createPromptHistoryEntry({
-            matcherId: pending.matcherId,
-            ok: result.status === 'fulfilled',
-            sessionId: result.status === 'fulfilled' ? result.value.sessionId : undefined,
-            prompt: pending.prompt,
-            error: result.status === 'rejected' ? String(result.reason) : undefined,
-          })
-
-          try {
-            await appendAutomationHistoryEntry(workspaceRootPath, entry)
-          } catch (error) {
-            getSessionLog().warn('[Automations] Failed to write history:', error)
-          }
-
-          if (result.status === 'rejected') {
-            getSessionLog().error(`[Automations] Failed to execute prompt action ${idx + 1}:`, result.reason)
-          } else {
-            getSessionLog().info(`[Automations] Executed prompt action in session ${result.value.sessionId}`)
-          }
-        }
+        // Do not wait for or cancel unrelated prompts matched by the same event.
+        const owned = prompts.filter(prompt => run.owns(prompt.matcherId))
+        const other = prompts.filter(prompt => !run.owns(prompt.matcherId))
+        await Promise.all([
+          owned.length && run.track(() => executeBatch(owned, run)),
+          other.length && executeBatch(other),
+        ])
       },
       onError: (event, error) => {
         getSessionLog().error(`Automation failed for ${event}:`, error.message)
@@ -1360,12 +1385,14 @@ export class SessionManager implements ISessionManager {
     name: string,
     rootPath: string,
     remoteServer?: RemoteServerConnectionInput,
+    validation?: { onNewProject: (projectId: string) => void },
   ): Promise<Workspace> {
     const rootKey = this.projectLifecycle.projectRootLifecycleKey(rootPath)
     this.projectLifecycle.assertProjectLifecycleAvailable(undefined, [rootKey])
     return this.projectLifecycle.withLifecycleLockKey(rootKey, async () => {
       this.projectLifecycle.assertProjectLifecycleAvailable(undefined, [rootKey])
-      const existing = loadStoredConfig()?.workspaces.find(candidate => (
+      const projects = loadStoredConfig()?.workspaces ?? []
+      const existing = projects.find(candidate => (
         this.projectLifecycle.projectRootLifecycleKey(candidate.rootPath) === rootKey
       ))
       if (remoteServer && existing) {
@@ -1374,7 +1401,12 @@ export class SessionManager implements ISessionManager {
         }
         throw new Error('An existing local Project cannot be converted into a remote Project.')
       }
+      // Capture ownership before asynchronous initialization can fail. Validation
+      // must never take over the Host selection or remove a pre-existing Project.
       let workspace = registerStoredLocalProject(name, rootPath)
+      if (validation && !projects.some(project => project.id === workspace.id)) {
+        validation.onNewProject(workspace.id)
+      }
       return this.projectLifecycle.withLifecycleLockKey(`project:${workspace.id}`, async () => {
         this.projectLifecycle.assertProjectLifecycleAvailable(workspace.id, [rootKey])
         if (!workspace.remoteServer && workspace.grantedWorkingDirectoryRoots === undefined) {
@@ -1386,7 +1418,7 @@ export class SessionManager implements ISessionManager {
         }
         await this.persistence.loadSessionsFromDisk(workspace.id)
         this.setupConfigWatcher(workspace.rootPath, workspace.id)
-        setActiveWorkspace(workspace.id)
+        if (!validation) setActiveWorkspace(workspace.id)
         return workspace
       })
     })
@@ -2786,25 +2818,59 @@ export class SessionManager implements ISessionManager {
   // Pending Plan Execution (Accept & Compact)
   // ============================================
 
-  /** Set pending plan execution state (no-op if the session is gone). */
+  // Use the same snapshot queue as messages. A standalone header write would
+  // be overwritten by the next turn snapshot (including /compact itself).
+  private async updatePendingPlan(
+    sessionId: string,
+    update: (managed: ManagedSession) => void,
+  ): Promise<void> {
+    await this.withSessionOperation(sessionId, undefined, async managed => {
+      await this.ensureMessagesLoaded(managed)
+      let publication: Promise<void> | undefined
+      while ((publication = this.queuedMessagePublications.get(managed))) await publication
+      const previous = managed.pendingPlanExecution
+      update(managed)
+      const next = managed.pendingPlanExecution
+      if (previous === next) return
+      this.persistSession(managed)
+      try {
+        await this.flushSession(sessionId)
+      } catch (error) {
+        if (managed.pendingPlanExecution === next) managed.pendingPlanExecution = previous
+        throw error
+      }
+    })
+  }
+
   async setPendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, managed =>
-      setPendingPlanExecution(managed, planPath, draftInputSnapshot))
+    await this.updatePendingPlan(sessionId, managed => setPendingPlanExecution(managed, planPath, draftInputSnapshot))
   }
 
-  /** Mark compaction complete for pending plan execution (no-op if the session is gone). */
   async markCompactionComplete(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, markCompactionComplete)
+    await this.updatePendingPlan(sessionId, markCompactionComplete)
   }
 
-  /** Mark pending plan execution as dispatched from the UI (no-op if the session is gone). */
   async markPendingPlanExecutionDispatched(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, markPendingPlanExecutionDispatched)
+    await this.updatePendingPlan(sessionId, markPendingPlanExecutionDispatched)
   }
 
-  /** Clear pending plan execution state (no-op if the session is gone). */
-  async clearPendingPlanExecution(sessionId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, clearPendingPlanExecution)
+  async releasePendingPlanExecution(sessionId: string, planPath: string, draftInputSnapshot?: string): Promise<void> {
+    await this.updatePendingPlan(sessionId, managed => {
+      const claim = managed.pendingPlanExecution
+      if (claim?.executionDispatched && claim.planPath === planPath && claim.draftInputSnapshot === draftInputSnapshot) {
+        managed.pendingPlanExecution = { ...claim, executionDispatched: false }
+      }
+    })
+  }
+
+  async clearPendingPlanExecution(sessionId: string, expectedWaitingPath?: string): Promise<void> {
+    const expected = this.getMutableSession(sessionId)?.pendingPlanExecution
+    await this.updatePendingPlan(sessionId, managed => {
+      // A rejected gateway command must not erase a replacement or a ready plan.
+      if (expectedWaitingPath !== undefined && (managed.pendingPlanExecution !== expected
+        || !expected?.awaitingCompaction || expected.planPath !== expectedWaitingPath)) return
+      clearPendingPlanExecution(managed)
+    })
   }
 
   /** Read pending plan execution state for a session. */
@@ -2820,21 +2886,36 @@ export class SessionManager implements ISessionManager {
    * prompts, then sends the approval message through the normal sendMessage
    * path.
    */
-  async acceptPlan(sessionId: string, _planPath?: string): Promise<void> {
+  async acceptPlan(sessionId: string, planPath?: string): Promise<void> {
     const managed = this.getMutableSession(sessionId)
     if (!managed) {
       getSessionLog().warn(`acceptPlan: session ${sessionId} not found`)
       return
     }
-    if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
-      throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
-    }
+    const claim = managed.pendingPlanExecution
+    let accepted = false
+    try {
+      if (resolveManagedConnectionSlug(managed) === CHATGPT_PLAN_CONNECTION_SLUG) {
+        throw new Error('Approve this ChatGPT plan session from the Storyflow desktop app.')
+      }
 
-    if (managed.permissionMode === 'safe') {
-      await this.setSessionPermissionMode(sessionId, 'allow-all', false)
-    }
+      if (managed.permissionMode === 'safe') {
+        await this.setSessionPermissionMode(sessionId, 'allow-all', false)
+      }
 
-    await this.sendMessage(sessionId, PLAN_APPROVAL_MESSAGE)
+      await this.sendMessage(sessionId, PLAN_APPROVAL_MESSAGE, undefined, undefined, undefined, undefined, () => {
+        accepted = true
+      })
+    } catch (error) {
+      if (!accepted && claim?.executionDispatched && claim.planPath === planPath) {
+        await this.updatePendingPlan(sessionId, current => {
+          if (current.pendingPlanExecution === claim) {
+            current.pendingPlanExecution = { ...claim, executionDispatched: false }
+          }
+        })
+      }
+      throw error
+    }
   }
 
   // ============================================
@@ -3356,15 +3437,6 @@ export class SessionManager implements ISessionManager {
       existingMessage: existingMessageId !== undefined,
     })
     let acceptSpanEnded = false
-    const ackAccepted = (messageId: string, status: 'accepted' | 'queued' | 'hidden'): void => {
-      acceptSpan.setMetadata('status', status)
-      acceptSpan.setMetadata('messageCount', managed.messages.length)
-      acceptSpan.mark('ack')
-      acceptSpan.end()
-      acceptSpanEnded = true
-      onAck?.(messageId)
-    }
-
     const releaseSessionOperation = this.beginSessionOperationLease(managed)
     let releaseAdmission: (() => void) | undefined
     let resolveQueuedPublication: (() => void) | undefined
@@ -3386,12 +3458,6 @@ export class SessionManager implements ISessionManager {
       this.unsavedSessionSnapshots.delete(managed)
     }
 
-    // Clear any pending plan execution state when a new user message is sent.
-    // This acts as a safety valve - if the user moves on, we don't want to
-    // auto-execute an old plan later.
-    await clearStoredPendingPlanExecution(managed.workspace.rootPath, sessionId)
-    acceptSpan.mark('pendingPlan.cleared')
-
     // Ensure messages are loaded before we try to add new ones
     await this.ensureMessagesLoaded(managed)
     acceptSpan.mark('messages.loaded')
@@ -3405,8 +3471,25 @@ export class SessionManager implements ISessionManager {
     while ((publication = this.queuedMessagePublications.get(managed))) await publication
     if (this.failedQueueStops.has(managed)) await this.cancelProcessing(sessionId)
 
+    // Only the approval's bare command (or its retry) can resume this plan.
+    // Capture its identity so a late event cannot approve a replacement plan.
+    const compactPlan = message.trim() === '/compact' && managed.pendingPlanExecution?.awaitingCompaction
+      ? managed.pendingPlanExecution
+      : undefined
     const hideUserMessage = options?.hideUserMessage === true
     const isQueuedReplay = existingMessageId !== undefined
+    // Replays were accepted earlier, possibly before this plan even existed.
+    const cancelPlan = !compactPlan && !isQueuedReplay ? managed.pendingPlanExecution : undefined
+
+    const ackAccepted = (messageId: string, status: 'accepted' | 'queued' | 'hidden'): void => {
+      if (existingMessageId === undefined && !compactPlan) acceptSpan.mark('pendingPlan.cleared')
+      acceptSpan.setMetadata('status', status)
+      acceptSpan.setMetadata('messageCount', managed.messages.length)
+      acceptSpan.mark('ack')
+      acceptSpan.end()
+      acceptSpanEnded = true
+      onAck?.(messageId)
+    }
 
     // If currently processing, an ordinary send is only queued. The active
     // turn continues to natural completion; explicit interruption is reserved
@@ -3441,7 +3524,7 @@ export class SessionManager implements ISessionManager {
         await this.persistence.commitQueuedSend(managed, {
           message, attachments, storedAttachments, options,
           messageId: userMessage?.id, optimisticMessageId: options?.optimisticMessageId,
-        }, userMessage)
+        }, userMessage, cancelPlan)
       } catch (error) {
         this.unsavedSessionSnapshots.add(managed)
         throw error
@@ -3511,6 +3594,7 @@ export class SessionManager implements ISessionManager {
         attachments: storedAttachments, // Include for persistence (has thumbnailBase64)
         badges: options?.badges,  // Include content badges (sources, skills with embedded icons)
       }
+      const previousRole = managed.lastMessageRole
       managed.messages.push(userMessage)
 
       // Update lastMessageRole for badge display
@@ -3541,8 +3625,20 @@ export class SessionManager implements ISessionManager {
       // Persist + flush before announcing — the user message must be
       // genuinely on disk before we tell the renderer "accepted", and
       // `persistSession` is debounced (500ms). #616.
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      if (cancelPlan) clearPendingPlanExecution(managed)
+      try {
+        // A failed enqueue must not let an empty flush certify an in-memory message.
+        const enqueued = this.persistence.persistSession(managed)
+        await this.flushSession(managed.id)
+        if (enqueued) userMessage.isPending = false
+      } catch (error) {
+        // A rejected approval must not leak into a later claim rollback snapshot.
+        managed.messages = managed.messages.filter(m => m !== userMessage)
+        if (managed.lastMessageRole === 'user') managed.lastMessageRole = previousRole
+        if (initialTitle !== undefined && managed.name === initialTitle) managed.name = undefined
+        if (cancelPlan && !managed.pendingPlanExecution) managed.pendingPlanExecution = cancelPlan
+        throw error
+      }
       acceptSpan.mark('session.flushed')
       ackAccepted(userMessage.id, 'accepted')
 
@@ -3566,6 +3662,9 @@ export class SessionManager implements ISessionManager {
 
       }
     } else {
+      if (cancelPlan) await this.updatePendingPlan(sessionId, current => {
+        if (current.pendingPlanExecution === cancelPlan) clearPendingPlanExecution(current)
+      })
       ackAccepted(generateMessageId(), 'hidden')
     }
 
@@ -3871,7 +3970,7 @@ export class SessionManager implements ISessionManager {
         }
 
         // Process the event first
-        await this.processEvent(managed, event)
+        await this.processEvent(managed, event, compactPlan)
 
         // Fallback: Capture SDK session ID if the onSdkSessionIdUpdate callback didn't fire.
         // Primary capture happens in getOrCreateAgent() via onSdkSessionIdUpdate callback,
@@ -4117,8 +4216,10 @@ export class SessionManager implements ISessionManager {
       content: 'Response interrupted',
       timestamp: this.monotonic(),
     }
+    const cancelCompaction = !silent && managed.pendingPlanExecution?.awaitingCompaction
+    if (cancelCompaction) clearPendingPlanExecution(managed)
     const retrying = this.failedQueueStops.has(managed)
-    if (queue.length > 0 || retrying) {
+    if (queue.length > 0 || retrying || cancelCompaction) {
       try {
         await this.persistence.commitQueueStop(managed, stoppedQueue, interruptedMessage)
         this.unsavedSessionSnapshots.delete(managed)
@@ -4892,7 +4993,7 @@ export class SessionManager implements ISessionManager {
     }, managed.workspace.id)
   }
 
-  private async processEvent(managed: ManagedSession, event: AgentEvent): Promise<void> {
+  private async processEvent(managed: ManagedSession, event: AgentEvent, compactPlan?: ManagedSession['pendingPlanExecution']): Promise<void> {
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
 
@@ -5230,12 +5331,12 @@ export class SessionManager implements ISessionManager {
           }
           managed.messages.push(compactionMessage)
 
-          // Mark compaction complete in the session state.
-          // This is done here (backend) rather than in the renderer so it's
-          // not affected by CMD+R during compaction. The frontend reload
-          // recovery will see awaitingCompaction=false and trigger execution.
-          await markStoredCompactionComplete(managed.workspace.rootPath, sessionId)
-          getSessionLog().info(`Session ${sessionId}: compaction complete, marked pending plan ready`)
+          // Commit the completion and the ready plan together before notifying clients.
+          if (compactPlan) {
+            await this.updatePendingPlan(sessionId, current => {
+              if (current.pendingPlanExecution === compactPlan) markCompactionComplete(current)
+            })
+          }
         }
 
         this.sendEvent({
@@ -5476,6 +5577,7 @@ export class SessionManager implements ISessionManager {
    */
   async executePromptAutomation(
     input: ExecutePromptAutomationInput,
+    onCreated?: (id: string) => boolean,
   ): Promise<{ sessionId: string }> {
     const {
       workspaceId,
@@ -5585,6 +5687,8 @@ export class SessionManager implements ISessionManager {
         isPinned: true,
       }, 'background')
     })
+
+    if (onCreated && !onCreated(session.id)) return { sessionId: session.id }
 
     // Populate triggeredBy metadata so title generation is explicitly skipped
     // and the session is identifiable as automation-initiated after reload

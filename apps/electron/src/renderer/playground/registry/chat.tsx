@@ -160,7 +160,7 @@ const playgroundAppShellContext = {
     isProcessing: false,
     lastMessageAt: Date.now(),
   }),
-  onSendMessage: () => {},
+  onSendMessage: () => 'accepted',
   onRenameSession: () => {},
   onFlagSession: () => {},
   onUnflagSession: () => {},

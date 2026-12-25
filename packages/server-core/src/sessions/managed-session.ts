@@ -143,6 +143,7 @@ export interface ManagedSession {
   turnStartedAt?: number;
   pendingTurnMetrics?: Map<string, TurnMetrics>;
   pendingExternalMetadata?: SessionHeader;
+  pendingPlanExecution?: SessionHeader['pendingPlanExecution'];
   _metadataWriteGuardUntil?: number;
   isAsyncOperationOngoing?: boolean;
   preview?: string;

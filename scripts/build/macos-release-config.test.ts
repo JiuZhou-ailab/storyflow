@@ -79,8 +79,8 @@ describe('macOS release configuration', () => {
       workflow.indexOf('Publish release assets to Cloudflare R2'),
     );
     expect(workflow).toContain('Annotate macOS update manifest');
-    expect(workflow).toContain('${{ matrix.arch }}=$manifest');
-    expect(workflow).toContain('latest-mac-${{ matrix.arch }}.yml');
+    expect(workflow).toContain('${{ env.MAC_ARCH }}=$manifest');
+    expect(workflow).toContain('latest-mac-${{ env.MAC_ARCH }}.yml');
     expect(workflow).not.toContain('files+=(apps/electron/release/latest-mac.yml)');
     expect(workflow).toContain('Merge macOS update manifests');
     expect(workflow).toContain("gh release download \"$RELEASE_TAG\"");
@@ -150,9 +150,17 @@ describe('macOS release configuration', () => {
   test('runs packaged macOS E2E on a native runner for each architecture', () => {
     const workflow = readRepoFile('.github/workflows/release.yml');
 
-    expect(workflow).toContain('runs-on: ${{ matrix.runner }}');
-    expect(workflow).toMatch(/- arch: arm64\n\s+runner: macos-26/);
-    expect(workflow).toMatch(/- arch: x64\n\s+runner: macos-15-intel/);
+    const { jobs } = yaml.load(workflow) as { jobs: Record<string, {
+      'runs-on': string;
+      env: { MAC_ARCH: string };
+      steps: unknown[];
+    }> };
+    const arm = jobs['build-arm64-1'];
+    expect(arm['runs-on']).toBe('macos-latest');
+    expect(arm.env.MAC_ARCH).toBe('arm64');
+    expect(jobs['build-x64']['runs-on']).toBe('macos-15-intel');
+    expect(jobs['build-x64'].env.MAC_ARCH).toBe('x64');
+    expect(jobs['build-x64'].steps).toBe(arm.steps);
     expect(workflow).toContain('Run packaged core E2E');
   });
 

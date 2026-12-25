@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { AnimatedCollapsibleContent } from '@/components/ui/collapsible'
 import type { Message } from '../../../shared/types'
-import { getErrorMessageBody, handleErrorMessageAction } from './error-message-actions'
+import { getErrorMessageBody, handleErrorMessageAction, runRetry } from './error-message-actions'
 
 export function ErrorMessage({
   message,
@@ -18,12 +18,13 @@ export function ErrorMessage({
   message: Message
   onOpenUrl?: (url: string) => void
   sessionId?: string
-  onRetry?: () => void
+  onRetry?: () => void | Promise<void>
 }) {
   const { t } = useTranslation()
   const hasDetails = (message.errorDetails && message.errorDetails.length > 0) || message.errorOriginal
   const body = getErrorMessageBody(message)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
+  const [retrying, setRetrying] = React.useState(false)
   const actions = message.errorActions?.filter(a => {
     if (a.action === 'open_url') return !!a.url && !!onOpenUrl
     return true
@@ -50,11 +51,15 @@ export function ErrorMessage({
             {actions.map((action) => (
               <button
                 key={action.key}
+                disabled={action.action === 'retry' && retrying}
+                aria-busy={action.action === 'retry' && retrying}
                 onClick={() => {
                   handleErrorMessageAction(action, {
                     sessionId,
                     onOpenUrl,
-                    onRetry,
+                    onRetry: onRetry && (() => {
+                      void runRetry(message.id, onRetry, setRetrying)
+                    }),
                   })
                 }}
                 className="text-xs px-2 py-0.5 rounded border border-destructive/20 text-destructive/70 hover:text-destructive hover:border-destructive/40 transition-colors"

@@ -15,6 +15,7 @@ import { Power, PowerOff, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useMenuComponents } from '@/components/ui/menu-context'
 import { automationSelection } from '@/hooks/useEntitySelection'
+import { automationTargetErrorKey } from './utils'
 import type { AutomationListItem } from './types'
 
 const {
@@ -22,7 +23,7 @@ const {
   useSelectedIds: useAutomationSelectedIds,
 } = automationSelection
 
-export function BatchAutomationMenu({ automations, activeWorkspaceId }: { automations: AutomationListItem[]; activeWorkspaceId?: string | null }) {
+export function BatchAutomationMenu({ automations, activeWorkspaceId, onRefresh }: { onRefresh?: () => void; automations: AutomationListItem[]; activeWorkspaceId?: string | null }) {
   const { t } = useTranslation()
   const { MenuItem, Separator } = useMenuComponents()
 
@@ -61,21 +62,28 @@ export function BatchAutomationMenu({ automations, activeWorkspaceId }: { automa
     )
   }, [activeWorkspaceId, selectedAutomations, allEnabled, clearMultiSelect, t])
 
-  // Batch delete — sequential IPC in reverse matcherIndex order so earlier indices stay valid
   const handleBatchDelete = useCallback(async () => {
     if (!activeWorkspaceId) return
-    const count = selectedIds.size
     clearMultiSelect()
-    const sorted = [...selectedAutomations].sort((a, b) => b.matcherIndex - a.matcherIndex)
-    for (const a of sorted) {
-      await window.electronAPI.deleteAutomation(
-        activeWorkspaceId,
-        a.event,
-        a.matcherIndex,
-      ).catch(() => {})
+    let deleted = 0
+    try {
+      for (const item of selectedAutomations) {
+        if (!item.target) throw new Error('Missing automation target')
+        await window.electronAPI.deleteAutomation(activeWorkspaceId, item.target)
+        deleted++
+      }
+      toast(t('automations.batchDeleted', { count: deleted }))
+    } catch (error) {
+      toast.error(t('toast.failedToDeleteAutomation'), {
+        className: 'automation-notice',
+        description: [
+          t('automations.batchDeleted', { count: deleted }),
+          t(automationTargetErrorKey(error) ?? 'automations.checkTarget'),
+        ].join(' · '),
+      })
+      onRefresh?.()
     }
-    toast(t('automations.batchDeleted', { count }))
-  }, [activeWorkspaceId, selectedIds.size, selectedAutomations, clearMultiSelect, t])
+  }, [activeWorkspaceId, selectedAutomations, clearMultiSelect, onRefresh, t])
 
   const count = selectedIds.size
 

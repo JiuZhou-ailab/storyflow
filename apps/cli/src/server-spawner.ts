@@ -27,6 +27,8 @@ export interface SpawnServerOptions {
   startupTimeout?: number
   /** Suppress server stderr output (useful for validation where only test output matters). */
   quiet?: boolean
+  /** Keep the validation server alive through terminal Ctrl+C until RPC cleanup finishes. */
+  detached?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +67,7 @@ export async function spawnServer(opts?: SpawnServerOptions): Promise<SpawnedSer
       CRAFT_RPC_PORT: '0',
       CRAFT_RPC_HOST: '127.0.0.1',
     },
+    detached: opts?.detached,
     stdout: 'pipe',
     stderr: 'pipe',
   })

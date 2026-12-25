@@ -17,7 +17,10 @@ import { selectAtom } from 'jotai/utils'
 import type { Getter, Setter } from 'jotai/vanilla'
 import { atomFamily } from 'jotai-family'
 import type { Session, Message, Workspace } from '../../shared/types'
+import type { SessionDrafts } from '../lib/session-drafts'
 import { restoreUserQuestionsAtom } from './pending-requests'
+
+export const sessionDraftsAtom = atom<SessionDrafts | null>(null)
 
 /**
  * Session metadata for list display (lightweight, no messages)
@@ -584,6 +587,9 @@ async function loadSessionMessages(
     if (!loadedSession) {
       return get(sessionAtomFamily(sessionId))
     }
+    // Reconnection may have skipped this workspace. Only the raw Host snapshot
+    // proves delivery, since a running session may keep local messages below.
+    get(sessionDraftsAtom)?.confirmSnapshot(sessionId, loadedSession.messages ?? [])
     set(restoreUserQuestionsAtom, loadedSession)
 
     // Merge messages and disk-only fields into existing session, preserving in-memory UI state.

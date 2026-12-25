@@ -145,6 +145,7 @@ import {
   sessionMetaAtomFamily,
   sendToWorkspaceAtom,
 } from "@/atoms/sessions"
+import { useSessionSearchTarget } from "@/hooks/useSessionSearchTarget"
 import { sessionListSearchActiveAtom, sessionListSearchQueryAtom } from "@/atoms/session-list-search"
 import { sourcesAtom } from "@/atoms/sources"
 import { skillsAtom } from "@/atoms/skills"
@@ -1000,6 +1001,7 @@ function AppShellContent({
   // Search state for session list
   const [searchActive, setSearchActive] = useAtom(sessionListSearchActiveAtom)
   const [searchQuery, setSearchQuery] = useAtom(sessionListSearchQueryAtom)
+  const { active: locatingHit, setTarget } = useSessionSearchTarget(activeWorkspaceId, focusedSessionId)
   const [globalSearchOpen, setGlobalSearchOpen] = React.useState(false)
   React.useEffect(() => {
     if (openGlobalSearchSignal > 0) {
@@ -1043,7 +1045,7 @@ function AppShellContent({
 
   // Reset match info when search is deactivated
   React.useEffect(() => {
-    if (!searchActive || !searchQuery) {
+    if (!locatingHit && (!searchActive || !searchQuery)) {
       setChatMatchInfo(prev => {
         if (prev.sessionId === null && prev.count === 0 && prev.index === 0) {
           return prev
@@ -1051,7 +1053,7 @@ function AppShellContent({
         return { sessionId: null, count: 0, index: 0 }
       })
     }
-  }, [searchActive, searchQuery])
+  }, [locatingHit, searchActive, searchQuery])
 
   // Filter dropdown: inline search query for filtering statuses/labels in a flat list.
   // When empty, the dropdown shows hierarchical submenus. When typing, shows a flat filtered list.
@@ -1107,7 +1109,7 @@ function AppShellContent({
     automations, automationWorkspace, automationTestResults,
     automationPendingDelete, pendingDeleteAutomation, setAutomationPendingDelete,
     handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, confirmDeleteAutomation,
-    getAutomationHistory, handleReplayAutomation,
+    retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
@@ -1442,10 +1444,10 @@ function AppShellContent({
 
   // Search match navigation (CMD+G next, CMD+SHIFT+G prev)
   useAction('chat.nextSearchMatch', () => chatDisplayRef.current?.goToNextMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
   useAction('chat.prevSearchMatch', () => chatDisplayRef.current?.goToPrevMatch(), {
-    enabled: () => searchActive && (chatMatchInfo.count ?? 0) > 0
+    enabled: () => (locatingHit || searchActive) && (chatMatchInfo.count ?? 0) > 0
   })
 
   // ESC to stop processing - requires double-press within 1 second
@@ -2655,7 +2657,7 @@ function AppShellContent({
     options,
   ) => {
     // The server briefs the agent on outside file changes; it can only see what is on disk.
-    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return
+    if (sessionId === effectiveSessionId && novelWorkspaceRoot && !await ensureNovelDocumentSaved()) return 'rejected'
     return onSendMessage(sessionId, message, attachments, skillSlugs, badges, options)
   }, [effectiveSessionId, ensureNovelDocumentSaved, novelWorkspaceRoot, onSendMessage])
 
@@ -3513,20 +3515,21 @@ function AppShellContent({
       {t(`textDocument.${selectedNovelDocumentStatus.status}`)}
     </span>
   ) : null
+  const switchWritingDocumentView = (view: WritingDocumentView) => {
+    if (!selectedNovelFile || !flushSelectedNovelDocument()) return
+    const path = selectedNovelFile.path
+    setNovelSourceViewPaths(current => {
+      const next = new Set(current)
+      if (view === 'source') next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }
   const writingDocumentViewToggle = selectedNovelFile && canWriteInRichText(selectedNovelFile.path) ? (
     <SettingsSegmentedControl<WritingDocumentView>
       size="sm"
       value={selectedNovelDocumentView}
-      onValueChange={(view) => {
-        if (!flushSelectedNovelDocument()) return
-        const path = selectedNovelFile.path
-        setNovelSourceViewPaths(current => {
-          const next = new Set(current)
-          if (view === 'source') next.add(path)
-          else next.delete(path)
-          return next
-        })
-      }}
+      onValueChange={switchWritingDocumentView}
       options={[
         { value: 'writing', label: t('textDocument.viewWriting') },
         { value: 'source', label: t('textDocument.viewSource') },
@@ -3568,6 +3571,7 @@ function AppShellContent({
                       onAskAiForSelection={handleAskAiForNovelSelection}
                       onAddSelectionToChat={handleAddNovelSelectionToChat}
                       onSendSelectionToChat={handleSendNovelSelectionToChat}
+                      onSwitchToSource={() => switchWritingDocumentView('source')}
                     />
                   ) : (
                     <>
@@ -4248,6 +4252,7 @@ function AppShellContent({
                             <StyledDropdownMenuSeparator />
                             <StyledDropdownMenuItem
                               onClick={() => {
+                                setTarget(null)
                                 setSearchActive(true)
                               }}
                             >
@@ -4472,6 +4477,7 @@ function AppShellContent({
                 onTestAutomation={handleTestAutomation}
                 onToggleAutomation={handleToggleAutomation}
                 onDuplicateAutomation={handleDuplicateAutomation}
+                onRefresh={refreshAutomations}
                 onDeleteAutomation={handleDeleteAutomation}
                 selectedAutomationId={isAutomationsNavigation(navState) && navState.details ? navState.details.automationId : null}
                 workspaceRootPath={automationWorkspace?.rootPath}
@@ -4663,8 +4669,9 @@ function AppShellContent({
         formatNovelFileTitle={formatGlobalSearchNovelFileTitle}
         onOpenWorkspace={onSelectWorkspace}
         onOpenSession={(workspaceId, sessionId, query) => {
-          setSearchActive(true)
-          setSearchQuery(query)
+          setSearchActive(false)
+          setSearchQuery('')
+          setTarget({ workspaceId, sessionId, query })
           void handleActivitySessionSelect(sessionId, workspaceId)
         }}
         onOpenNovelFile={handleSelectNovelFileByPath}

@@ -42,7 +42,7 @@ export interface AutomationEventTimelineProps {
   workspaceId?: string
   entries: ExecutionEntry[]
   className?: string
-  onReplay?: (automationId: string, event: string) => void
+  onReplay?: (entry: ExecutionEntry) => void
 }
 
 function CopyButton({ details }: { details: import('./types').WebhookDetails }) {
@@ -158,7 +158,7 @@ export function AutomationEventTimeline({ entries, workspaceId, className, onRep
               {entry.status === 'error' && isWebhook && onReplay && (
                 <button
                   className="shrink-0 text-[11px] text-accent hover:underline cursor-pointer"
-                  onClick={(e) => { e.stopPropagation(); onReplay(entry.automationId, entry.event) }}
+                  onClick={(e) => { e.stopPropagation(); onReplay(entry) }}
                 >
                   {t('automations.retry')}
                 </button>
