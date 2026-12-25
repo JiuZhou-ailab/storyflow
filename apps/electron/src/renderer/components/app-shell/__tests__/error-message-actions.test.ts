@@ -132,12 +132,17 @@ describe('redactErrorDetails', () => {
   })
 
   it('scans unmatched quoted values with varying escape depths in linear time', () => {
-    const fragment = Array.from({ length: 8 }, (_, depth) =>
-      'secret=' + '\\'.repeat(depth) + '"unfinished\n',
-    ).join('')
+    const makeInput = (size: number) => {
+      let input = ''
+      let depth = 0
+      while (input.length < size) {
+        input += 'secret=' + '\\'.repeat(depth++) + '"unfinished\n'
+      }
+      return input.slice(0, size)
+    }
     const inputs = [80, 160, 320].map(kib => {
       const size = kib * 1024
-      return fragment.repeat(Math.ceil(size / fragment.length)).slice(0, size)
+      return makeInput(size)
     })
     const cpu = inputs.map(() => [] as number[])
     for (const input of inputs) redactErrorDetails(input)
