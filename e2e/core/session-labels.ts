@@ -52,6 +52,10 @@ try {
     await mouse('mousePressed', point)
     await mouse('mouseReleased', point)
   }
+  const switchSession = async (sessionId: string) => {
+    await evalOn(live, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', { detail: { route: ${JSON.stringify('allSessions/session/')} + ${JSON.stringify(sessionId)} }, bubbles: true }))`)
+    await waitFor(live, `new URLSearchParams(location.search).get('route')?.endsWith('/${sessionId}')`)
+  }
   async function openBadge(name: string, surface = 'list') {
     await waitFor(live, badge(name, surface))
     await evalOn(live, `window.labelWrites = []`)
@@ -165,14 +169,7 @@ try {
   // A focused-window notification path must save the draft to the session
   // that opened it before navigation. Run text, empty text and date drafts,
   // then repeat with a direct programmatic session switch without blur.
-  const otherRow = `[data-panel-role="navigator"] [data-session-id="${otherId}"] .entity-row-btn`
   await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
-  await waitFor(live, `!!document.querySelector(${JSON.stringify(otherRow)})`)
-  const switchSession = async (sessionId: string) => {
-    await evalOn(live, `document.querySelector('[data-session-id="${sessionId}"] .entity-row-btn').dispatchEvent(new MouseEvent('mousedown', {bubbles:true, button:0}))`)
-    await waitFor(live, `new URLSearchParams(location.search).get('route')?.endsWith('/${sessionId}')`)
-  }
-  const originalRow = `[data-panel-role="navigator"] [data-session-id="${id}"] .entity-row-btn`
   for (const [before, draft, after] of [
     ['person::林', '新', 'person::新'],
     ['person', '新', 'person::新'],
@@ -180,7 +177,7 @@ try {
   ] as const) {
     await switchSession(id)
     await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(id)}, {type:'setLabels', labels:[${JSON.stringify(before)},'a']}, ${JSON.stringify(ws.id)})`)
-    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:['person::林','a']}, ${JSON.stringify(ws.id)})`)
+    await evalOn(live, `window.electronAPI.sessionCommand(${JSON.stringify(otherId)}, {type:'setLabels', labels:[${JSON.stringify(before)},'a']}, ${JSON.stringify(ws.id)})`)
     await waitFor(live, 'window.labelWrites.length > 0')
     await openBadge(before.startsWith('due') ? 'Due' : 'Person', 'composer')
     if (before === 'person') {
@@ -189,10 +186,12 @@ try {
     }
     await typeValue(draft)
     await evalOn(live, 'window.dispatchEvent(new Event("blur"))')
+    await waitFor(live, 'window.labelWrites.length > 0')
+    assert.deepEqual(await evalOn(live, 'window.labelWrites'), [[after, 'a']], 'Window blur must commit exactly once to the original session')
     await switchSession(otherId)
     await Bun.sleep(500)
     assert.deepEqual(diskFor(id), [after, 'a'])
-    assert.deepEqual(diskFor(otherId), ['person::林', 'a'])
+    assert.deepEqual(diskFor(otherId), [before, 'a'])
   }
   // Direct switching without a window blur must still unmount the old keyed
   // popover without allowing its draft to target the new session.
@@ -204,6 +203,7 @@ try {
   await typeValue('程序切换')
   await switchSession(otherId)
   await Bun.sleep(500)
+  assert.deepEqual(await evalOn(live, 'window.labelWrites'), [['person::程序切换', 'a']], 'Direct session switching must commit exactly once to the original session')
   assert.deepEqual(diskFor(id), ['person::程序切换', 'a'])
   assert.deepEqual(diskFor(otherId), ['person::林', 'a'])
   console.log('PASS: session label edits, cancellation and removal on both badge surfaces')
