@@ -5,7 +5,7 @@ import { setupI18n } from '@craft-agent/shared/i18n'
 import { evalOn, waitFor, type LaunchedApp } from '../perf/launch'
 
 export async function rendererLanguage(app: LaunchedApp) {
-  await waitFor(app, 'document.documentElement.lang && document.querySelector("[data-testid=activity-rail-titlebar-actions]")')
+  await waitFor(app, 'document.documentElement.lang && document.querySelector("[data-tutorial=activity-profile]")')
   const language = await evalOn<string>(app, 'document.documentElement.lang')
   const t = setupI18n().getFixedT(language)
   // Quote translated strings as JavaScript literals before embedding them in CDP expressions.
