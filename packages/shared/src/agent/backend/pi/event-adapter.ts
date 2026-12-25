@@ -81,6 +81,11 @@ export class PiEventAdapter {
   private completedStepCount = 0;
   private lastOutputHadText = false;
 
+  // Pi can omit a length-stopped assistant message while preparing native
+  // compact-and-retry. If no retry happens, keep the text that the user saw so
+  // the next explicit continuation can restore it to the model's context.
+  private incompleteOutputForContinuation: string | null = null;
+
   // Isolate each ordered assistant content block for renderer correlation.
   private subTurnCounter: number = 0;
   private contentBlockTurnId: string | null = null;
@@ -119,6 +124,16 @@ export class PiEventAdapter {
     this.blockReasons.clear();
     this.currentTurnId = turnId || null;
     this.onTurnStart();
+  }
+
+  /**
+   * Consume a length-stopped reply for an explicit continuation prompt.
+   * Native compact-and-retry clears this before the next user turn.
+   */
+  takeIncompleteOutputForContinuation(consume = true): string | undefined {
+    const output = this.incompleteOutputForContinuation;
+    if (consume) this.incompleteOutputForContinuation = null;
+    return output || undefined;
   }
 
   setBlockReason(id: string, reason: string): void {
@@ -306,6 +321,9 @@ export class PiEventAdapter {
         break;
 
       case 'agent_settled':
+        if (this.outcome.status !== 'incomplete' || this.outcome.stopReason !== 'length') {
+          this.incompleteOutputForContinuation = null;
+        }
         if (this.outcome.status === 'incomplete') {
           const key = this.outcome.stopReason === 'length'
             ? this.lastOutputHadText
@@ -471,6 +489,9 @@ export class PiEventAdapter {
 
         // Extract text content from the final assistant message
         const textContent = this.extractContentText(event.message);
+        if (msg.stopReason === 'length' && textContent) {
+          this.incompleteOutputForContinuation = textContent;
+        }
         this.pendingOverflowError = null;
         // Pi SDK stopReason: 'toolUse' means the model will call tools next (intermediate commentary),
         // 'stop'/'end_turn' means final response. Same logic as Claude's stop_reason === 'tool_use'.
@@ -619,6 +640,11 @@ export class PiEventAdapter {
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        if (compactionEvent.willRetry) {
+          // The SDK owns the retry and will continue from its retained failed
+          // response. Do not also inject that response on the next user turn.
+          this.incompleteOutputForContinuation = null;
+        }
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',

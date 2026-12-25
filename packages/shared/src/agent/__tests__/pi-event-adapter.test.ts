@@ -1582,6 +1582,32 @@ test('real Pi Gemini stream conversion reaches the adapter unchanged', async () 
 });
 
 describe('settled output integrity', () => {
+  it('keeps a non-retried length response available for the next continuation', () => {
+    const adapter = new PiEventAdapter();
+    adapter.startTurn();
+    collect(adapter.adaptEvent({
+      type: 'message_end',
+      message: { role: 'assistant', stopReason: 'length', content: [{ type: 'text', text: 'partial reply' }] },
+    } as any));
+    collect(adapter.adaptEvent({ type: 'agent_settled' } as any));
+
+    expect(adapter.takeIncompleteOutputForContinuation()).toBe('partial reply');
+    expect(adapter.takeIncompleteOutputForContinuation()).toBeUndefined();
+  });
+
+  it('does not retain output when Pi will compact and retry it', () => {
+    const adapter = new PiEventAdapter();
+    adapter.startTurn();
+    collect(adapter.adaptEvent({
+      type: 'message_end',
+      message: { role: 'assistant', stopReason: 'length', content: [{ type: 'text', text: 'partial reply' }] },
+    } as any));
+    collect(adapter.adaptEvent({
+      type: 'compaction_end', result: { estimatedTokensAfter: 10 }, aborted: false, willRetry: true,
+    } as any));
+    expect(adapter.takeIncompleteOutputForContinuation()).toBeUndefined();
+  });
+
   it('defers length until settlement and permits native recovery', () => {
     const adapter = new PiEventAdapter();
     adapter.startTurn();

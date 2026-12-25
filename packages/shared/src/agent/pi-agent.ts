@@ -76,6 +76,23 @@ export class PiAgent extends PiAgentToolHost {
     options?: ChatOptions
   ): AsyncGenerator<AgentEvent> {
     let message = messageParam;
+    const pendingContinuation = this.adapter.takeIncompleteOutputForContinuation(false);
+    const isContinuation = /^(?:继续|continue)$/iu.test(message.trim());
+    const continuationText = isContinuation
+      ? this.adapter.takeIncompleteOutputForContinuation()
+      : undefined;
+    if (!isContinuation && pendingContinuation) {
+      this.adapter.takeIncompleteOutputForContinuation();
+    }
+    if (pendingContinuation && isContinuation && continuationText) {
+      message = [
+        message,
+        'The previous response reached the output limit. The user already saw the text below, which may be missing from your context. Continue from it without repeating it.',
+        '<previous_incomplete_response>',
+        continuationText,
+        '</previous_incomplete_response>',
+      ].join('\n\n');
+    }
     // Reset state for new turn
     this._isProcessing = true;
     this.abortReason = undefined;
