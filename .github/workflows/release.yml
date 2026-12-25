@@ -47,7 +47,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Setup Bun
@@ -175,6 +175,7 @@ jobs:
     with:
       deploy: false
       verify_skills_market_auth: true
+      verify_model_generation: false
     secrets: inherit
 
   verify-market-contracts:
@@ -186,7 +187,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -207,25 +208,29 @@ jobs:
       - name: Verify live MCP Market consumer contract
         run: bun run scripts/verify-mcp-market.ts
 
-  build-macos:
+  build-arm64:
+    name: build-arm64
     needs: create-release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
+    if: ${{ needs.create-release.outputs.arm64 == 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
-      fail-fast: false
       matrix:
         include:
           - arch: arm64
             runner: macos-latest
-          - arch: x64
-            runner: macos-15-intel
-
-    steps:
+    steps: &mac-steps
+      - name: Check native architecture
+        run: |
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            test "$(uname -m)" = arm64
+          else
+            test "$(uname -m)" = x86_64
+          fi
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Setup Bun
@@ -322,28 +327,56 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+        run: bun scripts/release-artifacts.ts upload ${{ matrix.arch == 'arm64' && 'arm64' || 'intel' }}
+
+  classify-arm64:
+    needs: build-arm64
+    if: ${{ !cancelled() && needs.build-arm64.result == 'cancelled' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Public metadata only. Never request actions:write or rerun a failed build.
+      - name: Confirm hosted runner acquisition failure
         run: |
-          shopt -s nullglob
-          dmg_files=(apps/electron/release/Storyflow-*.dmg)
-          if [ ${#dmg_files[@]} -eq 0 ]; then
-            echo "No macOS artifacts found"
-            exit 1
-          fi
-          files=("${dmg_files[@]}")
-          optional_files=(
-            apps/electron/release/Storyflow-*.zip
-            apps/electron/release/Storyflow-*.dmg.blockmap
-            apps/electron/release/Storyflow-*.zip.blockmap
-            apps/electron/release/latest-mac-*.yml
-          )
-          for file in "${optional_files[@]}"; do
-            files+=("$file")
-          done
-          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          job_id="$(curl -fsSL --retry 3 "$api/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -er '[.jobs[] | select(.labels == ["macos-latest"] and .conclusion == "cancelled"
+              and .runner_id == 0 and .runner_name == "" and .steps == [])]
+              | select(length == 1) | .[0].id')"
+          curl -fsSL --retry 3 "$api/check-runs/$job_id/annotations" |
+            jq -e 'any(.[]; .message | contains("not acquired by Runner of type hosted"))'
+
+  retry-arm64:
+    name: retry-arm64
+    needs: classify-arm64
+    if: ${{ !cancelled() && needs.classify-arm64.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+    steps: *mac-steps
+
+  build-intel:
+    name: build-intel
+    needs: create-release
+    if: ${{ needs.create-release.outputs.intel == 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+    steps: *mac-steps
 
   build-windows:
     needs: create-release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'windows-hotfix' }}
+    if: ${{ needs.create-release.outputs.windows == 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'windows-hotfix') }}
     runs-on: windows-latest
     timeout-minutes: 60
 
@@ -351,7 +384,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Setup Bun
@@ -446,22 +479,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-        run: |
-          shopt -s nullglob
-          exe_files=(apps/electron/release/Storyflow-*.exe)
-          files=(
-            "${exe_files[@]}"
-            apps/electron/release/Storyflow-*.exe.blockmap
-            apps/electron/release/latest.yml
-          )
-          if [ ${#exe_files[@]} -eq 0 ]; then
-            echo "No Windows artifacts found"
-            exit 1
-          fi
-          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+        run: bun scripts/release-artifacts.ts upload windows
 
   create-release:
     needs: preflight-release-secrets
+    outputs:
+      arm64: ${{ steps.plan.outputs.arm64 }}
+      intel: ${{ steps.plan.outputs.intel }}
+      windows: ${{ steps.plan.outputs.windows }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -469,7 +494,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Setup Bun
@@ -495,6 +520,7 @@ jobs:
             --out-json=.release-metadata/whats-new.json
 
       - name: Create GitHub Release
+        id: plan
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -503,16 +529,20 @@ jobs:
         run: |
           set -euo pipefail
           notes_file=".release-metadata/release-notes/${RELEASE_TAG#v}.md"
+          bun scripts/release-artifacts.ts check-tag
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            bun scripts/release-artifacts.ts plan
             gh release edit "$RELEASE_TAG" --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file"
+            exit 0
           elif [ "$RELEASE_PROFILE" != "full" ]; then
             echo "A platform hotfix requires an existing release: $RELEASE_TAG"
             exit 1
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             gh release create "$RELEASE_TAG" --draft --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file" --target "$GITHUB_SHA"
           else
-            gh release create "$RELEASE_TAG" --draft --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file" --verify-tag
+            gh release create "$RELEASE_TAG" --draft --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file" --verify-tag --target "$GITHUB_SHA"
           fi
+          bun scripts/release-artifacts.ts plan
 
       - name: Upload installer scripts to release
         env:
@@ -527,9 +557,19 @@ jobs:
       - verify-managed-auth
       - verify-market-contracts
       - create-release
-      - build-macos
+      - build-arm64
+      - retry-arm64
+      - build-intel
       - build-windows
-    if: ${{ always() && !cancelled() && !failure() }}
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.verify-managed-auth.result == 'success' &&
+      needs.verify-market-contracts.result == 'success' &&
+      needs.create-release.result == 'success' &&
+      (needs.create-release.outputs.arm64 == 'false' || needs.build-arm64.result == 'success' || needs.retry-arm64.result == 'success') &&
+      (needs.create-release.outputs.intel == 'false' || needs.build-intel.result == 'success') &&
+      (needs.create-release.outputs.windows == 'false' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -537,7 +577,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Merge macOS update manifests
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
@@ -588,6 +628,7 @@ jobs:
 
   publish-r2:
     needs: verify-release
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -595,7 +636,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -617,6 +658,10 @@ jobs:
           mkdir -p .release-assets
           gh release download "$RELEASE_TAG" --dir .release-assets
           ls -lah .release-assets
+          bun scripts/release-artifacts.ts verify
+          python3 scripts/merge-macos-update-manifests.py "$RUNNER_TEMP/merged.yml" \
+            arm64=.release-assets/latest-mac-arm64.yml x64=.release-assets/latest-mac-x64.yml
+          cmp "$RUNNER_TEMP/merged.yml" .release-assets/latest-mac.yml
 
       - name: Publish GitHub Release
         env:

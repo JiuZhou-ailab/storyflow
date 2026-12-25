@@ -42,6 +42,19 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
 5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
+## 打标签前探测 arm64
+
+先在候选分支运行 [Probe macOS arm64](../.github/workflows/probe-arm64.yml)。它只请求 GitHub 托管机器并检查原生架构和 Xcode，不读取密钥、不创建版本。
+
+```bash
+gh workflow run probe-arm64.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH" -f runner=macos-latest
+gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 --json databaseId,headSha,status,conclusion
+# 选中刚触发且 headSha 匹配的 PROBE_ID
+gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
+```
+
+只有 probe 和 result 成功且摘要为 PASS 才算通过。仍在排队时没有结论，取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-15` 单独探测备用池。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+
 ## 触发正式发布
 
 以下变量替换为本次已批准的值；不要照抄历史版本。工作目录必须是干净的候选 checkout。
@@ -75,9 +88,19 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow --exit-status
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，两个 `build-macos`（arm64/x64），`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
+full/full 执行：`validate`（check-version、完整 validate:ci），`preflight-release-secrets`，`verify-managed-auth` 可复用 workflow 的各 job，`verify-market-contracts`，`create-release`，`build-arm64`、`build-intel`，`build-windows`，`verify-release`，`publish-r2`。草稿创建只依赖 secrets，构建与 validate 可并行，看到草稿不代表验证通过。构建含打包后 core E2E、Pi loader、包内容/体积；macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。最后合并 mac manifest、核验资产集合，再发布 GitHub Release、上传 R2 并检查公开下载/清单。所有应运行 job 成功才算流水线完成。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
+
+### 失败与恢复
+
+- **arm64 排队**。首选 `macos-latest`。只有当前 attempt 的公开 Jobs API 显示任务被取消、runner ID 为 0、名称为空、零步骤，并且 check 注释确认 GitHub 未分配托管机器，才由 `retry-arm64` 在同一 run 用 `macos-15` 自动再试一次。首选和备用共用完整签名、公证、验包步骤。人工取消整轮、证据不全、API 限流或真正的构建错误都不换机。备用仍失败时先查容量或日志，按下文恢复草稿。
+- **模型或鉴权**。登录、令牌交换与权限、网关拒绝非法请求、当前与 v1/v2 目录契约、原生模型注册、工具搜索及市场验证失败仍阻断发布。先修服务或配置，再恢复草稿。逐模型生成和 Gemini 直连网关测试由 [Live model canary](../.github/workflows/model-canary.yml) 独立执行。用 `gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"`，再用 `gh run list --repo JiuZhou-ailab/storyflow --workflow model-canary.yml` 查看结果。请求超时、无文本或线路不可用会使该检查失败，按模型查日志，不需要重跑 Release。部署服务时仍默认检查生成。
+- **草稿缺包或验证中断**。有发布授权的操作员可在原 run 选择 Re-run all jobs，或在原 tag 指向的 SHA 上手动 full/full 恢复同一草稿。未建 tag 的 dispatch 必须确认分支仍指向原 SHA。不要将已发布版本重新用于构建。每个平台通过验收、上传后才写入 `verified-<平台>.json`。计划阶段比对 tag、提交、平台、每个包、blockmap 及分平台清单的 SHA256 与 GitHub digest，仅重建缺失或损坏的平台。缩减模式缺其他平台时改用 full。若验签、公证、E2E 或测试失败，先定位原因。修代码需新提交和新版本，不能移动或复用旧标签。
+- **来源或校验异常**。标签剥离后的 SHA、草稿目标、记录中的 tag 或 SHA 不符时立即停止并核查来源。不得手改记录。下载后会重新计算三个平台文件的 SHA256，并用两份分架构清单重建、逐字节核对合并清单。若文件在计划之后改变，发布前会停止，核查后重新规划草稿。
+- **GitHub 已发布而 R2 或公开校验失败**。不要重开整轮或重建安装包。核实版本仍应发布且没有更新版本上线后，由有权限者只重试失败的 `publish-r2`，按下节重新核验两个渠道。若包本身有误，执行撤回。
+
+main 的 Validate 与 Release 都运行 `bun run validate:ci`，但前者默认浅检出，后者获取完整历史，带发布环境变量且额外执行 `check-version`。尚未证明等价，保留并行的完整验证。按 #599 记录，原正常一轮约 15 分钟，改后估算仍约 15 分钟加哈希和元数据开销（探测另计）。原 arm64 排队约 15 分钟后需要人点重跑，改后若备用可用，估算为约 15 分钟排队加一次 arm64 构建和发布收尾，无需人工重跑。上述新流程时间未经正式发布实测。
 
 ## 确认发布成功
 
