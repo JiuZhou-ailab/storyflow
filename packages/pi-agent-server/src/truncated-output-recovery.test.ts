@@ -187,3 +187,108 @@ test('drops a thinking-only truncated response without creating an invalid reque
       : responsesLength(model, { text: 'DONE' }, 'completed'),
   ), undefined, { api: 'openai-responses' });
 });
+
+test('reproduces #616 when session.abort stops automatic compaction before settle', async () => {
+  let stopped = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+
+    await f.session.reload();
+    await f.session.prompt('Continue after stop');
+    await f.session.waitForIdle();
+    const firstContinuation = JSON.stringify(f.requests.at(-1)!.body);
+    expect(firstContinuation.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+
+    await f.session.prompt('Continue one more time');
+    await f.session.waitForIdle();
+    const secondContinuation = JSON.stringify(f.requests.at(-1)!.body);
+    expect(secondContinuation.match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+  }, async (model, index) => {
+    if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    if (index === 2) await new Promise(resolve => setTimeout(resolve, 100));
+    return completion(model, index === 2 ? 'COMPACTION-SUMMARY' : 'DONE', 'stop');
+  }, undefined, { persistent: true });
+});
+
+test('does not resurrect an aborted truncated response after manual compaction', async () => {
+  let stopped = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+
+    await f.session.compact();
+    await f.session.prompt('After manual compaction');
+    await f.session.waitForIdle();
+    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toBeNull();
+  }, async (model, index) => {
+    if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    return completion(model, index === 2 ? 'MANUAL-SUMMARY' : 'DONE', 'stop');
+  }, undefined, { persistent: true });
+});
+
+test('does not resurrect an aborted truncated response after a history edit', async () => {
+  let stopped = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+
+    const assistant = f.session.sessionManager.getBranch().find(entry => entry.type === 'message' && entry.message.role === 'assistant');
+    expect(assistant?.type).toBe('message');
+    if (assistant?.type === 'message') f.session.sessionManager.appendContextEdit(assistant.id, null);
+    await f.session.reload();
+    await f.session.prompt('After history edit');
+    await f.session.waitForIdle();
+    expect(JSON.stringify(f.requests.at(-1)!.body).match(/VISIBLE-PARTIAL/g)).toBeNull();
+  }, async (model, index) => {
+    if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true });
+});
+
+test('keeps an aborted truncated response through a model switch', async () => {
+  let stopped = false;
+  await fixture(async f => {
+    f.session.subscribe(event => {
+      if (event.type === 'compaction_start' && !stopped) {
+        stopped = true;
+        void f.session.abort();
+      }
+    });
+    await f.session.prompt('Earlier context '.repeat(12_000));
+    await f.session.waitForIdle();
+    expect(stopped).toBe(true);
+
+    await f.session.cycleModel();
+    await f.session.reload();
+    await f.session.prompt('After model switch');
+    await f.session.waitForIdle();
+    const request = f.requests.at(-1)!;
+    expect(request.model).toBe('deepseek-v4-pro');
+    expect(JSON.stringify(request.body).match(/VISIBLE-PARTIAL/g)).toHaveLength(1);
+  }, async (model, index) => {
+    if (index === 1) return completion(model, 'VISIBLE-PARTIAL', 'length');
+    return completion(model, 'DONE', 'stop');
+  }, undefined, { persistent: true });
+});
