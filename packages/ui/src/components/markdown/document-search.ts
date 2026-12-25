@@ -26,6 +26,7 @@ export interface DocumentSearchLocation {
 
 /** Show the status from the jump while the document still matches its snapshot. */
 export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+  if (result?.handled && result.status === 'not-visible') return undefined
   if (result?.source !== undefined && result.source !== content) return undefined
   return result?.status ?? location?.status
 }

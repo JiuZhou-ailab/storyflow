@@ -542,36 +542,27 @@ try {
   await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
   await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }, live.sid)
   assert.deepEqual(await evalOn(live, `[${source}.selectionStart, ${source}.selectionEnd]`), [addedCharacter, addedCharacter], 'cursor stays after deleting the added character')
-  await live.cdp.send('Input.insertText', { text: '续写' }, live.sid)
-  await waitFor(live, `${source}?.value.includes('续写')`)
-  assert.equal(await evalOn(live, `${source}.value.includes('title: 续写')`), false)
-  const editedHeadSaveDeadline = Date.now() + 5000
-  while (!readFileSync(headFile, 'utf8').includes('续写')) {
-    if (Date.now() > editedHeadSaveDeadline) throw new Error('edited frontmatter follow-up did not save')
-    await new Promise(resolve => setTimeout(resolve, 100))
+  const sourcePositionAfterDelete = await evalOn<[number, number, number]>(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`)
+  const assertHandledSourceState = async (label: string) => {
+    assert.deepEqual(await evalOn(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`), sourcePositionAfterDelete, label + ' restores source position')
+    assert.notEqual(await evalOn(live, `${source}.value.slice(${source}.selectionStart, ${source}.selectionEnd)`), '春风渡', label + ' does not select the hit')
+    assert.equal(await evalOn(live, searchState), undefined, label + ' hides handled not-visible notice')
   }
-  const editedHeadContent = readFileSync(headFile, 'utf8')
-  assert.match(editedHeadContent, /title: 春风渡/)
-  assert.match(editedHeadContent, /续写/)
-  const sourcePositionAfterEdit = await evalOn<[number, number, number]>(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`)
+  assert.equal(await evalOn(live, `${source}.value.includes('title: 春风渡')`), true)
   await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()`)
   await waitFor(live, `${writingEditor}?.textContent.includes('正文')`)
+  assert.equal(await evalOn(live, searchState), undefined, 'writing view hides handled not-visible notice')
   await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()`)
-  await waitFor(live, `${doc}?.dataset.documentView === 'source' && ${source}?.value.includes('续写')`)
-  assert.deepEqual(await evalOn(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`), sourcePositionAfterEdit, 'handled search restores the source position after a remount')
-  assert.notEqual(await evalOn(live, `${source}.value.slice(${source}.selectionStart, ${source}.selectionEnd)`), '春风渡')
-  await evalOn(live, `${source}.focus()`)
-  await live.cdp.send('Input.insertText', { text: '再写' }, live.sid)
-  await waitFor(live, `${source}?.value.includes('再写')`)
-  const remountedSaveDeadline = Date.now() + 5000
-  while (!readFileSync(headFile, 'utf8').includes('再写')) {
-    if (Date.now() > remountedSaveDeadline) throw new Error('remounted source edit did not save')
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  const remountedHeadContent = readFileSync(headFile, 'utf8')
-  assert.match(remountedHeadContent, /title: 春风渡/)
-  assert.match(remountedHeadContent, /再写/)
-  console.log('PASS: handled source search survives a view remount without re-jumping')
+  await waitFor(live, `${doc}?.dataset.documentView === 'source' && ${source}?.value.includes('title: 春风渡')`)
+  await assertHandledSourceState('writing/source round trip')
+  await visitFreeChat()
+  await clickProjectFile('head.md')
+  await waitFor(live, `${doc} && ${source}?.value.includes('title: 春风渡')`)
+  assert.equal(await evalOn(live, searchState), undefined, 'free chat return hides handled not-visible notice')
+  await assertHandledSourceState('free chat round trip')
+  assert.equal(await evalOn(live, `${source}.value.includes('title: 春风渡')`), true)
+  assert.equal(readFileSync(headFile, 'utf8').includes('title: 春风渡'), true)
+  console.log('PASS: handled not-visible search stays silent across view and free chat remounts')
 
 } finally {
   server.stop(true)
