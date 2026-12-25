@@ -180,6 +180,7 @@ try {
   for (const name of ['remove.md', 'remove.txt', 'move.md', 'move.txt', 'miss.md', 'miss.txt', 'writing.md', 'tracked-writing.md', 'tracked-source.md', 'tracked.txt']) {
     writeFileSync(join(project.rootPath, name), initial)
   }
+  const headFile = join(project.rootPath, 'head.md')
   const projectFile = join(project.rootPath,'editor-acceptance.txt')
   writeFileSync(projectFile,'# Project 原文\n')
   const chapterFile = join(project.rootPath,'chapter.md')
@@ -209,10 +210,10 @@ try {
   const doc = `document.querySelector('[data-testid="text-document"]')`
   const writingEditor = `${doc}?.querySelector('[contenteditable="true"]')`
   const source = `${doc}.querySelector('[data-testid="text-source"]')`
-  const findHit = async (name: string) => {
+  const findHit = async (name: string, query = '春风') => {
     await evalOn(live, `document.querySelector('[data-tutorial="activity-search"]').click()`)
     await waitFor(live, `document.activeElement.matches('[cmdk-input]')`)
-    await live.cdp.send('Input.insertText', { text: '春风' }, live.sid)
+    await live.cdp.send('Input.insertText', { text: query }, live.sid)
     const hit = `Array.from(document.querySelectorAll('[cmdk-item]')).find(item => item.dataset.value?.startsWith('file:') && item.textContent?.includes(${JSON.stringify(name)}))`
     await waitFor(live, hit, 5000)
     return hit
@@ -445,8 +446,37 @@ try {
     await live.cdp.send('Input.insertText', { text: inserted }, live.sid)
     const body = writing ? `${writingEditor}.textContent` : `${source}.value`
     await waitFor(live, `${body}.includes('${inserted}') && ${body}.includes('这里有春风吹过')`, 5000)
+    const diskDeadline = Date.now() + 5000
+    while (!readFileSync(join(project.rootPath, name), 'utf8').includes(inserted)) {
+      if (Date.now() > diskDeadline) throw new Error(`search return edit did not save ${name}`)
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.match(readFileSync(join(project.rootPath, name), 'utf8'), /这里有春风吹过/)
     console.log('PASS: one jump per search and safe typing after return in ' + view)
   }
+
+  // A Markdown hit hidden in frontmatter is consumed by writing view as a
+  // not-visible result, then consumed once by source view. A later round trip
+  // restores the source position instead of selecting the hit again.
+  writeFileSync(headFile, '---\ntitle: 春风渡\n---\n正文\n')
+  await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
+  await waitFor(live, `Array.from(document.querySelectorAll('[role="treeitem"]')).some(e=>e.textContent.includes('head.md'))`)
+  await clickProjectFile('head.md')
+  await waitFor(live, `${writingEditor}?.textContent.includes('正文')`)
+  const headHit = await findHit('head.md', '春风渡')
+  await evalOn(live, `${headHit}.click()`)
+  await waitFor(live, `${doc}?.querySelector('[data-document-search-state]')?.dataset.documentSearchState === 'not-visible'`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()` )
+  await waitFor(live, `${doc}?.dataset.documentView === 'source' && ${source}?.value.includes('title: 春风渡')`)
+  await waitFor(live, `${source}?.value.slice(${source}.selectionStart, ${source}.selectionEnd) === '春风渡'`)
+  assert.equal(await evalOn(live, searchState), 'located')
+  await evalOn(live, `(() => { const e=${source}; e.focus(); e.setSelectionRange(0,0); e.scrollTop=0 })()`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='写作').click()` )
+  await waitFor(live, `${doc}?.dataset.documentView === 'writing' && ${writingEditor}?.textContent.includes('正文')`)
+  await evalOn(live, `Array.from(${doc}.querySelectorAll('[role="radio"]')).find(e=>e.textContent==='原文').click()` )
+  await waitFor(live, `${doc}?.dataset.documentView === 'source' && ${source}?.value.includes('title: 春风渡')`)
+  assert.deepEqual(await evalOn(live, `[${source}.selectionStart, ${source}.selectionEnd, ${source}.scrollTop]`), [0, 0, 0])
+  console.log('PASS: hidden frontmatter search jumps once in source view and preserves its position')
 
   // Search status is a snapshot of the jump. Any later edit hides it without
   // changing the selection or the document content. Keep one real check per view.

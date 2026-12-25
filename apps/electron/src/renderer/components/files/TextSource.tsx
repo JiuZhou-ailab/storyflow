@@ -61,7 +61,12 @@ export function TextSource({ positions, content, onChange, searchTarget, label, 
   const location = useSourceSearch(content, searchTarget) ?? null
   const handledRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!searchTarget || searchTarget.result || handledRequest.current === searchTarget.requestId) return
+    if (!searchTarget || (
+      searchTarget.result && (
+        searchTarget.result.status !== 'not-visible'
+        || (searchTarget.result.source !== undefined && searchTarget.result.source !== content)
+      )
+    ) || handledRequest.current === searchTarget.requestId) return
     if (!input.current || !location) return
     handledRequest.current = searchTarget.requestId
     if ('onResult' in searchTarget) searchTarget.onResult(location, content)
