@@ -141,6 +141,7 @@ autoUpdater.on('update-available', (info) => {
       ...updateInfo,
       available: true,
       latestVersion: info.version,
+      error: undefined,
       downloadState: 'ready',
       downloadProgress: 100,
     }
@@ -156,6 +157,7 @@ autoUpdater.on('update-available', (info) => {
     ...updateInfo,
     available: true,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'downloading',
     downloadProgress: 0,
   }
@@ -169,6 +171,7 @@ autoUpdater.on('update-not-available', (info) => {
     ...updateInfo,
     available: false,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'idle',
   }
   broadcastUpdateInfo()
@@ -187,6 +190,7 @@ autoUpdater.on('update-downloaded', async (info) => {
     ...updateInfo,
     available: true,
     latestVersion: info.version,
+    error: undefined,
     downloadState: 'ready',
     downloadProgress: 100,
   }
@@ -197,16 +201,25 @@ autoUpdater.on('update-downloaded', async (info) => {
   rebuildMenu()
 })
 
-autoUpdater.on('error', (error) => {
-  mainLog.error('[auto-update] Error:', error.message)
+function handleUpdateError(error: unknown): void {
+  const message = error instanceof Error && 'code' in error && error.code === 'ERR_UPDATER_NO_FILES_PROVIDED'
+    ? '这台电脑没有可用的新版本安装包'
+    : error instanceof Error ? error.message : 'Check failed'
+
+  // electron-updater emits an error and then rejects with the same failure.
+  if (updateInfo.downloadState === 'error' && updateInfo.error === message) return
+  mainLog.error('[auto-update] Error:', error)
+  if (updateInfo.downloadState === 'ready') return
 
   updateInfo = {
     ...updateInfo,
     downloadState: 'error',
-    error: error.message,
+    error: message,
   }
   broadcastUpdateInfo()
-})
+}
+
+autoUpdater.on('error', handleUpdateError)
 
 // ─── Exported API ─────────────────────────────────────────────────────────────
 
@@ -341,6 +354,8 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
   try {
     // Check for updates - this returns a promise that resolves with the check result
     const result = await autoUpdater.checkForUpdates()
+    // Observe the separate background download before yielding to the event loop.
+    void result?.downloadPromise?.catch(handleUpdateError)
 
     // If update is available and was already downloaded, the update-downloaded event
     // should fire. Wait a moment for events to settle before returning.
@@ -349,12 +364,7 @@ export async function checkForUpdates(options: CheckOptions = {}): Promise<Updat
       await new Promise(resolve => setTimeout(resolve, 500))
     }
   } catch (error) {
-    mainLog.error('[auto-update] Check failed:', error)
-    updateInfo = {
-      ...updateInfo,
-      downloadState: 'error',
-      error: error instanceof Error ? error.message : 'Check failed',
-    }
+    handleUpdateError(error)
   } finally {
     // Restore previous autoDownload setting
     autoUpdater.autoDownload = previousAutoDownload
@@ -443,7 +453,7 @@ export async function checkForUpdatesOnLaunch(): Promise<UpdateOnLaunchResult> {
 
   const info = await checkForUpdates({ autoDownload: true })
 
-  if (!info.available) {
+  if (!info.available || info.downloadState === 'error') {
     return { action: 'none' }
   }
 
