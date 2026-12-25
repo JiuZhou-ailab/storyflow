@@ -244,7 +244,7 @@ describe('macOS release configuration', () => {
     expect(installScript).toContain('mv "$INSTALL_DIR/$APP_NAME" "$backup_app"');
     expect(installScript).toContain('mv "$staged_app" "$INSTALL_DIR/$APP_NAME"');
     expect(installScript).toContain('mv "$backup_app" "$INSTALL_DIR/$APP_NAME"');
-    expect(installScript).toContain('endswith(\\".zip\\")');
+    expect(installScript).toContain('test(\\"[.]zip$\\")');
     expect(installScript).toContain('Expected exactly one .zip artifact for architecture');
     expect(installScript.indexOf('verify_macos_app_trust "$app_source"')).toBeLessThan(
       installScript.indexOf('Removing previous installation'),

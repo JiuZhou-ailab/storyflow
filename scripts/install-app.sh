@@ -243,7 +243,7 @@ fi
 
 # Extract version from YAML manifest
 if [ "$HAS_YQ" = true ]; then
-    version=$(echo "$manifest_yaml" | yq -r '.version // empty')
+    version=$(echo "$manifest_yaml" | yq -r '.version // ""')
 else
     version=$(echo "$manifest_yaml" | grep -m1 '^version:' | sed 's/^version:[[:space:]]*//')
 fi
@@ -256,8 +256,8 @@ info "Latest version: $version"
 
 # Extract sha512 and filename for our architecture
 if [ "$HAS_YQ" = true ]; then
-    checksum=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | endswith(\".zip\"))) | .sha512")
-    filename=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | endswith(\".zip\"))) | .url")
+    checksum=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | test(\"[.]zip$\"))) | .sha512")
+    filename=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | test(\"[.]zip$\"))) | .url")
     ensure_single_manifest_value "$checksum" "checksum"
     ensure_single_manifest_value "$filename" "filename"
 else
