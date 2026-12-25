@@ -27,7 +27,8 @@ export function TextSource({ content, onChange, searchTarget, label, wrap = fals
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
     const before = content.slice(0, location.from).split('\n')
-    let top = (before.length - 1) * 24
+    const style = getComputedStyle(input.current)
+    let top = parseFloat(style.paddingTop) + (before.length - 1) * parseFloat(style.lineHeight)
     const row = wrap ? gutter.current?.children[before.length - 1]?.lastChild : null
     if (row && gutter.current) {
       const range = document.createRange()

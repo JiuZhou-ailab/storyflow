@@ -9,7 +9,7 @@ import type { CustomEndpointApi, ModelDefinition } from '../packages/shared/src/
 
 type Fetch = typeof fetch
 export async function verifyManagedModelsLive(
-  { catalogToken, generationToken }: { catalogToken: string; generationToken: string },
+  { catalogToken, generationToken, verifyGeneration = true }: { catalogToken: string; generationToken: string; verifyGeneration?: boolean },
   fetchImpl: Fetch = fetch,
   gateway = 'https://storyflow-model.zjding.com',
 ): Promise<void> {
@@ -56,6 +56,7 @@ export async function verifyManagedModelsLive(
     const models = await runtime.getModelsRuntime()
     const native = runtime.resolveModel(models, model.id, 'model-canary')
     if (!native) throw new Error(`Native model registration failed: ${model.id}`)
+    if (!verifyGeneration) continue
     const signal = AbortSignal.timeout(90_000)
     for (const attempt of [1, 2]) {
       const result = await models.completeSimple(native, {
@@ -76,5 +77,5 @@ export async function verifyManagedModelsLive(
     }
     console.log(`Model canary OK: ${model.id} (${model.api})`)
   }
-  console.log(`Verified native generation for ${catalog.data.length} models and compatible v1 and v2 catalogs`)
+  console.log(`Verified native ${verifyGeneration ? 'generation' : 'registration'} for ${catalog.data.length} models and compatible v1 and v2 catalogs`)
 }
