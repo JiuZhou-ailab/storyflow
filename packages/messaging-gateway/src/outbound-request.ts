@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EditRejectedError, type PlatformAdapter } from './types'
 
@@ -50,8 +51,22 @@ async function withDeadline<T>(
   }
 }
 
-export function willRetrySend(error: unknown): boolean {
-  return !!signals.getStore()?.retryable && classifyError(error).kind === 'rejected'
+const MAX_RETRY_AFTER_MS = 10_000
+export const DEFAULT_EDIT_INTERVAL_MS = 3500
+
+export async function waitForRetry(
+  error: unknown, retryAfterMs: number | undefined, signal: AbortSignal, fallbackMs = DEFAULT_EDIT_INTERVAL_MS,
+): Promise<void> {
+  const delay = retryAfterMs ?? fallbackMs
+  if (!Number.isFinite(delay) || delay < 0 || delay > MAX_RETRY_AFTER_MS) throw error
+  await sleep(delay, undefined, { signal })
+}
+
+// Avoid a Lark plain-text fallback during retries or after a hard stop.
+export function skipCardFallback(error: unknown): boolean {
+  const { kind } = classifyError(error)
+  return isOutboundTimeout(error) || kind === 'forbidden' || kind === 'rate-limited'
+    || (!!signals.getStore()?.retryable && kind === 'rejected')
 }
 
 export function boundedAdapter(
@@ -67,7 +82,11 @@ export function boundedAdapter(
       lifetime.throwIfAborted()
       return result
     } catch (error) {
-      if (!retryable || classifyError(error).kind !== 'rejected') throw error
+      if (!retryable) throw error
+      const outcome = classifyError(error)
+      if (outcome.kind === 'rate-limited') {
+        await waitForRetry(error, outcome.retryAfterMs, lifetime)
+      } else if (outcome.kind !== 'rejected') throw error
       return request(operation, send)
     }
   }
@@ -83,27 +102,30 @@ export function boundedAdapter(
 }
 
 export function classifyError(err: unknown):
-  | { kind: 'unchanged' | 'rejected' | 'unknown' }
-  | { kind: 'rate-limited'; retryAfterMs: number } {
+  | { kind: 'unchanged' | 'rejected' | 'forbidden' | 'unknown' }
+  | { kind: 'rate-limited'; retryAfterMs: number | undefined } {
   if (isOutboundTimeout(err)) return { kind: 'unknown' }
   const error = err as {
     error_code?: number
     status?: number
-    response?: { status?: number }
+    response?: { status?: number; headers?: { 'retry-after'?: string } }
     parameters?: { retry_after?: number }
     description?: string
     message?: string
   } | null
   const code = error?.error_code ?? error?.status ?? error?.response?.status
   const description = error?.description ?? error?.message ?? ''
+  if (code === 403) return { kind: 'forbidden' }
   if (/message is not modified/i.test(description)) return { kind: 'unchanged' }
   if (code === 429 || /\b429\b|too many requests/i.test(description)) {
-    const seconds = error?.parameters?.retry_after ?? Number(/retry after (\d+)/i.exec(description)?.[1] ?? 0)
-    return { kind: 'rate-limited', retryAfterMs: seconds * 1000 }
+    const seconds = error?.parameters?.retry_after ?? error?.response?.headers?.['retry-after']
+      ?? /retry after (\d+(?:\.\d+)?)/i.exec(description)?.[1]
+    return { kind: 'rate-limited', retryAfterMs: seconds === undefined ? undefined : Number(seconds) * 1000 }
   }
   if (
     err instanceof EditRejectedError ||
-    code === 400 || code === 403 || code === 404 ||
+    code === 400 || code === 404 ||
+    description === 'Not connected' || description === 'WhatsApp worker is not running' ||
     /message to edit not found|message can't be edited/i.test(description)
   ) return { kind: 'rejected' }
   return { kind: 'unknown' }

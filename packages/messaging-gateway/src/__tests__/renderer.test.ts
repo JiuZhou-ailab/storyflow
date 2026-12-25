@@ -1011,3 +1011,142 @@ it('retains the preview ID when typing times out after the whole answer', async 
   await play(renderer, binding, adapter, [ev.final('answer'), ev.complete()])
   expect(adapter.calls.map(c => [c.kind, c.messageId])).toEqual([['sendText', '1'], ['editMessage', '1']])
 })
+
+describe('Renderer send backoff and confirmed previews', () => {
+  const limited = Object.assign(new Error('429'), { error_code: 429, parameters: { retry_after: 0.02 } })
+  const rejected = Object.assign(new Error('bad request'), { status: 400 })
+  const forbidden = Object.assign(new Error('forbidden'), { status: 403 })
+
+  for (const responseMode of ['streaming', 'progress', 'final_only'] as const) {
+    it(`${responseMode}: waits for retry_after and retries only the failed chunk`, async () => {
+      const adapter = makeAdapter({ messageEditing: false, maxMessageLength: 4 })
+      const send = adapter.sendText
+      const attempts: string[] = []
+      const start = performance.now()
+      adapter.sendText = async (...args) => {
+        if (args[1] === '💭 thinking…') return send(...args)
+        attempts.push(args[1])
+        if (attempts.length === 1 || attempts.length === 3) throw limited
+        return send(...args)
+      }
+      await play(new Renderer(), makeBinding({ responseMode }), adapter, [ev.final('headtail'), ev.complete()])
+      expect(performance.now() - start).toBeGreaterThanOrEqual(35)
+      expect(attempts).toEqual(['head', 'head', 'tail', 'tail'])
+      expect(adapter.calls.slice(-2).map(c => c.text)).toEqual(['head', 'tail'])
+    })
+  }
+
+  for (const responseMode of ['streaming', 'progress'] as const) {
+    it(`${responseMode}: retries the answer independently after repeated preview rate limits`, async () => {
+      const renderer = new Renderer()
+      const binding = makeBinding({ responseMode })
+      const adapter = makeAdapter()
+      const send = adapter.sendText
+      let attempts = 0
+      adapter.sendText = async (...args) => {
+        if (++attempts <= 3) throw limited
+        return send(...args)
+      }
+      const streaming = responseMode === 'streaming'
+      await expect(renderer.handle(streaming ? ev.delta('a') : ev.final('answer'), binding, adapter))
+        .rejects.toBe(limited)
+      if (streaming) await renderer.handle(ev.final('answer'), binding, adapter)
+      await renderer.handle(ev.complete(), binding, adapter)
+      expect(attempts).toBe(4)
+      expect(adapter.calls.map(c => c.text)).toEqual(['answer'])
+    })
+  }
+
+  it('uses the confirmed timer edit when the final edit is rejected', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const binding = makeBinding({ responseMode: 'streaming', editIntervalMs: 3500 })
+    const edit = adapter.editMessage
+    adapter.editMessage = async (...args) => {
+      adapter.editMessage = async () => { throw rejected }
+      await edit(...args)
+    }
+    await play(renderer, binding, adapter, [ev.delta('a'), ev.delta('b')])
+    await Bun.sleep(3650)
+    await play(renderer, binding, adapter, [ev.final('ab'), ev.complete()])
+    expect(adapter.calls.map(c => c.kind)).toEqual(['sendText', 'editMessage'])
+  }, 6000)
+
+  for (const errors of [[limited, limited], [limited, rejected], [rejected, limited], [forbidden],
+    [Object.assign(new Error('429'), { parameters: { retry_after: 11 } })]]) {
+    it(`reports ${errors.map(e => e.message).join(' then ')} within one send retry budget`, async () => {
+      const adapter = makeAdapter()
+      let attempts = 0
+      adapter.sendText = async () => { throw errors[attempts++] }
+      await expect(new Renderer().handle(ev.final('answer'), makeBinding({ responseMode: 'streaming' }), adapter))
+        .rejects.toBe(errors.at(-1))
+      expect(attempts).toBe(errors.length)
+    })
+  }
+
+  it('cancels a pending send retry when the binding is removed', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const binding = makeBinding({ responseMode: 'streaming' })
+    let attempts = 0
+    adapter.sendText = async () => { attempts++; throw limited }
+    const result = renderer.handle(ev.final('answer'), binding, adapter)
+    await Bun.sleep(2)
+    renderer.removeBinding(binding.id)
+    await expect(result).rejects.toThrow()
+    expect(attempts).toBe(1)
+  })
+
+  it('stops previews on 403 but allows the final answer and the next segment', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const binding = makeBinding({ responseMode: 'streaming' })
+    const send = adapter.sendText
+    adapter.sendText = async () => { adapter.sendText = send; throw forbidden }
+    await expect(renderer.handle(ev.delta('a'), binding, adapter)).rejects.toBe(forbidden)
+    await play(renderer, binding, adapter, [ev.delta('b'), ev.delta('c'), ev.final('abc'), ev.delta('next'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['abc', 'next'])
+  })
+
+  for (const message of ['WhatsApp worker is not running', 'Not connected', 'Connection Closed']) {
+    it(`WhatsApp send failure: ${message}`, async () => {
+      const adapter = makeAdapter()
+      const send = adapter.sendText
+      adapter.sendText = async () => { adapter.sendText = send; throw new Error(message) }
+      const binding = { ...makeBinding({ responseMode: 'streaming' }), platform: 'whatsapp' as const }
+      const result = new Renderer().handle(ev.final('answer'), binding, adapter)
+      if (message === 'Connection Closed') {
+        await expect(result).rejects.toThrow(message)
+        expect(adapter.calls).toHaveLength(0)
+      } else {
+        await result
+        expect(adapter.calls.map(c => c.text)).toEqual(['answer'])
+      }
+    })
+  }
+
+  it('sends just the tail after a rejected final edit of the confirmed first chunk', async () => {
+    const adapter = makeAdapter({ maxMessageLength: 4 })
+    adapter.editMessage = async () => { throw rejected }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming' }), adapter,
+      [ev.delta('head'), ev.final('headtail'), ev.complete()])
+    expect(adapter.calls.map(c => c.text)).toEqual(['head', 'tail'])
+  })
+
+  it('keeps the previous confirmed text when a preview edit times out', async () => {
+    const adapter = makeAdapter()
+    let attempts = 0
+    adapter.editMessage = async () => { throw attempts++ ? rejected : new Error('timeout') }
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming', showToolActivity: true }), adapter,
+      [ev.delta('a'), ev.delta('b'), ev.toolStart(), ev.final('ab'), ev.complete()])
+    expect(adapter.calls.at(-1)?.text).toBe('ab')
+    expect(attempts).toBe(2)
+  })
+
+  it('consumes a confirmed tool preview once, preserving identical text in a new segment', async () => {
+    const adapter = makeAdapter()
+    await play(new Renderer(), makeBinding({ responseMode: 'streaming', showToolActivity: true }), adapter,
+      [ev.delta('a'), ev.delta('b'), ev.toolStart(), ev.final('ab'), ev.final('ab'), ev.complete()])
+    expect(adapter.calls.filter(c => c.text === 'ab').map(c => c.kind)).toEqual(['editMessage', 'sendText'])
+  })
+})

@@ -10,7 +10,7 @@
  * interactive cards, attachments, and Markdown→post rich-text formatting.
  */
 
-import { isOutboundTimeout, outboundHttp, outboundSignal, willRetrySend } from '../../outbound-request'
+import { outboundHttp, outboundSignal, skipCardFallback } from '../../outbound-request'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -462,7 +462,7 @@ export class LarkAdapter implements PlatformAdapter {
       })
     } catch (err: unknown) {
       outboundSignal()?.throwIfAborted()
-      if (isOutboundTimeout(err) || willRetrySend(err)) throw err
+      if (skipCardFallback(err)) throw err
       // The SDK wraps every error in axios's `AxiosError`. The actual
       // Lark-side reason (code + msg) lives at `err.response.data`, NOT at
       // the top level — extract it so the log line is actually useful.

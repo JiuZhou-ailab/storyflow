@@ -293,3 +293,15 @@ it('sends plan.md independently without replaying a timed-out card', async () =>
   expect(adapter.calls[2]?.text).toContain('desktop app')
   expect(adapter.calls[1]).toMatchObject({ fileName: 'plan.md', fileSize: 4000 })
 })
+
+it('backs off independently for the plan card and its attachment', async () => {
+  const adapter = makeAdapter()
+  const renderer = new Renderer({ planTokens: new PlanTokenRegistry() })
+  const limited = { error_code: 429, parameters: { retry_after: 0.001 } }
+  const card = adapter.sendButtons
+  const file = adapter.sendFile
+  adapter.sendButtons = async () => { adapter.sendButtons = card; throw limited }
+  adapter.sendFile = async () => { adapter.sendFile = file; throw limited }
+  await renderer.handle(planEvent('line\n'.repeat(900)), makeBinding('telegram'), adapter)
+  expect(adapter.calls.map(c => c.kind)).toEqual(['sendButtons', 'sendFile'])
+})

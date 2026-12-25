@@ -340,6 +340,30 @@ describe('plan buttons are scoped to the issuing binding', () => {
 
 describe('MessagingGateway renderer lifecycle', () => {
   for (const action of ['unbind', 'unbindById', 'unbindSession', 'rebind', 'stop']) {
+    it(`cancels send backoff on ${action}`, async () => {
+      const { gateway, adapter } = await makeHarness({ workspaceConfig: { enabled: true, platforms: {} } })
+      const store = gateway.getBindingStore()
+      const old = store.bind('ws-test', 'A', 'telegram', 'chat', undefined, { responseMode: 'final_only' })
+      let attempts = 0
+      adapter.sendText = async () => {
+        attempts++
+        throw { error_code: 429, parameters: { retry_after: 0.04 } }
+      }
+      for (const type of ['text_complete', 'complete']) {
+        gateway.onSessionEvent(RPC_CHANNELS.sessions.EVENT, { to: 'all' }, { sessionId: 'A', type, text: 'old' })
+      }
+      await Bun.sleep(0)
+      expect(attempts).toBe(1)
+      if (action === 'stop') await gateway.stop()
+      if (action === 'unbind') store.unbind('telegram', 'chat')
+      if (action === 'unbindById') store.unbindById(old.id)
+      if (action === 'unbindSession') store.unbindSession('A')
+      if (action === 'rebind') store.bind('ws-test', 'B', 'telegram', 'chat')
+      await Bun.sleep(60)
+      expect(attempts).toBe(1)
+      await gateway.stop()
+    })
+
     it(`cancels in-flight delivery and drops queued events on ${action}`, async () => {
       const { gateway, adapter } = await makeHarness({ workspaceConfig: { enabled: true, platforms: {} } })
       const store = gateway.getBindingStore()

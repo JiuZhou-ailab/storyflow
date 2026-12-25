@@ -25,8 +25,10 @@
  * and emits the prompt/error as a distinct message regardless of mode.
  */
 
-import { setTimeout as sleep } from 'node:timers/promises'
-import { boundedAdapter, classifyError, isOutboundTimeout, type OutboundAdapter } from './outbound-request'
+import {
+  boundedAdapter, classifyError, DEFAULT_EDIT_INTERVAL_MS, isOutboundTimeout,
+  waitForRetry, type OutboundAdapter,
+} from './outbound-request'
 import type {
   PlatformAdapter,
   ChannelBinding,
@@ -63,7 +65,14 @@ interface PermissionRequest {
   type?: string
 }
 
+interface Preview {
+  id: string
+  confirmedText: string
+}
+
 interface RenderState {
+  previewBlocked: boolean
+  flushedText: string | null
   pending: Promise<void>
   lifetime: AbortController
   statusVersion: number
@@ -73,8 +82,8 @@ interface RenderState {
   textBuffer: string
   /** Whether the agent is currently processing. */
   processing: boolean
-  /** Streaming: the message ID being edited (Telegram only). */
-  streamingMessageId: string | null
+  /** Streaming preview and the latest text confirmed by the platform. */
+  streamingMessage: Preview | null
   /** Streaming: timer for next edit. */
   editTimer: ReturnType<typeof setTimeout> | null
   /** Streaming: length of text at last edit (to detect new content). */
@@ -85,8 +94,8 @@ interface RenderState {
   // --- progress / final_only modes -------------------------------------
   /** Progress/final_only: non-intermediate assistant text accumulated this run. */
   finalBuffer: string
-  /** Progress: id of the single evolving message for this run (null before first activity). */
-  progressMessageId: string | null
+  /** Progress bubble for this run (null before first activity). */
+  progressMessage: Preview | null
   /** Progress: last status label attempted, to avoid redundant edits. */
   progressStatus: string | null
   unconfirmedPlaceholder: boolean
@@ -97,8 +106,6 @@ interface RenderState {
 // Match Telegram startup's network budget. Never wait longer than one
 // request for a rate limit, or retry earlier than the platform permits.
 const REQUEST_TIMEOUT_MS = 10_000
-const MAX_RETRY_AFTER_MS = 10_000
-const DEFAULT_EDIT_INTERVAL_MS = 3500
 const BACKOFF_RESET_MS = 30_000
 
 const THINKING_LABEL = '💭 thinking…'
@@ -148,16 +155,18 @@ export class Renderer {
     if (!state) {
       state = {
         pending: Promise.resolve(),
+        previewBlocked: false,
+        flushedText: null,
         lifetime: new AbortController(),
         statusVersion: 0,
         textBuffer: '',
         processing: false,
-        streamingMessageId: null,
+        streamingMessage: null,
         editTimer: null,
         lastEditedLength: 0,
         currentEditIntervalMs: DEFAULT_EDIT_INTERVAL_MS,
         finalBuffer: '',
-        progressMessageId: null,
+        progressMessage: null,
         progressStatus: null,
         unconfirmedPlaceholder: false,
         unconfirmedSend: null,
@@ -241,10 +250,11 @@ export class Renderer {
       case 'text_delta': {
         const delta = typeof event.delta === 'string' ? event.delta : ''
         if (!delta) break
+        state.flushedText = null
         state.textBuffer += delta
         state.processing = true
 
-        if (adapter.capabilities.messageEditing && state.unconfirmedSend === null) {
+        if (adapter.capabilities.messageEditing && !state.previewBlocked && state.unconfirmedSend === null) {
           await this.handleStreamingDelta(state, binding, adapter)
         }
         break
@@ -252,13 +262,13 @@ export class Renderer {
 
       case 'text_complete': {
         const text = (typeof event.text === 'string' ? event.text : state.textBuffer).trim()
-        const { streamingMessageId, unconfirmedSend } = state
+        const { streamingMessage, unconfirmedSend, flushedText } = state
         // Consume this segment before I/O so even an uncertain final delivery
         // cannot be replayed by complete or leak into the next segment.
         this.resetStreamingSegment(state)
-        if (!text || text === unconfirmedSend) return
-        if (streamingMessageId && adapter.capabilities.messageEditing) {
-          await this.deliverEditedAnswer(adapter, binding, streamingMessageId, text, state)
+        if (!text || text === unconfirmedSend || text === flushedText) return
+        if (streamingMessage && adapter.capabilities.messageEditing) {
+          await this.deliverEditedAnswer(adapter, binding, streamingMessage, text, state)
         } else {
           await this.sendText(adapter, binding, text)
         }
@@ -267,7 +277,7 @@ export class Renderer {
 
       case 'complete': {
         const text = state.textBuffer.trim()
-        const shouldSend = text && !state.streamingMessageId && text !== state.unconfirmedSend
+        const shouldSend = text && !state.streamingMessage && text !== state.unconfirmedSend
         this.resetRun(state)
         if (shouldSend) await this.sendText(adapter, binding, text)
         break
@@ -288,7 +298,7 @@ export class Renderer {
           }
         } catch (err) {
           if (isOutboundTimeout(err)) {
-            if (!state.streamingMessageId) state.unconfirmedSend ??= ''
+            if (!state.streamingMessage) state.unconfirmedSend ??= ''
           } else if (!binding.config.showToolActivity) return // Typing is best effort.
           throw err
         }
@@ -302,14 +312,19 @@ export class Renderer {
     binding: ChannelBinding,
     adapter: OutboundAdapter,
   ): Promise<void> {
-    if (!state.streamingMessageId && state.textBuffer.length > 0) {
+    if (!state.streamingMessage && state.textBuffer.length > 0) {
       try {
         const sent = await adapter.sendText(binding.channelId, state.textBuffer, bindingOpts(binding))
-        state.streamingMessageId = sent.messageId
+        state.streamingMessage = { id: sent.messageId, confirmedText: state.textBuffer }
         state.lastEditedLength = state.textBuffer.length
         this.scheduleEdit(state, binding, adapter)
       } catch (err) {
-        if (classifyError(err).kind === 'unknown') {
+        const { kind } = classifyError(err)
+        if (kind === 'forbidden' || kind === 'rate-limited') {
+          state.previewBlocked = true
+          throw err
+        }
+        if (kind === 'unknown') {
           state.unconfirmedSend = state.textBuffer.trim()
           throw err
         }
@@ -326,11 +341,14 @@ export class Renderer {
     binding: ChannelBinding,
     adapter: OutboundAdapter,
   ): Promise<void> {
-    if (!state.streamingMessageId || !state.textBuffer.trim()) return
+    if (state.previewBlocked || !state.streamingMessage || !state.textBuffer.trim()) return
     this.cancelEditTimer(state)
     try {
-      await this.tryEditMessage(adapter, binding, state.streamingMessageId, state.textBuffer.trim(), state)
+      await this.tryEditMessage(adapter, binding, state.streamingMessage, state.textBuffer.trim(), state)
+      const { confirmedText } = state.streamingMessage
       this.resetStreamingSegment(state)
+      // A following text_complete can repeat the preview before any new delta.
+      state.flushedText = confirmedText
     } catch (err) {
       // Keep the message ID and buffer for a safe final edit.
       console.error('Streaming preview edit failed', binding.id, err)
@@ -352,9 +370,9 @@ export class Renderer {
       state.pending = state.pending.then(async () => {
         if (state.editTimer !== timer) return
         state.editTimer = null
-        if (!state.streamingMessageId || state.textBuffer.length <= state.lastEditedLength) return
+        if (!state.streamingMessage || state.textBuffer.length <= state.lastEditedLength) return
         if (!state.textBuffer.trim()) return
-        await this.tryEditMessage(adapter, binding, state.streamingMessageId, state.textBuffer.trim(), state)
+        await this.tryEditMessage(adapter, binding, state.streamingMessage, state.textBuffer.trim(), state)
         state.lastEditedLength = state.textBuffer.length
         if (state.processing && this.states.get(binding.id) === state) {
           this.scheduleEdit(state, binding, adapter)
@@ -378,7 +396,7 @@ export class Renderer {
   ): Promise<void> {
     const state = this.getState(binding.id)
 
-    const skipStatus = staleStatus && (!!state.progressMessageId || state.unconfirmedPlaceholder)
+    const skipStatus = staleStatus && (!!state.progressMessage || state.unconfirmedPlaceholder)
     switch (event.type) {
       case 'text_delta':
         // Tokens are not shown in progress mode — we wait for text_complete.
@@ -411,7 +429,7 @@ export class Renderer {
       case 'tool_result': {
         // Tool finished — revert the indicator to thinking until the next
         // tool_start or text_complete. Skip if we haven't posted yet (unlikely).
-        if (!skipStatus && state.progressMessageId) {
+        if (!skipStatus && state.progressMessage) {
           await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
         }
         return
@@ -421,8 +439,8 @@ export class Renderer {
         const finalText = state.finalBuffer.trim()
         try {
           if (!finalText) return
-          if (state.progressMessageId && adapter.capabilities.messageEditing) {
-            await this.deliverEditedAnswer(adapter, binding, state.progressMessageId, finalText, state)
+          if (state.progressMessage && adapter.capabilities.messageEditing) {
+            await this.deliverEditedAnswer(adapter, binding, state.progressMessage, finalText, state)
           } else {
             await this.sendText(adapter, binding, finalText)
           }
@@ -437,7 +455,7 @@ export class Renderer {
   private async deliverEditedAnswer(
     adapter: OutboundAdapter,
     binding: ChannelBinding,
-    messageId: string,
+    message: Preview,
     text: string,
     state: RenderState,
   ): Promise<void> {
@@ -447,23 +465,22 @@ export class Renderer {
     let uncertainEdit = false
     for (let attempt = 0; ; attempt++) {
       try {
-        await adapter.editMessage(binding.channelId, messageId, chunks[0]!, opts)
+        await adapter.editMessage(binding.channelId, message.id, chunks[0]!, opts)
         break
       } catch (err) {
         const outcome = classifyError(err)
         if (outcome.kind === 'unchanged') break
         if (this.states.get(binding.id) !== state) return
+        if (outcome.kind === 'forbidden') throw err
         if (outcome.kind === 'rejected') {
           // A rejected retry cannot rule out that the first edit committed.
           if (uncertainEdit) throw err
-          start = 0
+          if (message.confirmedText !== chunks[0]) start = 0
           break
         }
         if (attempt > 0) throw err
         if (outcome.kind === 'rate-limited') {
-          const delay = outcome.retryAfterMs || state.currentEditIntervalMs
-          if (!Number.isFinite(delay) || delay > MAX_RETRY_AFTER_MS) throw err
-          await sleep(delay, undefined, { signal: state.lifetime.signal })
+          await waitForRetry(err, outcome.retryAfterMs, state.lifetime.signal, state.currentEditIntervalMs)
           if (this.states.get(binding.id) !== state) return
         } else {
           uncertainEdit = true
@@ -487,6 +504,7 @@ export class Renderer {
     adapter: OutboundAdapter,
     status: string,
   ): Promise<void> {
+    if (state.previewBlocked) return
     if (state.unconfirmedPlaceholder) {
       // The original bubble may exist without a receipt. Send distinct tool
       // hints separately and leave the final answer on the fresh-send path.
@@ -495,13 +513,18 @@ export class Renderer {
       await adapter.sendText(binding.channelId, status, bindingOpts(binding))
       return
     }
-    if (!state.progressMessageId) {
+    if (!state.progressMessage) {
       try {
         const sent = await adapter.sendText(binding.channelId, status, bindingOpts(binding))
-        state.progressMessageId = sent.messageId
+        state.progressMessage = { id: sent.messageId, confirmedText: status }
         state.progressStatus = status
       } catch (err) {
-        if (classifyError(err).kind === 'unknown') {
+        const { kind } = classifyError(err)
+        if (kind === 'forbidden' || kind === 'rate-limited') {
+          state.previewBlocked = true
+          throw err
+        }
+        if (kind === 'unknown') {
           // Never replay the placeholder. The answer is a distinct send.
           state.unconfirmedPlaceholder = true
           state.progressStatus = status
@@ -515,7 +538,7 @@ export class Renderer {
     if (state.progressStatus === status) return
     // Even a timed-out edit may have replaced the previous tool label.
     state.progressStatus = status
-    await this.tryEditMessage(adapter, binding, state.progressMessageId, status, state)
+    await this.tryEditMessage(adapter, binding, state.progressMessage, status, state)
   }
 
   // ---------------------------------------------------------------------------
@@ -708,7 +731,7 @@ Approve in the desktop app to continue.`,
   private async tryEditMessage(
     adapter: OutboundAdapter,
     binding: ChannelBinding,
-    messageId: string,
+    message: Preview,
     text: string,
     state: RenderState,
   ): Promise<void> {
@@ -717,10 +740,19 @@ Approve in the desktop app to continue.`,
     try {
       // editMessage on Telegram is keyed by (chat_id, message_id) and ignores
       // message_thread_id, but we pass it for caller uniformity.
-      await adapter.editMessage(binding.channelId, messageId, truncated, bindingOpts(binding))
+      await adapter.editMessage(binding.channelId, message.id, truncated, bindingOpts(binding))
+      message.confirmedText = truncated
       state.currentEditIntervalMs = DEFAULT_EDIT_INTERVAL_MS
     } catch (err: unknown) {
       const outcome = classifyError(err)
+      if (outcome.kind === 'unchanged') {
+        message.confirmedText = truncated
+        return
+      }
+      if (outcome.kind === 'forbidden') {
+        state.previewBlocked = true
+        throw err
+      }
       if (outcome.kind === 'unknown' || state.lifetime.signal.aborted) throw err
       if (outcome.kind === 'rate-limited') {
         state.currentEditIntervalMs = Math.min(state.currentEditIntervalMs * 2, 15_000)
@@ -729,7 +761,7 @@ Approve in the desktop app to continue.`,
           state.currentEditIntervalMs = DEFAULT_EDIT_INTERVAL_MS
         }, BACKOFF_RESET_MS)
       }
-      if (state.streamingMessageId && outcome.kind !== 'unchanged') throw err
+      if (state.streamingMessage) throw err
     }
   }
 
@@ -742,8 +774,10 @@ Approve in the desktop app to continue.`,
 
   private resetStreamingSegment(state: RenderState): void {
     this.cancelEditTimer(state)
+    state.previewBlocked = false
+    state.flushedText = null
     state.textBuffer = ''
-    state.streamingMessageId = null
+    state.streamingMessage = null
     state.lastEditedLength = 0
     state.unconfirmedSend = null
   }
@@ -753,7 +787,7 @@ Approve in the desktop app to continue.`,
     this.resetStreamingSegment(state)
     state.processing = false
     state.finalBuffer = ''
-    state.progressMessageId = null
+    state.progressMessage = null
     state.progressStatus = null
     state.unconfirmedPlaceholder = false
   }
