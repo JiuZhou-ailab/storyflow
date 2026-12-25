@@ -92,14 +92,14 @@ export const actions = {
     label: 'Focus Next Zone',
     defaultHotkey: 'tab',
     category: 'Navigation',
-    when: '!inputFocus',  // Tab should work normally in text inputs
+    when: '!inputFocus && !structuredInputFocus',  // Let pending request controls use native Tab order
   },
   'nav.previousZone': {
     id: 'nav.previousZone',
     label: 'Focus Previous Zone',
     defaultHotkey: 'shift+tab',
     category: 'Navigation',
-    when: '!inputFocus',  // Shift+Tab should work normally outside text inputs
+    when: '!inputFocus && !structuredInputFocus',  // Let pending request controls use native Tab order
   },
   'nav.nextSession': {
     id: 'nav.nextSession',

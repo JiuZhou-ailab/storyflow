@@ -47,6 +47,7 @@ export function PermissionRequest({ request, onResponse, unstyled = false }: Per
           ? 'border-0'
           : 'border border-info/30 rounded-[8px] shadow-middle'
       )}
+      data-structured-input="permission"
       data-tutorial="permission-banner"
     >
       {/* Content - grows to fill available space and scrolls before actions disappear */}

@@ -112,7 +112,7 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
     <div className={cn(
       'bg-background overflow-hidden h-full flex flex-col',
       unstyled ? 'border-0' : 'border border-border rounded-[8px] shadow-middle'
-    )}>
+    )} data-structured-input="credential">
       {/* Form wraps the entire card so password managers (1Password) can detect fields.
           action points to the source URL for domain-based credential matching. */}
       <form
@@ -164,7 +164,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                       onKeyDown={handleKeyDown}
                       className="pl-9"
                       placeholder={`Enter ${usernameLabel.toLowerCase()}`}
-                      autoFocus
                     />
                   </div>
                 </div>
@@ -220,7 +219,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                         onKeyDown={handleKeyDown}
                         className="pl-9 pr-9"
                         placeholder={`Enter ${headerName}`}
-                        autoFocus={index === 0}
                       />
                       <button
                         type="button"
@@ -257,7 +255,6 @@ export function CredentialRequest({ request, onResponse, unstyled = false }: Cre
                     onKeyDown={handleKeyDown}
                     className="pl-9 pr-9"
                     placeholder={`Enter ${credentialLabel.toLowerCase()}`}
-                    autoFocus
                   />
                   <button
                     type="button"

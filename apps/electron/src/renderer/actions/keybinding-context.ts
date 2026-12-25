@@ -18,6 +18,8 @@ import { hasOpenOverlay } from '@/lib/overlay-detection'
 export interface KeybindingContext {
   /** A text input (INPUT, TEXTAREA, contentEditable) has focus */
   inputFocus: boolean
+  /** A control inside a pending structured chat request has focus */
+  structuredInputFocus: boolean
   /** Text is selected within a focused input */
   hasSelection: boolean
   /** Chat focus zone is active */
@@ -95,6 +97,8 @@ export function getKeybindingContext(e: KeyboardEvent): KeybindingContext {
 
   return {
     inputFocus: isInput,
+    structuredInputFocus: typeof target.closest === 'function'
+      && Boolean(target.closest('[data-structured-input]')),
     hasSelection,
     chatFocus: _currentZone === 'chat',
     navigatorFocus: _currentZone === 'navigator',

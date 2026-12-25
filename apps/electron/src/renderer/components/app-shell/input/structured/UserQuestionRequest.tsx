@@ -45,7 +45,7 @@ export function UserQuestionRequest({
     <div className={cn(
       'flex h-full flex-col overflow-hidden bg-info/5',
       !unstyled && 'rounded-[8px] border border-info/30 shadow-middle',
-    )}>
+    )} data-structured-input="user-question">
       <Tabs
         value={activeQuestion}
         onValueChange={setActiveQuestion}
