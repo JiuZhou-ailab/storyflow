@@ -76,6 +76,11 @@ export class PiEventAdapter {
   // Track whether a final (non-intermediate) text_complete has been emitted this turn
   private hasEmittedFinalText: boolean = false;
 
+  // A completed tool step means an empty final reply can accurately say that
+  // earlier work was retained. Thinking blocks and tool-call starts do not count.
+  private completedStepCount = 0;
+  private lastOutputHadText = false;
+
   // Isolate each ordered assistant content block for renderer correlation.
   private subTurnCounter: number = 0;
   private contentBlockTurnId: string | null = null;
@@ -273,6 +278,8 @@ export class PiEventAdapter {
   private onTurnStart(): void {
     this.toolNames.clear();
     this.hasEmittedFinalText = false;
+    this.completedStepCount = 0;
+    this.lastOutputHadText = false;
     this.subTurnCounter = 0;
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
@@ -299,7 +306,18 @@ export class PiEventAdapter {
         break;
 
       case 'agent_settled':
-        if (this.outcome.status === 'incomplete') yield { type: 'error', message: setupI18n().t('chat.modelOutputIncomplete') };
+        if (this.outcome.status === 'incomplete') {
+          const key = this.outcome.stopReason === 'length'
+            ? this.lastOutputHadText
+              ? 'chat.modelOutputLength'
+              : this.completedStepCount > 0
+                ? 'chat.modelOutputLengthNoContentWithSteps'
+                : 'chat.modelOutputLengthNoContent'
+            : this.completedStepCount > 0
+              ? 'chat.modelOutputEmpty'
+              : 'chat.modelOutputEmptyNoSteps';
+          yield { type: 'error', message: setupI18n().t(key) };
+        }
         if (this.pendingOverflowError) {
           yield { type: 'error', message: this.pendingOverflowError };
           this.pendingOverflowError = null;
@@ -386,6 +404,7 @@ export class PiEventAdapter {
         const sdkTurnAnchor = eventMetadata.sdkTurnAnchor;
         if (msg?.role !== 'assistant') break;
         const hasText = !!this.extractContentText(event.message)?.trim();
+        this.lastOutputHadText = hasText;
         this.outcome = { stopReason: msg.stopReason, model: msg.model, status:
           msg.stopReason === 'aborted' ? 'cancelled' : msg.stopReason === 'error' ? 'failed'
           : msg.stopReason === 'length' || (!hasText && msg.stopReason !== 'toolUse') ? 'incomplete' : 'completed' };
@@ -575,6 +594,7 @@ export class PiEventAdapter {
         }
 
         // After tool completion, the assistant may generate new text
+        if (!isError) this.completedStepCount++;
         this.hasEmittedFinalText = false;
         this.contentBlockTurnId = null;
 

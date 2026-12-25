@@ -8,8 +8,38 @@
  * Tests the Pi SDK AgentEvent / AgentSessionEvent → Craft AgentEvent conversion.
  * Each test provides mock Pi SDK event objects and verifies the AgentEvents produced.
  */
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, test, expect, beforeEach } from 'bun:test';
 import { PiEventAdapter } from '../backend/pi/event-adapter.ts';
+import { stream as streamGemini } from '@earendil-works/pi-ai/api/google-generative-ai';
+import type { AssistantMessage, Model } from '@earendil-works/pi-ai';
+
+function geminiModel(): Model<"google-generative-ai"> {
+  return {
+    id: 'gemini-3.8-flash', name: 'Gemini fixture', api: 'google-generative-ai', provider: 'google',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta', reasoning: true, input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000, maxTokens: 100,
+  };
+}
+
+async function runGeminiResponse(chunk: Record<string, unknown>): Promise<AssistantMessage> {
+  const body = `data: ${JSON.stringify(chunk)}\n\n`;
+  const fakeFetch = (async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+  const events = [];
+  for await (const event of streamGemini(geminiModel(), { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as any, { apiKey: 'fixture', maxRetries: 0, fetch: fakeFetch })) {
+    events.push(event);
+  }
+  const terminal = events.find((event) => event.type === 'error' || event.type === 'done');
+  if (!terminal) throw new Error('Gemini stream produced no terminal event');
+  return terminal.type === 'error' ? terminal.error : terminal.message;
+}
+
+function adaptGeminiMessage(message: AssistantMessage): any[] {
+  const adapter = new PiEventAdapter();
+  adapter.startTurn();
+  const events = [...adapter.adaptEvent({ type: 'message_end', message } as any)];
+  events.push(...adapter.adaptEvent({ type: 'agent_settled' } as any));
+  return events;
+}
 
 it('settles incomplete output with a usable error and usage in a fresh headless process', () => {
   const adapterPath = import.meta.resolve('../backend/pi/event-adapter.ts');
@@ -27,7 +57,7 @@ it('settles incomplete output with a usable error and usage in a fresh headless 
   const child = Bun.spawnSync([process.execPath, '--eval', script]);
   expect(child.exitCode).toBe(0);
   const events = JSON.parse(child.stdout.toString());
-  expect(events[0]).toMatchObject({ type: 'error', message: expect.stringContaining('incomplete') });
+  expect(events[0]).toMatchObject({ type: 'error', message: expect.stringContaining('output limit') });
   expect(events[1]).toMatchObject({ type: 'complete', status: 'incomplete',
     usage: { inputTokens: 13, outputTokens: 7, costUsd: 0.42 } });
 });
@@ -1527,6 +1557,30 @@ describe('PiEventAdapter', () => {
   });
 });
 
+test('real Pi Gemini stream conversion reaches the adapter unchanged', async () => {
+  for (const reason of ['SAFETY', 'RECITATION', 'MALFORMED_FUNCTION_CALL'] as const) {
+    const message = await runGeminiResponse({ candidates: [{ finishReason: reason }] });
+    expect(message.stopReason).toBe('error');
+    const events = adaptGeminiMessage(message);
+    expect(events).toContainEqual({ type: 'error', message: `Provider stopped with: ${reason}` });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'complete', status: 'failed', stopReason: 'error' }));
+    expect(events.some((event) => event.message?.includes('no content'))).toBe(false);
+  }
+
+  const blocked = await runGeminiResponse({ promptFeedback: { blockReason: 'JAILBREAK' } });
+  const blockedEvents = adaptGeminiMessage(blocked);
+  expect(blockedEvents).toContainEqual({ type: 'error', message: 'Google prompt blocked: JAILBREAK' });
+  expect(blockedEvents).toContainEqual(expect.objectContaining({ type: 'complete', status: 'failed', stopReason: 'error' }));
+  expect(blockedEvents.some((event) => event.message?.includes('no content'))).toBe(false);
+
+  const imageOther = await runGeminiResponse({ candidates: [{ finishReason: 'IMAGE_OTHER' }] });
+  expect(imageOther.stopReason).toBe('error');
+
+  const empty = await runGeminiResponse({ candidates: [{ finishReason: 'STOP' }] });
+  expect(empty.stopReason).toBe('stop');
+  expect(adaptGeminiMessage(empty)).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('no content') }));
+});
+
 describe('settled output integrity', () => {
   it('defers length until settlement and permits native recovery', () => {
     const adapter = new PiEventAdapter();
@@ -1538,5 +1592,128 @@ describe('settled output integrity', () => {
     adapter.startTurn();
     collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
     expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([{ type: 'error' }, { type: 'complete', status: 'incomplete', stopReason: 'length' }]);
+    for (const content of [[], [{ type: 'thinking', thinking: 'only reasoning' }], [{ type: 'text', text: '' }]]) {
+      adapter.startTurn();
+      collect(adapter.adaptEvent(message('stop', content)));
+      expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+        { type: 'error', message: expect.stringContaining('no content') },
+        { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+      ]);
+    }
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-1', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: expect.stringContaining('Previous completed steps') },
+      { type: 'complete', status: 'incomplete' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('length', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [
+      { type: 'toolCall', id: 'call-details-success', name: 'read', arguments: {} },
+      { type: 'toolCall', id: 'call-details-failure', name: 'web_search', arguments: {} },
+    ])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-success', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-details-success', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-failure', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-failure',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: expect.stringContaining('Previous completed steps') },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-2', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-2', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-2', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Previous completed steps are preserved. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-3', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-3', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-3', result: { content: [{ type: 'text', text: 'denied' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The model returned no content this time. Send “Continue”.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-5', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-5', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-5', result: { content: [{ type: 'text', text: 'failed' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('length', [{ type: 'thinking', thinking: 'only reasoning' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-details-error', name: 'web_search', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-error', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-error',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The model returned no content this time. Send “Continue”.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-details-error-length', name: 'web_search', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-details-error-length', toolName: 'web_search', args: {} } as any));
+    collect(adapter.adaptEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-details-error-length',
+      result: { content: [{ type: 'text', text: 'failed' }], details: { isError: true } },
+      isError: false,
+    } as any));
+    collect(adapter.adaptEvent(message('length', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The output limit was reached. Send “Continue” to continue.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-6', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-6', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-6', result: { content: [{ type: 'text', text: 'done' }] }, isError: false } as any));
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-7', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-7', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-7', result: { content: [{ type: 'text', text: 'failed' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('stop', [])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: expect.stringContaining('Previous completed steps') },
+      { type: 'complete', status: 'incomplete', stopReason: 'stop' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('toolUse', [{ type: 'toolCall', id: 'call-4', name: 'read', arguments: {} }])));
+    collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId: 'call-4', toolName: 'read', args: {} } as any));
+    collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId: 'call-4', result: { content: [{ type: 'text', text: 'not run' }] }, isError: true } as any));
+    collect(adapter.adaptEvent(message('length', [{ type: 'text', text: 'partial' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toMatchObject([
+      { type: 'error', message: 'The generated content reached the output limit. Generated content is preserved. Send “Continue”.' },
+      { type: 'complete', status: 'incomplete', stopReason: 'length' },
+    ]);
+    adapter.startTurn();
+    collect(adapter.adaptEvent(message('stop', [{ type: 'text', text: 'normal reply' }])));
+    expect(collect(adapter.adaptEvent({ type: 'agent_settled' } as any))).toEqual([
+      { type: 'complete', status: 'completed', stopReason: 'stop', model: 'fixture' },
+    ]);
   });
 });
