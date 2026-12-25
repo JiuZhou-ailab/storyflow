@@ -116,20 +116,20 @@ export interface AppShellContextType {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('../../shared/types').PermissionResponseOptions
-  ) => void
+  ) => void | Promise<void>
 
   // Credential handling
   onRespondToCredential?: (
     sessionId: string,
     requestId: string,
     response: CredentialResponse
-  ) => void
+  ) => void | Promise<void>
 
   onRespondToUserQuestion?: (
     sessionId: string,
     requestId: string,
     response: UserQuestionResponse
-  ) => void
+  ) => void | Promise<void>
 
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: (path: string) => void

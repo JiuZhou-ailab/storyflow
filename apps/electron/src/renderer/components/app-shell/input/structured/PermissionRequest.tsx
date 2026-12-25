@@ -1,3 +1,4 @@
+import { usePendingAction } from '../usePendingAction'
 import { useTranslation } from 'react-i18next'
 import { ShieldAlert, Check, X, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -7,7 +8,7 @@ import type { PermissionResponse } from './types'
 
 interface PermissionRequestProps {
   request: PermissionRequestType
-  onResponse: (response: PermissionResponse) => void
+  onResponse: (response: PermissionResponse) => void | Promise<void>
   /** When true, removes container styling (shadow, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
 }
@@ -24,17 +25,18 @@ interface PermissionRequestProps {
  */
 export function PermissionRequest({ request, onResponse, unstyled = false }: PermissionRequestProps) {
   const { t } = useTranslation()
+  const { run: respond, pending } = usePendingAction(onResponse)
 
   const handleAllow = () => {
-    onResponse({ type: 'permission', allowed: true, alwaysAllow: false })
+    respond({ type: 'permission', allowed: true, alwaysAllow: false })
   }
 
   const handleAllowAll = () => {
-    onResponse({ type: 'permission', allowed: true, alwaysAllow: false, options: { permissionMode: 'allow-all' } })
+    respond({ type: 'permission', allowed: true, alwaysAllow: false, options: { permissionMode: 'allow-all' } })
   }
 
   const handleDeny = () => {
-    onResponse({ type: 'permission', allowed: false, alwaysAllow: false })
+    respond({ type: 'permission', allowed: false, alwaysAllow: false })
   }
 
   return (
@@ -72,6 +74,7 @@ export function PermissionRequest({ request, onResponse, unstyled = false }: Per
       {/* Action buttons */}
       <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-t border-border/50">
         <Button
+          disabled={pending}
           size="sm"
           variant="default"
           className="h-7 gap-1.5"
@@ -82,6 +85,7 @@ export function PermissionRequest({ request, onResponse, unstyled = false }: Per
           {t('chat.permissionAllow')}
         </Button>
         <Button
+          disabled={pending}
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5 border border-foreground/10 hover:bg-foreground/5 active:bg-foreground/10"
@@ -92,6 +96,7 @@ export function PermissionRequest({ request, onResponse, unstyled = false }: Per
           {t('chat.permissionAllowAll')}
         </Button>
         <Button
+          disabled={pending}
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5 text-destructive hover:text-destructive border border-dashed border-destructive/50 hover:bg-destructive/10 hover:border-destructive/70 active:bg-destructive/20"

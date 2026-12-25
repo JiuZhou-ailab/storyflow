@@ -3,7 +3,30 @@
 // pos: Pi extension compensation for truncated responses that cannot be retried
 
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent';
+
+const RECOVERY_MARKER = 'storyflow-truncated-output-recovery';
+
+type RecoveryMarker = {
+  targetId: string;
+};
+
+type PendingRecovery = {
+  message?: AssistantMessage;
+  targetId?: string;
+  text?: string;
+};
+
+type ResolvedRecovery = {
+  message: AssistantMessage;
+  targetId: string;
+  text: string;
+};
+
+type ProjectedEntry = {
+  sourceEntry: SessionEntry;
+  messages: Array<{ role: string }>;
+};
 
 const isAssistant = (message: unknown): message is AssistantMessage =>
   typeof message === 'object' && message !== null && (message as { role?: unknown }).role === 'assistant';
@@ -23,46 +46,264 @@ function visibleText(message: AssistantMessage): string {
  * continuation cannot receive an unpaired tool call or provider-private content.
  */
 export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
-  let pending: AssistantMessage[] = [];
+  let pending: PendingRecovery[] = [];
 
-  pi.on('before_agent_start', () => {
+  pi.on('before_agent_start', (_event, context) => {
     pending = [];
+    if (!context?.sessionManager) return;
+    pending = readDurableRecoveries(context.sessionManager.getBranch());
   });
 
   pi.on('message_end', event => {
-    if (isAssistant(event.message) && event.message.stopReason === 'length') pending.push(event.message);
+    if (isAssistant(event.message) && event.message.stopReason === 'length') pending.push({ message: event.message });
   });
 
-  pi.on('session_compact', () => {
-    // Any successful compaction changes the projection. The length response was
-    // either retained by a non-retry compaction or already handled by recovery.
-    // In both cases it must not be restored at the settle boundary.
-    pending = [];
+  pi.on('session_compact', (_event, context) => {
+    // A threshold compaction can happen in the middle of a continuation with
+    // tool calls. Re-read durable markers so later provider requests in the
+    // same run keep a retained recovery in the context. Markers whose targets
+    // were summarized are filtered out by readDurableRecoveries().
+    if (!context?.sessionManager) {
+      pending = [];
+      return;
+    }
+    const validTargets = new Set(
+      readDurableRecoveries(context.sessionManager.getBranch()).flatMap(recovery =>
+        recovery.targetId ? [recovery.targetId] : [],
+      ),
+    );
+    pending = pending.filter(recovery => recovery.targetId !== undefined && validTargets.has(recovery.targetId));
+  });
+
+  pi.on('session_before_compact', (event, context) => {
+    // Pi has removed this failed answer specifically to retry the turn after an
+    // overflow compaction. It must not be copied into the summary input.
+    const branch = context.sessionManager.getBranch();
+    const projection = context.sessionManager.buildSessionProjection();
+    const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
+    if (firstKeptIndex < 0) return;
+    const durable = readDurableRecoveries(branch);
+    const markerTargets = new Set(
+      branch.flatMap(entry =>
+        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
+          ? [entry.data.targetId]
+          : [],
+      ),
+    );
+    for (const candidate of pending) rememberResolvedRecovery(branch, candidate);
+    const retryCandidate = event.willRetry ? pending.at(-1) : undefined;
+    const candidates = [...pending, ...durable];
+    const included = new Set<string>();
+    const insertedByMessages = new Map<typeof event.preparation.messagesToSummarize, number>();
+    for (const candidate of candidates) {
+      if (candidate === retryCandidate) continue;
+      const recovery = rememberResolvedRecovery(branch, candidate);
+      if (!recovery || included.has(recovery.targetId)) continue;
+      // A marker is authoritative after reload. If it became stale through a
+      // later edit, do not let the in-memory message resurrect it.
+      if (!candidate.targetId && markerTargets.has(recovery.targetId)) continue;
+      included.add(recovery.targetId);
+      const targetIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === recovery.targetId);
+      // The target remains in the post-compaction context. Its durable marker
+      // is intentionally left alone and context() will put the visible text
+      // back at the original position.
+      if (targetIndex >= firstKeptIndex) continue;
+
+      const replacement = {
+        ...recovery.message,
+        content: [{ type: 'text' as const, text: recovery.text }],
+      };
+      const turnStartIndex = event.preparation.isSplitTurn
+        ? findTurnStartIndex(projection.entries, firstKeptIndex)
+        : -1;
+      const inTurnPrefix = turnStartIndex >= 0 && targetIndex >= turnStartIndex;
+      const messages = inTurnPrefix
+        ? event.preparation.turnPrefixMessages
+        : event.preparation.messagesToSummarize;
+      const rangeStart = inTurnPrefix ? turnStartIndex : findCompactionBoundaryIndex(projection.entries);
+      const rangeEnd = inTurnPrefix ? firstKeptIndex : (turnStartIndex >= 0 ? turnStartIndex : firstKeptIndex);
+      const insertionIndex = countCompactionMessages(projection.entries, rangeStart, Math.min(targetIndex, rangeEnd));
+      const inserted = insertedByMessages.get(messages) ?? 0;
+      messages.splice(Math.min(insertionIndex + inserted, messages.length), 0, replacement);
+      insertedByMessages.set(messages, inserted + 1);
+    }
+  });
+
+  pi.on('session_compact_failed', (event, context) => {
+    // An aborted compaction leaves the visible answer recoverable, so persist
+    // its marker for the next run.
+    if (!event.aborted || !context?.sessionManager) return;
+    const branch = context.sessionManager.getBranch();
+    const markerTargets = new Set(
+      branch.flatMap(entry =>
+        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
+          ? [entry.data.targetId]
+          : [],
+      ),
+    );
+    for (const message of pending) {
+      const recovery = rememberResolvedRecovery(branch, message);
+      if (!recovery) continue;
+      if (markerTargets.has(recovery.targetId)) continue;
+      pi.appendEntry(RECOVERY_MARKER, { targetId: recovery.targetId } satisfies RecoveryMarker);
+      markerTargets.add(recovery.targetId);
+    }
+  });
+
+  pi.on('context', (event, context) => {
+    if (pending.length === 0) return;
+    const branch = context.sessionManager.getBranch();
+    for (const recovery of pending) rememberResolvedRecovery(branch, recovery);
+    const projection = context.sessionManager.buildSessionProjection();
+    let inserted = 0;
+    for (const recovery of pending) {
+      if (!recovery.targetId || !recovery.text) continue;
+      const targetIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === recovery.targetId);
+      const targetProjection = targetIndex < 0 ? undefined : projection.entries[targetIndex];
+      if (!targetProjection || targetProjection.messages.length > 0) continue;
+      const target = targetIndex < 0 ? undefined : projection.entries[targetIndex]?.sourceEntry;
+      if (!target || target.type !== 'message' || !isAssistant(target.message)) continue;
+      const insertionIndex = projection.entries
+        .slice(0, targetIndex)
+        .flatMap(entry => entry.messages)
+        .filter(message => message.role !== 'system').length;
+      if (event.messages.some(message =>
+        isAssistant(message) &&
+        message.timestamp === target.message.timestamp &&
+        visibleText(message) === recovery.text,
+      )) continue;
+      event.messages.splice(Math.min(insertionIndex + inserted, event.messages.length), 0, {
+        ...target.message,
+        content: [{ type: 'text' as const, text: recovery.text }],
+      });
+      inserted++;
+    }
   });
 
   pi.on('agent_before_settle', event => {
     const messages = pending;
     pending = [];
+    const entries: Array<{ type: 'context_edit'; targetId: string; replacement: { content: [{ type: 'text'; text: string }] } }> = [];
     for (const message of messages) {
       const entry = event.context.contextEntries.find(candidate =>
         candidate.sourceEntry.type === 'message' &&
         isAssistant(candidate.sourceEntry.message) &&
-        candidate.sourceEntry.message.timestamp === message.timestamp,
+        matchesTargetEntry(candidate.sourceEntry, message),
       );
       // A retained response was never removed by _omitRecoveryAttempt. This also
       // handles output that exactly reached the configured limit.
       if (!entry || entry.messages.length > 0) continue;
 
-      const text = visibleText(message);
+      const text = message.text ?? (message.message ? visibleText(message.message) : '');
       if (!text) continue;
 
-      return {
-        entries: [{
-          type: 'context_edit' as const,
-          targetId: entry.sourceEntry.id,
-          replacement: { content: [{ type: 'text' as const, text }] },
-        }],
-      };
+      entries.push({
+        type: 'context_edit' as const,
+        targetId: entry.sourceEntry.id,
+        replacement: { content: [{ type: 'text' as const, text }] },
+      });
     }
+    return entries.length > 0 ? { entries } : undefined;
   });
+}
+
+function isRecoveryMarker(value: unknown): value is RecoveryMarker {
+  return typeof value === 'object' && value !== null &&
+    typeof (value as { targetId?: unknown }).targetId === 'string';
+}
+
+function readDurableRecoveries(branch: SessionEntry[]): PendingRecovery[] {
+  const recoveries: PendingRecovery[] = [];
+  const entriesById = new Map(branch.map(entry => [entry.id, entry]));
+  for (let index = 0; index < branch.length; index++) {
+    const markerEntry = branch[index];
+    if (!markerEntry || markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
+    const marker = markerEntry.data;
+    if (!isRecoveryMarker(marker)) continue;
+    const targetIndex = branch.findIndex(entry => entry.id === marker.targetId);
+    const target = entriesById.get(marker.targetId);
+    if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) continue;
+    const entriesAfterMarker = branch.slice(index + 1);
+    // A later compaction or edit means the user or Pi changed the projection
+    // after the stop. Do not resurrect content from before that change.
+    if (branch.slice(targetIndex + 1, index).some(entry => entry.type === 'compaction')) continue;
+    if (entriesAfterMarker.some(entry =>
+      (entry.type === 'context_edit' && entry.targetId === marker.targetId) ||
+      (entry.type === 'compaction' && !isTargetKeptAfterCompaction(branch, targetIndex, entry)),
+    )) continue;
+    const text = visibleText(target.message);
+    if (text) recoveries.push({ message: target.message, targetId: target.id, text });
+  }
+  return recoveries;
+}
+
+function resolveOmittedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
+  const targetIndex = findTargetIndex(branch, candidate);
+  const target = targetIndex < 0 ? undefined : branch[targetIndex];
+  if (targetIndex < 0 || !target || target.type !== 'message' || !isAssistant(target.message)) return undefined;
+  const edit = [...branch.slice(targetIndex + 1)].reverse().find(entry => entry.type === 'context_edit' && entry.targetId === target.id);
+  if (!edit || edit.type !== 'context_edit' || edit.replacement !== null) return undefined;
+  const text = candidate.text ?? visibleText(target.message);
+  return text ? { message: target.message, targetId: target.id, text } : undefined;
+}
+
+function rememberResolvedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
+  const recovery = resolveOmittedRecovery(branch, candidate);
+  if (recovery) {
+    candidate.targetId = recovery.targetId;
+    candidate.text = recovery.text;
+  }
+  return recovery;
+}
+
+function findTargetIndex(branch: SessionEntry[], candidate: PendingRecovery): number {
+  if (candidate.targetId) return branch.findIndex(entry => entry.id === candidate.targetId);
+  const identityIndex = candidate.message
+    ? branch.findIndex(entry => entry.type === 'message' && entry.message === candidate.message)
+    : -1;
+  if (identityIndex >= 0) return identityIndex;
+  return branch.findIndex(entry =>
+    entry.type === 'message' && isAssistant(entry.message) &&
+    entry.message.timestamp === candidate.message?.timestamp,
+  );
+}
+
+function matchesTargetEntry(entry: SessionEntry, candidate: PendingRecovery): boolean {
+  if (entry.type !== 'message' || !isAssistant(entry.message)) return false;
+  if (candidate.targetId) return entry.id === candidate.targetId;
+  if (candidate.message && entry.message === candidate.message) return true;
+  return entry.message.timestamp === candidate.message?.timestamp;
+}
+
+function isTargetKeptAfterCompaction(branch: SessionEntry[], targetIndex: number, entry: SessionEntry): boolean {
+  if (entry.type !== 'compaction') return true;
+  const firstKeptIndex = branch.findIndex(candidate => candidate.id === entry.firstKeptEntryId);
+  return firstKeptIndex >= 0 && targetIndex >= firstKeptIndex;
+}
+
+function findCompactionBoundaryIndex(entries: ProjectedEntry[]): number {
+  const index = entries.findIndex(entry =>
+    entry.sourceEntry.type === 'compaction' && entry.messages.length > 0,
+  );
+  return index < 0 ? 0 : index + 1;
+}
+
+function findTurnStartIndex(entries: ProjectedEntry[], firstKeptIndex: number): number {
+  for (let index = firstKeptIndex - 1; index >= 0; index--) {
+    if (entries[index]?.messages.some(message =>
+      message.role === 'user' || message.role === 'bashExecution' || message.role === 'custom' ||
+      message.role === 'branchSummary' || message.role === 'compactionSummary',
+    )) return index;
+  }
+  return -1;
+}
+
+function countCompactionMessages(
+  entries: ProjectedEntry[],
+  start: number,
+  end: number,
+): number {
+  return entries
+    .slice(Math.max(0, start), Math.max(0, end))
+    .reduce((count, entry) => count + entry.messages.filter(message => message.role !== 'system').length, 0);
 }

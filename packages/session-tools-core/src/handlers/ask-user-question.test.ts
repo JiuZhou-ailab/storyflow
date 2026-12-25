@@ -8,6 +8,19 @@ import type { SessionToolContext } from '../context.ts';
 import { AskUserQuestionSchema } from '../tool-defs.ts';
 
 describe('handleAskUserQuestion', () => {
+  it('requires distinct option labels within each question only', async () => {
+    const question = { header: 'Q', question: 'Pick', multiSelect: true, options: [
+      { label: 'A', description: 'first' }, { label: 'A', description: 'second' },
+    ] };
+    expect(AskUserQuestionSchema.safeParse({ questions: [question] }).success).toBe(false);
+    const ctx = {
+      callbacks: { onAskUserQuestion: async () => { throw new Error('must not show an ambiguous card'); } },
+    } as unknown as SessionToolContext;
+    expect((await handleAskUserQuestion(ctx, { questions: [question] })).isError).toBe(true);
+    question.options[1]!.label = 'B';
+    expect(AskUserQuestionSchema.safeParse({ questions: [question, { ...question, question: 'Again' }] }).success).toBe(true);
+  });
+
   it('accepts free-form-only questions without fake choices', () => {
     expect(AskUserQuestionSchema.safeParse({
       questions: [{
