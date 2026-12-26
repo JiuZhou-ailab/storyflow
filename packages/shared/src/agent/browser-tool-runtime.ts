@@ -7,6 +7,7 @@ import type {
   BrowserScreenshotRegionArgs,
   BrowserWaitArgs,
 } from './browser-tools.ts';
+import { setupI18n } from '../i18n';
 
 export interface BrowserCommandImage {
   data: string;
@@ -357,7 +358,7 @@ async function ensureSafeAutomation(fns: BrowserPaneFns): Promise<void> {
   const sensitive = challenge.signals.some(signal => /credential|password|verification-code|human-verification/i.test(signal));
   if (!sensitive) return;
   await handoffForHuman(fns);
-  throw new Error(`security challenge detected (${challenge.provider}). Browser automation paused for user verification or sensitive input.`);
+  throw new Error(`${setupI18n().t('browser.securityChallengeDetected', { provider: challenge.provider })} ${setupI18n().t('browser.securityChallengePaused')}`);
 }
 
 const NAVIGATION_COMMANDS = new Set([
@@ -365,6 +366,14 @@ const NAVIGATION_COMMANDS = new Set([
   'click',
   'back',
   'forward',
+]);
+
+// Commands that can inject input, trigger page code, or expose page pixels are
+// all stopped by the same challenge gate before they reach a browser primitive.
+const SENSITIVE_PAGE_COMMANDS = new Set([
+  'click', 'click-at', 'drag', 'fill', 'type', 'select', 'upload',
+  'set-clipboard', 'get-clipboard', 'paste', 'screenshot', 'screenshot-region',
+  'key', 'evaluate',
 ]);
 
 function decodeEscapes(input: string): string {
@@ -723,6 +732,11 @@ async function executeSingleCommand(args: {
   }
 
   const { fns } = args;
+  const i18n = setupI18n();
+
+  if (SENSITIVE_PAGE_COMMANDS.has(cmd)) {
+    await ensureSafeAutomation(fns);
+  }
 
   if (cmd === 'open') {
     const foreground = parts.includes('--foreground') || parts.includes('-f');
@@ -787,11 +801,11 @@ async function executeSingleCommand(args: {
       await handoffForHuman(fns);
       return {
         output: [
-          `Security verification detected (${challenge.provider}).`,
-          `Signals: ${challenge.signals.join(', ')}`,
+          i18n.t('browser.securityChallengeDetected', { provider: challenge.provider }),
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           `URL: ${result.url}`,
           '',
-          'Browser shown — please complete the verification check.',
+          i18n.t('browser.securityChallengeShown'),
           'After verification, run "snapshot" to continue.',
         ].join('\n'),
         appendReleaseHint: false,
@@ -848,25 +862,28 @@ async function executeSingleCommand(args: {
     if (challenge.detected) {
       // Capture before handing control to the user because automation is paused immediately.
       let screenshotImage: BrowserCommandImage | undefined;
-      try {
-        const screenshotResult = await fns.screenshot({ format: 'jpeg' });
-        const buf = screenshotResult.imageBuffer;
-        if (buf && buf.length > 0) {
-          screenshotImage = { data: buf.toString('base64'), mimeType: 'image/jpeg', sizeBytes: buf.length };
+      const sensitiveChallenge = challenge.signals.some(signal => /credential|password|verification-code|human-verification/i.test(signal));
+      if (!sensitiveChallenge) {
+        try {
+          const screenshotResult = await fns.screenshot({ format: 'jpeg' });
+          const buf = screenshotResult.imageBuffer;
+          if (buf && buf.length > 0) {
+            screenshotImage = { data: buf.toString('base64'), mimeType: 'image/jpeg', sizeBytes: buf.length };
+          }
+        } catch {
+          // A screenshot is best effort and must not delay the user handoff.
         }
-      } catch {
-        // A screenshot is best effort and must not delay the user handoff.
       }
       await handoffForHuman(fns);
       return {
         output: [
-          `Security verification detected (${challenge.provider}).`,
-          `Signals: ${challenge.signals.join(', ')}`,
+          i18n.t('browser.securityChallengeDetected', { provider: challenge.provider }),
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           `URL: ${snapshot.url}`,
           '',
           `Detected only ${actionableCount} actionable element(s) out of ${snapshot.nodes.length} accessibility nodes.`,
-          'Browser shown — please complete the verification or enter credentials yourself.',
-          'After you finish, choose "Return control to AI" and run "snapshot" to continue.',
+          i18n.t('browser.securityChallengeShownSensitive'),
+          i18n.t('browser.securityChallengeReturn'),
         ].join('\n'),
         appendReleaseHint: false,
         image: screenshotImage,
@@ -946,7 +963,6 @@ async function executeSingleCommand(args: {
       throw new Error(`Invalid click timeout "${timeoutRaw}". Expected a number.`);
     }
 
-    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     const started = Date.now();
     await fns.click(ref, { waitFor, timeoutMs });
@@ -961,11 +977,11 @@ async function executeSingleCommand(args: {
       await handoffForHuman(fns);
       return {
         output: [
-          `Clicked element ${ref} — security challenge detected (${challenge.provider}).`,
+          i18n.t('browser.securityChallengeClicked', { ref, provider: challenge.provider }),
           `URL changed: ${urlChanged}`,
-          `Signals: ${challenge.signals.join(', ')}`,
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           '',
-          'Browser shown — please complete the verification check.',
+          i18n.t('browser.securityChallengeShown'),
           'After verification, run "snapshot" to continue.',
         ].join('\n'),
         appendReleaseHint: false,
@@ -1055,7 +1071,6 @@ async function executeSingleCommand(args: {
     const value = parts.slice(2).join(' ');
     if (!ref || value === undefined) throw new Error('fill requires ref and value. Example: fill @e5 hello world');
 
-    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     await fns.fill(ref, value);
     const after = await getPageMetrics(fns);
@@ -1075,7 +1090,6 @@ async function executeSingleCommand(args: {
     const text = parts.slice(1).join(' ');
     if (!text) throw new Error('type requires text. Example: type Hello World');
 
-    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     await fns.type(text);
     const after = await getPageMetrics(fns);
@@ -1094,7 +1108,6 @@ async function executeSingleCommand(args: {
     const parsed = parseSelectCommand(parts);
     const { ref, value, assertText, assertValue, timeoutMs } = parsed;
 
-    await ensureSafeAutomation(fns);
     await fns.select(ref, value);
     const after = await getPageMetrics(fns);
     const verification = await verifySelectResult({

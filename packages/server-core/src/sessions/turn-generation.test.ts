@@ -111,6 +111,61 @@ it('surfaces a provider error containing aborted as an error', async () => {
   expect(managed.isProcessing).toBe(false)
 })
 
+it('does not start a continuation when takeover did not interrupt an active turn', async () => {
+  let continuations = 0
+  internal.sendMessage = async () => { continuations += 1 }
+
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(continuations).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
+it('continues once after returning control only when takeover interrupted the same turn', async () => {
+  let continuations = 0
+  let interrupted = 0
+  managed.isProcessing = true
+  managed.agent = {
+    interruptForHandoff: () => { interrupted += 1 },
+    waitForNativeTurn: async () => {},
+  } as never
+  internal.sendMessage = async (_sessionId: string, _message: string, _attachments: unknown[], _stored: unknown[], options: any) => {
+    continuations += 1
+    expect(options.hideUserMessage).toBe(true)
+  }
+
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  expect(interrupted).toBe(1)
+  managed.isProcessing = false
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(continuations).toBe(1)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
+it('does not continue after the user sends a new message during takeover', async () => {
+  let continuations = 0
+  managed.isProcessing = true
+  managed.agent = { interruptForHandoff: () => {}, waitForNativeTurn: async () => {} } as never
+  internal.sendMessage = async (_sessionId: string, message: string, _attachments: unknown[], _stored: unknown[], options?: any) => {
+    if (options?.hideUserMessage) continuations += 1
+    else {
+      const takeover = internal.browserTakeoverTurns.get(managed.id)
+      if (takeover) takeover.cancelled = true
+      managed.isProcessing = false
+      return
+    }
+    void message
+  }
+
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  await internal.sendMessage(managed.id, 'user follow-up', [], [])
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(continuations).toBe(0)
+})
+
 it('restores deferred writes across an invalidation epoch and resumes queued work', async () => {
   managed.runtimeState = 'invalidating'
   managed.runtimeEpoch = 1

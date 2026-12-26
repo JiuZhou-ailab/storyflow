@@ -8,6 +8,7 @@ import { mergeSessionScopedToolCallbacks } from '@craft-agent/shared/agent'
 import type { ManagedSession } from './managed-session'
 import { getSessionLog } from './session-runtime'
 import { getBrowserDiagnosticsEnabled } from '@craft-agent/shared/config/storage'
+import { setupI18n } from '@craft-agent/shared/i18n'
 
 /**
  * Wire up browser pane tools — merge BrowserPaneFns into session callbacks
@@ -20,16 +21,18 @@ export function wireBrowserPaneTools(
   if (!browserPaneManager) return
   const bpm = browserPaneManager
   const sid = managed.id
+  const i18n = setupI18n()
 
   const assertBrowserControlAvailable = (): void => {
     if (bpm.isHumanTakeoverActive(sid)) {
-      throw new Error('Browser control is paused while the user has taken over. Wait for the user to return control.')
+      throw new Error(i18n.t('browser.takeoverPaused'))
     }
   }
 
-  const resolveSessionBrowserInstance = (toolName: string, options?: { show?: boolean }): string => {
+  const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean }): Promise<string> => {
     assertBrowserControlAvailable()
-    const instanceId = bpm.createForSession(sid, { show: options?.show ?? false })
+    const instanceId = await bpm.waitForSessionInstance(sid)
+    if (options?.show) bpm.focus(instanceId)
     const info = bpm.getInstance(instanceId)
     getSessionLog().info(`[browser-pane] tool target resolved: ${toolName} session=${sid} instance=${instanceId} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
     return instanceId
@@ -86,111 +89,110 @@ export function wireBrowserPaneTools(
     browserPaneFns: {
       openPanel: async (options) => {
         if (bpm.isHumanTakeoverActive(sid)) {
-          throw new Error('Browser control is paused while the user has taken over. Wait for the user to return control.')
+          throw new Error(i18n.t('browser.takeoverPaused'))
         }
-        const instanceId = options?.background
-          ? bpm.createForSession(sid, { show: false })
-          : bpm.focusBoundForSession(sid)
+        const instanceId = await bpm.waitForSessionInstance(sid)
+        if (!options?.background) bpm.focus(instanceId)
         const info = bpm.getInstance(instanceId)
         getSessionLog().info(`[browser-pane] route decision: browser_open session=${sid} instance=${instanceId} background=${options?.background ?? false} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
         return { instanceId }
       },
-      navigate: (url) => {
-        const instanceId = resolveSessionBrowserInstance('browser_navigate')
+      navigate: async (url) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_navigate')
         return bpm.navigate(instanceId, url)
       },
-      snapshot: () => {
-        const instanceId = resolveSessionBrowserInstance('browser_snapshot')
+      snapshot: async () => {
+        const instanceId = await resolveSessionBrowserInstance('browser_snapshot')
         return bpm.getAccessibilitySnapshot(instanceId)
       },
-      click: (ref, options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_click')
+      click: async (ref, options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_click')
         return bpm.clickElement(instanceId, ref, options)
       },
-      clickAt: (x, y) => {
-        const instanceId = resolveSessionBrowserInstance('browser_click_at')
+      clickAt: async (x, y) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_click_at')
         return bpm.clickAtCoordinates(instanceId, x, y)
       },
-      drag: (x1, y1, x2, y2) => {
-        const instanceId = resolveSessionBrowserInstance('browser_drag')
+      drag: async (x1, y1, x2, y2) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_drag')
         return bpm.drag(instanceId, x1, y1, x2, y2)
       },
-      fill: (ref, value) => {
-        const instanceId = resolveSessionBrowserInstance('browser_fill')
+      fill: async (ref, value) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_fill')
         return bpm.fillElement(instanceId, ref, value)
       },
-      type: (text) => {
-        const instanceId = resolveSessionBrowserInstance('browser_type')
+      type: async (text) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_type')
         return bpm.typeText(instanceId, text)
       },
-      select: (ref, value) => {
-        const instanceId = resolveSessionBrowserInstance('browser_select')
+      select: async (ref, value) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_select')
         return bpm.selectOption(instanceId, ref, value)
       },
-      setClipboard: (text) => {
-        const instanceId = resolveSessionBrowserInstance('browser_set_clipboard')
+      setClipboard: async (text) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_set_clipboard')
         return bpm.setClipboard(instanceId, text)
       },
-      getClipboard: () => {
-        const instanceId = resolveSessionBrowserInstance('browser_get_clipboard')
+      getClipboard: async () => {
+        const instanceId = await resolveSessionBrowserInstance('browser_get_clipboard')
         return bpm.getClipboard(instanceId)
       },
-      screenshot: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_screenshot')
+      screenshot: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_screenshot')
         return bpm.screenshot(instanceId, options)
       },
-      screenshotRegion: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_screenshot_region')
+      screenshotRegion: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_screenshot_region')
         return bpm.screenshotRegion(instanceId, options)
       },
-      getConsoleLogs: (options) => {
+      getConsoleLogs: async (options) => {
         if (!getBrowserDiagnosticsEnabled()) {
-          throw new Error('Browser Console diagnostics are disabled. Enable them in Settings > Tools to allow AI access.')
+          throw new Error(i18n.t('browser.diagnosticsConsoleDisabled'))
         }
-        const instanceId = resolveSessionBrowserInstance('browser_console')
+        const instanceId = await resolveSessionBrowserInstance('browser_console')
         return Promise.resolve(bpm.getConsoleLogs(instanceId, options))
       },
-      windowResize: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_window_resize')
+      windowResize: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_window_resize')
         return Promise.resolve(bpm.windowResize(instanceId, options.width, options.height))
       },
-      getNetworkLogs: (options) => {
+      getNetworkLogs: async (options) => {
         if (!getBrowserDiagnosticsEnabled()) {
-          throw new Error('Browser Network diagnostics are disabled. Enable them in Settings > Tools to allow AI access.')
+          throw new Error(i18n.t('browser.diagnosticsNetworkDisabled'))
         }
-        const instanceId = resolveSessionBrowserInstance('browser_network')
+        const instanceId = await resolveSessionBrowserInstance('browser_network')
         return Promise.resolve(bpm.getNetworkLogs(instanceId, options))
       },
-      waitFor: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_wait')
+      waitFor: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_wait')
         return bpm.waitFor(instanceId, options)
       },
-      sendKey: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_key')
+      sendKey: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_key')
         return bpm.sendKey(instanceId, options)
       },
-      getDownloads: (options) => {
-        const instanceId = resolveSessionBrowserInstance('browser_downloads')
+      getDownloads: async (options) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_downloads')
         return bpm.getDownloads(instanceId, options)
       },
-      upload: (ref, filePaths) => {
-        const instanceId = resolveSessionBrowserInstance('browser_upload')
+      upload: async (ref, filePaths) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_upload')
         return bpm.uploadFile(instanceId, ref, filePaths).then(() => {})
       },
-      scroll: (direction, amount) => {
-        const instanceId = resolveSessionBrowserInstance('browser_scroll')
+      scroll: async (direction, amount) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_scroll')
         return bpm.scroll(instanceId, direction, amount)
       },
-      goBack: () => {
-        const instanceId = resolveSessionBrowserInstance('browser_back')
+      goBack: async () => {
+        const instanceId = await resolveSessionBrowserInstance('browser_back')
         return bpm.goBack(instanceId)
       },
-      goForward: () => {
-        const instanceId = resolveSessionBrowserInstance('browser_forward')
+      goForward: async () => {
+        const instanceId = await resolveSessionBrowserInstance('browser_forward')
         return bpm.goForward(instanceId)
       },
-      evaluate: (expression) => {
-        const instanceId = resolveSessionBrowserInstance('browser_evaluate')
+      evaluate: async (expression) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_evaluate')
         return bpm.evaluate(instanceId, expression)
       },
       focusWindow: async (targetInstanceId) => {
@@ -322,7 +324,7 @@ export function wireBrowserPaneTools(
         return bpm.listInstances()
       },
       detectChallenge: async () => {
-        const instanceId = resolveSessionBrowserInstance('browser_detect_challenge')
+        const instanceId = await resolveSessionBrowserInstance('browser_detect_challenge')
         return bpm.detectSecurityChallenge(instanceId)
       },
     } satisfies BrowserPaneFns,

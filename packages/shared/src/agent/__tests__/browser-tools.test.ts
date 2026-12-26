@@ -126,6 +126,52 @@ describe('executeBrowserToolCommand', () => {
       expect(result.output).toContain('paused for user verification')
     })
 
+    it('blocks every input-capable command while a sensitive page is detected', async () => {
+      const commands = ['paste safe text', 'key Enter', 'evaluate document.body.innerText', 'click-at 10 10', 'drag 1 1 10 10']
+      const calls: string[] = []
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'site',
+        signals: ['input:verification-code'],
+      })
+      mockFns.requestHumanTakeover = async () => { calls.push('takeover') }
+      mockFns.setClipboard = async () => { calls.push('clipboard') }
+      mockFns.sendKey = async () => { calls.push('key') }
+      mockFns.evaluate = async () => { calls.push('evaluate'); return null }
+      mockFns.clickAt = async () => { calls.push('click-at') }
+      mockFns.drag = async () => { calls.push('drag') }
+
+      for (const command of commands) {
+        const result = await executeTool(mockFns, { command })
+        expect(result.isError).toBe(true)
+      }
+
+      expect(calls).toEqual(['takeover', 'takeover', 'takeover', 'takeover', 'takeover'])
+    })
+
+    it('does not capture a sensitive challenge page before handing it to the user', async () => {
+      let screenshots = 0
+      mockFns.snapshot = async () => ({
+        url: 'https://example.com/verify',
+        title: 'Verify',
+        nodes: [{ ref: '@e1', role: 'textbox', name: 'One-time code' }],
+      })
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'site',
+        signals: ['input:verification-code'],
+      })
+      mockFns.screenshot = async () => {
+        screenshots += 1
+        return { imageBuffer: Buffer.from('secret screenshot'), imageFormat: 'jpeg' as const }
+      }
+      mockFns.requestHumanTakeover = async () => {}
+
+      await executeTool(mockFns, { command: 'snapshot' })
+
+      expect(screenshots).toBe(0)
+    })
+
     it('returns help text for --help without release hint', async () => {
       const result = await executeTool(mockFns, { command: '--help' })
       expect(result.output).toContain('browser_tool command help')

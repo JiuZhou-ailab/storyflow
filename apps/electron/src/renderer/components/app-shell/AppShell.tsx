@@ -722,6 +722,7 @@ function AppShellContent({
   onAddLocalProject,
   isAddingLocalProject = false,
 }: AppShellProps) {
+  const browserRevealSessionsRef = React.useRef(new Set<string>())
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - shell leaves metadata list subscriptions to leaf views.
   // to prevent closures from retaining the full messages array
@@ -3054,6 +3055,8 @@ function AppShellContent({
 
     return browserPane.onStateChanged(info => {
       if (info.boundSessionId !== effectiveSessionId || !info.agentControlActive) return
+      if (browserRevealSessionsRef.current.has(effectiveSessionId)) return
+      browserRevealSessionsRef.current.add(effectiveSessionId)
       setRightWorkspaceCapabilityByScope(previous => (
         previous[activeRightWorkspaceScopeKey] === 'browser'
           ? previous
