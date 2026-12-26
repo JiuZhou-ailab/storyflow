@@ -330,15 +330,21 @@ function isJsonValueString(text: string, start: number): boolean {
   return i >= 0 && (text[i] === '{' || text[i] === ',')
 }
 
+function isWindowsPath(value: string): boolean {
+  if (!/^[A-Za-z]:[\\\u0000-\u001f]/.test(value)) return false
+  const name = value.split(/[\\\u0000-\u001f]/).pop() ?? ''
+  return /\.[\w-]{1,8}$/.test(name)
+}
+
 function redactJsonStrings(text: string, depth: number): string {
   text = redactErrorDetailsBase(text)
   if (depth === 4 || !text.includes('\\')) return text
   const wholeJson = isWholeJsonContainer(text)
   return redactErrorDetailsBase(text.replace(JSON_LITERAL, (literal, offset) => {
     if (literal[0] !== '"' || !literal.includes('\\')) return literal
-    if (!wholeJson && !isJsonValueString(text, offset)) return literal
     let value: string
     try { value = JSON.parse(literal) } catch { return literal }
+    if (!wholeJson && (!isJsonValueString(text, offset) || isWindowsPath(value))) return literal
     const redacted = redactJsonStrings(value, depth + 1)
     return redacted === value ? literal : JSON.stringify(redacted)
   }))

@@ -160,9 +160,14 @@ it('keeps JSON Windows paths unchanged', () => {
 })
 
 it('keeps ordinary quoted Windows paths unchanged', () => {
-  const input = String.raw`open "C:\temp\new\tsk-runner-config.json": denied`
+  const inputs = [
+    String.raw`see, "C:\temp\new\tsk-runner-config.json" ok`,
+    String.raw`see ["C:\temp\new\tsk-runner-config.json"] ok`,
+    String.raw`list: [1, "C:\repo\bsk-installer.exe"]`,
+    String.raw`{"a":1}, "C:\temp\new\tsk-runner-config.json"`,
+  ]
 
-  expect(redactErrorDetails(input)).toBe(input)
+  for (const input of inputs) expect(redactErrorDetails(input)).toBe(input)
 })
 
 it('keeps nested JSON error output parseable after redaction', () => {
