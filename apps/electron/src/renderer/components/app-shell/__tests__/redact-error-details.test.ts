@@ -145,6 +145,20 @@ it('keeps diagnostic words readable across common error contexts', () => {
   expect(regressions.length, JSON.stringify(regressions)).toBeLessThanOrEqual(4)
 })
 
+it('masks a complete JSON value when its tail contains escaped punctuation', () => {
+  const tail = 'EscapedPunctuationTail82'
+  const value = ['A', 'b', 'c', 'd', '1', '2', '3', '4', 'x', 'y', 'z'].join('')
+  const input = `{"message":"fail password=${value}${String.fromCharCode(92)}u0026${tail}"}`
+
+  expect(redactErrorDetails(input)).not.toContain(tail)
+})
+
+it('keeps JSON Windows paths unchanged', () => {
+  const input = JSON.stringify({ path: String.raw`C:\temp\new\tsk-runner-config.json` })
+
+  expect(redactErrorDetails(input)).toBe(input)
+})
+
 it('does not exempt credentials beginning with a diagnostic word', () => {
   for (const prefix of ['token: expected', 'secret: missing', 'Basic plan', 'Bearer authentication']) {
     for (const suffix of ['Fixture82', '-Fixture82', '.Fixture82']) {

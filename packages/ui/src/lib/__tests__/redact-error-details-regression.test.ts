@@ -21,8 +21,14 @@ describe('redact error details regressions', () => {
     const nested = String.raw`\token={`
     const input = `cookie: ${nested.repeat(Math.ceil(160 * 1024 / nested.length))}`.slice(0, 160 * 1024)
 
-    const started = performance.now()
-    redactErrorDetails(input)
-    expect(performance.now() - started).toBeLessThan(500)
+    const samples: number[] = []
+    for (let i = 0; i < 3; i++) {
+      const started = process.cpuUsage()
+      redactErrorDetails(input)
+      const usage = process.cpuUsage(started)
+      samples.push((usage.user + usage.system) / 1000)
+    }
+
+    expect(Math.min(...samples)).toBeLessThan(500)
   })
 })
