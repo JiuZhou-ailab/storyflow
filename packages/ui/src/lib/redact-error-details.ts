@@ -222,7 +222,7 @@ function authorityEnd(text: string, start: number): number {
 export function redactErrorDetails(text: string): string {
   // The shortest field names are three characters. Recognize the URL
   // separator independently so the scheme can have any length.
-  const words = /\\+(?:u[0-9a-fA-F]{4}|[\s\S])?|[\w-]{3,}|:\/\//g
+  const words = /[\w-]{3,}|:\/\//g
   const quotedEnd = quoteReader(text)
   const plainEnd = runReader(text, PLAIN_VALUE, true)
   const authEnd = runReader(text, AUTH_VALUE, true)
@@ -239,8 +239,14 @@ export function redactErrorDetails(text: string): string {
   let match: RegExpExecArray | null
   while ((match = words.exec(text))) {
     const word = match[0]
-    if (word.startsWith('\\')) continue
     const end = words.lastIndex
+    const copiedBefore = copied
+    const retryAfterEscape = () => {
+      if (copied !== copiedBefore || match === null || match.index === 0 || text[match.index - 1] !== '\\') return
+      const unicodeEscape = /^u[0-9a-fA-F]{4}/i.exec(word)
+      const offset = unicodeEscape ? unicodeEscape[0].length : /^[ntrbf]/i.test(word) ? 1 : 0
+      if (offset > 0 && offset < word.length) words.lastIndex = match.index + offset
+    }
     if (word === '://') {
       mask(end, authorityEnd(text, end))
       continue
@@ -256,13 +262,19 @@ export function redactErrorDetails(text: string): string {
     if (key) mask(match.index + key.index, end)
 
     let start = fieldValueStart(text, match.index, word)
-    if (start === end) continue
+    if (start === end) {
+      retryAfterEscape()
+      continue
+    }
     let mustMask = match.index < copied
     if (!mustMask) {
       // A lone delimiter in a parser error must not swallow the stack trace.
       if (/^token$/i.test(word) && /[({\[]/.test(text[start] ?? '')
         && /\bunexpected\s+$/i.test(text.slice(Math.max(0, match.index - 24), match.index))
-        && matchEnd(PARSER_DELIMITER, text, start) > start) continue
+        && matchEnd(PARSER_DELIMITER, text, start) > start) {
+        retryAfterEscape()
+        continue
+      }
       const phrase = diagnosticEnd(text, match.index, word, start)
       if (phrase > start) {
         const next = matchEnd(SPACE, text, phrase)
@@ -288,6 +300,7 @@ export function redactErrorDetails(text: string): string {
     if (mustMask || !isDiagnostic(text, match.index, word, start, finish)) {
       mask(start, finish)
     }
+    retryAfterEscape()
   }
   if (!copied) return text
   pieces.push(text.slice(copied))
