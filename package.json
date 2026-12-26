@@ -181,7 +181,8 @@
     "axios": "1.22.0",
     "cross-spawn": "7.1.2",
     "proxy-addr": ">=2.0.8",
-    "unzipper": "0.12.4"
+    "unzipper": "0.12.5",
+    "katex": "0.18.11"
   },
   "optionalDependencies": {
     "@img/sharp-darwin-arm64": "0.35.5",
