@@ -6,9 +6,11 @@ import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 
 const RECOVERY_MARKER = 'storyflow-truncated-output-recovery';
+const PENDING_RECOVERY_MARKER = 'storyflow-truncated-output-recovery-pending';
 
 type RecoveryMarker = {
   targetId: string;
+  status?: 'pending' | 'resolved';
 };
 
 type PendingRecovery = {
@@ -57,7 +59,11 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     if (context.isIdle()) inputLeafId = context.sessionManager.getLeafId();
   });
 
-  function markPromptOmission(manager: ExtensionContext['sessionManager']): boolean {
+  function markPromptOmission(
+    manager: ExtensionContext['sessionManager'],
+    markerType = RECOVERY_MARKER,
+    status?: RecoveryMarker['status'],
+  ): boolean {
     const leaf = inputLeafId;
     inputLeafId = null;
     if (!leaf || manager.getLeafId() === leaf) return false;
@@ -68,10 +74,27 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
       if (edit.type !== 'context_edit' || edit.replacement !== null) continue;
       const target = manager.getEntry(edit.targetId);
       if (target?.type !== 'message' || !isAssistant(target.message) || target.message.stopReason !== 'length') continue;
-      pi.appendEntry(RECOVERY_MARKER, { targetId: target.id } satisfies RecoveryMarker);
+      pi.appendEntry(markerType, {
+        targetId: target.id,
+        ...(status ? { status } : {}),
+      } satisfies RecoveryMarker);
       return true;
     }
     return false;
+  }
+
+  function markPendingRecoveries(manager: ExtensionContext['sessionManager']): void {
+    const branch = manager.getBranch();
+    const { activeTargets, pendingTargets } = readRecoveryMarkers(branch);
+    for (const candidate of pending) {
+      const recovery = rememberResolvedRecovery(branch, candidate);
+      if (!recovery || activeTargets.has(recovery.targetId) || pendingTargets.has(recovery.targetId)) continue;
+      pi.appendEntry(PENDING_RECOVERY_MARKER, {
+        targetId: recovery.targetId,
+        status: 'pending',
+      } satisfies RecoveryMarker);
+      pendingTargets.add(recovery.targetId);
+    }
   }
 
   pi.on('before_agent_start', (_event, context) => {
@@ -94,12 +117,21 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
     if (pending.length === 0) return;
     const branch = context.sessionManager.getBranch();
     const retryId = retryTargetId(branch, event.willRetry);
-    const { staleTargets } = readRecoveryMarkers(branch);
+    const { staleTargets, pendingTargets } = readRecoveryMarkers(branch);
     // Ordinary failures leave no marker. A queued turn can still need the
     // omitted reply if the successful compaction kept its source entry.
     const retained = new Set(context.sessionManager.buildSessionProjection().entries
       .filter(entry => entry.messages.length === 0)
       .map(entry => entry.sourceEntry.id));
+    const resolvedTargets = new Set<string>();
+    for (const { targetId } of pending) {
+      if (targetId && pendingTargets.has(targetId) && (targetId === retryId || !retained.has(targetId))) {
+        resolvedTargets.add(targetId);
+      }
+    }
+    for (const targetId of resolvedTargets) {
+      pi.appendEntry(PENDING_RECOVERY_MARKER, { targetId, status: 'resolved' } satisfies RecoveryMarker);
+    }
     pending = pending.filter(({ targetId }) =>
       targetId !== undefined && targetId !== retryId && retained.has(targetId) && !staleTargets.has(targetId),
     );
@@ -108,7 +140,8 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   pi.on('session_before_compact', (event, context) => {
     // A new prompt replaces Pi's planned retry. Include the omitted reply in
     // this summary or recover it at before_agent_start if retained.
-    const promptOmission = event.willRetry && markPromptOmission(context.sessionManager);
+    const promptOmission = event.willRetry && markPromptOmission(context.sessionManager, PENDING_RECOVERY_MARKER, 'pending');
+    if (event.willRetry) markPendingRecoveries(context.sessionManager);
     const branch = context.sessionManager.getBranch();
     const projection = context.sessionManager.buildSessionProjection();
     const firstKeptIndex = projection.entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
@@ -149,13 +182,7 @@ export function installTruncatedOutputRecovery(pi: ExtensionAPI): void {
   });
 
   function persistPending(branch: SessionEntry[]) {
-    const markerTargets = new Set(
-      branch.flatMap(entry =>
-        entry.type === 'custom' && entry.customType === RECOVERY_MARKER && isRecoveryMarker(entry.data)
-          ? [entry.data.targetId]
-          : [],
-      ),
-    );
+    const markerTargets = readRecoveryMarkers(branch).activeTargets;
     for (const message of pending) {
       const recovery = rememberResolvedRecovery(branch, message);
       if (!recovery) continue;
@@ -248,19 +275,39 @@ function retryTargetId(branch: SessionEntry[], willRetry: boolean): string | und
 }
 
 function isRecoveryMarker(value: unknown): value is RecoveryMarker {
-  return typeof value === 'object' && value !== null &&
-    typeof (value as { targetId?: unknown }).targetId === 'string';
+  if (typeof value !== 'object' || value === null || typeof (value as { targetId?: unknown }).targetId !== 'string') {
+    return false;
+  }
+  const status = (value as { status?: unknown }).status;
+  return status === undefined || status === 'pending' || status === 'resolved';
 }
 
 function readRecoveryMarkers(branch: SessionEntry[]) {
   const recoveries: ResolvedRecovery[] = [];
   const staleTargets = new Set<string>();
+  const pendingTargets = new Set<string>();
+  const activeTargets = new Set<string>();
   const indices = new Map(branch.map((entry, index) => [entry.id, index]));
+  const latestMarkers = new Map<string, number>();
+  for (let index = 0; index < branch.length; index++) {
+    const entry = branch[index];
+    if (entry?.type === 'custom' && (entry.customType === RECOVERY_MARKER || entry.customType === PENDING_RECOVERY_MARKER) && isRecoveryMarker(entry.data)) {
+      latestMarkers.set(entry.data.targetId, index);
+    }
+  }
   for (let index = 0; index < branch.length; index++) {
     const markerEntry = branch[index];
-    if (!markerEntry || markerEntry.type !== 'custom' || markerEntry.customType !== RECOVERY_MARKER) continue;
+    if (!markerEntry || markerEntry.type !== 'custom' ||
+      (markerEntry.customType !== RECOVERY_MARKER && markerEntry.customType !== PENDING_RECOVERY_MARKER)) continue;
     const marker = markerEntry.data;
     if (!isRecoveryMarker(marker)) continue;
+    if (latestMarkers.get(marker.targetId) !== index) continue;
+    if (marker.status === 'resolved') {
+      staleTargets.add(marker.targetId);
+      continue;
+    }
+    if (markerEntry.customType === RECOVERY_MARKER) activeTargets.add(marker.targetId);
+    if (markerEntry.customType === PENDING_RECOVERY_MARKER || marker.status === 'pending') pendingTargets.add(marker.targetId);
     staleTargets.add(marker.targetId);
     const targetIndex = indices.get(marker.targetId);
     if (targetIndex === undefined) continue;
@@ -289,7 +336,7 @@ function readRecoveryMarkers(branch: SessionEntry[]) {
   // A reopened reply can receive its marker after more recent replies.
   recoveries.sort((a, b) => indices.get(a.targetId)! - indices.get(b.targetId)!);
   for (const recovery of recoveries) staleTargets.delete(recovery.targetId);
-  return { recoveries, staleTargets };
+  return { recoveries, staleTargets, pendingTargets, activeTargets };
 }
 
 function resolveOmittedRecovery(branch: SessionEntry[], candidate: PendingRecovery): ResolvedRecovery | undefined {
