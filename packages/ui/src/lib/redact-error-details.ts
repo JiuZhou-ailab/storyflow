@@ -313,11 +313,83 @@ function isWholeJsonContainer(text: string): boolean {
   }
 }
 
-function isJsonValueString(text: string, start: number): boolean {
+type JsonContainer = { start: number, end: number, children: JsonContainer[] }
+type OpenJsonContainer = JsonContainer & { open: '{' | '[' }
+
+function findJsonContainers(text: string): JsonContainer[] {
+  const stack: OpenJsonContainer[] = []
+  const roots: JsonContainer[] = []
+  let quote = false
+  let escaped = false
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (quote) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') quote = false
+      continue
+    }
+    if (char === '"') {
+      quote = true
+      continue
+    }
+    if (char === '{' || char === '[') {
+      stack.push({ open: char, start: i, end: 0, children: [] })
+      continue
+    }
+    if (char !== '}' && char !== ']') continue
+    const expected = char === '}' ? '{' : '['
+    const current = stack[stack.length - 1]
+    if (!current || current.open !== expected) {
+      stack.length = 0
+      continue
+    }
+    stack.pop()
+    const container: JsonContainer = { start: current.start, end: i + 1, children: current.children }
+    const parent = stack[stack.length - 1]
+    if (parent) parent.children.push(container)
+    else roots.push(container)
+  }
+
+  const valid: JsonContainer[] = []
+  function usableArray(container: JsonContainer): boolean {
+    const before = text.slice(0, container.start).trimEnd()
+    const after = text.slice(container.end).trimStart()
+    if (!before.endsWith(':') || (after && !/^[,.;)}\]]/.test(after))) return false
+    let i = before.length - 2
+    while (i >= 0 && /\s/.test(text[i] ?? '')) i--
+    if (text[i] !== '"') return false
+    i--
+    while (i >= 0) {
+      if (text[i] === '"' && (i === 0 || text[i - 1] !== '\\')) break
+      i--
+    }
+    i--
+    while (i >= 0 && /\s/.test(text[i] ?? '')) i--
+    return i >= 0 && (text[i] === '{' || text[i] === ',')
+  }
+  function visit(container: JsonContainer) {
+    try {
+      const value = JSON.parse(text.slice(container.start, container.end))
+      if ((Array.isArray(value) && usableArray(container))
+        || (value !== null && typeof value === 'object' && !Array.isArray(value))) {
+        valid.push(container)
+      }
+    } catch {
+      // An inner balanced container may still be valid when its parent is not.
+    }
+    for (const child of container.children) visit(child)
+  }
+  for (const root of roots) visit(root)
+  return valid
+}
+
+function isJsonValueString(text: string, start: number, containers: JsonContainer[]): boolean {
+  if (!containers.some(({ start: open, end }) => start > open && start < end)) return false
   let i = start - 1
   while (i >= 0 && /\s/.test(text[i] ?? '')) i--
-  if (i < 0 || (text[i] !== ':' && text[i] !== '[' && text[i] !== ',')) return false
-  if (text[i] === '[' || text[i] === ',') return true
+  if (i < 0 || text[i] !== ':') return true
   i--
   while (i >= 0 && /\s/.test(text[i] ?? '')) i--
   if (text[i] !== '"') return false
@@ -326,25 +398,24 @@ function isJsonValueString(text: string, start: number): boolean {
     if (text[i] === '"' && (i === 0 || text[i - 1] !== '\\')) break
     i--
   }
+  i--
   while (i >= 0 && /\s/.test(text[i] ?? '')) i--
   return i >= 0 && (text[i] === '{' || text[i] === ',')
-}
-
-function isWindowsPath(value: string): boolean {
-  if (!/^[A-Za-z]:[\\\u0000-\u001f]/.test(value)) return false
-  const name = value.split(/[\\\u0000-\u001f]/).pop() ?? ''
-  return /\.[\w-]{1,8}$/.test(name)
 }
 
 function redactJsonStrings(text: string, depth: number): string {
   text = redactErrorDetailsBase(text)
   if (depth === 4 || !text.includes('\\')) return text
   const wholeJson = isWholeJsonContainer(text)
+  const rootString = wholeJson && (() => {
+    try { return typeof JSON.parse(text) === 'string' } catch { return false }
+  })()
+  const containers = findJsonContainers(text)
   return redactErrorDetailsBase(text.replace(JSON_LITERAL, (literal, offset) => {
     if (literal[0] !== '"' || !literal.includes('\\')) return literal
     let value: string
     try { value = JSON.parse(literal) } catch { return literal }
-    if (!wholeJson && (!isJsonValueString(text, offset) || isWindowsPath(value))) return literal
+    if (!isJsonValueString(text, offset, containers) && !rootString) return literal
     const redacted = redactJsonStrings(value, depth + 1)
     return redacted === value ? literal : JSON.stringify(redacted)
   }))

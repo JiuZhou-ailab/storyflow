@@ -161,13 +161,26 @@ it('keeps JSON Windows paths unchanged', () => {
 
 it('keeps ordinary quoted Windows paths unchanged', () => {
   const inputs = [
+    String.raw`open, ".\new\tsk-runner-config.json" failed`,
+    String.raw`open, "C:\temp\new\tsk-runner-config.json "`,
+    String.raw`see, "C:\temp\new\tsk-runner-config" ok`,
+    String.raw`open, "C:\temp\new\tsk-runner-config.properties" ok`,
+    String.raw`open, "C:\temp\new\tsk-runner-config.gitignore" ok`,
     String.raw`see, "C:\temp\new\tsk-runner-config.json" ok`,
     String.raw`see ["C:\temp\new\tsk-runner-config.json"] ok`,
     String.raw`list: [1, "C:\repo\bsk-installer.exe"]`,
+    String.raw`["C:\temp\new\tsk-runner-config"]`,
+    String.raw`x = ["C:\temp\new\tsk-runner-config"]`,
     String.raw`{"a":1}, "C:\temp\new\tsk-runner-config.json"`,
   ]
 
   for (const input of inputs) expect(redactErrorDetails(input)).toBe(input)
+})
+
+it('keeps ordinary quoted escaped text unchanged', () => {
+  const input = String.raw`note, "first\npwd=FAKEfake1234567890abcd"`
+
+  expect(redactErrorDetails(input)).toBe(input)
 })
 
 it('keeps nested JSON error output parseable after redaction', () => {
