@@ -9,6 +9,8 @@ import {
   billingReady,
   deferUsage,
   handlePaymentDispatchQueue,
+  DEBT_CRON,
+  maintainDebts,
   maintainPayments,
   pendingUsage,
   recordUnchargedUsage,
@@ -39,6 +41,8 @@ export class BillingAuthority extends WorkerEntrypoint<Env> implements BillingCo
 
 export default {
   fetch: broker.fetch,
-  scheduled(_event: ScheduledController, env: Env) { return maintainPayments(env) },
+  scheduled(event: ScheduledController, env: Env) {
+    return event.cron === DEBT_CRON ? maintainDebts(env, event.scheduledTime) : maintainPayments(env)
+  },
   queue(batch: MessageBatch<PaymentDispatchMessage>, env: Env) { return handlePaymentDispatchQueue(batch, env) },
 }

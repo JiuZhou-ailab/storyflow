@@ -68,7 +68,7 @@ export function isValidModelPricing(value: unknown): value is ModelPricing {
 }
 
 export type WalletErrorCode = 'wallet_jumeng_unbound' | 'wallet_jumeng_insufficient_balance'
-  | 'wallet_payment_due' | 'wallet_unavailable'
+  | 'wallet_payment_due' | 'wallet_payment_collecting' | 'wallet_unavailable'
 
 export interface WalletView {
   currency: 'JM_POINT'
@@ -81,6 +81,7 @@ export interface WalletBalance {
   balance: string
   asOf: number
   stale: boolean
+  debtStatus?: 'clear' | 'collecting' | 'insufficient'
 }
 
 export interface WalletEntriesPage {

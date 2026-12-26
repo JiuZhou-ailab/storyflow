@@ -30,7 +30,8 @@ max_concurrency = 8
 retry_delay = 10
 
 [triggers]
-crons = ["*/5 * * * *"]
+# Check funded debt two minutes later (DEBT_CRON).
+crons = ["*/5 * * * *", "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"]
 
 [observability]
 enabled = true
