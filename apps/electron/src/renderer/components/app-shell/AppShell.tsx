@@ -2480,6 +2480,7 @@ function AppShellContent({
     setNovelWorkspaceFiles, setNovelWorkspaceDirectories, setNovelDocumentTabs,
     selectedNovelFilePath, isCurrentNovelDocumentDirty, ensureNovelDocumentSavedRef,
     invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
+    onCreatedDocumentOpened: (path) => setNovelSearchTarget(current => current?.path === path ? null : current),
   })
 
   const ensureNovelDocumentSaved = React.useCallback(async (sending = false): Promise<boolean> => {

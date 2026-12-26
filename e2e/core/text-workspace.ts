@@ -200,7 +200,7 @@ try {
   writeFileSync(pendingFile, paragraphs + '等待跳转')
   writeFileSync(join(project.rootPath, 'directory.txt'), paragraphs + '目录跳转')
   writeFileSync(join(project.rootPath, 'pending.md'), paragraphs + '写作跳转')
-  for (const title of ['重建标题', '直接重建']) {
+  for (const title of ['重建标题', '直接重建', '外删新建', '导入标题']) {
     writeFileSync(join(project.rootPath, title + '.md'), '开头\n\n旧文中的' + title)
   }
   const projectSessions = join(project.rootPath,'.craft-agent','sessions')
@@ -257,6 +257,12 @@ try {
   await projectTransport(`(() => {
     const send = WebSocket.prototype.send
     WebSocket.prototype.send = function(data) {
+      if (globalThis.importPath && JSON.parse(data).channel === 'file:openDialog') {
+        const reply = { ...JSON.parse(data), type: 'response', result: [globalThis.importPath] }
+        delete globalThis.importPath
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(reply) })))
+        return
+      }
       if (globalThis.heldReads && data.includes(globalThis.heldFile) && JSON.parse(data).channel === 'file:readDocument') {
         globalThis.heldReads.push(() => send.call(this, data))
         return
@@ -345,6 +351,65 @@ try {
     assert.equal(await evalOn(live, `${writingEditor}.contains(document.activeElement)`), false)
     console.log('PASS: deleted search target does not select a new title', name)
   }
+
+  // External deletion leaves the inactive tab and its pending search intact.
+  const replacements = []
+  for (const title of ['外删新建', '导入标题']) {
+    const name = title + '.md'
+    await leavePendingSearch(name, title)
+    await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
+    const row = `document.querySelector('[role="treeitem"] [title="${name}"]')`
+    await waitFor(live, row)
+    rmSync(join(project.rootPath, name))
+    await evalOn(live, `window.dispatchEvent(new Event('focus'))`)
+    await waitFor(live, `!${row}`)
+    assert.ok(await evalOn(live, `!!document.querySelector('[data-tab-id$="/${name}"]')`), name + ' tab must remain open')
+
+    if (title === '外删新建') {
+      await evalOn(live, `document.querySelector('[data-workspace-action="create-file"]').click()`)
+      await waitFor(live, `document.activeElement.matches('[role="dialog"] input')`)
+      await live.cdp.send('Input.insertText', { text: name }, live.sid)
+      await evalOn(live, `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
+    } else {
+      // Supply a real File through the attachment bridge and stub only the native picker reply.
+      const input = await evalOn(live, `(() => {
+        const e = document.body.appendChild(document.createElement('input'))
+        e.type = 'file'
+        e.hidden = true
+        e.id = 'import-source'
+        return e.id
+      })()`)
+      const sourcePath = join(fixture, name)
+      writeFileSync(sourcePath, '# ' + title + '\n')
+      const { root } = await live.cdp.send('DOM.getDocument', {}, live.sid)
+      const { nodeId } = await live.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#' + input }, live.sid)
+      await live.cdp.send('DOM.setFileInputFiles', { nodeId, files: [sourcePath] }, live.sid)
+      const picked = await evalOn(live, `(() => {
+        const e = document.getElementById('import-source')
+        const path = window.electronAPI.getFilePath(e.files[0])
+        e.remove()
+        return path
+      })()`)
+      assert.ok(picked)
+      await projectTransport(`globalThis.importPath = ${JSON.stringify(picked)}`)
+      await evalOn(live, `document.querySelector('[data-tutorial="writing-catalog"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))`)
+      const action = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === ${literal('writing.importFile.menu')})`
+      await waitFor(live, action)
+      await evalOn(live, `${action}.click()`)
+    }
+    await waitFor(live, `${writingEditor}?.textContent === '${title}' && !document.querySelector('[role="dialog"], [role="menuitem"]')`)
+    await capturePosition(name + '-before-typing')
+    const selected = await evalOn(live, writingSelection)
+    const focused = await evalOn(live, `${writingEditor}.contains(document.activeElement)`)
+    const search = await evalOn(live, searchState)
+    await live.cdp.send('Input.insertText', { text: '直接输入' }, live.sid)
+    const afterTyping = await evalOn(live, `${writingEditor}.textContent`)
+    replacements.push({ name, selected, focused, search, afterTyping })
+  }
+  assert.deepEqual(replacements, ['外删新建', '导入标题'].map(title => ({
+    name: title + '.md', selected: '', focused: false, search: undefined, afterTyping: title,
+  })), 'external deletion followed by create/import must preserve the title and focus')
+  console.log('PASS: external deletion followed by create/import preserves the title and focus')
 
   // Use a fresh file so the previous edit cannot satisfy the read from a cached draft.
   await leavePendingSearch('directory.txt', '目录跳转')
