@@ -84,6 +84,7 @@ const entry = `
       onUpdateAvailable: () => {}, onUpdateDownloadProgress: () => {},
       getNotificationsEnabled: async () => false,
       getBrowserToolEnabled: async () => false,
+      getBrowserDiagnosticsEnabled: async () => false,
       getKeepAwakeWhileRunning: async () => { if (powerFailed) throw Error(); return true },
       getNetworkProxySettings: async () => proxy,
       setNetworkProxySettings: async value => {
@@ -225,10 +226,10 @@ const entry = `
     if (scenario === 'proxy') {
       root.render(<UpdateCheckerProvider><AppSettingsPage /></UpdateCheckerProvider>)
       const switches = () => all('[role=switch]').map(s => s.getAttribute('aria-checked')).join()
-      await until(() => switches() === 'false,false,true' && button('Retry'), 'independent settings')
+      await until(() => switches() === 'false,false,false,true' && button('Retry'), 'independent settings')
       powerFailed = false
       button('Retry').click()
-      await until(() => switches() === 'false,true,false,true', 'recover power')
+      await until(() => switches() === 'false,true,false,false,true', 'recover power')
       release = null
       edit(all('input')[0], 'http://one.test')
       await until(() => button('Save'), 'dirty proxy')
