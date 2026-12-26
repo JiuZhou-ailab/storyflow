@@ -81,7 +81,7 @@ export function buildCoreQueryPlanChecks(sample: {
     {
       name: 'billing.admitReadAccount',
       sql: BILLING_CORE_SQL.admitReadAccount,
-      params: [subject],
+      params: ['gpt-5.6-sol', usageId, subject],
       mustUseAnyOf: ['billing_unknown_payments_by_usage', 'billing_one_unresolved_charge_payment'],
     },
     {
@@ -95,6 +95,12 @@ export function buildCoreQueryPlanChecks(sample: {
       sql: BILLING_CORE_SQL.admitInsertUsage,
       params: ['new-usage-id', 'gpt-5.6-sol', nowMs, nowMs + 1_200_000, subject, userId],
       mustUseAnyOf: ['billing_debt_by_subject'],
+    },
+    {
+      name: 'billing.admitExistingUsage',
+      sql: BILLING_CORE_SQL.admitExistingUsage,
+      params: [usageId, subject, 'gpt-5.6-sol'],
+      mustUseAnyOf: ['sqlite_autoindex_billing_usage_1'],
     },
     {
       name: 'billing.admitDebtTotal',

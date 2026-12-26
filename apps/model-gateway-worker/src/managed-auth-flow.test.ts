@@ -104,8 +104,15 @@ describe('managed auth flow', () => {
       expect((await generateGemini(user.modelAccessToken)).status).toBe(402)
       expect(await (await generateGemini(ordinary.modelAccessToken)).text()).toBe('OK')
       expect((await generateGemini(ordinary.modelAccessToken)).status).toBe(402)
+      const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
       const gemini = { subject: 'release-canary', model: 'gemini-3.8-flash' }
-      expect(billed).toEqual([{ subject: 'release-canary', model }, gemini, { ...gemini, subject: 'feishu:unbound-user' }, gemini])
+      expect(billed).toEqual([
+        { subject: 'release-canary', model, id: expect.stringMatching(uuidV4) },
+        { ...gemini, id: expect.stringMatching(uuidV4) },
+        { ...gemini, subject: 'feishu:unbound-user', id: expect.stringMatching(uuidV4) },
+        { ...gemini, id: expect.stringMatching(uuidV4) },
+      ])
+      expect(new Set(billed.map(entry => entry.id)).size).toBe(4)
       expect(usage).toEqual([{ subject: 'release-canary', model }, gemini])
     } finally { await mf.dispose() }
   })

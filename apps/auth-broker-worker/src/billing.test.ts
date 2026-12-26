@@ -132,6 +132,18 @@ describe('wallet failure diagnostics', () => {
       { error: 'wallet_request_unavailable', reason: 'd1' },
     ])
   })
+
+  it('rejects invalid caller-provided admission IDs before D1 or Jumeng without logging the raw ID', async () => {
+    let dbCalls = 0
+    const env = walletEnv(() => { dbCalls++; return { user_id: userId, debt: 0 } })
+    await checkLogs(async () => {
+      const result = await admitBilling(env, { subject, model: 'test', id: `invalid/${sensitive}` }, async () => {
+        throw new Error('Jumeng must not be called for invalid admission IDs')
+      })
+      expect(result).toEqual({ code: 'wallet_unavailable' })
+      expect(dbCalls).toBe(0)
+    }, [])
+  })
 })
 
 describe('walletProvider deduct receipt is optional', () => {

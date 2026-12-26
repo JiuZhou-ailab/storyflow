@@ -15,6 +15,7 @@ const CURRENT_MODEL_KEY_ID = 'model-access-2026-07'
 const CURRENT_MODEL_SECRET = 'broker-signing-secret'
 const PREVIOUS_MODEL_KEY_ID = 'model-access-2026-06'
 const PREVIOUS_MODEL_SECRET = 'previous-broker-signing-secret'
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 async function signTestJwt(
   secret: string,
@@ -559,7 +560,11 @@ describe('model gateway wallet', () => {
     const env = {
       ...billingEnv({
         async admit(input) {
-          expect(input).toEqual({ subject: 'neon:neon_user_123', model: 'gpt-5.6-sol' })
+          expect(input).toEqual({
+            subject: 'neon:neon_user_123',
+            model: 'gpt-5.6-sol',
+            id: expect.stringMatching(UUID_V4_RE),
+          })
           order.push('admit')
           return { id: 'billing-1' }
         },
@@ -969,16 +974,18 @@ describe('model gateway wallet', () => {
   it('retries billing RPC once on transient D1 overload or runtime cancellation without retrying terminal wallet errors', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
     let admitAttempts = 0
+    const admittedIds: Array<string | undefined> = []
     let recordAttempts = 0
     const env = billingEnv({
-      async admit() {
+      async admit(input) {
         admitAttempts++
+        admittedIds.push(input.id)
         if (admitAttempts === 1) throw new Error("The Workers runtime canceled this request because it detected that your Worker's code had hung")
-        return { id: 'billing-retry-1' }
+        return { id: input.id ?? 'billing-retry-1' }
       },
       async recordUsage(id, requestId) {
         recordAttempts++
-        expect([id, requestId]).toEqual(['billing-retry-1', 'receipt-retry-1'])
+        expect([id, requestId]).toEqual([admittedIds[0]!, 'receipt-retry-1'])
         if (recordAttempts === 1) throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window')
       },
     })
@@ -988,11 +995,46 @@ describe('model gateway wallet', () => {
         Response.json({ ok: true }, { headers: { 'x-oneapi-request-id': 'receipt-retry-1' } }))
       expect(ok.status).toBe(200)
       expect(admitAttempts).toBe(2)
+      expect(admittedIds[0]).toMatch(UUID_V4_RE)
+      expect(admittedIds[1]).toBe(admittedIds[0])
       expect(recordAttempts).toBe(2)
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {
       errorSpy.mockRestore()
     }
+
+    // Distinct HTTP requests get distinct server-generated admission IDs even when sharing x-storyflow-model-call-id.
+    const sharedClientCallId = crypto.randomUUID()
+    const perRequestAdmits: string[][] = []
+    for (const attempt of ['0', '1']) {
+      const seenForRequest: string[] = []
+      perRequestAdmits.push(seenForRequest)
+      const res = await handleRequest(
+        new Request('https://model.storyflow.example.com/v1/responses', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-storyflow-model-call-id': sharedClientCallId,
+            'x-storyflow-attempt': attempt,
+          },
+          body: JSON.stringify({ model: 'gpt-5.6-sol', input: [] }),
+        }),
+        billingEnv({
+          async admit(input) {
+            expect(input.id).toMatch(UUID_V4_RE)
+            expect(input.id).not.toBe(sharedClientCallId)
+            seenForRequest.push(input.id!)
+            if (seenForRequest.length === 1) throw new Error('Network connection lost.')
+            return { id: input.id! }
+          },
+        }),
+        async () => Response.json({ ok: true }),
+      )
+      expect(res.status).toBe(200)
+      expect(seenForRequest).toHaveLength(2)
+      expect(seenForRequest[1]).toBe(seenForRequest[0])
+    }
+    expect(perRequestAdmits[0]![0]).not.toBe(perRequestAdmits[1]![0])
 
     // Returned wallet_unavailable must not be retried at the gateway layer.
     let terminalAdmits = 0
