@@ -90,4 +90,19 @@ describe('extractOverlayCards', () => {
       expect(output.data.content).toBe(markdownText)
     }
   })
+
+  it('redacts only an error tool output in expanded details', () => {
+    const activity = makeActivity({
+      status: 'error',
+      toolName: 'mcp__example__lookup',
+      content: 'Lookup failed: api_key=sk-test-fake-123456789',
+      error: 'Lookup failed: api_key=sk-test-fake-123456789',
+    })
+
+    const output = extractOverlayCards(activity).find(card => card.id === 'output')
+    expect(output?.data.type).toBe('generic')
+    if (output?.data.type === 'generic') {
+      expect(output.data.content).toBe('Lookup failed: api_key=[REDACTED]')
+    }
+  })
 })

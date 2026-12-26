@@ -5,6 +5,7 @@
 import type { Message, TurnMetrics } from '@craft-agent/core'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { storedToMessage } from '@craft-agent/core'
+import { getToolOutputForDisplay, redactErrorDetails } from '../../lib/redact-error-details'
 
 export { storedToMessage }
 import type { ActivityItem, ActivityStatus, ActivityType, ResponseContent } from './TurnCard'
@@ -230,7 +231,7 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     toolDisplayMeta: message.toolDisplayMeta,  // Embedded metadata with base64 icon for viewer
     timestamp: message.timestamp,
     error: message.isError
-      ? stripErrorTags(message.toolResult ?? message.content) || 'Tool execution failed'
+      ? redactErrorDetails(stripErrorTags(message.toolResult ?? message.content) || 'Tool execution failed')
       : undefined,
     // parentId: The toolUseId of the parent tool (e.g., Task subagent).
     // This is tracked by session manager's parentToolStack, NOT the SDK's
@@ -830,10 +831,11 @@ export function formatTurnDetails(turn: AssistantTurn): { parts: TurnDetailsPart
         }
 
         // Result/Output
-        if (activity.content) {
+        const outputContent = getToolOutputForDisplay(activity.content, activity.status === 'error')
+        if (outputContent) {
           lines.push('**Result:**')
           // Check if result looks like JSON
-          const trimmed = activity.content.trim()
+          const trimmed = outputContent.trim()
           if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
             try {
               const parsed = JSON.parse(trimmed)
@@ -843,12 +845,12 @@ export function formatTurnDetails(turn: AssistantTurn): { parts: TurnDetailsPart
             } catch {
               // Not valid JSON, show as text
               lines.push('```')
-              lines.push(activity.content)
+              lines.push(outputContent)
               lines.push('```')
             }
           } else {
             lines.push('```')
-            lines.push(activity.content)
+            lines.push(outputContent)
             lines.push('```')
           }
           lines.push('')
