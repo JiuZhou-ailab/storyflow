@@ -1020,8 +1020,8 @@ export function FreeFormInput({
     }
   }, [sessionId, sessionDrafts, clearLocalText])
 
-  // Listen for craft:focus-input events (restore focus after popover/dropdown closes)
-  React.useEffect(() => {
+  // Consume queued focus in the same commit that makes the editor interactive.
+  React.useLayoutEffect(() => {
     // An inert editor can still be mounted when the request to return arrives.
     // Leave the request queued until its layer is interactive again.
     if (!present) return

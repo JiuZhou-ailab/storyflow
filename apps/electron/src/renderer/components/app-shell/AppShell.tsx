@@ -1389,7 +1389,8 @@ function AppShellContent({
   )
   const effectiveSessionId = rawEffectiveSessionBelongsToWorkspace ? rawEffectiveSessionId : null
 
-  // Focus chat input for the target session only (multi-panel safe).
+  // Request focus alongside navigation. Waiting for a frame can leave the
+  // newly committed transcript without an editor for the first keystroke.
   const focusChatInputForSession = useCallback((targetSessionId?: string | null) => {
     if (!targetSessionId) return
     dispatchFocusInputEvent({ sessionId: targetSessionId })
@@ -1448,7 +1449,7 @@ function AppShellContent({
     const nextSessionId = sessionIds[nextIndex]
     if (nextSessionId) {
       navigateToSessionInPanel(nextSessionId)
-      requestAnimationFrame(() => focusChatInputForSession(nextSessionId))
+      focusChatInputForSession(nextSessionId)
     }
   }, [activeWorkspaceId, remoteWorkspaceId, focusChatInputForSession, focusedSessionId, navigateToSessionInPanel, session.selected, store])
 
@@ -3472,7 +3473,7 @@ function AppShellContent({
     } else if (onSelectProjectSession) {
       await onSelectProjectSession(workspaceId, sessionId)
     }
-    requestAnimationFrame(() => focusChatInputForSession(sessionId))
+    focusChatInputForSession(sessionId)
   }, [activeWorkspaceId, focusChatInputForSession, navigateToSessionInPanel, onSelectProjectSession])
 
   const handleActivityProjectSessionCreate = React.useCallback(async (workspaceId: string) => {

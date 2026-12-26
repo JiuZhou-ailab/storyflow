@@ -862,8 +862,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       if (focused) setCursorPosition(divRef.current, cursorPositionRef.current)
     }, [safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath])
 
-    // Initialize content on mount
-    React.useEffect(() => {
+    // Build the initial DOM before the parent focuses this editor.
+    React.useLayoutEffect(() => {
       if (!divRef.current) return
       lastMentionSignatureRef.current = getMentionSignature(safeValue, skillSlugs, sourceSlugs)
       const html = textToHTML(safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath)

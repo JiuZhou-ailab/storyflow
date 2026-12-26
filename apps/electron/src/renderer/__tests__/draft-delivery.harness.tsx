@@ -756,11 +756,27 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     const visited = row('elsewhere').getAttribute('aria-current') === 'page'
     editor().focus()
     typeHere('other')
+
+    // A frame callback can run before or after React commits the transcript.
+    // Check the request in the click itself and type at the first DOM commit.
+    let requestedInClick = false
+    const onFocusRequest = (event: Event) => {
+      if ((event as CustomEvent).detail?.sessionId === 'chat') requestedInClick = true
+    }
+    let immediate = false
+    const observer = new MutationObserver(() => {
+      if (!document.body.innerText.includes('welcome to chat')) return
+      observer.disconnect()
+      immediate = document.activeElement === editor()
+      typeHere('t')
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    window.addEventListener('craft:focus-input', onFocusRequest)
     row('chat').click()
+    window.removeEventListener('craft:focus-input', onFocusRequest)
     await until('back in chat', () => row('chat').getAttribute('aria-current') === 'page'
       && document.body.innerText.includes('welcome to chat'))
-    const immediate = document.activeElement === editor()
-    typeHere('t')
+
     // Move focus to the list so the shortcut must find the active composer.
     row('chat').focus()
     row('chat').dispatchEvent(new KeyboardEvent('keydown', {
@@ -770,7 +786,7 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     typeHere('yped')
     await settle()
     return {
-      visited, immediate, shortcut, composer: composer(),
+      visited, requestedInClick, immediate, shortcut, composer: composer(),
       chat: await savedDraft('chat'),
       elsewhere: await savedDraft('elsewhere'),
       focused: document.activeElement === textbox(),
