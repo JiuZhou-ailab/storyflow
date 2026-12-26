@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
 import { redactErrorDetails } from '../redact-error-details'
 import { redactErrorDetails as early } from './fixtures/redact-568-old'
 import { redactErrorDetails as late } from './fixtures/redact-568-new'
@@ -119,6 +119,8 @@ it('keeps diagnostic words readable across common error contexts', () => {
     'Bearer authentication required', 'Unexpected token: }', 'Unexpected token: {',
     'Unexpected token: [', 'Unexpected token: "foo"', '--token is required', 'Missing bearer token',
     'max_tokens: 8192 is too large', 'Rate limit reached for requests', 'The api_key is missing',
+    'Your Bearer plan does not include this model', 'Invalid token: missing scope',
+    'Proxy_Basic authentication is required', 'Token: missing audience',
     'Your token has expired', 'token_count=1532', 'api key: missing', 'session cookie: missing',
     'cookie: missing', 'Secret: not found', 'eos_token: 2', 'stop_token: null', 'unk_token: "<unk>"',
   ]
@@ -139,7 +141,7 @@ it('keeps diagnostic words readable across common error contexts', () => {
       }
     }
   }
-  // Only the existing unmatched opening delimiters may still hide more text (#631).
+  // Preserve the original #623 budget across the entire comparison corpus.
   expect(regressions.length, JSON.stringify(regressions)).toBeLessThanOrEqual(4)
 })
 
@@ -171,4 +173,102 @@ it('limits an unmatched quote to its own line', () => {
   const result = redactErrorDetails('apiKey="unfinished' + tail)
   expect(result).not.toContain('unfinished')
   expect(result.endsWith(tail)).toBe(true)
+})
+
+describe('credential boundaries in error messages', () => {
+  const value = 'SampleOnly631'
+  const mask = '[REDACTED]'
+
+  it('covers provider credentials in fields and nested payloads', () => {
+    for (const field of ['AWS_ACCESS_KEY_ID', 'accessKey', 'ssh_passphrase']) {
+      const payload = JSON.stringify({ [field]: [{ data: value }] })
+      expect(redactErrorDetails(payload)).toBe('{"' + field + '":' + mask + '}')
+    }
+    for (const prefix of ['ASIA', 'gsk_', 'hf_', 'xai-', 'csk-', 'glpat-', 'sk_live_', 'sk_test_', 'xapp-']) {
+      expect(redactErrorDetails('failed ' + prefix + value + ', retry')).toBe('failed ' + mask + ', retry')
+    }
+  })
+
+  it('recognizes prefixed authentication schemes with either joiner', () => {
+    for (const scheme of ['Client_Basic', 'Proxy-Bearer', '--service_bearer']) {
+      expect(redactErrorDetails(scheme + ' ' + value)).toBe(scheme + ' ' + mask)
+      for (const description of ['plan', 'authentication']) {
+        const message = scheme + ' ' + description + ' is required'
+        expect(redactErrorDetails(message)).toBe(message)
+      }
+    }
+    expect(redactErrorDetails('token_basic: 3')).toBe('token_basic: 3')
+  })
+
+  it('keeps complete diagnostics but masks subsequent values', () => {
+    for (const phrase of ['Token: missing', 'Secret: expired', 'Token: expected', 'Proxy_Basic plan',
+      'Bearer authentication', '--token is required']) {
+      for (const mark of ['!', '?', '。', '！', '？']) {
+        const message = JSON.stringify({ message: phrase + mark })
+        expect(redactErrorDetails(message)).toBe(message)
+      }
+      for (const suffix of [value, '"' + value + ' other"', '["' + value + '"]']) {
+        expect(redactErrorDetails(phrase + '\t' + suffix)).toBe(phrase + '\t' + mask)
+      }
+      expect(redactErrorDetails(phrase + '\t123')).toBe(phrase + '\t123')
+    }
+  })
+
+  it('recognizes secret-like diagnostic values with punctuation and dates', () => {
+    for (const value of ['ab12-cd34', 'ab12-cd34.', 'ab12-cd34)', 'abcdefghijklmnopqrst']) {
+      const result = redactErrorDetails('token: expired ' + value)
+      expect(result).not.toContain(value.replace(/[.)]$/, ''))
+    }
+    for (const date of ['2026-12-26', '2026-12-26T07:19:06Z', '2026/12/26 07:19:06+08:00',
+      '(2026-12-26T07:19:06Z)']) {
+      const message = 'token: expired ' + date
+      expect(redactErrorDetails(message)).toBe(message)
+    }
+  })
+
+  it('keeps masking after repeated closing punctuation', () => {
+    for (const suffix of ['))', ').']) {
+      const value = '{{SECRET_ab12cd34}}'
+      const message = 'token: expired' + suffix + value
+      expect(redactErrorDetails(message)).not.toContain(value)
+    }
+  })
+
+  it('keeps masking after alternating closing punctuation', () => {
+    const value = '{{SECRET_r7n4q2zx}}'
+    const message = 'token: expired).]!}?' + value
+    expect(redactErrorDetails(message)).not.toContain(value)
+  })
+
+  it('masks values beginning with punctuation when no diagnostic phrase matches', () => {
+    const value = 'q7Lm2x9R'
+    for (const prefix of ['token: ', 'secret: ', 'Bearer ', '--token ']) {
+      expect(redactErrorDetails(prefix + '.)' + value)).not.toContain(value)
+    }
+  })
+
+  it('tracks multiline quoted values through nested escaping and trailing backslashes', () => {
+    for (const depth of [0, 1, 2, 3]) {
+      const slash = '\\'.repeat(2 ** depth - 1)
+      const quote = slash + '"'
+      const escaped = '\\'.repeat(2 ** (depth + 1) - 1) + '"'
+      const trailing = '\\'.repeat(2 ** (depth + 1))
+      const input = 'secret=' + quote + 'line' + escaped + '\r\n' + value + trailing + quote + ', ok'
+      expect(redactErrorDetails(input)).toBe('secret=' + mask + ', ok')
+    }
+  })
+
+  it('keeps parser delimiters and continues scanning the stack', () => {
+    for (const open of ['[', '{', '(']) {
+      const message = 'SyntaxError: Unexpected token: ' + open + '\n  at parse\napi_key='
+      expect(redactErrorDetails(message + value)).toBe(message + mask)
+      if (open !== '(') expect(redactErrorDetails('token: ' + open + '\n' + value)).not.toContain(value)
+    }
+  })
+
+  it('limits angle bracket exemptions to short token markers', () => {
+    expect(redactErrorDetails('token: <' + value + '>')).toBe('token: ' + mask)
+    expect(redactErrorDetails('token: <longmarker>')).toBe('token: ' + mask)
+    expect(redactErrorDetails('token: </s>')).toBe('token: </s>')
+  })
 })

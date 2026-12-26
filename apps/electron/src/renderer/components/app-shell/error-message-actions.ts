@@ -1,6 +1,7 @@
 import { navigate, routes } from '@/lib/navigate'
 import { dispatchFocusInputEvent } from '@/components/app-shell/input/focus-input-events'
 import type { Message, SettingsSubpage } from '../../../shared/types'
+import { getErrorMessageBody as getSharedErrorMessageBody } from '@craft-agent/ui/redact-error-details'
 
 export type ErrorMessageAction = NonNullable<Message['errorActions']>[number]
 
@@ -24,10 +25,7 @@ export { redactErrorDetails } from './redact-error-details'
 export function getErrorMessageBody(
   message: Pick<Message, 'content' | 'errorTitle'>,
 ): string {
-  const prefix = message.errorTitle ? `${message.errorTitle}: ` : ''
-  return prefix && message.content.startsWith(prefix)
-    ? message.content.slice(prefix.length)
-    : message.content
+  return getSharedErrorMessageBody(message)
 }
 
 export interface HandleErrorMessageActionOptions {
