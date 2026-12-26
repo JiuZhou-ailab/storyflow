@@ -136,11 +136,14 @@ it('continues once after returning control only when takeover interrupted the sa
   const started = gate(), release = gate()
   const chats: string[] = []
   let interrupted = 0
+  let resumeCount = 0
   installChat(async function* (message: string) {
     chats.push(message)
     if (message === 'first') {
       started.resolve()
       await release.promise
+    } else {
+      resumeCount += 1
     }
     yield { type: 'complete' }
   }, { interruptForHandoff: () => { interrupted += 1 } })
@@ -153,47 +156,79 @@ it('continues once after returning control only when takeover interrupted the sa
   await internal.handleBrowserHumanTakeover(managed.id, false)
 
   expect(interrupted).toBe(1)
-  expect(chats).toHaveLength(2)
+  expect(chats).toEqual(['first', expect.any(String)])
+  expect(resumeCount).toBe(1)
   expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
 })
 
 it('does not continue after the user sends a new message during takeover', async () => {
+  const started = gate(), release = gate(), followUpStarted = gate()
   const chats: string[] = []
-  installChat(async function* (message: string) {
-    chats.push(message)
-    yield { type: 'complete' }
-  })
-
-  managed.isProcessing = true
-  managed.processingGeneration = 1
-  await internal.handleBrowserHumanTakeover(managed.id, true)
-  managed.isProcessing = false
-  const followUp = manager.sendMessage(managed.id, 'user follow-up')
-  expect(internal.browserTakeoverTurns.get(managed.id)?.cancelled).toBe(true)
-  await followUp
-  await internal.handleBrowserHumanTakeover(managed.id, false)
-
-  expect(chats).toEqual(['user follow-up'])
-})
-
-it('does not continue when takeover is released with resume false', async () => {
-  managed.isProcessing = true
-  managed.processingGeneration = 1
-  await internal.handleBrowserHumanTakeover(managed.id, true)
-  managed.isProcessing = false
-  await internal.handleBrowserHumanTakeover(managed.id, false, { resume: false })
-
-  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
-})
-
-it('cancels takeover continuation through cancelProcessing and stale generation or stop state', async () => {
-  const started = gate(), release = gate()
-  const chats: string[] = []
+  let resumeCount = 0
   installChat(async function* (message: string) {
     chats.push(message)
     if (message === 'first') {
       started.resolve()
       await release.promise
+    } else if (message === 'user follow-up') {
+      followUpStarted.resolve()
+    } else {
+      resumeCount += 1
+    }
+    yield { type: 'complete' }
+  })
+
+  const first = manager.sendMessage(managed.id, 'first')
+  await started.promise
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  const followUp = manager.sendMessage(managed.id, 'user follow-up')
+  release.resolve()
+  await followUpStarted.promise
+  await Promise.all([first, followUp])
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(chats).toEqual(['first', 'user follow-up'])
+  expect(resumeCount).toBe(0)
+})
+
+it('does not continue when takeover is released with resume false', async () => {
+  const started = gate(), release = gate()
+  const chats: string[] = []
+  let resumeCount = 0
+  installChat(async function* (message: string) {
+    chats.push(message)
+    if (message === 'first') {
+      started.resolve()
+      await release.promise
+    } else {
+      resumeCount += 1
+    }
+    yield { type: 'complete' }
+  })
+
+  const first = manager.sendMessage(managed.id, 'first')
+  await started.promise
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  release.resolve()
+  await first
+  await internal.handleBrowserHumanTakeover(managed.id, false, { resume: false })
+
+  expect(chats).toEqual(['first'])
+  expect(resumeCount).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
+it('cancels takeover continuation through the real cancelProcessing path', async () => {
+  const started = gate(), release = gate()
+  const chats: string[] = []
+  let resumeCount = 0
+  installChat(async function* (message: string) {
+    chats.push(message)
+    if (message === 'first') {
+      started.resolve()
+      await release.promise
+    } else {
+      resumeCount += 1
     }
     yield { type: 'complete' }
   })
@@ -202,26 +237,69 @@ it('cancels takeover continuation through cancelProcessing and stale generation 
   await started.promise
   await internal.handleBrowserHumanTakeover(managed.id, true)
   const stopping = manager.cancelProcessing(managed.id)
-  expect(internal.browserTakeoverTurns.get(managed.id)?.cancelled).toBe(true)
   release.resolve()
   await Promise.all([first, stopping])
   await internal.handleBrowserHumanTakeover(managed.id, false)
-  expect(chats).toEqual(['first'])
 
-  for (const mutation of [
-    () => { managed.processingGeneration += 1 },
-    () => { managed.stopRequested = true },
-  ]) {
-    internal.browserTakeoverTurns.set(managed.id, {
-      generation: managed.processingGeneration,
-      interrupted: true,
-      cancelled: false,
-    })
-    mutation()
-    await internal.handleBrowserHumanTakeover(managed.id, false)
-    expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
-    managed.stopRequested = false
-  }
+  expect(chats).toEqual(['first'])
+  expect(resumeCount).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
+it('does not resume when the interrupted turn generation is stale', async () => {
+  const started = gate(), release = gate()
+  const chats: string[] = []
+  let resumeCount = 0
+  installChat(async function* (message: string) {
+    chats.push(message)
+    if (message === 'first') {
+      started.resolve()
+      await release.promise
+    } else {
+      resumeCount += 1
+    }
+    yield { type: 'complete' }
+  })
+
+  const first = manager.sendMessage(managed.id, 'first')
+  await started.promise
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  release.resolve()
+  await first
+  managed.processingGeneration += 1
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(chats).toEqual(['first'])
+  expect(resumeCount).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
+it('does not resume when the interrupted turn is stop-requested', async () => {
+  const started = gate(), release = gate()
+  const chats: string[] = []
+  let resumeCount = 0
+  installChat(async function* (message: string) {
+    chats.push(message)
+    if (message === 'first') {
+      started.resolve()
+      await release.promise
+    } else {
+      resumeCount += 1
+    }
+    yield { type: 'complete' }
+  })
+
+  const first = manager.sendMessage(managed.id, 'first')
+  await started.promise
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  release.resolve()
+  await first
+  managed.stopRequested = true
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(chats).toEqual(['first'])
+  expect(resumeCount).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
 })
 
 it('restores deferred writes across an invalidation epoch and resumes queued work', async () => {

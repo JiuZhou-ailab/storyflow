@@ -103,7 +103,7 @@ import {
   type RightWorkspaceCapabilityId,
   type RightWorkspaceCapabilityModule,
 } from "../right-sidebar/right-workspace-state"
-import { claimBrowserReveal } from './browser-reveal-policy'
+import { createBrowserRevealListener } from './browser-reveal-policy'
 import {
   RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
   resolveResponsiveRightWorkspaceLayout,
@@ -3054,16 +3054,19 @@ function AppShellContent({
     const browserPane = window.electronAPI?.browserPane
     if (!browserPane || !effectiveSessionId || !activeRightWorkspaceScopeKey) return
 
-    return browserPane.onStateChanged(info => {
-      if (info.boundSessionId !== effectiveSessionId || !info.agentControlActive) return
-      if (!claimBrowserReveal(effectiveSessionId, browserRevealSessionsRef.current)) return
-      setRightWorkspaceCapabilityByScope(previous => (
-        previous[activeRightWorkspaceScopeKey] === 'browser'
+    const handleBrowserReveal = createBrowserRevealListener({
+      sessionId: effectiveSessionId,
+      scopeKey: activeRightWorkspaceScopeKey,
+      revealedSessions: browserRevealSessionsRef.current,
+      setBrowserCapability: scopeKey => setRightWorkspaceCapabilityByScope(previous => (
+        previous[scopeKey] === 'browser'
           ? previous
-          : { ...previous, [activeRightWorkspaceScopeKey]: 'browser' }
-      ))
-      revealRightWorkspace({ preserveMaximized: true })
+          : { ...previous, [scopeKey]: 'browser' }
+      )),
+      revealRightWorkspace: () => revealRightWorkspace({ preserveMaximized: true }),
     })
+    return browserPane.onStateChanged(handleBrowserReveal)
+
   }, [activeRightWorkspaceScopeKey, effectiveSessionId, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
   const fallbackReviewableChanges = React.useMemo(
     () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),

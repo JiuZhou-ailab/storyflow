@@ -1,0 +1,8 @@
+command: bun run e2e/issue-439-browser-flow.ts
+user-data: temporary isolated Electron profile under the system temp directory
+model_requests: 12
+ai_operating_layout: {"hasBrowserLabel":true,"hasBanner":true,"width":1400}
+takeover_layout: {"hasBrowserLabel":true,"hasBanner":true,"width":1400}
+flow: Read -> browser_tool navigate -> takeover -> processing stopped -> return -> wait -> snapshot -> screenshot -> final response
+page evidence: browser_tool screenshot saved as browser-page-example-domain.png after navigating to https://example.com
+clipboard: system clipboard was not read or written
