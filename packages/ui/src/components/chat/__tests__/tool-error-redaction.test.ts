@@ -87,11 +87,15 @@ describe('tool error display projection', () => {
 
   it('separates escaped prefixes at multiple depths', () => {
     const value = 'pwd={{SECRET_q7m2xvda}}'
-    const separators = [String.raw`\t`, String.raw`\r`, String.raw`\u000a`, String.raw`\\n`]
+    const inputs = [
+      `{"message":"first${String.raw`\t`}${value}"}`,
+      `{"message":"first${String.raw`\r`}${value}"}`,
+      `{"message":"first${String.raw`\u000a`}${value}"}`,
+      JSON.stringify({ message: JSON.stringify(`first\n${value}`) }),
+    ]
 
-    for (const separator of separators) {
-      const raw = `{"message":"first${separator}${value}"}`
-      const redacted = getToolOutputForDisplay(raw, true)
+    for (const input of inputs) {
+      const redacted = getToolOutputForDisplay(input, true)
 
       expect(redacted).toContain('[REDACTED]')
       expect(redacted).not.toContain(value)

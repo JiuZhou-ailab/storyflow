@@ -294,34 +294,16 @@ function redactErrorDetailsBase(text: string): string {
 }
 
 const JSON_LITERAL = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)/g
-
 function redactJsonStrings(text: string, depth: number): string {
-  if (depth < 4 && text.includes('\\')) {
-    text = text.replace(JSON_LITERAL, literal => {
-      if (literal[0] !== '"' || !literal.includes('\\')) return literal
-      let value: string
-      try {
-        value = JSON.parse(literal)
-      } catch {
-        return literal
-      }
-      const redacted = redactJsonStrings(value, depth + 1)
-      if (redacted !== value) return JSON.stringify(redacted)
-      if (depth < 4) {
-        try {
-          const decoded = JSON.parse(`"${value}"`)
-          if (decoded !== value) {
-            const normalized = redactJsonStrings(decoded, depth + 1)
-            if (normalized !== decoded) return JSON.stringify(normalized)
-          }
-        } catch {
-          // The decoded value is ordinary text rather than another JSON string.
-        }
-      }
-      return literal
-    })
-  }
-  return redactErrorDetailsBase(text)
+  text = redactErrorDetailsBase(text)
+  if (depth === 4 || !text.includes('\\')) return text
+  return redactErrorDetailsBase(text.replace(JSON_LITERAL, literal => {
+    if (literal[0] !== '"' || !literal.includes('\\')) return literal
+    let value: string
+    try { value = JSON.parse(literal) } catch { return literal }
+    const redacted = redactJsonStrings(value, depth + 1)
+    return redacted === value ? literal : JSON.stringify(redacted)
+  }))
 }
 
 export function redactErrorDetails(text: string): string {
