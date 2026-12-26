@@ -6,7 +6,7 @@
  */
 
 import type { ActivityItem } from '../components/chat/TurnCard'
-import { redactErrorDetails } from './redact-error-details'
+import { getToolOutputForDisplay } from './redact-error-details'
 import type { ToolType } from '../components/terminal/TerminalOutput'
 
 // ============================================================================
@@ -249,7 +249,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   const input = activity.toolInput as Record<string, unknown> | undefined
   const rawContent = activity.content || ''
-  const outputContent = activity.status === 'error' ? redactErrorDetails(rawContent) : rawContent
+  const outputContent = getToolOutputForDisplay(rawContent, activity.status === 'error')
   const toolName = activity.toolName?.toLowerCase() || ''
 
   // Get file path from various input formats
@@ -274,7 +274,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // Write tool → Document overlay for .md/.txt (rendered markdown), Code overlay for everything else
   if (toolName === 'write') {
-    const content = (input?.content as string) || rawContent
+    const content = (input?.content as string) || outputContent
     const ext = filePath.split('.').pop()?.toLowerCase()
     if (ext === 'md' || ext === 'txt') {
       return {
@@ -525,7 +525,7 @@ export function extractOverlayCards(activity: ActivityItem): OverlayCard[] {
 
   // Output card (always present for consistent Input/Output UX)
   const output = extractOverlayData(activity)
-  const rawContent = (activity.content || '').trim()
+  const rawContent = getToolOutputForDisplay(activity.content, activity.status === 'error').trim()
   const isInputMirrorFallback =
     hasInput &&
     rawContent.length === 0 &&

@@ -36,6 +36,12 @@ export function getErrorMessageBody(
   return getErrorMessageParts(message).body
 }
 
+/** Return a tool result for display without changing the stored activity. */
+export function getToolOutputForDisplay(content: string | undefined, isError: boolean): string {
+  const raw = content ?? ''
+  return isError ? redactErrorDetails(raw) : raw
+}
+
 function matchEnd(pattern: RegExp, text: string, start: number): number {
   pattern.lastIndex = start
   return pattern.test(text) ? pattern.lastIndex : start
