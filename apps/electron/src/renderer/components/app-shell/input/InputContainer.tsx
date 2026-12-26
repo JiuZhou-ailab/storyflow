@@ -40,14 +40,12 @@ const TRANSITION_EASE = [0.4, 0, 0.2, 1] as const
 // from keyboard and pointer navigation as soon as the replacement mounts.
 function InputLayer({ freeform, children }: { freeform: boolean; children: React.ReactNode }) {
   const present = useIsPresent()
-  const layer = React.useRef<HTMLDivElement>(null)
-  React.useLayoutEffect(() => {
-    if (layer.current) layer.current.inert = !present
-  }, [present])
+  // React 18 uses an empty attribute for inert. Update it before the
+  // editor's layout effect tries to focus a returning layer.
 
   return (
     <motion.div
-      ref={layer}
+      {...(present ? {} : { inert: '' })}
       className={freeform ? "absolute bottom-0 left-0 right-0" : "absolute inset-0"}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}

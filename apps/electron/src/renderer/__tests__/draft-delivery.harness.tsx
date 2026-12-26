@@ -16,6 +16,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { ThemeProvider } from '@/context/ThemeContext'
 import { UpdateCheckerProvider } from '@/hooks/useUpdateChecker'
 import * as storage from '@/lib/local-storage'
+import { isMac } from '@/lib/platform'
 import { navigate, routes } from '@/lib/navigate'
 import type { ElectronAPI, Message, Session, SessionEvent } from '../../shared/types'
 import { createDemoAdapter } from '../../../../webui/src/demo/adapter'
@@ -741,6 +742,57 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     return { other, kept, composer: composer() }
   },
 
+  async 'draft: rapid session return and type'() {
+    const row = (id: string) => document.querySelector<HTMLButtonElement>(`[data-session-id="${id}"] > button`)!
+    const editor = () => textboxes().find(box => !box.closest('[inert]'))!
+    // execCommand can edit a stale selection even when focus is on a button.
+    const typeHere = (text: string) => {
+      if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable) {
+        document.execCommand('insertText', false, text)
+      }
+    }
+    row('elsewhere').click()
+    await pause(120)
+    const visited = row('elsewhere').getAttribute('aria-current') === 'page'
+    editor().focus()
+    typeHere('other')
+
+    // A frame callback can run before or after React commits the transcript.
+    // Check the request in the click itself and type at the first DOM commit.
+    let requestedInClick = false
+    const onFocusRequest = (event: Event) => {
+      if ((event as CustomEvent).detail?.sessionId === 'chat') requestedInClick = true
+    }
+    let immediate = false
+    const observer = new MutationObserver(() => {
+      if (!document.body.innerText.includes('welcome to chat')) return
+      observer.disconnect()
+      immediate = document.activeElement === editor()
+      typeHere('t')
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    window.addEventListener('craft:focus-input', onFocusRequest)
+    row('chat').click()
+    window.removeEventListener('craft:focus-input', onFocusRequest)
+    await until('back in chat', () => row('chat').getAttribute('aria-current') === 'page'
+      && document.body.innerText.includes('welcome to chat'))
+
+    // Move focus to the list so the shortcut must find the active composer.
+    row('chat').focus()
+    row('chat').dispatchEvent(new KeyboardEvent('keydown', {
+      key: '3', code: 'Digit3', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true,
+    }))
+    const shortcut = document.activeElement === editor()
+    typeHere('yped')
+    await settle()
+    return {
+      visited, requestedInClick, immediate, shortcut, composer: composer(),
+      chat: await savedDraft('chat'),
+      elsewhere: await savedDraft('elsewhere'),
+      focused: document.activeElement === textbox(),
+    }
+  },
+
   async 'edit: event before result'() {
     const answer = rewindEventFirst()
     await click('Edit and regenerate')
@@ -925,6 +977,27 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     answer.resolve()
     await settle()
     document.execCommand('insertText', false, 'r')
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: caret middle while permission menu is open'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    document.execCommand('insertText', false, 'world')
+    window.getSelection()!.collapse(textbox().firstChild!, 'hellowo'.length)
+    const trigger = document.querySelector<HTMLButtonElement>('[data-tutorial="permission-mode-dropdown"]')!
+    trigger.focus()
+    trigger.click()
+    await until('permission menu', () => document.querySelector<HTMLElement>('[data-tutorial="permission-mode-ask"]'))
+    answer.resolve()
+    await until('confirmed while open', () => textboxes()[0]?.innerText === 'world' && popover())
+    trigger.click()
+    await until('permission menu closed', () => !popover() && document.activeElement === textbox())
+    document.execCommand('insertText', false, '!')
     await settle()
     return { composer: composer(), saved: await savedDraft('chat') }
   },
@@ -1118,6 +1191,10 @@ Object.assign(window, {
   scenarioNames: Object.keys(scenarios),
   async runScenario(name: string) {
     if (name === 'keyboard') overrides.getRuntimeEnvironment = () => 'electron'
+    if (name === 'draft: rapid session return and type') {
+      sessions.get('elsewhere')!.isPinned = true
+      overrides.getRuntimeEnvironment = () => 'electron'
+    }
     createRoot(document.getElementById('root')!).render(
       <Provider><ThemeProvider activeWorkspaceId={workspace.id}><UpdateCheckerProvider><App /><Toaster /></UpdateCheckerProvider></ThemeProvider></Provider>,
     )

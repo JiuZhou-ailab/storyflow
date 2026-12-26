@@ -830,6 +830,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
 
     // Handle blur
     const handleBlur = React.useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+      // Moving the caret without editing does not fire input. Capture it before the menu takes selection.
+      cursorPositionRef.current = getCursorPosition(e.currentTarget, cursorPositionRef.current)
       onBlur?.(e)
     }, [onBlur])
 
@@ -844,8 +846,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       // Moving the caret alone doesn't fire input, and rebuilding the DOM loses it.
       const previous = lastValueRef.current
       const focused = document.activeElement === divRef.current
-      if (focused && previous.endsWith(safeValue)) {
-        const caret = getCursorPosition(divRef.current, cursorPositionRef.current)
+      if (previous.endsWith(safeValue)) {
+        const caret = focused ? getCursorPosition(divRef.current, cursorPositionRef.current) : cursorPositionRef.current
         cursorPositionRef.current = Math.max(0, caret - (previous.length - safeValue.length))
       }
 
@@ -860,8 +862,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       if (focused) setCursorPosition(divRef.current, cursorPositionRef.current)
     }, [safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath])
 
-    // Initialize content on mount
-    React.useEffect(() => {
+    // Build the initial DOM before the parent focuses this editor.
+    React.useLayoutEffect(() => {
       if (!divRef.current) return
       lastMentionSignatureRef.current = getMentionSignature(safeValue, skillSlugs, sourceSlugs)
       const html = textToHTML(safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath)
