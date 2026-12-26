@@ -22,9 +22,9 @@ const entry = `
     get: (api, name) => api[name] ?? (async () => undefined),
   })
   // 80 turns; only the last 20 render by default.
-  const session = (id, matches = [1, 20, 39]) => ({
+  const session = (id, matches = [1, 20, 39], turnCount = 40) => ({
     id, workspaceId: 'w', workspaceName: 'W', isProcessing: false, lastMessageAt: 1,
-    messages: Array.from({length: 40}, (_, i) => {
+    messages: Array.from({length: turnCount}, (_, i) => {
       const word = matches.includes(i) ? '苏白' : '路人'
       return [
         {id: id + '-u' + i, role: 'user', content: '第 ' + i + ' 问 ' + word, timestamp: i * 2},
@@ -32,7 +32,11 @@ const entry = `
       ]
     }).flat(),
   })
-  const sessions = {a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy')}
+  const lateHistory = session('lateHistory', [1, 6], 8)
+  const sessions = {
+    a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy'),
+    lateHistory: {...lateHistory, messages: lateHistory.messages.slice(-2)},
+  }
   // Both transcripts put the first hit in the initial page, several screens above the bottom.
   sessions.recent = session('recent', [33, 34])
   sessions.peer = session('peer', [33])
@@ -55,7 +59,12 @@ const entry = `
     }))
     window.leave = () => setId(null)
     window.filterList = setListQuery
-    window.focusSession = setId
+    window.focusSession = next => {
+      setId(next)
+      if (next === 'lateHistory') {
+        setTimeout(() => setSessions(prev => ({...prev, lateHistory})), 50)
+      }
+    }
     React.useLayoutEffect(() => { window.committedSession = id }, [id])
     window.openHit = next => {
       setTarget({workspaceId: 'w', sessionId: next, query: '苏白'})
@@ -205,6 +214,10 @@ const switchChecks = `async () => {
 
   await focus('a')
   const chat = document.querySelector('[data-radix-scroll-area-viewport]')
+  await focus('lateHistory')
+  await wait(1200)
+  result.lateHistoryAtBottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
+
   window.openHit('recent')
   result.openHit = await settle()
   window.filterList('苏白')
@@ -309,6 +322,10 @@ describe('switching loaded transcripts', () => {
 
   it('keeps the hit visible after 200 ms in a session without matches', () => {
     expect(result.returnedHitAfterNoMatch).toEqual(single)
+  })
+
+  it('returns to the bottom when the rest of history arrives during the scroll suppression window', () => {
+    expect(result.lateHistoryAtBottom).toBe(true)
   })
 
   it('keeps an already visible initial-page hit on screen after a rapid round trip', () => {
