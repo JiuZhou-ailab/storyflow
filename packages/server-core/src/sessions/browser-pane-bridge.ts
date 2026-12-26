@@ -7,6 +7,7 @@ import type { BrowserPaneFns } from '@craft-agent/shared/agent'
 import { mergeSessionScopedToolCallbacks } from '@craft-agent/shared/agent'
 import type { ManagedSession } from './managed-session'
 import { getSessionLog } from './session-runtime'
+import { getBrowserDiagnosticsEnabled } from '@craft-agent/shared/config/storage'
 
 /**
  * Wire up browser pane tools — merge BrowserPaneFns into session callbacks
@@ -20,7 +21,14 @@ export function wireBrowserPaneTools(
   const bpm = browserPaneManager
   const sid = managed.id
 
+  const assertBrowserControlAvailable = (): void => {
+    if (bpm.isHumanTakeoverActive(sid)) {
+      throw new Error('Browser control is paused while the user has taken over. Wait for the user to return control.')
+    }
+  }
+
   const resolveSessionBrowserInstance = (toolName: string, options?: { show?: boolean }): string => {
+    assertBrowserControlAvailable()
     const instanceId = bpm.createForSession(sid, { show: options?.show ?? false })
     const info = bpm.getInstance(instanceId)
     getSessionLog().info(`[browser-pane] tool target resolved: ${toolName} session=${sid} instance=${instanceId} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
@@ -28,6 +36,7 @@ export function wireBrowserPaneTools(
   }
 
   const resolveLifecycleWindowTarget = (command: 'release' | 'close' | 'hide', requestedInstanceId?: string) => {
+    assertBrowserControlAvailable()
     const windows = bpm.listInstances()
 
     if (windows.length === 0) {
@@ -76,6 +85,9 @@ export function wireBrowserPaneTools(
   mergeSessionScopedToolCallbacks(sid, {
     browserPaneFns: {
       openPanel: async (options) => {
+        if (bpm.isHumanTakeoverActive(sid)) {
+          throw new Error('Browser control is paused while the user has taken over. Wait for the user to return control.')
+        }
         const instanceId = options?.background
           ? bpm.createForSession(sid, { show: false })
           : bpm.focusBoundForSession(sid)
@@ -132,6 +144,9 @@ export function wireBrowserPaneTools(
         return bpm.screenshotRegion(instanceId, options)
       },
       getConsoleLogs: (options) => {
+        if (!getBrowserDiagnosticsEnabled()) {
+          throw new Error('Browser Console diagnostics are disabled. Enable them in Settings > Tools to allow AI access.')
+        }
         const instanceId = resolveSessionBrowserInstance('browser_console')
         return Promise.resolve(bpm.getConsoleLogs(instanceId, options))
       },
@@ -140,6 +155,9 @@ export function wireBrowserPaneTools(
         return Promise.resolve(bpm.windowResize(instanceId, options.width, options.height))
       },
       getNetworkLogs: (options) => {
+        if (!getBrowserDiagnosticsEnabled()) {
+          throw new Error('Browser Network diagnostics are disabled. Enable them in Settings > Tools to allow AI access.')
+        }
         const instanceId = resolveSessionBrowserInstance('browser_network')
         return Promise.resolve(bpm.getNetworkLogs(instanceId, options))
       },
@@ -176,6 +194,7 @@ export function wireBrowserPaneTools(
         return bpm.evaluate(instanceId, expression)
       },
       focusWindow: async (targetInstanceId) => {
+        assertBrowserControlAvailable()
         const windows = bpm.listInstances()
         if (windows.length === 0) {
           throw new Error('No browser windows available to focus. Use "open" first.')
@@ -251,6 +270,9 @@ export function wireBrowserPaneTools(
           reason: result.reason,
         }
       },
+      requestHumanTakeover: async () => {
+        await bpm.setHumanTakeover(sid, true)
+      },
       closeWindow: async (requestedInstanceId) => {
         const resolution = resolveLifecycleWindowTarget('close', requestedInstanceId)
         if (!resolution.target) {
@@ -296,6 +318,7 @@ export function wireBrowserPaneTools(
         }
       },
       listWindows: async () => {
+        assertBrowserControlAvailable()
         return bpm.listInstances()
       },
       detectChallenge: async () => {

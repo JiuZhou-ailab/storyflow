@@ -327,6 +327,8 @@ export const CHANNEL_MAP = {
   // Tools settings
   getBrowserToolEnabled: invoke(RPC_CHANNELS.tools.GET_BROWSER_TOOL_ENABLED),
   setBrowserToolEnabled: invoke(RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED),
+  getBrowserDiagnosticsEnabled: invoke(RPC_CHANNELS.tools.GET_BROWSER_DIAGNOSTICS_ENABLED),
+  setBrowserDiagnosticsEnabled: invoke(RPC_CHANNELS.tools.SET_BROWSER_DIAGNOSTICS_ENABLED),
 
   // Prompt caching & context
   getExtendedPromptCache: invoke(RPC_CHANNELS.caching.GET_EXTENDED_PROMPT_CACHE),

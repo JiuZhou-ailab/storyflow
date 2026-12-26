@@ -107,6 +107,25 @@ describe('executeBrowserToolCommand', () => {
   })
 
   describe('browser_tool', () => {
+    it('hands password and verification input to the user before any fill', async () => {
+      let takeoverCalls = 0
+      let fillCalls = 0
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'site',
+        signals: ['input:password'],
+      })
+      mockFns.requestHumanTakeover = async () => { takeoverCalls += 1 }
+      mockFns.fill = async () => { fillCalls += 1 }
+
+      const result = await executeTool(mockFns, { command: 'fill @e2 secret' })
+
+      expect(result.isError).toBe(true)
+      expect(takeoverCalls).toBe(1)
+      expect(fillCalls).toBe(0)
+      expect(result.output).toContain('paused for user verification')
+    })
+
     it('returns help text for --help without release hint', async () => {
       const result = await executeTool(mockFns, { command: '--help' })
       expect(result.output).toContain('browser_tool command help')

@@ -342,6 +342,24 @@ function formatLifecycleResultLine(result: BrowserLifecycleActionResult): string
   ].filter(Boolean).join(', ');
 }
 
+async function handoffForHuman(fns: BrowserPaneFns): Promise<void> {
+  if (fns.requestHumanTakeover) {
+    await fns.requestHumanTakeover()
+    return
+  }
+  // Compatibility for non-desktop hosts that only implement the legacy overlay API.
+  await fns.releaseControl()
+}
+
+async function ensureSafeAutomation(fns: BrowserPaneFns): Promise<void> {
+  const challenge = await fns.detectChallenge();
+  if (!challenge.detected) return;
+  const sensitive = challenge.signals.some(signal => /credential|password|verification-code|human-verification/i.test(signal));
+  if (!sensitive) return;
+  await handoffForHuman(fns);
+  throw new Error(`security challenge detected (${challenge.provider}). Browser automation paused for user verification or sensitive input.`);
+}
+
 const NAVIGATION_COMMANDS = new Set([
   'navigate',
   'click',
@@ -756,12 +774,17 @@ async function executeSingleCommand(args: {
     const result = await fns.navigate(url);
     const elapsedMs = Date.now() - started;
     const after = await getPageMetrics(fns);
-    const failed = await fns.getNetworkLogs({ limit: 200, status: 'failed' });
+    let failed: Awaited<ReturnType<BrowserPaneFns['getNetworkLogs']>> = [];
+    try {
+      failed = await fns.getNetworkLogs({ limit: 200, status: 'failed' });
+    } catch {
+      // Network diagnostics are optional and disabled by default.
+    }
 
     // Check for security challenge after navigation
     const challenge = await fns.detectChallenge();
     if (challenge.detected) {
-      await fns.releaseControl();
+      await handoffForHuman(fns);
       return {
         output: [
           `Security verification detected (${challenge.provider}).`,
@@ -820,47 +843,37 @@ async function executeSingleCommand(args: {
 
     const actionableCount = countActionableNodes(snapshot.nodes);
     const nearEmpty = snapshot.nodes.length === 0 || actionableCount <= 2;
+    const challenge = await fns.detectChallenge();
 
-    if (nearEmpty) {
-      // Check if sparse/empty snapshot is caused by a security challenge
-      const challenge = await fns.detectChallenge();
-      if (challenge.detected) {
-        await fns.releaseControl();
-
-        // Auto-take screenshot for visual confirmation
-        let screenshotImage: BrowserCommandImage | undefined;
-        try {
-          const screenshotResult = await fns.screenshot({ format: 'jpeg' });
-          const buf = screenshotResult.imageBuffer;
-          if (buf && buf.length > 0) {
-            screenshotImage = {
-              data: buf.toString('base64'),
-              mimeType: 'image/jpeg',
-              sizeBytes: buf.length,
-            };
-          }
-        } catch {
-          // Screenshot failure shouldn't block the challenge warning
+    if (challenge.detected) {
+      // Capture before handing control to the user because automation is paused immediately.
+      let screenshotImage: BrowserCommandImage | undefined;
+      try {
+        const screenshotResult = await fns.screenshot({ format: 'jpeg' });
+        const buf = screenshotResult.imageBuffer;
+        if (buf && buf.length > 0) {
+          screenshotImage = { data: buf.toString('base64'), mimeType: 'image/jpeg', sizeBytes: buf.length };
         }
-
-        const challengeLines = [
+      } catch {
+        // A screenshot is best effort and must not delay the user handoff.
+      }
+      await handoffForHuman(fns);
+      return {
+        output: [
           `Security verification detected (${challenge.provider}).`,
           `Signals: ${challenge.signals.join(', ')}`,
           `URL: ${snapshot.url}`,
           '',
           `Detected only ${actionableCount} actionable element(s) out of ${snapshot.nodes.length} accessibility nodes.`,
-          'This is consistent with a security challenge page blocking normal interaction.',
-          'Browser shown — please complete the verification check.',
-          'After verification, run "snapshot" to continue.',
-        ];
+          'Browser shown — please complete the verification or enter credentials yourself.',
+          'After you finish, choose "Return control to AI" and run "snapshot" to continue.',
+        ].join('\n'),
+        appendReleaseHint: false,
+        image: screenshotImage,
+      };
+    }
 
-        return {
-          output: challengeLines.join('\n'),
-          appendReleaseHint: false,
-          image: screenshotImage,
-        };
-      }
-
+    if (nearEmpty) {
       if (snapshot.nodes.length === 0) {
         lines.push('');
         lines.push('No accessibility elements were detected on this view.');
@@ -933,6 +946,7 @@ async function executeSingleCommand(args: {
       throw new Error(`Invalid click timeout "${timeoutRaw}". Expected a number.`);
     }
 
+    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     const started = Date.now();
     await fns.click(ref, { waitFor, timeoutMs });
@@ -944,7 +958,7 @@ async function executeSingleCommand(args: {
     // Check challenge after click regardless of URL change (same-URL challenges are common)
     const challenge = await fns.detectChallenge();
     if (challenge.detected) {
-      await fns.releaseControl();
+      await handoffForHuman(fns);
       return {
         output: [
           `Clicked element ${ref} — security challenge detected (${challenge.provider}).`,
@@ -1041,6 +1055,7 @@ async function executeSingleCommand(args: {
     const value = parts.slice(2).join(' ');
     if (!ref || value === undefined) throw new Error('fill requires ref and value. Example: fill @e5 hello world');
 
+    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     await fns.fill(ref, value);
     const after = await getPageMetrics(fns);
@@ -1060,6 +1075,7 @@ async function executeSingleCommand(args: {
     const text = parts.slice(1).join(' ');
     if (!text) throw new Error('type requires text. Example: type Hello World');
 
+    await ensureSafeAutomation(fns);
     const before = await getPageMetrics(fns);
     await fns.type(text);
     const after = await getPageMetrics(fns);
@@ -1078,6 +1094,7 @@ async function executeSingleCommand(args: {
     const parsed = parseSelectCommand(parts);
     const { ref, value, assertText, assertValue, timeoutMs } = parsed;
 
+    await ensureSafeAutomation(fns);
     await fns.select(ref, value);
     const after = await getPageMetrics(fns);
     const verification = await verifySelectResult({

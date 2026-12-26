@@ -202,6 +202,7 @@ type BrowserInstance = BrowserSurface & {
   pendingShowToken: number
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
+  humanTakeover: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -371,6 +372,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private windowManager: WindowManager | null = null
   private uploadDirsForSession?: (sessionId: string) => string[]
   private sessionPathResolver: ((sessionId: string) => string | null) | null = null
+  private humanTakeoverHandler: ((sessionId: string, active: boolean) => Promise<void> | void) | null = null
 
   setWindowManager(windowManager: WindowManager): void {
     this.windowManager = windowManager
@@ -382,6 +384,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   setSessionPathResolver(fn: (sessionId: string) => string | null): void {
     this.sessionPathResolver = fn
+  }
+
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean) => Promise<void> | void): void {
+    this.humanTakeoverHandler = handler
   }
 
   onStateChange(callback: (info: BrowserInstanceInfo) => void): void {
@@ -425,6 +431,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       pendingShowToken: 0,
       lastAction: null,
       agentControl: null,
+      humanTakeover: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -500,6 +507,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         instance.isVisible = command.selected && command.visible
         this.instances.set(instance.id, instance)
         this.emitStateChange(instance)
+        guest.send({ type: 'takeover', active: instance.humanTakeover })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
         await this.navigate(instance.id, command.url)
@@ -508,6 +516,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
         await this.navigate(target, url)
+      } else if (command.type === 'takeover') {
+        if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
+        await this.setHumanTakeover(instance.ownerSessionId, command.active)
       }
     })
   }
@@ -1877,10 +1888,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         if (/Verify you are human/i.test(bodyText)) signals.push('text:verify-human');
         if (/Checking (if the site connection is secure|your browser)/i.test(bodyText)) signals.push('text:checking-browser');
         if (/Performing security verification/i.test(bodyText)) signals.push('text:security-verification');
+        if (/\b(enter|type|input|provide).{0,30}\b(password|passcode|one[- ]?time code|verification code)\b/i.test(bodyText)) signals.push('text:credential-entry');
+        if (/密码|短信验证码|验证码|人机验证|安全验证/.test(bodyText)) signals.push('text:credential-or-human-verification');
         if (document.querySelector('#challenge-form')) signals.push('dom:challenge-form');
         if (document.querySelector('#turnstile-wrapper')) signals.push('dom:turnstile-wrapper');
         if (document.querySelector('.cf-turnstile')) signals.push('dom:cf-turnstile');
         if (document.querySelector('iframe[src*="challenges.cloudflare.com"]')) signals.push('dom:cf-challenge-iframe');
+        if (document.querySelector('input[type="password"], input[autocomplete="current-password"], input[autocomplete="new-password"]')) signals.push('input:password');
+        if (document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="verification" i], input[name*="验证码" i]')) signals.push('input:verification-code');
         return signals;
       })()`) as string[]
 
@@ -1904,6 +1919,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
       if (snapshot.nodes.length > 0 && actionableCount <= 2) {
         signals.push(`ax:near-empty(${actionableCount}/${snapshot.nodes.length})`)
+      }
+      if (snapshot.nodes.some(node => /password|passcode|one[- ]?time|verification|验证码|短信|密码|人机/i.test(`${node.name} ${node.description ?? ''}`))) {
+        signals.push('ax:credential-or-human-verification')
       }
     } catch {
       // AX snapshot can fail transiently during navigation; ignore
@@ -2062,7 +2080,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId || instance.agentControl?.sessionId === sessionId) {
         instance.agentControl = null
+        instance.humanTakeover = false
         this.applyAgentControlLock(instance, false)
+        if (instance.guest) instance.guest.send({ type: 'takeover', active: false })
         this.updateNativeOverlayState(instance)
         this.emitStateChange(instance)
       }
@@ -2628,6 +2648,30 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.emitStateChange(instance)
 
     mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
+  }
+
+  async setHumanTakeover(sessionId: string, active: boolean): Promise<void> {
+    const affected = Array.from(this.instances.values()).filter(instance =>
+      instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId,
+    )
+    for (const instance of affected) {
+      instance.humanTakeover = active
+      if (active && instance.agentControl?.active) {
+        instance.agentControl = null
+        this.applyAgentControlLock(instance, false)
+        this.updateNativeOverlayState(instance)
+      }
+      if (instance.guest) instance.guest.send({ type: 'takeover', active })
+      this.emitStateChange(instance)
+    }
+    await this.humanTakeoverHandler?.(sessionId, active)
+  }
+
+  isHumanTakeoverActive(sessionId: string): boolean {
+    return Array.from(this.instances.values()).some(instance =>
+      instance.humanTakeover
+      && (instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId),
+    )
   }
 
   /**
@@ -3418,6 +3462,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       ownerSessionId: instance.ownerSessionId,
       isVisible: instance.isVisible,
       agentControlActive: !!instance.agentControl?.active,
+      humanTakeoverActive: instance.humanTakeover,
       themeColor: instance.themeColor,
     }
   }

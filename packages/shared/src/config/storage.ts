@@ -100,6 +100,7 @@ export interface StoredConfig {
   keepAwakeWhileRunning?: boolean;  // Prevent screen sleep while sessions are running (default: false)
   // Tools
   browserToolEnabled?: boolean;  // Enable built-in browser tool (default: true). Disable for Playwright/Puppeteer.
+  browserDiagnosticsEnabled?: boolean;  // Allow browser Console/Network diagnostics (default: false).
   // Prompt caching & context
   extendedPromptCache?: boolean;  // Use 1h prompt cache TTL instead of 5m (default: false)
   enable1MContext?: boolean;  // Enable 1M context window for supported models (default: false — opt-in; requires Anthropic Tier 4+)
@@ -700,6 +701,20 @@ export function setBrowserToolEnabled(enabled: boolean): void {
   const config = loadStoredConfig();
   if (!config) return;
   config.browserToolEnabled = enabled;
+  saveConfig(config);
+}
+
+/** Get whether AI may read browser Console/Network diagnostics. */
+export function getBrowserDiagnosticsEnabled(): boolean {
+  const config = loadStoredConfig();
+  return config?.browserDiagnosticsEnabled === true;
+}
+
+/** Persist whether AI may read browser Console/Network diagnostics. */
+export function setBrowserDiagnosticsEnabled(enabled: boolean): void {
+  const config = loadStoredConfig();
+  if (!config) return;
+  config.browserDiagnosticsEnabled = enabled;
   saveConfig(config);
 }
 

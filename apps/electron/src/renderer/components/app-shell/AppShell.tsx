@@ -3048,6 +3048,20 @@ function AppShellContent({
         : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
 
   const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
+  React.useEffect(() => {
+    const browserPane = window.electronAPI?.browserPane
+    if (!browserPane || !effectiveSessionId || !activeRightWorkspaceScopeKey) return
+
+    return browserPane.onStateChanged(info => {
+      if (info.boundSessionId !== effectiveSessionId || !info.agentControlActive) return
+      setRightWorkspaceCapabilityByScope(previous => (
+        previous[activeRightWorkspaceScopeKey] === 'browser'
+          ? previous
+          : { ...previous, [activeRightWorkspaceScopeKey]: 'browser' }
+      ))
+      revealRightWorkspace({ preserveMaximized: true })
+    })
+  }, [activeRightWorkspaceScopeKey, effectiveSessionId, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
   const fallbackReviewableChanges = React.useMemo(
     () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
     [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],

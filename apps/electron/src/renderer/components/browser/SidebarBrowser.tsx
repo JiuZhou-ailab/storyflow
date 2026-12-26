@@ -14,12 +14,12 @@ export interface SidebarBrowserProps {
 }
 
 export function SidebarBrowser({ sessionId, visible, onVisibilityChange }: SidebarBrowserProps) {
-  const [sessions, setSessions] = useState<string[]>([])
-  if (visible && sessionId && !sessions.includes(sessionId)) {
-    setSessions([...sessions, sessionId])
+  const sessionsRef = useRef<string[]>([])
+  if (visible && sessionId && !sessionsRef.current.includes(sessionId)) {
+    sessionsRef.current = [...sessionsRef.current, sessionId]
   }
 
-  return sessions.map(id => (
+  return sessionsRef.current.map(id => (
     <SessionTabs key={id} sessionId={id} visible={visible && sessionId === id} onVisibilityChange={onVisibilityChange} />
   ))
 }
@@ -98,6 +98,7 @@ function GuestPage(props: PageProps) {
   const [capturing, setCapturing] = useState(false)
   const [size, setSize] = useState({ width: 640, height: 480 })
   const [controlled, setControlled] = useState(false)
+  const [humanTakeover, setHumanTakeover] = useState(false)
   const [error, setError] = useState(false)
   const { sessionId, selected, visible, initialUrl } = props
   const shown = selected && visible
@@ -152,6 +153,7 @@ function GuestPage(props: PageProps) {
         case 'close': return latest.current.onClose()
         case 'capture': return setCapturing(event.active)
         case 'control': return setControlled(event.active)
+        case 'takeover': return setHumanTakeover(event.active)
         default: latest.current.onVisibility(event.type === 'focus')
       }
     })
@@ -165,7 +167,19 @@ function GuestPage(props: PageProps) {
 
   return (
     <div className="min-h-0 flex-1 flex-col" style={{ display: shown ? 'flex' : 'contents' }}>
-      <fieldset hidden={!shown} disabled={controlled || !id} className="min-w-0">
+      {shown && (controlled || humanTakeover) && (
+        <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-accent/30 bg-accent/10 px-3 py-2 text-xs text-foreground">
+          <span>{humanTakeover ? t('browser.humanTakeoverActive', '已接管网页，AI 工具调用已暂停') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md border border-foreground/20 px-2 py-1 font-medium hover:bg-foreground/10"
+            onClick={() => { void window.sidebarBrowser.command(id!, { type: 'takeover', active: !humanTakeover }) }}
+          >
+            {humanTakeover ? t('browser.returnControl', '交还 AI') : t('browser.takeover', '人工接管')}
+          </button>
+        </div>
+      )}
+      <fieldset hidden={!shown} disabled={(controlled && !humanTakeover) || !id} className="min-w-0">
         <BrowserControls compact {...state} onNavigate={url => command({ type: 'navigate', url })}
           onReload={() => guest().reload()} onStop={() => guest().stop()}
           onGoBack={() => guest().goBack()} onGoForward={() => guest().goForward()}

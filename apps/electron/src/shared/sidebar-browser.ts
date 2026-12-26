@@ -6,10 +6,11 @@ export type SidebarCommand =
   | { type: 'sync'; sessionId: string; selected: boolean; visible: boolean }
   | { type: 'navigate'; url: string }
   | { type: 'detach' }
+  | { type: 'takeover'; active: boolean }
 export type SidebarEvent =
   | { type: 'popup'; url: string }
   | { type: 'focus' | 'hide' | 'close' }
-  | { type: 'control' | 'capture'; active: boolean }
+  | { type: 'control' | 'capture' | 'takeover'; active: boolean }
 
 export interface SidebarBridge {
   command(id: number, command: SidebarCommand): Promise<void>

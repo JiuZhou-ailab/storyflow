@@ -658,6 +658,7 @@ export class SessionManager implements ISessionManager {
   }
 
   private browserPaneManager: IBrowserPaneManager | null = null
+  private browserTakeoverSessions = new Set<string>()
 
   setEventSink(sink: EventSink): void {
     this.broadcaster.setEventSink(sink)
@@ -665,12 +666,47 @@ export class SessionManager implements ISessionManager {
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
     this.browserPaneManager = bpm
+    bpm.setHumanTakeoverHandler((sessionId, active) => this.handleBrowserHumanTakeover(sessionId, active))
     bpm.setUploadDirsResolver((sessionId) => {
       const managed = this.sessions.get(sessionId)
       if (!managed || managed.permissionMode === 'safe') return []
       return getWorkspaceAllowedDirs(managed.workspace.id)
     })
     bpm.setSessionPathResolver((sessionId) => this.getSessionPath(sessionId))
+  }
+
+  private async handleBrowserHumanTakeover(sessionId: string, active: boolean): Promise<void> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+
+    if (active) {
+      if (this.browserTakeoverSessions.has(sessionId)) return
+      this.browserTakeoverSessions.add(sessionId)
+      if (managed.isProcessing) {
+        managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+      }
+      this.sendEvent({
+        type: 'info',
+        sessionId,
+        message: 'Browser control handed to the user. AI browser tool calls are paused.',
+        level: 'info',
+      }, managed.workspace.id)
+      return
+    }
+
+    if (!this.browserTakeoverSessions.delete(sessionId)) return
+    await managed.agent?.waitForNativeTurn?.()
+    if (!this.sessions.has(sessionId)) return
+    await this.sendMessage(
+      sessionId,
+      'Continue the browser task from the current page after the user finished handling it.',
+      [],
+      [],
+      {
+        hideUserMessage: true,
+        oneTimeContext: 'The user has completed the required browser interaction. Continue only with safe actions. Never request or repeat passwords, SMS codes, or human-verification answers.',
+      },
+    )
   }
 
   /** Returns a strictly increasing timestamp (ms). When Date.now() collides with

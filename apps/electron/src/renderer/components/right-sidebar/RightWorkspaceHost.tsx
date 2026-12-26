@@ -180,7 +180,9 @@ export function RightWorkspaceHost({
 
   // Keep hidden guests out of layout and focus order. Unlike display:none,
   // visibility lets a guest briefly paint its fixed surface for a background screenshot.
-  const hiddenKeepAlive = 'invisible pointer-events-none fixed inset-0'
+  // Keep the capability instance mounted offscreen without claiming the viewport.
+  // Browser guests can still temporarily paint their own capture surface above it.
+  const hiddenKeepAlive = 'invisible pointer-events-none absolute left-[-10000px] top-0 h-px w-px overflow-visible'
 
   const collapseHint = previewCollapse ? (
     <div
