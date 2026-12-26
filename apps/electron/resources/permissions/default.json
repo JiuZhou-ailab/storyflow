@@ -1,5 +1,5 @@
 {
-  "version": "2026-10-12",
+  "version": "2026-12-22",
   "allowedBashPatterns": [
     {
       "pattern": "^ls\\b",
@@ -728,10 +728,6 @@
     {
       "pattern": "^Where-Object\\b",
       "comment": "PowerShell: Filter objects"
-    },
-    {
-      "pattern": "^ForEach-Object\\b",
-      "comment": "PowerShell: Iterate over objects"
     },
     {
       "pattern": "^Format-List\\b",

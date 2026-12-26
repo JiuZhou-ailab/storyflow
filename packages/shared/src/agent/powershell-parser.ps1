@@ -29,15 +29,22 @@ try {
     exit 1
 }
 
+# Track native nodes by identity so a skipped child cannot silently disappear.
+$serializedNodes = [System.Collections.Generic.HashSet[System.Management.Automation.Language.Ast]]::new()
+
 # Convert AST to serializable structure (avoiding circular Parent references)
 function ConvertTo-SerializableAst {
     param($Node, [int]$Depth = 0)
 
-    # Prevent infinite recursion
-    if ($Depth -gt 20 -or $null -eq $Node) {
+    # Never return a partial tree that could hide a nested command.
+    if ($Depth -gt 20) {
+        throw 'PowerShell AST exceeds the validation depth limit'
+    }
+    if ($null -eq $Node) {
         return $null
     }
 
+    [void]$serializedNodes.Add($Node)
     $typeName = $Node.GetType().Name
 
     $result = @{
@@ -45,8 +52,17 @@ function ConvertTo-SerializableAst {
         Text = $Node.Extent.Text
     }
 
+    # Both cmdlets and expressions can redirect output to a file.
+    if ($Node -is [System.Management.Automation.Language.CommandBaseAst]) {
+        $result.Redirections = @($Node.Redirections | ForEach-Object {
+            ConvertTo-SerializableAst $_ ($Depth + 1)
+        })
+    }
+
     switch -Wildcard ($typeName) {
         'ScriptBlockAst' {
+            # Only these blocks are validated. Other children (including clean,
+            # dynamicparam, param and using) must fail the completeness check.
             if ($Node.BeginBlock) {
                 $result.BeginBlock = ConvertTo-SerializableAst $Node.BeginBlock ($Depth + 1)
             }
@@ -56,16 +72,21 @@ function ConvertTo-SerializableAst {
             if ($Node.EndBlock) {
                 $result.EndBlock = ConvertTo-SerializableAst $Node.EndBlock ($Depth + 1)
             }
-            if ($Node.ParamBlock) {
-                $result.ParamBlock = ConvertTo-SerializableAst $Node.ParamBlock ($Depth + 1)
-            }
         }
 
-        'NamedBlockAst' {
-            $result.Statements = @($Node.Statements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-            $result.Unnamed = $Node.Unnamed
+        { $_ -in 'NamedBlockAst', 'StatementBlockAst' } {
+            $result.Statements = @(
+                foreach ($statement in $Node.Statements) {
+                    ConvertTo-SerializableAst $statement ($Depth + 1)
+                }
+                # PowerShell stores trap handlers separately from other statements.
+                foreach ($trap in $Node.Traps) {
+                    ConvertTo-SerializableAst $trap ($Depth + 1)
+                }
+            )
+            if ($typeName -eq 'NamedBlockAst') {
+                $result.Unnamed = $Node.Unnamed
+            }
         }
 
         'PipelineAst' {
@@ -77,9 +98,6 @@ function ConvertTo-SerializableAst {
 
         'CommandAst' {
             $result.CommandElements = @($Node.CommandElements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-            $result.Redirections = @($Node.Redirections | ForEach-Object {
                 ConvertTo-SerializableAst $_ ($Depth + 1)
             })
             $result.InvocationOperator = $Node.InvocationOperator.ToString()
@@ -203,12 +221,6 @@ function ConvertTo-SerializableAst {
             $result.Body = ConvertTo-SerializableAst $Node.Body ($Depth + 1)
         }
 
-        'StatementBlockAst' {
-            $result.Statements = @($Node.Statements | ForEach-Object {
-                ConvertTo-SerializableAst $_ ($Depth + 1)
-            })
-        }
-
         'ConstantExpressionAst' {
             $result.Value = $Node.Value
         }
@@ -226,18 +238,22 @@ function ConvertTo-SerializableAst {
         }
 
         default {
-            # For any other node type, just capture the text
-            # This ensures we don't miss anything
+            # The validator rejects unsupported statements with only Type and Text.
         }
     }
 
     return $result
 }
 
-# Build the output
+$serializedAst = ConvertTo-SerializableAst $ast 0
+# Use PowerShell's own traversal, including nested scripts, independently of
+# the fields handled by ConvertTo-SerializableAst.
+$missingNode = $ast.Find({ param($child) -not $serializedNodes.Contains($child) }, $true)
+
 $output = @{
     success = $true
-    ast = ConvertTo-SerializableAst $ast 0
+    ast = $serializedAst
+    complete = $null -eq $missingNode
     parseErrors = @($errors | ForEach-Object {
         @{
             Message = $_.Message
