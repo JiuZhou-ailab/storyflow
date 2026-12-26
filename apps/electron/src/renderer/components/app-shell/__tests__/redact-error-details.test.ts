@@ -159,6 +159,28 @@ it('keeps JSON Windows paths unchanged', () => {
   expect(redactErrorDetails(input)).toBe(input)
 })
 
+it('keeps ordinary quoted Windows paths unchanged', () => {
+  const input = String.raw`open "C:\temp\new\tsk-runner-config.json": denied`
+
+  expect(redactErrorDetails(input)).toBe(input)
+})
+
+it('keeps nested JSON error output parseable after redaction', () => {
+  const inner = { error: { message: 'Invalid token: "abc"' } }
+  const inputs = [
+    JSON.stringify({ error: JSON.stringify(inner) }),
+    JSON.stringify({ error: JSON.stringify({ error: JSON.stringify(inner) }) }),
+    JSON.stringify({ error: JSON.stringify(inner) }, null, 2),
+  ]
+
+  for (const input of inputs) {
+    const output = redactErrorDetails(input)
+    expect(() => JSON.parse(output)).not.toThrow()
+    expect(output).not.toContain('abc')
+    expect(redactErrorDetails(output)).toBe(output)
+  }
+})
+
 it('does not exempt credentials beginning with a diagnostic word', () => {
   for (const prefix of ['token: expected', 'secret: missing', 'Basic plan', 'Bearer authentication']) {
     for (const suffix of ['Fixture82', '-Fixture82', '.Fixture82']) {

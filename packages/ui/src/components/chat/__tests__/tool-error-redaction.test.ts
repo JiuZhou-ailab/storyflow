@@ -91,7 +91,7 @@ describe('tool error display projection', () => {
       `{"message":"first${String.raw`\t`}${value}"}`,
       `{"message":"first${String.raw`\r`}${value}"}`,
       `{"message":"first${String.raw`\u000a`}${value}"}`,
-      JSON.stringify({ message: JSON.stringify(`first\n${value}`) }),
+      JSON.stringify({ message: JSON.stringify({ detail: `first\npwd=${value}` }) }),
     ]
 
     for (const input of inputs) {

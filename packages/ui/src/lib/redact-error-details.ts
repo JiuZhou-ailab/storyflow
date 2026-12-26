@@ -277,6 +277,8 @@ function redactErrorDetailsBase(text: string): string {
     let finish: number
     if (text[quoteAt] === '"' || text[quoteAt] === "'") {
       finish = quotedEnd(start, quoteAt)
+    } else if (text.startsWith(MASK, start)) {
+      finish = start + MASK.length
     } else if (text[start] === '[' || text[start] === '{') {
       words.lastIndex = compoundEnd(text, start, quotedEnd)
       finish = plain(words.lastIndex)
@@ -294,11 +296,47 @@ function redactErrorDetailsBase(text: string): string {
 }
 
 const JSON_LITERAL = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)/g
+
+function isWholeJsonContainer(text: string): boolean {
+  try {
+    const value = JSON.parse(text)
+    if (Array.isArray(value) || (value !== null && typeof value === 'object')) return true
+    if (typeof value !== 'string') return false
+    try {
+      JSON.parse(value)
+      return true
+    } catch {
+      return false
+    }
+  } catch {
+    return false
+  }
+}
+
+function isJsonValueString(text: string, start: number): boolean {
+  let i = start - 1
+  while (i >= 0 && /\s/.test(text[i] ?? '')) i--
+  if (i < 0 || (text[i] !== ':' && text[i] !== '[' && text[i] !== ',')) return false
+  if (text[i] === '[' || text[i] === ',') return true
+  i--
+  while (i >= 0 && /\s/.test(text[i] ?? '')) i--
+  if (text[i] !== '"') return false
+  i--
+  while (i >= 0) {
+    if (text[i] === '"' && (i === 0 || text[i - 1] !== '\\')) break
+    i--
+  }
+  while (i >= 0 && /\s/.test(text[i] ?? '')) i--
+  return i >= 0 && (text[i] === '{' || text[i] === ',')
+}
+
 function redactJsonStrings(text: string, depth: number): string {
   text = redactErrorDetailsBase(text)
   if (depth === 4 || !text.includes('\\')) return text
-  return redactErrorDetailsBase(text.replace(JSON_LITERAL, literal => {
+  const wholeJson = isWholeJsonContainer(text)
+  return redactErrorDetailsBase(text.replace(JSON_LITERAL, (literal, offset) => {
     if (literal[0] !== '"' || !literal.includes('\\')) return literal
+    if (!wholeJson && !isJsonValueString(text, offset)) return literal
     let value: string
     try { value = JSON.parse(literal) } catch { return literal }
     const redacted = redactJsonStrings(value, depth + 1)
