@@ -55,4 +55,14 @@ describe('tool result display', () => {
 
     expect(activity?.error).toBe('Tool execution failed')
   })
+
+  it('redacts credential details in a tool error without changing normal output', () => {
+    const activity = firstActivity(toolTurn({
+      toolResult: 'Request failed: Authorization: Bearer sk-test-fake-123456789',
+      isError: true,
+    }))
+
+    expect(activity?.error).toBe('Request failed: Authorization: Bearer [REDACTED]')
+    expect(activity?.content).toBe('Request failed: Authorization: Bearer sk-test-fake-123456789')
+  })
 })

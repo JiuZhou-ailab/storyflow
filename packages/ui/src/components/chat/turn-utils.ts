@@ -5,6 +5,7 @@
 import type { Message, TurnMetrics } from '@craft-agent/core'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { storedToMessage } from '@craft-agent/core'
+import { redactErrorDetails } from '../../lib/redact-error-details'
 
 export { storedToMessage }
 import type { ActivityItem, ActivityStatus, ActivityType, ResponseContent } from './TurnCard'
@@ -230,7 +231,7 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     toolDisplayMeta: message.toolDisplayMeta,  // Embedded metadata with base64 icon for viewer
     timestamp: message.timestamp,
     error: message.isError
-      ? stripErrorTags(message.toolResult ?? message.content) || 'Tool execution failed'
+      ? redactErrorDetails(stripErrorTags(message.toolResult ?? message.content) || 'Tool execution failed')
       : undefined,
     // parentId: The toolUseId of the parent tool (e.g., Task subagent).
     // This is tracked by session manager's parentToolStack, NOT the SDK's
