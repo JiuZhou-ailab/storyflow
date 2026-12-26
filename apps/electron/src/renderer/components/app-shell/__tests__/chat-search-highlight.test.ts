@@ -33,9 +33,13 @@ const entry = `
     }).flat(),
   })
   const lateHistory = session('lateHistory', [1, 6], 8)
+  const lateSearchResult = session('lateSearchResult', [33], 40)
+  const lateSearchList = session('lateSearchList', [33], 40)
   const sessions = {
     a: session('a'), b: session('b'), c: session('c'), lazy: session('lazy'),
     lateHistory: {...lateHistory, messages: lateHistory.messages.slice(-2)},
+    lateSearchResult: {...lateSearchResult, messages: lateSearchResult.messages.slice(-2)},
+    lateSearchList: {...lateSearchList, messages: lateSearchList.messages.slice(-2)},
   }
   // Both transcripts put the first hit in the initial page, several screens above the bottom.
   sessions.recent = session('recent', [33, 34])
@@ -64,11 +68,17 @@ const entry = `
       if (next === 'lateHistory') {
         setTimeout(() => setSessions(prev => ({...prev, lateHistory})), 50)
       }
+      if (next === 'lateSearchResult') {
+        setTimeout(() => setSessions(prev => ({...prev, lateSearchResult})), 50)
+      }
+      if (next === 'lateSearchList') {
+        setTimeout(() => setSessions(prev => ({...prev, lateSearchList})), 50)
+      }
     }
     React.useLayoutEffect(() => { window.committedSession = id }, [id])
     window.openHit = next => {
       setTarget({workspaceId: 'w', sessionId: next, query: '苏白'})
-      setTimeout(() => setId(next), 10)
+      setTimeout(() => window.focusSession(next), 10)
     }
     return id && <ChatDisplay messagesLoading={messagesLoading}
       session={messagesLoading ? {...sessionsById[id], messages: []} : sessionsById[id]} onSendMessage={noop} onOpenFile={noop} onOpenUrl={noop}
@@ -218,6 +228,13 @@ const switchChecks = `async () => {
   await wait(1200)
   result.lateHistoryAtBottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
 
+  window.openHit('lateSearchResult')
+  result.lateSearchResult = await settle()
+
+  window.filterList('苏白')
+  await focus('lateSearchList')
+  result.lateSearchList = await settle()
+
   window.openHit('recent')
   result.openHit = await settle()
   window.filterList('苏白')
@@ -326,6 +343,14 @@ describe('switching loaded transcripts', () => {
 
   it('returns to the bottom when the rest of history arrives during the scroll suppression window', () => {
     expect(result.lateHistoryAtBottom).toBe(true)
+  })
+
+  it('keeps a late search-result hit visible after history arrives', () => {
+    expect(result.lateSearchResult).toMatchObject({ turn: '第 33 问 苏白', onScreen: true })
+  })
+
+  it('keeps a late list-search hit visible after history arrives', () => {
+    expect(result.lateSearchList).toMatchObject({ turn: '第 33 问 苏白', onScreen: true })
   })
 
   it('keeps an already visible initial-page hit on screen after a rapid round trip', () => {
