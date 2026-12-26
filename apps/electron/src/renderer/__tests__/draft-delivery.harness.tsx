@@ -132,6 +132,9 @@ window.electronAPI = new Proxy(demo, {
 
 // --- User ---------------------------------------------------------------------
 
+// Bound by the Electron main process only for the IME scenarios.
+declare function ime(phase: 'start' | 'commit' | 'replace'): void
+
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 // Longer than the 300 ms typing debounce and the 250 ms panel transition.
 const settle = () => pause(450)
@@ -165,6 +168,15 @@ async function type(text: string) {
   document.execCommand('selectAll')
   document.execCommand(text ? 'insertText' : 'delete', false, text)
   await pause(50)
+}
+// Chromium can place a collapsed caret just after the last text node or inside it.
+const caretAtEnd = () => {
+  const box = textbox()
+  const selection = window.getSelection()
+  if (document.activeElement !== box || !selection?.isCollapsed || !box.contains(selection.anchorNode)) return false
+  const tail = selection.getRangeAt(0).cloneRange()
+  tail.setEnd(box, box.childNodes.length)
+  return tail.toString().replace(/\u200b/g, '') === ''
 }
 const pasteFile = (name: string) => {
   window.dispatchEvent(new CustomEvent('craft:paste-files', {
@@ -322,6 +334,123 @@ async function retryFirstMessage(fromPopover = false) {
     leaked: document.body.innerText.includes('<edit_request>'),
     badge: document.body.innerText.includes('New source'),
   }
+}
+
+async function editDuringSend(outcome: 'accepted' | 'rejected' | 'unknown') {
+  const answer = deferred()
+  host.send = async () => {
+    await answer.promise
+    if (outcome === 'rejected') return { accepted: false, error: 'disk full' }
+    if (outcome === 'unknown') throw new Error('connection lost')
+  }
+  await type('hello')
+  await attach('sent.txt')
+  textbox().focus()
+  pressEnter()
+  await pause(10)
+  document.execCommand('insertText', false, 'wx')
+  document.execCommand('delete')
+  document.execCommand('insertText', false, 'o')
+  await attach('new.txt')
+  await until('first send', () => sent.length)
+  const pending = saved.get('chat')
+  const before = { text: pending?.text, files: pending?.attachments?.map(file => file.name) }
+  answer.resolve()
+  if (outcome !== 'accepted') {
+    const error = outcome === 'rejected' ? 'disk full' : 'connection lost'
+    await until('failed send', () => document.body.innerText.includes(error))
+    return { before, composer: composer(), saved: await savedDraft('chat') }
+  }
+  await settle()
+  const after = composer()
+  const caret = caretAtEnd()
+  const savedAfter = await savedDraft('chat')
+  host.send = async () => {}
+  pressEnter()
+  await until('second send', () => sent.length === 2)
+  return { before, after, caret, saved: savedAfter, sent: sent.map(({ text, files }) => ({ text, files })) }
+}
+
+const continuousText = 'abcdefghijklmnopqrstuvwxyz0123456789!'
+
+async function typeAcrossConfirmation(addition: string, confirmAt: number) {
+  const answer = deferred()
+  host.send = () => answer.promise
+  await type('hello')
+  pressEnter()
+  const first = await until('first send', () => sent[0])
+  for (let i = 0; i < addition.length; i++) {
+    // Deliver the Host event and the next native edit back to back, before
+    // React gets another turn. Each insert fires Chromium's input event.
+    if (i === confirmAt) confirm(first)
+    document.execCommand('insertText', false, addition[i]!)
+    await pause(0)
+  }
+  answer.resolve()
+  await settle()
+  const after = composer()
+  const draft = await savedDraft('chat')
+  pressEnter()
+  const next = await until('next send', () => sent[1])
+  return { composer: after, saved: draft, next: next.text }
+}
+
+async function typeAfterMenu(menu: 'permission' | 'mention') {
+  const answer = deferred()
+  host.send = () => answer.promise
+  if (menu === 'permission') {
+    textbox().focus()
+    const trigger = document.querySelector<HTMLButtonElement>('[data-tutorial="permission-mode-dropdown"]')!
+    trigger.focus()
+    trigger.click()
+    const ask = await until('permission menu', () => document.querySelector<HTMLElement>('[data-tutorial="permission-mode-ask"]'))
+    ask.click()
+    await until('composer refocused', () => !popover() && document.activeElement === textbox())
+    await type('first message')
+  } else {
+    // The test bundle omits CSS. Match the editor's whitespace-pre-wrap so
+    // Chromium keeps the trailing space inserted with the file badge.
+    textbox().style.whiteSpace = 'pre-wrap'
+    await type('@人物')
+    const item = await until('file mention', () =>
+      all('[data-inline-menu] [data-selected]').find(el => el.textContent?.includes('人物')))
+    item.click()
+    await until('file badge', () => textbox().querySelector('[data-mention]'))
+    await settle()
+  }
+  pressEnter()
+  await until('send', () => sent.length)
+  document.execCommand('insertText', false, 'second message')
+  answer.resolve()
+  await settle()
+  document.execCommand('insertText', false, '!')
+  await settle()
+  return { composer: composer(), saved: await savedDraft('chat') }
+}
+
+async function overlappingSends(first: 'plan' | 'composer') {
+  const plan = deferred()
+  const message = deferred()
+  host.send = () => sent.length === 1 ? plan.promise : message.promise
+  await type('shorter please')
+  approvePlan('craft:approve-plan')
+  await until('plan approval', () => sent.length)
+  textbox().focus()
+  window.getSelection()!.collapse(textbox(), textbox().childNodes.length)
+  document.execCommand('insertText', false, ' and faster')
+  await pause(50)
+  pressEnter()
+  await until('composer send', () => sent.length === 2)
+  const [earlier, later] = first === 'plan' ? [plan, message] : [message, plan]
+  earlier.resolve()
+  await settle()
+  later.resolve()
+  await settle()
+  const after = composer()
+  const saved = await savedDraft('chat')
+  pressEnter()
+  await settle()
+  return { after, saved, sent: sent.length, message: sent[1]!.text }
 }
 
 const scenarios: Record<string, () => Promise<unknown>> = {
@@ -709,9 +838,106 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await until('send', () => sent.length)
     await open('elsewhere')
     await open('chat')
-    await type('hello, and more')
+    textbox().focus()
+    window.getSelection()!.collapse(textbox(), textbox().childNodes.length)
+    document.execCommand('insertText', false, ', and more')
     answer.resolve()
     await settle()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  'send: rapid append after enter': () => editDuringSend('accepted'),
+  'send: rejected while typing': () => editDuringSend('rejected'),
+  'send: unknown while typing': () => editDuringSend('unknown'),
+
+  'send: key at confirmation': () => typeAcrossConfirmation('abcZ', 3),
+  'send: confirm early while typing': () => typeAcrossConfirmation(continuousText, 5),
+  'send: confirm midway while typing': () => typeAcrossConfirmation(continuousText, 18),
+  'send: confirm late while typing': () => typeAcrossConfirmation(continuousText, 34),
+
+  'send: caret after permission menu': () => typeAfterMenu('permission'),
+  'send: caret after mention menu': () => typeAfterMenu('mention'),
+
+  async 'send: composition survives confirmation'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    const box = textbox()
+    box.focus()
+    let composing = false
+    box.addEventListener('compositionstart', () => { composing = true })
+    box.addEventListener('compositionend', () => { composing = false })
+    ime('start')
+    await until('active composition', () => composing && box.textContent?.includes('nihao'))
+    answer.resolve()
+    await settle()
+    const active = composing
+    ime('commit')
+    await until('committed composition', () => !composing)
+    await settle()
+    return { active, composer: composer(), saved: await savedDraft('chat'), sent: sent.map(item => item.text) }
+  },
+
+  async 'send: select all and paste'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    textbox().focus()
+    document.execCommand('selectAll')
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'hello world')
+    textbox().dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    answer.resolve()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: select all and compose'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('好的')
+    pressEnter()
+    await until('send', () => sent.length)
+    textbox().focus()
+    document.execCommand('selectAll')
+    ime('start')
+    await until('replacement composition', () => composer().text === 'nihao')
+    ime('replace')
+    await until('committed replacement', () => composer().text === '好的，我知道了')
+    answer.resolve()
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: caret in the addition'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    document.execCommand('insertText', false, 'wold')
+    window.getSelection()!.collapse(textbox().firstChild!, 'hellowo'.length)
+    answer.resolve()
+    await settle()
+    document.execCommand('insertText', false, 'r')
+    await settle()
+    return { composer: composer(), saved: await savedDraft('chat') }
+  },
+
+  async 'send: clear and retype before debounce'() {
+    const answer = deferred()
+    host.send = () => answer.promise
+    await type('hello')
+    pressEnter()
+    await until('send', () => sent.length)
+    await type('')
+    await type('hello world')
+    answer.resolve()
     await settle()
     return { composer: composer(), saved: await savedDraft('chat') }
   },
@@ -786,6 +1012,9 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await settle()
     return { stop: Boolean(button('Stop response')), composer: composer() }
   },
+
+  'plan: overlapping sends, plan first': () => overlappingSends('plan'),
+  'plan: overlapping sends, composer first': () => overlappingSends('composer'),
 
   async 'plan: note sent once'() {
     const answer = deferred()

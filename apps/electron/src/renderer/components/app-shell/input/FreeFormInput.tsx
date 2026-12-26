@@ -45,7 +45,7 @@ import {
 import type { LabelConfig } from '@craft-agent/shared/labels'
 import type { NextMessageSuggestion } from '@craft-agent/shared/protocol'
 import { parseMentions } from '@/lib/mentions'
-import { RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
+import { getCursorPosition, RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import {
   DropdownMenu,
@@ -609,9 +609,9 @@ export function FreeFormInput({
     }
   }, [enabledSourceSlugs])
 
-  // Sync from parent when inputValue changes externally (e.g., switching sessions)
+  // Commit external draft replacements in the same update as the parent.
   const prevInputValueRef = React.useRef(coerceInputText(inputValue))
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (inputValue === undefined) return
     const nextInputValue = coerceInputText(inputValue)
     if (nextInputValue !== prevInputValueRef.current) {
@@ -620,22 +620,39 @@ export function FreeFormInput({
     }
   }, [inputValue])
 
+  const inputRef = React.useRef(input)
+  inputRef.current = input
+  const finishComposition = React.useRef<(() => void) | undefined>(undefined)
+  const endComposition = React.useCallback(() => {
+    // Wait for RichTextInput's bubble handler to publish the committed DOM value.
+    const finish = finishComposition.current
+    finishComposition.current = undefined
+    if (finish) queueMicrotask(finish)
+  }, [])
+  React.useEffect(() => endComposition, [sessionId, endComposition])
+
+  const beforeTextEdit = React.useCallback((element: HTMLDivElement, target?: StaticRange) => {
+    if (sessionId && sessionDrafts?.isClaimed(sessionId)) {
+      sessionDrafts.observeEditStart(sessionId, getCursorPosition(element, 0, target))
+    }
+  }, [sessionDrafts, sessionId])
+
   // Debounced sync to parent (saves draft without blocking typing)
   const syncTimeoutRef = React.useRef<NodeJS.Timeout | null>(null)
   const syncToParent = React.useCallback((value: string) => {
     if (!onInputChange) return
+    inputRef.current = value
+    if (sessionId) sessionDrafts?.observeText(sessionId, value)
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current)
     syncTimeoutRef.current = setTimeout(() => {
       syncTimeoutRef.current = null
       onInputChange(value)
       prevInputValueRef.current = value
     }, 300) // Debounce 300ms
-  }, [onInputChange])
+  }, [onInputChange, sessionDrafts, sessionId])
 
   // Sync immediately on unmount to preserve input across mode switches
   // Also cleanup any pending debounced sync
-  const inputRef = React.useRef(input)
-  inputRef.current = input // Keep ref in sync with state
   const onSubmitRef = React.useRef(onSubmit)
   onSubmitRef.current = onSubmit
 
@@ -2210,6 +2227,11 @@ export function FreeFormInput({
           value={input}
           onChange={handleInputChange}
           onInput={handleRichInput}
+          onBeforeTextEdit={beforeTextEdit}
+          onCompositionStartCapture={() => {
+            if (sessionId) finishComposition.current = sessionDrafts?.beginComposition(sessionId)
+          }}
+          onCompositionEndCapture={endComposition}
           onKeyDown={handleKeyDown}
           inlineSuggestion={inlineSuggestion}
           onPaste={handlePaste}

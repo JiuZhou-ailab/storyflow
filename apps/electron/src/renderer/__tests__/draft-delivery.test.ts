@@ -12,14 +12,36 @@ app.setPath('userData', ${JSON.stringify(join(dir, 'profile'))})
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   const inFreshWindow = async (name, code) => {
+    const started = Date.now()
     const win = new BrowserWindow({ show: false, width: 1300, height: 840,
       webPreferences: { sandbox: true, backgroundThrottling: false, partition: name } })
-    await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
-      query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
-    })
-    const result = await win.webContents.executeJavaScript(code)
-    win.destroy()
-    return result
+    try {
+      await win.loadFile(${JSON.stringify(join(dir, 'index.html'))}, {
+        query: { workspaceId: 'demo-project', ws: 'demo-project', route: 'allSessions/session/chat' },
+      })
+      const ime = name === 'send: composition survives confirmation' || name === 'send: select all and compose'
+      const cdp = win.webContents.debugger
+      if (ime || name.startsWith('send: caret after ')) {
+        // A hidden window needs focus emulation for native blur and composition events.
+        cdp.attach('1.3')
+        await cdp.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      }
+      if (ime) {
+        await cdp.sendCommand('Runtime.addBinding', { name: 'ime' })
+        cdp.on('message', (_, method, params) => {
+          if (method !== 'Runtime.bindingCalled' || params.name !== 'ime') return
+          if (params.payload === 'start') {
+            void cdp.sendCommand('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 })
+          } else {
+            void cdp.sendCommand('Input.insertText', { text: params.payload === 'replace' ? '好的，我知道了' : '你好' })
+          }
+        })
+      }
+      return await win.webContents.executeJavaScript(code)
+    } finally {
+      console.error('[draft-delivery]', name, Date.now() - started, 'ms')
+      if (!win.isDestroyed()) win.destroy()
+    }
   }
   const names = await inFreshWindow('names', 'scenarioNames')
   const results = {}
@@ -84,8 +106,71 @@ test('coming back before the confirmation cannot send the message twice', () => 
 })
 
 test('a draft edited after coming back survives the confirmation', () => {
-  const draft = { text: 'hello, and more', files: [] }
+  const draft = { text: ', and more', files: [] }
   expect(results['send: draft edited after coming back']).toEqual({ composer: draft, saved: draft })
+})
+
+const pendingEdits = { text: 'hellowo', files: ['sent.txt', 'new.txt'] }
+
+test('a fast append and backspace after Enter leave only the addition and keep the caret at the end', () => {
+  const addition = { text: 'wo', files: ['new.txt'] }
+  expect(results['send: rapid append after enter']).toEqual({
+    before: pendingEdits, after: addition, saved: addition, caret: true,
+    sent: [{ text: 'hello', files: ['sent.txt'] }, addition],
+  })
+})
+
+const continuousText = 'abcdefghijklmnopqrstuvwxyz0123456789!'
+test.each([
+  ['key at confirmation', 'abcZ'],
+  ['confirm early while typing', continuousText],
+  ['confirm midway while typing', continuousText],
+  ['confirm late while typing', continuousText],
+])('%s preserves every character on screen, on disk and in the next send', (scenario, text) => {
+  const draft = { text, files: [] }
+  expect(results['send: ' + scenario]).toEqual({ composer: draft, saved: draft, next: text })
+})
+
+test.each(['permission', 'mention'])('confirmation after using the %s menu keeps the caret at the end of the addition', menu => {
+  const draft = { text: 'second message!', files: [] }
+  expect(results['send: caret after ' + menu + ' menu']).toEqual({ composer: draft, saved: draft })
+})
+
+test('confirmation during IME composition keeps the composed text', () => {
+  const draft = { text: '你好', files: [] }
+  expect(results['send: composition survives confirmation']).toEqual({
+    active: true, composer: draft, saved: draft, sent: ['hello'],
+  })
+})
+
+test.each(['rejected', 'unknown'])('send outcome %s preserves edits made while it was pending', outcome => {
+  expect(results['send: ' + outcome + ' while typing']).toEqual({
+    before: pendingEdits, composer: pendingEdits, saved: pendingEdits,
+  })
+})
+
+test.each([
+  ['paste', 'hello world'],
+  ['compose', '好的，我知道了'],
+])('select all and %s keeps a replacement starting with the sent text', (action, text) => {
+  const draft = { text, files: [] }
+  expect(results['send: select all and ' + action]).toEqual({ composer: draft, saved: draft })
+})
+
+test('the next character lands at the live caret within the addition after confirmation', () => {
+  const draft = { text: 'world', files: [] }
+  expect(results['send: caret in the addition']).toEqual({ composer: draft, saved: draft })
+})
+
+test.each(['plan', 'composer'])('overlapping sends clear the draft with %s confirmed first', first => {
+  expect(results['plan: overlapping sends, ' + first + ' first']).toEqual({
+    after: empty, saved: empty, sent: 2, message: 'shorter please and faster',
+  })
+})
+
+test('clearing and retyping inside the debounce keeps the entire replacement', () => {
+  const draft = { text: 'hello world', files: [] }
+  expect(results['send: clear and retype before debounce']).toEqual({ composer: draft, saved: draft })
 })
 
 test('a send refused before it reaches the Host keeps the draft', () => {

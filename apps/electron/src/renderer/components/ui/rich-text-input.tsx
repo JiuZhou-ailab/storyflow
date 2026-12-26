@@ -123,6 +123,8 @@ export interface RichTextInputProps extends Omit<React.HTMLAttributes<HTMLDivEle
   disabled?: boolean
   /** Called when input changes (provides value and cursor position for mention detection) */
   onInput?: (value: string, cursorPosition: number, meta?: RichTextInputChangeMeta) => void
+  /** Read the affected range before Chromium replaces it, including IME and manual paste. */
+  onBeforeTextEdit?: (element: HTMLDivElement, target?: StaticRange) => void
   /** Called on paste */
   onPaste?: (e: React.ClipboardEvent) => void
   /** Called when pasted text exceeds line threshold - should create file attachment */
@@ -328,11 +330,10 @@ export function getTextFromElement(element: HTMLElement): string {
 // Helper: Get cursor position in text model
 // ============================================================================
 
-export function getCursorPosition(element: HTMLElement, fallback: number = 0): number {
+export function getCursorPosition(element: HTMLElement, fallback: number = 0, target?: StaticRange): number {
   const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0) return fallback
-
-  const range = selection.getRangeAt(0)
+  const range = target ?? (selection?.rangeCount ? selection.getRangeAt(0) : undefined)
+  if (!range) return fallback
   // Session switch / innerHTML rebuild can leave a live selection on a foreign
   // or detached node. Mapping it into this editor yields a wrong caret (often 0)
   // and breaks both "/" and "@" menu detection which share this cursor.
@@ -607,6 +608,7 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       onBlur,
       onKeyDown,
       onInput,
+      onBeforeTextEdit,
       onPaste,
       onLongTextPaste,
       ...restProps
@@ -627,8 +629,6 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
     const cursorPositionRef = React.useRef(0)
     const lastMentionSignatureRef = React.useRef('')
     const isInternalUpdate = React.useRef(false)
-    // Pending cursor position to restore after external value update (e.g., after @mention selection)
-    const pendingCursorRef = React.useRef<number | null>(null)
 
     const skillSlugs = React.useMemo(() => skills.map(s => s.slug), [skills])
     const sourceSlugs = React.useMemo(() => sources.map(s => s.config.slug), [sources])
@@ -664,8 +664,6 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
         lastValueRef.current = newValue
       },
       setSelectionRange: (start: number, _end: number) => {
-        // Store pending cursor for when external value sync runs
-        pendingCursorRef.current = start
         cursorPositionRef.current = start
         if (divRef.current) {
           setCursorPosition(divRef.current, start)
@@ -752,11 +750,24 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       onInput?.(newText, cursorPos, meta)
     }, [onChange, onInput, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath])
 
+    // Native beforeinput includes the actual replacement range (e.g. Backspace).
+    // execCommand paste can skip it, and IME updates already own the selection.
+    React.useEffect(() => {
+      const element = divRef.current
+      if (!element || !onBeforeTextEdit) return
+      const beforeInput = (event: InputEvent) => {
+        if (!isComposing.current) onBeforeTextEdit(element, event.getTargetRanges()[0])
+      }
+      element.addEventListener('beforeinput', beforeInput)
+      return () => element.removeEventListener('beforeinput', beforeInput)
+    }, [onBeforeTextEdit])
+
     // Handle composition (IME)
     const handleCompositionStart = React.useCallback(() => {
+      if (divRef.current) onBeforeTextEdit?.(divRef.current)
       isComposing.current = true
       setIsCompositionActive(true)
-    }, [])
+    }, [onBeforeTextEdit])
 
     const handleCompositionEnd = React.useCallback(() => {
       isComposing.current = false
@@ -775,7 +786,7 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
         && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
         && !e.repeat && !isComposing.current && !e.nativeEvent.isComposing) {
         e.preventDefault()
-        pendingCursorRef.current = inlineSuggestion.length
+        cursorPositionRef.current = inlineSuggestion.length
         onChange(inlineSuggestion)
       }
     }, [onKeyDown, onChange, inlineSuggestion, disabled])
@@ -805,8 +816,9 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       // Use execCommand to insert text - this integrates with the browser's
       // native undo stack so CMD+Z works after paste. Manual DOM manipulation
       // (range.insertNode) bypasses the undo history.
+      if (divRef.current) onBeforeTextEdit?.(divRef.current)
       document.execCommand('insertText', false, text)
-    }, [onPaste, onLongTextPaste])
+    }, [onBeforeTextEdit, onPaste, onLongTextPaste])
 
     // Handle focus
     const handleFocus = React.useCallback((e: React.FocusEvent<HTMLDivElement>) => {
@@ -821,12 +833,21 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       onBlur?.(e)
     }, [onBlur])
 
-    // Sync value from props (when parent updates value externally)
-    React.useEffect(() => {
+    // Apply external drafts before the browser can edit the previous DOM.
+    React.useLayoutEffect(() => {
       if (!divRef.current) return
       if (isInternalUpdate.current) return
       if (!isRichTextDomMutationSafe(isComposing.current)) return
       if (lastValueRef.current === safeValue) return
+
+      // When confirmation removes a prefix, follow the live caret in the suffix.
+      // Moving the caret alone doesn't fire input, and rebuilding the DOM loses it.
+      const previous = lastValueRef.current
+      const focused = document.activeElement === divRef.current
+      if (focused && previous.endsWith(safeValue)) {
+        const caret = getCursorPosition(divRef.current, cursorPositionRef.current)
+        cursorPositionRef.current = Math.max(0, caret - (previous.length - safeValue.length))
+      }
 
       // External value change - update content
       lastValueRef.current = safeValue
@@ -835,16 +856,8 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
       const html = textToHTML(safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath)
       divRef.current.innerHTML = html || '<br>'
 
-      // Restore cursor position after innerHTML update.
-      // Only restore if:
-      // 1. We have a pending position from setSelectionRange (explicit programmatic positioning), OR
-      // 2. The element is actually focused (user is actively editing)
-      // This prevents stealing focus during session changes when search is active.
-      if (pendingCursorRef.current !== null || document.activeElement === divRef.current) {
-        const cursorPos = pendingCursorRef.current ?? cursorPositionRef.current ?? safeValue.length
-        setCursorPosition(divRef.current, cursorPos)
-        pendingCursorRef.current = null // Clear after use
-      }
+      // Never steal focus from another control during a draft replacement.
+      if (focused) setCursorPosition(divRef.current, cursorPositionRef.current)
     }, [safeValue, skillSlugs, sourceSlugs, skillBySlug, sourceBySlug, workspaceId, fileLabelByRelativePath])
 
     // Initialize content on mount

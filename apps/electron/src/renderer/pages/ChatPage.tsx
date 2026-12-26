@@ -10,6 +10,7 @@
  */
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
@@ -217,8 +218,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
 
   // Track draft value for this session
   const [inputValue, setInputValue] = React.useState(() => coerceInputText(getDraft(sessionId)))
-  const inputValueRef = React.useRef(inputValue)
-  inputValueRef.current = inputValue
   // An in-flight queue edit can finish after the panel has switched sessions.
   const draftSessionIdRef = React.useRef<string | null>(sessionId)
   React.useLayoutEffect(() => {
@@ -249,13 +248,12 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
   // A confirmed send clears the draft and a rewind replaces it, even if either began in an earlier mount.
   React.useLayoutEffect(() => sessionDrafts.attachView(sessionId, {
     getAttachments: () => attachmentsValueRef.current,
-    show: ({ text, attachments }) => {
-      if (text !== undefined) {
-        setInputValue(text)
-        inputValueRef.current = text
-      }
+    // Finish the replacement through the editor's layout effects before the
+    // next keystroke can land in the pre-confirmation DOM.
+    show: ({ text, attachments }) => flushSync(() => {
+      if (text !== undefined) setInputValue(text)
       if (attachments) showAttachments(attachments)
-    },
+    }),
   }), [sessionDrafts, sessionId, showAttachments])
 
   // Explicit draft injections (deep link, queued-message restore).
@@ -269,7 +267,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
       if (targetId === sessionId) {
         const nextText = coerceInputText(text)
         setInputValue(nextText)
-        inputValueRef.current = nextText
         if (attachments?.length) setAttachmentsValue(current => [...current, ...attachments])
       }
     }
@@ -281,7 +278,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId }: ChatPageProps) {
     const nextText = coerceInputText(value)
     if (draftSessionIdRef.current === sessionId) {
       setInputValue(nextText)
-      inputValueRef.current = nextText
     }
     onInputChange(sessionId, nextText)
   }, [sessionId, onInputChange])
