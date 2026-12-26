@@ -733,6 +733,8 @@ export interface ElectronAPI {
   // Tools settings
   getBrowserToolEnabled(): Promise<boolean>
   setBrowserToolEnabled(enabled: boolean): Promise<void>
+  getBrowserDiagnosticsEnabled(): Promise<boolean>
+  setBrowserDiagnosticsEnabled(enabled: boolean): Promise<void>
 
   // Prompt caching & context
   getExtendedPromptCache(): Promise<boolean>

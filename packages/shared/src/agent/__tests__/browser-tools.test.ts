@@ -107,6 +107,109 @@ describe('executeBrowserToolCommand', () => {
   })
 
   describe('browser_tool', () => {
+    it('hands password and verification input to the user before any fill', async () => {
+      let takeoverCalls = 0
+      let fillCalls = 0
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'site',
+        signals: ['input:password'],
+      })
+      mockFns.requestHumanTakeover = async () => { takeoverCalls += 1 }
+      mockFns.fill = async () => { fillCalls += 1 }
+
+      const result = await executeTool(mockFns, { command: 'fill @e2 secret' })
+
+      expect(result.isError).toBe(true)
+      expect(takeoverCalls).toBe(1)
+      expect(fillCalls).toBe(0)
+      expect(result.output).toContain('paused for user verification')
+    })
+
+    it('blocks every input-capable command while a sensitive page is detected', async () => {
+      const commands = [
+        'click @e1',
+        'click-at 10 10',
+        'drag 1 1 10 10',
+        'fill @e2 safe text',
+        'type safe text',
+        'select @e2 option',
+        'upload @e2 /tmp/fixture.txt',
+        'set-clipboard safe text',
+        'get-clipboard',
+        'paste safe text',
+        'key Enter',
+        'evaluate document.body.innerText',
+        'screenshot',
+        'screenshot-region 10 10 20 20',
+      ]
+      const calls: string[] = []
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'cloudflare',
+        signals: ['dom:cf-turnstile'],
+      })
+      mockFns.requestHumanTakeover = async () => { calls.push('takeover') }
+      mockFns.click = async () => { calls.push('click') }
+      mockFns.setClipboard = async () => { calls.push('clipboard') }
+      mockFns.getClipboard = async () => { calls.push('get-clipboard'); return 'secret' }
+      mockFns.sendKey = async () => { calls.push('key') }
+      mockFns.evaluate = async () => { calls.push('evaluate'); return null }
+      mockFns.clickAt = async () => { calls.push('click-at') }
+      mockFns.drag = async () => { calls.push('drag') }
+      mockFns.fill = async () => { calls.push('fill') }
+      mockFns.type = async () => { calls.push('type') }
+      mockFns.select = async () => { calls.push('select') }
+      mockFns.upload = async () => { calls.push('upload') }
+      mockFns.screenshot = async () => { calls.push('screenshot'); return { imageBuffer: Buffer.from('pixels'), imageFormat: 'jpeg' as const } }
+      mockFns.screenshotRegion = async () => { calls.push('screenshot-region'); return { imageBuffer: Buffer.from('pixels'), imageFormat: 'jpeg' as const } }
+
+      for (const command of commands) {
+        const result = await executeTool(mockFns, { command })
+        expect(result.isError).toBe(true)
+      }
+
+      expect(calls).toEqual(commands.map(() => 'takeover'))
+    })
+
+    it('keeps screenshot usable for a legacy host without challenge detection', async () => {
+      let screenshots = 0
+      const legacyFns = { ...mockFns, detectChallenge: undefined } as unknown as BrowserPaneFns
+      legacyFns.screenshot = async () => {
+        screenshots += 1
+        return { imageBuffer: Buffer.from('pixels'), imageFormat: 'jpeg' as const }
+      }
+
+      const result = await executeTool(legacyFns, { command: 'screenshot' })
+
+      expect(result.isError).not.toBe(true)
+      expect(screenshots).toBe(1)
+      expect(result.image?.mimeType).toBe('image/jpeg')
+    })
+
+    it('does not capture a sensitive challenge page before handing it to the user', async () => {
+      let screenshots = 0
+      mockFns.snapshot = async () => ({
+        url: 'https://example.com/verify',
+        title: 'Verify',
+        nodes: [{ ref: '@e1', role: 'textbox', name: 'One-time code' }],
+      })
+      mockFns.detectChallenge = async () => ({
+        detected: true,
+        provider: 'site',
+        signals: ['input:verification-code'],
+      })
+      mockFns.screenshot = async () => {
+        screenshots += 1
+        return { imageBuffer: Buffer.from('secret screenshot'), imageFormat: 'jpeg' as const }
+      }
+      mockFns.requestHumanTakeover = async () => {}
+
+      await executeTool(mockFns, { command: 'snapshot' })
+
+      expect(screenshots).toBe(0)
+    })
+
     it('returns help text for --help without release hint', async () => {
       const result = await executeTool(mockFns, { command: '--help' })
       expect(result.output).toContain('browser_tool command help')
@@ -338,11 +441,13 @@ describe('executeBrowserToolCommand', () => {
 
     it('detects security challenge after click even when URL does not change', async () => {
       let releaseCalls = 0
-      mockFns.detectChallenge = async () => ({
-        detected: true,
-        provider: 'cloudflare',
-        signals: ['dom:challenge-form'],
-      })
+      let detections = 0
+      mockFns.detectChallenge = async () => {
+        detections += 1
+        return detections === 1
+          ? { detected: false, provider: 'none', signals: [] }
+          : { detected: true, provider: 'cloudflare', signals: ['dom:challenge-form'] }
+      }
       mockFns.releaseControl = async (_instanceId?: string) => {
         releaseCalls += 1
         return { action: 'released' as const, resolvedInstanceId: 'browser-1', affectedIds: ['browser-1'] }
@@ -350,7 +455,7 @@ describe('executeBrowserToolCommand', () => {
 
       const result = await executeTool(mockFns, { command: 'click @e1' })
       expect(releaseCalls).toBe(1)
-      expect(result.output).toContain('security challenge detected (cloudflare)')
+      expect(result.output).toContain('Clicked element @e1 — security challenge detected (cloudflare)')
       expect(result.output).toContain('URL changed: false')
       expect(result.appendReleaseHint).toBe(false)
     })

@@ -111,6 +111,7 @@ export interface BrowserPaneFns {
   evaluate: (expression: string) => Promise<unknown>;
   focusWindow: (instanceId?: string) => Promise<{ instanceId: string; title: string; url: string }>;
   releaseControl: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
+  requestHumanTakeover?: () => Promise<void>;
   closeWindow: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
   hideWindow: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
   listWindows: () => Promise<Array<{

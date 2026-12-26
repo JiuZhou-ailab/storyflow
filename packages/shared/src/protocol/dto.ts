@@ -797,6 +797,7 @@ export interface BrowserInstanceInfo {
   ownerSessionId: string | null
   isVisible: boolean
   agentControlActive: boolean
+  humanTakeoverActive?: boolean
   themeColor: string | null
 }
 

@@ -87,7 +87,7 @@ import type {
 } from '@craft-agent/shared/protocol'
 import { type Message, type StoredAttachment, type ToolDisplayMeta, type TurnMetrics, type TurnUsage, type TypedError } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, selectSpreadMessages, normalizePath } from '@craft-agent/shared/utils'
-import { getCurrentLanguageName } from '@craft-agent/shared/i18n'
+import { getCurrentLanguageName, setupI18n } from '@craft-agent/shared/i18n'
 import { buildNovelSelectionRewritePrompt, sanitizeNovelSelectionReplacement } from '@craft-agent/shared/writing'
 import { loadPiSkillCatalog } from '@craft-agent/shared/skills'
 import { getMiniModel } from '@craft-agent/shared/config'
@@ -658,6 +658,11 @@ export class SessionManager implements ISessionManager {
   }
 
   private browserPaneManager: IBrowserPaneManager | null = null
+  private browserTakeoverTurns = new Map<string, {
+    generation: number
+    interrupted: boolean
+    cancelled: boolean
+  }>()
 
   setEventSink(sink: EventSink): void {
     this.broadcaster.setEventSink(sink)
@@ -665,12 +670,58 @@ export class SessionManager implements ISessionManager {
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
     this.browserPaneManager = bpm
+    bpm.setHumanTakeoverHandler((sessionId, active, options) => this.handleBrowserHumanTakeover(sessionId, active, options))
     bpm.setUploadDirsResolver((sessionId) => {
       const managed = this.sessions.get(sessionId)
       if (!managed || managed.permissionMode === 'safe') return []
       return getWorkspaceAllowedDirs(managed.workspace.id)
     })
     bpm.setSessionPathResolver((sessionId) => this.getSessionPath(sessionId))
+  }
+
+  private async handleBrowserHumanTakeover(sessionId: string, active: boolean, options?: { resume?: boolean }): Promise<void> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+
+    if (active) {
+      if (this.browserTakeoverTurns.has(sessionId)) return
+      const interrupted = managed.isProcessing
+      this.browserTakeoverTurns.set(sessionId, {
+        generation: managed.processingGeneration,
+        interrupted,
+        cancelled: false,
+      })
+      if (interrupted) {
+        managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+      }
+      const i18n = setupI18n()
+      this.sendEvent({
+        type: 'info',
+        sessionId,
+        message: i18n.t('browser.humanTakeoverActive'),
+        level: 'info',
+      }, managed.workspace.id)
+      return
+    }
+
+    const takeover = this.browserTakeoverTurns.get(sessionId)
+    this.browserTakeoverTurns.delete(sessionId)
+    if (!takeover || options?.resume === false || !takeover.interrupted || takeover.cancelled) return
+    await managed.agent?.waitForNativeTurn?.()
+    if (!this.sessions.has(sessionId)
+      || managed.isProcessing
+      || managed.processingGeneration !== takeover.generation
+      || managed.stopRequested) return
+    await this.sendMessage(
+      sessionId,
+      setupI18n().t('browser.continueAfterTakeover'),
+      [],
+      [],
+      {
+        hideUserMessage: true,
+        oneTimeContext: setupI18n().t('browser.takeoverSafetyContext'),
+      },
+    )
   }
 
   /** Returns a strictly increasing timestamp (ms). When Date.now() collides with
@@ -1491,6 +1542,7 @@ export class SessionManager implements ISessionManager {
     for (const managed of sessions) {
       try {
         this.broadcaster.clearSessionDeltas(managed.id)
+        this.browserTakeoverTurns.delete(managed.id)
         this.clearAdminRememberApprovalsForSession(managed.id)
         this.clearPendingPermissionRequestsForSession(managed.id)
         this.cancelPendingUserQuestionsForSession(managed.id)
@@ -3305,6 +3357,7 @@ export class SessionManager implements ISessionManager {
     }
 
     this.broadcaster.clearSessionDeltas(sessionId)
+    this.browserTakeoverTurns.delete(sessionId)
     this.clearAdminRememberApprovalsForSession(sessionId)
     this.clearPendingPermissionRequestsForSession(sessionId)
     this.cancelPendingUserQuestionsForSession(sessionId)
@@ -3426,6 +3479,10 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
+    }
+    if (!options?.hideUserMessage) {
+      const takeover = this.browserTakeoverTurns.get(sessionId)
+      if (takeover) takeover.cancelled = true
     }
 
     const acceptSpan = perf.span('session.sendMessage.accept', {
@@ -4161,6 +4218,8 @@ export class SessionManager implements ISessionManager {
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed || (!managed.isProcessing && !this.failedQueueStops.has(managed))) return
+    const takeover = this.browserTakeoverTurns.get(sessionId)
+    if (takeover) takeover.cancelled = true
     const generation = managed.processingGeneration
     let publication: Promise<void> | undefined
     while ((publication = this.queuedMessagePublications.get(managed))) {

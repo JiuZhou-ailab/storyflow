@@ -345,6 +345,8 @@ export const RPC_CHANNELS = {
   tools: {
     GET_BROWSER_TOOL_ENABLED: 'tools:getBrowserToolEnabled',
     SET_BROWSER_TOOL_ENABLED: 'tools:setBrowserToolEnabled',
+    GET_BROWSER_DIAGNOSTICS_ENABLED: 'tools:getBrowserDiagnosticsEnabled',
+    SET_BROWSER_DIAGNOSTICS_ENABLED: 'tools:setBrowserDiagnosticsEnabled',
   },
   caching: {
     GET_EXTENDED_PROMPT_CACHE: 'caching:getExtendedPromptCache',

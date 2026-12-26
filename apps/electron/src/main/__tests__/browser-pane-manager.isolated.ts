@@ -516,6 +516,9 @@ describe('BrowserPaneManager', () => {
   })
 
   it('checks all upload paths against the bound session before sending any to CDP', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(41)
+    await sync(41, true, 'session-a')
     const id = manager.createForSession('session-a')
     const instance = (manager as any).instances.get(id)
     const send = instance.cdp.setFileInputFiles = mock(async () => ({}))
@@ -527,8 +530,7 @@ describe('BrowserPaneManager', () => {
     expect(send).not.toHaveBeenCalled()
     await manager.uploadFile(id, '@e1', [file])
     expect(send).toHaveBeenCalledWith('@e1', [file])
-    manager.bindSession(id, 'session-b')
-    await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
+    expect(() => manager.bindSession(id, 'session-b')).toThrow('different session')
     manager.unbindSession(id)
     await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
     expect(send).toHaveBeenCalledTimes(1)
@@ -801,7 +803,10 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()[0].ownerType).toBe('manual')
   })
 
-  it('createForSession returns canonical bound instance', () => {
+  it('createForSession returns canonical sidebar instance', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(42)
+    await sync(42, true, 'sess-1')
     const id1 = manager.createForSession('sess-1')
     const id2 = manager.createForSession('sess-1')
     const info = manager.listInstances()[0]
@@ -812,23 +817,59 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()).toHaveLength(1)
   })
 
-  it('getOrCreateForSession reuses existing instance', () => {
+  it('refuses to create an independent window when the sidebar guest is unavailable', () => {
+    expect(() => manager.createForSession('sidebar-required')).toThrow(/sidebar/i)
+    expect(createdWindows).toHaveLength(0)
+  })
+
+  it('getOrCreateForSession requests a sidebar guest without creating a window', () => {
     const id1 = manager.getOrCreateForSession('sess-1')
     const id2 = manager.getOrCreateForSession('sess-1')
     expect(id1).toBe(id2)
-    expect(manager.listInstances()).toHaveLength(1)
+    expect(id1).toBe('sidebar-pending-sess-1')
+    expect(manager.listInstances()).toHaveLength(0)
   })
 
-  it('createForSession reuses an unbound manual window before creating new', () => {
+  it('waitForSessionInstance requests the sidebar guest before waiting', async () => {
+    const states: any[] = []
+    manager.onStateChange(info => states.push(info))
+    const pending = manager.waitForSessionInstance('wait-session', 20)
+    expect(states).toContainEqual(expect.objectContaining({
+      id: 'sidebar-pending-wait-session',
+      boundSessionId: 'wait-session',
+      agentControlActive: true,
+    }))
+    await expect(pending).rejects.toThrow('sidebar browser')
+    expect(createdWindows).toHaveLength(0)
+  })
+
+  it('does not classify ordinary password text or links as a security challenge', async () => {
+    const { attach, sync } = setupSidebar()
+    const page = attach(61)
+    await sync(61, true, 'ordinary-page')
+    const instance = manager.getInstance('sidebar-61')!
+    page.executeJavaScript.mockResolvedValueOnce([])
+    instance.cdp.getAccessibilitySnapshot = mock(async () => ({
+      url: 'https://example.com/article',
+      title: 'Password recovery guide',
+      nodes: [
+        { ref: '@e1', role: 'link', name: 'Forgot password?' },
+        { ref: '@e2', role: 'staticText', name: 'This article explains password managers and verification codes.' },
+        { ref: '@e3', role: 'button', name: 'Read more' },
+      ],
+    }))
+    const result = await manager.detectSecurityChallenge('sidebar-61')
+    expect(result.detected).toBe(false)
+    expect(result.signals).toEqual([])
+  })
+
+  it('createForSession never reuses an independent manual window', () => {
     manager.createInstance('manual-1')
 
-    const id = manager.createForSession('sess-reuse')
-
-    expect(id).toBe('manual-1')
+    expect(() => manager.createForSession('sess-reuse')).toThrow(/sidebar/i)
     const info = manager.listInstances()[0]
-    expect(info.ownerType).toBe('session')
-    expect(info.ownerSessionId).toBe('sess-reuse')
-    expect(info.boundSessionId).toBe('sess-reuse')
+    expect(info.id).toBe('manual-1')
+    expect(info.ownerType).toBe('manual')
     expect(manager.listInstances()).toHaveLength(1)
   })
 
@@ -1479,6 +1520,17 @@ describe('BrowserPaneManager', () => {
       expect(instance.nativeOverlayView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 0, height: 0 })
     })
 
+    it('keeps human takeover active when the agent turn finishes', async () => {
+      const { attach, sync } = setupSidebar()
+      attach(31)
+      await sync(31, true, 'sess-takeover')
+      await manager.setHumanTakeover('sess-takeover', true)
+      await manager.clearVisualsForSession('sess-takeover')
+      expect(manager.isHumanTakeoverActive('sess-takeover')).toBe(true)
+      await manager.setHumanTakeover('sess-takeover', false)
+      expect(manager.isHumanTakeoverActive('sess-takeover')).toBe(false)
+    })
+
     it('setAgentControl ignores unbound sessions', () => {
       manager.createInstance('ac-7')
 
@@ -1499,6 +1551,28 @@ describe('BrowserPaneManager', () => {
       expect(instance.agentControl).toBeNull()
       expect(instance.nativeOverlayView.webContents.executeJavaScript).not.toHaveBeenCalled()
     })
+  })
+
+  it('clears takeover through the handler when the owned webpage is destroyed', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(32)
+    await sync(32, true, 'sess-close-takeover')
+    const changes: Array<{ sessionId: string; active: boolean; options?: { resume?: boolean } }> = []
+    manager.setHumanTakeoverHandler((sessionId, active, options) => {
+      changes.push({ sessionId, active, options })
+    })
+    await manager.setHumanTakeover('sess-close-takeover', true)
+    manager.destroyInstance('sidebar-32')
+    expect(changes).toEqual([
+      { sessionId: 'sess-close-takeover', active: true, options: undefined },
+      { sessionId: 'sess-close-takeover', active: false, options: { resume: false } },
+    ])
+    expect(manager.isHumanTakeoverActive('sess-close-takeover')).toBe(false)
+    attach(33)
+    await sync(33, true, 'sess-close-takeover')
+    await manager.setHumanTakeover('sess-close-takeover', true)
+    expect(manager.isHumanTakeoverActive('sess-close-takeover')).toBe(true)
+    expect(changes.filter(change => change.active)).toHaveLength(2)
   })
 
   describe('failed interaction tracking', () => {

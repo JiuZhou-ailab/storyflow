@@ -131,6 +131,7 @@ export default function AppSettingsPage() {
 
   // Tools state
   const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
+  const [browserDiagnosticsEnabled, setBrowserDiagnosticsEnabled] = useState(false)
 
   // Proxy state
   const [proxyForm, setProxyForm] = useState<ProxyFormState>(EMPTY_PROXY_FORM)
@@ -155,6 +156,7 @@ export default function AppSettingsPage() {
   const notifications = useSettingRead(() => window.electronAPI.getNotificationsEnabled(), setNotificationsEnabled)
   const power = useSettingRead(() => window.electronAPI.getKeepAwakeWhileRunning(), setKeepAwakeEnabled)
   const browser = useSettingRead(() => window.electronAPI.getBrowserToolEnabled(), setBrowserToolEnabled)
+  const browserDiagnostics = useSettingRead(() => window.electronAPI.getBrowserDiagnosticsEnabled(), setBrowserDiagnosticsEnabled)
   const proxy = useSettingRead(() => window.electronAPI.getNetworkProxySettings(), settings => {
     const form = toProxyFormState(settings)
     setProxyForm(form)
@@ -174,6 +176,11 @@ export default function AppSettingsPage() {
   const handleBrowserToolEnabledChange = useCallback(async (enabled: boolean) => {
     setBrowserToolEnabled(enabled)
     await window.electronAPI.setBrowserToolEnabled(enabled)
+  }, [])
+
+  const handleBrowserDiagnosticsEnabledChange = useCallback(async (enabled: boolean) => {
+    setBrowserDiagnosticsEnabled(enabled)
+    await window.electronAPI.setBrowserDiagnosticsEnabled(enabled)
   }, [])
 
   // Proxy handlers
@@ -243,6 +250,14 @@ export default function AppSettingsPage() {
                       description={t("settings.tools.builtInBrowserDesc")}
                       checked={browserToolEnabled}
                       onCheckedChange={handleBrowserToolEnabledChange}
+                    />
+                  )}
+                  {browserDiagnostics(t("settings.tools.browserDiagnostics"),
+                    <SettingsToggle
+                      label={t("settings.tools.browserDiagnostics")}
+                      description={t("settings.tools.browserDiagnosticsDesc")}
+                      checked={browserDiagnosticsEnabled}
+                      onCheckedChange={handleBrowserDiagnosticsEnabledChange}
                     />
                   )}
                 </SettingsCard>

@@ -93,6 +93,11 @@ export interface BrowserWaitResult {
   detail: string
 }
 
+export interface HumanTakeoverChangeOptions {
+  /** False when the browser was closed or the session was deleted. */
+  resume?: boolean
+}
+
 export interface BrowserKeyArgs {
   key: string
   modifiers?: Array<'shift' | 'control' | 'alt' | 'meta'>
@@ -158,6 +163,14 @@ export interface IBrowserPaneManager {
 
   /** Activate or update the agent control overlay for a session */
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void
+  /** Wire user browser takeover to the active session runtime. */
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void
+  /** Pause or resume browser automation for a session after a user takeover. */
+  setHumanTakeover(sessionId: string, active: boolean): Promise<void>
+  /** Whether browser automation is currently paused for user takeover. */
+  isHumanTakeoverActive(sessionId: string): boolean
+  /** Wait for the renderer to mount a sidebar guest for this session. */
+  waitForSessionInstance(sessionId: string, timeoutMs?: number): Promise<string>
 
   // -- Instance management -------------------------------------------------
 

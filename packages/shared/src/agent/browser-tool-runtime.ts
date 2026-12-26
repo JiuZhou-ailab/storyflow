@@ -7,6 +7,7 @@ import type {
   BrowserScreenshotRegionArgs,
   BrowserWaitArgs,
 } from './browser-tools.ts';
+import { setupI18n } from '../i18n';
 
 export interface BrowserCommandImage {
   data: string;
@@ -342,11 +343,39 @@ function formatLifecycleResultLine(result: BrowserLifecycleActionResult): string
   ].filter(Boolean).join(', ');
 }
 
+async function handoffForHuman(fns: BrowserPaneFns): Promise<void> {
+  if (fns.requestHumanTakeover) {
+    await fns.requestHumanTakeover()
+    return
+  }
+  // Compatibility for non-desktop hosts that only implement the legacy overlay API.
+  await fns.releaseControl()
+}
+
+async function ensureSafeAutomation(fns: BrowserPaneFns): Promise<void> {
+  // Older/non-desktop hosts may not expose challenge detection. Keep those
+  // hosts compatible while desktop hosts fail closed for every detected
+  // challenge, including Cloudflare and other human-verification signals.
+  if (typeof fns.detectChallenge !== 'function') return
+  const challenge = await fns.detectChallenge()
+  if (!challenge.detected) return;
+  await handoffForHuman(fns);
+  throw new Error(`${setupI18n().t('browser.securityChallengeDetected', { provider: challenge.provider })} ${setupI18n().t('browser.securityChallengePaused')}`);
+}
+
 const NAVIGATION_COMMANDS = new Set([
   'navigate',
   'click',
   'back',
   'forward',
+]);
+
+// Commands that can inject input, trigger page code, or expose page pixels are
+// all stopped by the same challenge gate before they reach a browser primitive.
+const SENSITIVE_PAGE_COMMANDS = new Set([
+  'click', 'click-at', 'drag', 'fill', 'type', 'select', 'upload',
+  'set-clipboard', 'get-clipboard', 'paste', 'screenshot', 'screenshot-region',
+  'key', 'evaluate',
 ]);
 
 function decodeEscapes(input: string): string {
@@ -705,6 +734,11 @@ async function executeSingleCommand(args: {
   }
 
   const { fns } = args;
+  const i18n = setupI18n();
+
+  if (SENSITIVE_PAGE_COMMANDS.has(cmd)) {
+    await ensureSafeAutomation(fns);
+  }
 
   if (cmd === 'open') {
     const foreground = parts.includes('--foreground') || parts.includes('-f');
@@ -756,19 +790,24 @@ async function executeSingleCommand(args: {
     const result = await fns.navigate(url);
     const elapsedMs = Date.now() - started;
     const after = await getPageMetrics(fns);
-    const failed = await fns.getNetworkLogs({ limit: 200, status: 'failed' });
+    let failed: Awaited<ReturnType<BrowserPaneFns['getNetworkLogs']>> = [];
+    try {
+      failed = await fns.getNetworkLogs({ limit: 200, status: 'failed' });
+    } catch {
+      // Network diagnostics are optional and disabled by default.
+    }
 
     // Check for security challenge after navigation
     const challenge = await fns.detectChallenge();
     if (challenge.detected) {
-      await fns.releaseControl();
+      await handoffForHuman(fns);
       return {
         output: [
-          `Security verification detected (${challenge.provider}).`,
-          `Signals: ${challenge.signals.join(', ')}`,
+          i18n.t('browser.securityChallengeDetected', { provider: challenge.provider }),
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           `URL: ${result.url}`,
           '',
-          'Browser shown — please complete the verification check.',
+          i18n.t('browser.securityChallengeShown'),
           'After verification, run "snapshot" to continue.',
         ].join('\n'),
         appendReleaseHint: false,
@@ -820,47 +859,40 @@ async function executeSingleCommand(args: {
 
     const actionableCount = countActionableNodes(snapshot.nodes);
     const nearEmpty = snapshot.nodes.length === 0 || actionableCount <= 2;
+    const challenge = await fns.detectChallenge();
 
-    if (nearEmpty) {
-      // Check if sparse/empty snapshot is caused by a security challenge
-      const challenge = await fns.detectChallenge();
-      if (challenge.detected) {
-        await fns.releaseControl();
-
-        // Auto-take screenshot for visual confirmation
-        let screenshotImage: BrowserCommandImage | undefined;
+    if (challenge.detected) {
+      // Capture before handing control to the user because automation is paused immediately.
+      let screenshotImage: BrowserCommandImage | undefined;
+      const sensitiveChallenge = challenge.signals.some(signal => /credential|password|verification-code|human-verification/i.test(signal));
+      if (!sensitiveChallenge) {
         try {
           const screenshotResult = await fns.screenshot({ format: 'jpeg' });
           const buf = screenshotResult.imageBuffer;
           if (buf && buf.length > 0) {
-            screenshotImage = {
-              data: buf.toString('base64'),
-              mimeType: 'image/jpeg',
-              sizeBytes: buf.length,
-            };
+            screenshotImage = { data: buf.toString('base64'), mimeType: 'image/jpeg', sizeBytes: buf.length };
           }
         } catch {
-          // Screenshot failure shouldn't block the challenge warning
+          // A screenshot is best effort and must not delay the user handoff.
         }
-
-        const challengeLines = [
-          `Security verification detected (${challenge.provider}).`,
-          `Signals: ${challenge.signals.join(', ')}`,
+      }
+      await handoffForHuman(fns);
+      return {
+        output: [
+          i18n.t('browser.securityChallengeDetected', { provider: challenge.provider }),
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           `URL: ${snapshot.url}`,
           '',
           `Detected only ${actionableCount} actionable element(s) out of ${snapshot.nodes.length} accessibility nodes.`,
-          'This is consistent with a security challenge page blocking normal interaction.',
-          'Browser shown — please complete the verification check.',
-          'After verification, run "snapshot" to continue.',
-        ];
+          i18n.t('browser.securityChallengeShownSensitive'),
+          i18n.t('browser.securityChallengeReturn'),
+        ].join('\n'),
+        appendReleaseHint: false,
+        image: screenshotImage,
+      };
+    }
 
-        return {
-          output: challengeLines.join('\n'),
-          appendReleaseHint: false,
-          image: screenshotImage,
-        };
-      }
-
+    if (nearEmpty) {
       if (snapshot.nodes.length === 0) {
         lines.push('');
         lines.push('No accessibility elements were detected on this view.');
@@ -944,14 +976,14 @@ async function executeSingleCommand(args: {
     // Check challenge after click regardless of URL change (same-URL challenges are common)
     const challenge = await fns.detectChallenge();
     if (challenge.detected) {
-      await fns.releaseControl();
+      await handoffForHuman(fns);
       return {
         output: [
-          `Clicked element ${ref} — security challenge detected (${challenge.provider}).`,
+          i18n.t('browser.securityChallengeClicked', { ref, provider: challenge.provider }),
           `URL changed: ${urlChanged}`,
-          `Signals: ${challenge.signals.join(', ')}`,
+          i18n.t('browser.securityChallengeSignals', { signals: challenge.signals.join(', ') }),
           '',
-          'Browser shown — please complete the verification check.',
+          i18n.t('browser.securityChallengeShown'),
           'After verification, run "snapshot" to continue.',
         ].join('\n'),
         appendReleaseHint: false,

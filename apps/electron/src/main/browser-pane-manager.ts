@@ -26,6 +26,7 @@ import {
   type BrowserInstanceInfo,
 } from '../shared/types'
 import { DEFAULT_THEME, loadAppTheme } from '@craft-agent/shared/config'
+import { setupI18n } from '@craft-agent/shared/i18n'
 import { getBrowserLiveFxCornerRadii } from '../shared/browser-live-fx'
 import type { IBrowserPaneManager } from '@craft-agent/server-core/handlers'
 
@@ -202,6 +203,7 @@ type BrowserInstance = BrowserSurface & {
   pendingShowToken: number
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
+  humanTakeover: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -353,6 +355,12 @@ interface LastBrowserAction {
   timestamp: number
 }
 
+interface PendingSidebarWaiter {
+  resolve: (instanceId: string) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
 let instanceCounter = 0
 
 export class BrowserPaneManager implements IBrowserPaneManager {
@@ -371,6 +379,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private windowManager: WindowManager | null = null
   private uploadDirsForSession?: (sessionId: string) => string[]
   private sessionPathResolver: ((sessionId: string) => string | null) | null = null
+  private humanTakeoverHandler: ((sessionId: string, active: boolean, options?: { resume?: boolean }) => Promise<void> | void) | null = null
+  private pendingSidebarSessions = new Set<string>()
+  private pendingAgentControls = new Map<string, AgentControlState>()
+  private sidebarWaiters = new Map<string, Set<PendingSidebarWaiter>>()
 
   setWindowManager(windowManager: WindowManager): void {
     this.windowManager = windowManager
@@ -382,6 +394,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   setSessionPathResolver(fn: (sessionId: string) => string | null): void {
     this.sessionPathResolver = fn
+  }
+
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: { resume?: boolean }) => Promise<void> | void): void {
+    this.humanTakeoverHandler = handler
   }
 
   onStateChange(callback: (info: BrowserInstanceInfo) => void): void {
@@ -425,6 +441,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       pendingShowToken: 0,
       lastAction: null,
       agentControl: null,
+      humanTakeover: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -498,8 +515,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         guest.selected = command.selected
         instance.boundSessionId = command.selected ? command.sessionId : null
         instance.isVisible = command.selected && command.visible
+        const pendingControl = this.pendingAgentControls.get(command.sessionId)
+        if (pendingControl) {
+          instance.agentControl = pendingControl
+          this.pendingAgentControls.delete(command.sessionId)
+        }
         this.instances.set(instance.id, instance)
+        this.pendingSidebarSessions.delete(command.sessionId)
+        this.resolveSidebarWaiters(command.sessionId, instance.id)
+        if (instance.agentControl) this.reapplyAgentControlVisual(instance)
         this.emitStateChange(instance)
+        guest.send({ type: 'takeover', active: instance.humanTakeover })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
         await this.navigate(instance.id, command.url)
@@ -508,6 +534,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
         await this.navigate(target, url)
+      } else if (command.type === 'takeover') {
+        if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
+        await this.setHumanTakeover(instance.ownerSessionId, command.active)
       }
     })
   }
@@ -1881,6 +1910,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         if (document.querySelector('#turnstile-wrapper')) signals.push('dom:turnstile-wrapper');
         if (document.querySelector('.cf-turnstile')) signals.push('dom:cf-turnstile');
         if (document.querySelector('iframe[src*="challenges.cloudflare.com"]')) signals.push('dom:cf-challenge-iframe');
+        if (document.querySelector('.g-recaptcha, iframe[src*="recaptcha" i], .h-captcha, iframe[src*="hcaptcha" i]')) signals.push('dom:human-verification-widget');
+        const sensitiveInput = Array.from(document.querySelectorAll('input, textarea')).find((element) => {
+          const input = element;
+          if (input.disabled || input.getClientRects().length === 0) return false;
+          const attrs = [input.getAttribute('type'), input.getAttribute('autocomplete'), input.getAttribute('name'), input.id, input.getAttribute('aria-label'), input.getAttribute('placeholder')].filter(Boolean).join(' ');
+          return /(^|[\\s_-])(password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|验证码|短信验证码)(?=$|[\\s_-])/i.test(attrs);
+        });
+        if (sensitiveInput) {
+          const type = sensitiveInput.getAttribute('type')?.toLowerCase();
+          signals.push(type === 'password' || /password|passcode/i.test(sensitiveInput.getAttribute('autocomplete') ?? '') ? 'input:password' : 'input:verification-code');
+        }
         return signals;
       })()`) as string[]
 
@@ -1902,8 +1942,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         return actionableRoles.has(role) && !node.disabled
       }).length
 
-      if (snapshot.nodes.length > 0 && actionableCount <= 2) {
+      // Sparse accessibility trees occur on ordinary landing pages. Treat the
+      // near-empty shape as evidence only when another challenge signal is
+      // already present, so page copy such as “forgot password” cannot pause AI.
+      if (snapshot.nodes.length > 0 && actionableCount <= 2 && signals.length > 0) {
         signals.push(`ax:near-empty(${actionableCount}/${snapshot.nodes.length})`)
+      }
+      if (snapshot.nodes.some(node => {
+        const role = (node.role ?? '').toLowerCase();
+        return (role === 'textbox' || role === 'searchbox')
+          && /password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|验证码|短信验证码/i.test(`${node.name} ${node.description ?? ''}`);
+      })) {
+        signals.push('ax:credential-or-human-verification')
       }
     } catch {
       // AX snapshot can fail transiently during navigation; ignore
@@ -1987,42 +2037,73 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return null
   }
 
-  private findReusableUnboundInstance(): BrowserInstance | null {
-    const unbound = Array.from(this.instances.values()).filter(i => !i.guest && i.boundSessionId === null && i.ownerType === 'manual')
-    if (unbound.length === 0) return null
+  private getSidebarForSession(sessionId: string): BrowserInstance | undefined {
+    return this.selectedGuest(sessionId) ?? Array.from(this.instances.values()).find(instance =>
+      !!instance.guest && instance.ownerSessionId === sessionId,
+    )
+  }
 
-    // Prefer visible windows first, then fall back to first available.
-    return unbound.find(i => i.isVisible) ?? unbound[0]
+  private requestSidebarForSession(sessionId: string): void {
+    if (this.getSidebarForSession(sessionId)) return
+    this.pendingSidebarSessions.add(sessionId)
+    this.stateChangeCallback?.({
+      id: `sidebar-pending-${sessionId}`,
+      url: 'about:blank',
+      title: 'New Tab',
+      favicon: null,
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      boundSessionId: sessionId,
+      ownerType: 'session',
+      ownerSessionId: sessionId,
+      isVisible: true,
+      agentControlActive: true,
+      humanTakeoverActive: false,
+      themeColor: null,
+    })
+  }
+
+  private resolveSidebarWaiters(sessionId: string, instanceId: string): void {
+    const waiters = this.sidebarWaiters.get(sessionId)
+    if (!waiters) return
+    this.sidebarWaiters.delete(sessionId)
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(instanceId)
+    }
+  }
+
+  waitForSessionInstance(sessionId: string, timeoutMs = 5_000): Promise<string> {
+    const existing = this.getSidebarForSession(sessionId)
+    if (existing) return Promise.resolve(existing.id)
+    this.requestSidebarForSession(sessionId)
+    return new Promise<string>((resolve, reject) => {
+      const waiter: PendingSidebarWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const waiters = this.sidebarWaiters.get(sessionId)
+          waiters?.delete(waiter)
+          if (waiters?.size === 0) this.sidebarWaiters.delete(sessionId)
+          reject(new Error(setupI18n().t('browser.sidebarNotReady')))
+        }, timeoutMs),
+      }
+      const waiters = this.sidebarWaiters.get(sessionId) ?? new Set<PendingSidebarWaiter>()
+      waiters.add(waiter)
+      this.sidebarWaiters.set(sessionId, waiters)
+    })
   }
 
   createForSession(sessionId: string, options?: { show?: boolean }): string {
-    const existing = this.getBoundForSession(sessionId)
+    const existing = this.getSidebarForSession(sessionId)
     if (existing) {
-      const instance = this.instances.get(existing)
-      if (instance?.guest && !instance.boundSessionId) instance.boundSessionId = sessionId
       if (options?.show) {
-        this.focus(existing)
+        this.focus(existing.id)
       }
-      return existing
+      return existing.id
     }
-
-    // Reuse an unbound/manual window before creating a new one.
-    // This helps agents avoid unnecessary browser window sprawl.
-    const reusable = this.findReusableUnboundInstance()
-    if (reusable) {
-      this.bindSession(reusable.id, sessionId)
-      if (options?.show) {
-        this.focus(reusable.id)
-      }
-      mainLog.info(`[browser-pane] Reused unbound instance ${reusable.id} for session ${sessionId}`)
-      return reusable.id
-    }
-
-    return this.createInstance(undefined, {
-      show: options?.show ?? false,
-      ownerType: 'session',
-      ownerSessionId: sessionId,
-    })
+    throw new Error('Sidebar browser is not ready for this session. Open the Browser tab and try again.')
   }
 
   focusBoundForSession(sessionId: string): string {
@@ -2032,7 +2113,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   getOrCreateForSession(sessionId: string): string {
-    return this.createForSession(sessionId, { show: false })
+    const existing = this.getSidebarForSession(sessionId)
+    if (existing) return existing.id
+    this.requestSidebarForSession(sessionId)
+    return `sidebar-pending-${sessionId}`
   }
 
   getBoundInstanceId(sessionId: string): string | null {
@@ -2059,6 +2143,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async clearVisualsForSession(sessionId: string): Promise<void> {
+    this.pendingAgentControls.delete(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId || instance.agentControl?.sessionId === sessionId) {
         instance.agentControl = null
@@ -2292,6 +2377,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     this.destroyingIds.delete(instance.id)
+    if (instance.humanTakeover && instance.ownerSessionId) {
+      void this.humanTakeoverHandler?.(instance.ownerSessionId, false, { resume: false })
+    }
+    if (instance.ownerSessionId) {
+      this.pendingAgentControls.delete(instance.ownerSessionId)
+    }
     runCleanup('closePopupsForParent', () => this.closePopupsForParent(instance.id, 'parent_destroy'))
     runCleanup('applyAgentControlLock', () => this.applyAgentControlLock(instance, false))
     runCleanup('updateNativeOverlayState', () => this.updateNativeOverlayState(instance))
@@ -2614,7 +2705,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void {
     const target = this.getBoundForSession(sessionId)
     const instance = target && this.instances.get(target)
-    if (!instance) return
+    if (!instance) {
+      this.pendingAgentControls.set(sessionId, { active: true, sessionId, ...meta })
+      this.requestSidebarForSession(sessionId)
+      return
+    }
     instance.agentControl = {
       active: true,
       sessionId,
@@ -2628,6 +2723,30 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.emitStateChange(instance)
 
     mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
+  }
+
+  async setHumanTakeover(sessionId: string, active: boolean): Promise<void> {
+    const affected = Array.from(this.instances.values()).filter(instance =>
+      instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId,
+    )
+    for (const instance of affected) {
+      instance.humanTakeover = active
+      if (active && instance.agentControl?.active) {
+        instance.agentControl = null
+        this.applyAgentControlLock(instance, false)
+        this.updateNativeOverlayState(instance)
+      }
+      if (instance.guest) instance.guest.send({ type: 'takeover', active })
+      this.emitStateChange(instance)
+    }
+    await this.humanTakeoverHandler?.(sessionId, active)
+  }
+
+  isHumanTakeoverActive(sessionId: string): boolean {
+    return Array.from(this.instances.values()).some(instance =>
+      instance.humanTakeover
+      && (instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId),
+    )
   }
 
   /**
@@ -3418,6 +3537,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       ownerSessionId: instance.ownerSessionId,
       isVisible: instance.isVisible,
       agentControlActive: !!instance.agentControl?.active,
+      humanTakeoverActive: instance.humanTakeover,
       themeColor: instance.themeColor,
     }
   }

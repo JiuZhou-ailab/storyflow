@@ -54,6 +54,8 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.settings.SET_DEFAULT_THINKING_LEVEL,
   RPC_CHANNELS.tools.GET_BROWSER_TOOL_ENABLED,
   RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED,
+  RPC_CHANNELS.tools.GET_BROWSER_DIAGNOSTICS_ENABLED,
+  RPC_CHANNELS.tools.SET_BROWSER_DIAGNOSTICS_ENABLED,
   RPC_CHANNELS.settings.GET_NETWORK_PROXY,
   RPC_CHANNELS.settings.GET_FREE_STORAGE,
   RPC_CHANNELS.settings.SET_FREE_STORAGE,
@@ -410,6 +412,16 @@ export function registerSettingsHandlers(server: RpcServer, deps: HandlerDeps): 
   server.handle(RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED, async (_ctx, enabled: boolean) => {
     const { setBrowserToolEnabled } = await import('@craft-agent/shared/config/storage')
     setBrowserToolEnabled(enabled)
+  })
+
+  server.handle(RPC_CHANNELS.tools.GET_BROWSER_DIAGNOSTICS_ENABLED, async () => {
+    const { getBrowserDiagnosticsEnabled } = await import('@craft-agent/shared/config/storage')
+    return getBrowserDiagnosticsEnabled()
+  })
+
+  server.handle(RPC_CHANNELS.tools.SET_BROWSER_DIAGNOSTICS_ENABLED, async (_ctx, enabled: boolean) => {
+    const { setBrowserDiagnosticsEnabled } = await import('@craft-agent/shared/config/storage')
+    setBrowserDiagnosticsEnabled(enabled)
   })
 
   // ============================================================

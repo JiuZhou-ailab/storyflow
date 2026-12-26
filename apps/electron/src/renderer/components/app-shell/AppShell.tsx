@@ -103,6 +103,7 @@ import {
   type RightWorkspaceCapabilityId,
   type RightWorkspaceCapabilityModule,
 } from "../right-sidebar/right-workspace-state"
+import { createBrowserRevealListener } from './browser-reveal-policy'
 import {
   RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
   resolveResponsiveRightWorkspaceLayout,
@@ -722,6 +723,7 @@ function AppShellContent({
   onAddLocalProject,
   isAddingLocalProject = false,
 }: AppShellProps) {
+  const browserRevealSessionsRef = React.useRef(new Set<string>())
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - shell leaves metadata list subscriptions to leaf views.
   // to prevent closures from retaining the full messages array
@@ -3049,6 +3051,27 @@ function AppShellContent({
         : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
 
   const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
+  React.useEffect(() => {
+    const browserPane = window.electronAPI?.browserPane
+    if (!browserPane
+      || typeof browserPane.onStateChanged !== 'function'
+      || !effectiveSessionId
+      || !activeRightWorkspaceScopeKey) return
+
+    const handleBrowserReveal = createBrowserRevealListener({
+      sessionId: effectiveSessionId,
+      scopeKey: activeRightWorkspaceScopeKey,
+      revealedSessions: browserRevealSessionsRef.current,
+      setBrowserCapability: scopeKey => setRightWorkspaceCapabilityByScope(previous => (
+        previous[scopeKey] === 'browser'
+          ? previous
+          : { ...previous, [scopeKey]: 'browser' }
+      )),
+      revealRightWorkspace: () => revealRightWorkspace({ preserveMaximized: true }),
+    })
+    return browserPane.onStateChanged(handleBrowserReveal)
+
+  }, [activeRightWorkspaceScopeKey, effectiveSessionId, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
   const fallbackReviewableChanges = React.useMemo(
     () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
     [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
