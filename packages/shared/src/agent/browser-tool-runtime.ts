@@ -353,10 +353,12 @@ async function handoffForHuman(fns: BrowserPaneFns): Promise<void> {
 }
 
 async function ensureSafeAutomation(fns: BrowserPaneFns): Promise<void> {
-  const challenge = await fns.detectChallenge();
+  // Older/non-desktop hosts may not expose challenge detection. Keep those
+  // hosts compatible while desktop hosts fail closed for every detected
+  // challenge, including Cloudflare and other human-verification signals.
+  if (typeof fns.detectChallenge !== 'function') return
+  const challenge = await fns.detectChallenge()
   if (!challenge.detected) return;
-  const sensitive = challenge.signals.some(signal => /credential|password|verification-code|human-verification/i.test(signal));
-  if (!sensitive) return;
   await handoffForHuman(fns);
   throw new Error(`${setupI18n().t('browser.securityChallengeDetected', { provider: challenge.provider })} ${setupI18n().t('browser.securityChallengePaused')}`);
 }

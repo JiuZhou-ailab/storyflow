@@ -103,6 +103,7 @@ import {
   type RightWorkspaceCapabilityId,
   type RightWorkspaceCapabilityModule,
 } from "../right-sidebar/right-workspace-state"
+import { claimBrowserReveal } from './browser-reveal-policy'
 import {
   RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
   resolveResponsiveRightWorkspaceLayout,
@@ -3055,8 +3056,7 @@ function AppShellContent({
 
     return browserPane.onStateChanged(info => {
       if (info.boundSessionId !== effectiveSessionId || !info.agentControlActive) return
-      if (browserRevealSessionsRef.current.has(effectiveSessionId)) return
-      browserRevealSessionsRef.current.add(effectiveSessionId)
+      if (!claimBrowserReveal(effectiveSessionId, browserRevealSessionsRef.current)) return
       setRightWorkspaceCapabilityByScope(previous => (
         previous[activeRightWorkspaceScopeKey] === 'browser'
           ? previous
