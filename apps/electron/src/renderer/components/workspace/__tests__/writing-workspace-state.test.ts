@@ -29,6 +29,7 @@ const node = (path: string, type: 'file' | 'directory' = 'file') => ({ ...file(p
 function harness() {
   const state = { files: [file('a.md')], directories: ['folder'], expanded: new Set(['writing:folder:folder']), tabs: { workspaceRoot: '/root', paths: ['/root/a.md'], activePath: '/root/a.md' }, target: null as any, value: '', busy: false }
   const updates: string[] = []
+  const openedCreatedDocuments: string[] = []
   const set = (key: keyof typeof state) => (value: any) => { (state as any)[key] = typeof value === 'function' ? value(state[key]) : value }
   const error = mock(), success = mock()
   const api = {
@@ -55,14 +56,16 @@ function harness() {
     window: { electronAPI: api, confirm: () => true }, toast: { error, success },
     navigate: mock(), routes: { view: { writing: () => 'writing' } }, t: (key: string) => key,
     console: { error() {} },
+    onCreatedDocumentOpened: (path: string) => { openedCreatedDocuments.push(path) },
   }
-  return { context, state, api, error, success, updates, get actions() { return handlers(context) } }
+  return { context, state, api, error, success, updates, openedCreatedDocuments, get actions() { return handlers(context) } }
 }
 it('creates a file only after saving and refreshes before selecting it', async () => {
   const h = harness(); await h.actions.handleSubmitWorkspaceCreateEntry()
   expect(h.updates).toEqual(['create', 'refresh'])
   expect(h.api.createFile.mock.calls).toEqual([['/root/folder/b.md', '# b\n\n']])
   expect(h.state.tabs.activePath).toBe('/root/folder/b.md')
+  expect(h.openedCreatedDocuments).toEqual(['/root/folder/b.md'])
   expect(h.state.busy).toBe(false)
   expect(h.state.target).toBeNull()
 })
@@ -112,6 +115,7 @@ it('imports text through the authorized attachment API then selects the last fil
   expect(h.api.readUserAttachment).toHaveBeenCalledWith('/import/b.md', 'manuscript')
   expect(h.api.createFile.mock.calls).toEqual([['/root/folder/b.md', 'imported']])
   expect(h.state.tabs.activePath).toBe('/root/folder/b.md')
+  expect(h.openedCreatedDocuments).toEqual(['/root/folder/b.md'])
 })
 it('reports an on-disk import collision and continues importing the other files', async () => {
   const h = harness()
