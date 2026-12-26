@@ -341,6 +341,14 @@ ol {
   padding: 12px 16px;
 }
 
+.download-popover .intel-notice {
+  padding: 4px 0 12px;
+}
+
+.download-popover .intel-notice a {
+  text-decoration: underline;
+}
+
 .download-popover a:hover {
   background: var(--card);
 }

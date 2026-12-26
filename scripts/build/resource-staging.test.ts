@@ -37,8 +37,8 @@ describe('Electron subprocess resource staging', () => {
   test('resolves explicit release target from environment', () => {
     expect(resolveBuildTargetFromEnv({
       CRAFT_BUILD_PLATFORM: 'darwin',
-      CRAFT_BUILD_ARCH: 'x64',
-    })).toEqual({ platform: 'darwin', arch: 'x64' });
+      CRAFT_BUILD_ARCH: 'arm64',
+    })).toEqual({ platform: 'darwin', arch: 'arm64' });
     expect(getPiAgentServerBinaryName('darwin')).toBe('pi-agent-server');
     expect(getPiAgentServerBinaryName('win32')).toBe('pi-agent-server.exe');
     expect(getBunCompileTarget('darwin', 'arm64')).toBe('bun-darwin-arm64');
@@ -64,7 +64,7 @@ describe('Electron subprocess resource staging', () => {
       rootDir,
       electronDir,
       platform: 'darwin',
-      arch: 'x64',
+      arch: 'arm64',
     });
 
     expect(existsSync(join(electronDir, 'resources', 'pi-agent-server', 'pi-agent-server'))).toBe(true);

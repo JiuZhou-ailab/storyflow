@@ -88,6 +88,10 @@ function parseOptions(args: string[]): BuildOptions {
     options.arch = options.platform === "darwin" ? "arm64" : "x64";
   }
 
+  if (options.platform === "darwin" && options.arch !== "arm64") {
+    throw new Error("macOS packaging supports Apple Silicon (arm64) only.");
+  }
+
   if (options.platform === "win32" && options.arch !== "x64") {
     throw new Error("Windows packaging currently supports x64 only.");
   }

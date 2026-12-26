@@ -52,7 +52,7 @@ Release cards now live at `/changelog/`, with its own heading, page title, activ
 
 The tutorial’s left “操作参考” group defaults to expanded. At 1200px and wider, a sticky right outline reads the actual h2/h3 headings, links to stable heading IDs and highlights the current reading position. Narrow screens retain the existing left/topic navigation above the content. The layout follows the familiar [Docusaurus page-outline pattern](https://docusaurus.io/docs/markdown-features/toc), implemented with existing React and native anchors rather than a framework migration.
 
-Download labels explicitly name both macOS and Windows. The previous platform-detected label made Windows hard to discover even though the menu already offered all three installers. The Apple Silicon, Intel Mac and Windows x64 destinations remain sourced from `downloads.ts`.
+Download labels explicitly name both macOS and Windows. The previous platform-detected label made Windows hard to discover even though the menu already offered multiple installers. The Apple Silicon and Windows x64 destinations remain sourced from `downloads.ts`.
 
 The shared footer publishes the user-supplied Feishu name “派大星” and a `mailto:zjdding@gmail.com` link. No Feishu profile URL was supplied, so the name is displayed without inventing a destination.
 

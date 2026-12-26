@@ -4,9 +4,7 @@
 
 export const releaseAssetFiles = {
   macArm64Dmg: "Storyflow-arm64.dmg",
-  macX64Dmg: "Storyflow-x64.dmg",
   macArm64Zip: "Storyflow-arm64.zip",
-  macX64Zip: "Storyflow-x64.zip",
   windowsX64Exe: "Storyflow-x64.exe",
   macManifest: "latest-mac.yml",
   windowsManifest: "latest.yml",
@@ -16,9 +14,7 @@ export const releaseAssetFiles = {
 
 export const requiredPublicReleaseAssets = [
   releaseAssetFiles.macArm64Dmg,
-  releaseAssetFiles.macX64Dmg,
   releaseAssetFiles.macArm64Zip,
-  releaseAssetFiles.macX64Zip,
   releaseAssetFiles.windowsX64Exe,
   releaseAssetFiles.macManifest,
   releaseAssetFiles.windowsManifest,
@@ -28,7 +24,6 @@ export const requiredPublicReleaseAssets = [
 
 export const publicInstallerAssets = [
   { id: "mac-arm64", platform: "macOS", fileName: releaseAssetFiles.macArm64Dmg },
-  { id: "mac-x64", platform: "macOS", fileName: releaseAssetFiles.macX64Dmg },
   { id: "windows-x64", platform: "Windows", fileName: releaseAssetFiles.windowsX64Exe },
 ] as const;
 

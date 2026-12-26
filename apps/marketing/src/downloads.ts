@@ -49,10 +49,6 @@ const downloadLabels: Record<
     label: "下载 Apple Silicon 版",
     detail: "适用于 M 系列 Mac",
   },
-  "mac-x64": {
-    label: "下载 Intel Mac 版",
-    detail: "适用于 Intel Mac",
-  },
   "windows-x64": {
     label: "下载 Windows 版",
     detail: "适用于 Windows x64",

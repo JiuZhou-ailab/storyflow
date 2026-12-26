@@ -213,8 +213,6 @@ jobs:
     if: &build-mac ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
     runs-on: macos-latest
     timeout-minutes: 360
-    env: &arm-env
-      MAC_ARCH: arm64
     outputs: &package-outputs
       build: ${{ steps.upload.outputs.build }}
 
@@ -249,8 +247,9 @@ jobs:
 
       - name: Build macOS artifacts
         run: |
-          if [[ "${{ env.MAC_ARCH }}" == "arm64" ]]; then sw_vers; xcodebuild -version; fi
-          bun run electron:dist:mac -- --arch=${{ env.MAC_ARCH }}
+          sw_vers
+          xcodebuild -version
+          bun run electron:dist:mac -- --arch=arm64
         env:
           CRAFT_REQUIRE_MAC_SIGNING: "1"
           CRAFT_SKIP_INSTALL: "1"
@@ -274,19 +273,19 @@ jobs:
       - name: Run packaged core E2E
         run: bun run e2e:core
         env:
-          CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/MacOS/Storyflow
+          CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}/apps/electron/release/mac-arm64/Storyflow.app/Contents/MacOS/Storyflow
 
       - name: Verify packaged Pi Extension loader
         run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
         env:
-          CRAFT_E2E_PI_SERVER_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
+          CRAFT_E2E_PI_SERVER_BIN: ${{ github.workspace }}/apps/electron/release/mac-arm64/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
 
       - name: Verify macOS signing and notarization
         run: |
           set -euo pipefail
-          app_dir="apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app"
-          dmg_file="apps/electron/release/Storyflow-${{ env.MAC_ARCH }}.dmg"
-          zip_file="apps/electron/release/Storyflow-${{ env.MAC_ARCH }}.zip"
+          app_dir="apps/electron/release/mac-arm64/Storyflow.app"
+          dmg_file="apps/electron/release/Storyflow-arm64.dmg"
+          zip_file="apps/electron/release/Storyflow-arm64.zip"
           codesign --verify --deep --strict --verbose=2 "$app_dir"
           spctl --assess --type execute --verbose=4 "$app_dir"
           xcrun stapler validate "$app_dir"
@@ -297,20 +296,17 @@ jobs:
         run: |
           set -euo pipefail
           manifest="apps/electron/release/latest-mac.yml"
-          python3 scripts/merge-macos-update-manifests.py \
-            "$manifest.tmp" \
-            "${{ env.MAC_ARCH }}=$manifest"
-          mv "$manifest.tmp" "$manifest"
-          cp "$manifest" "apps/electron/release/latest-mac-${{ env.MAC_ARCH }}.yml"
+          bun scripts/build/macos-update-manifest.ts "$manifest"
+          cp "$manifest" "apps/electron/release/latest-mac-arm64.yml"
 
       - name: Verify macOS package content and size budgets
-        run: bun run electron:package:verify -- --platform=darwin --arch=${{ env.MAC_ARCH }}
+        run: bun run electron:package:verify -- --platform=darwin --arch=arm64
 
       - name: Save macOS package evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: package-evidence-darwin-${{ env.MAC_ARCH }}
+          name: package-evidence-darwin-arm64
           path: apps/electron/release/package-report-*.json
           if-no-files-found: error
 
@@ -322,27 +318,14 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
         run: |
-          shopt -s nullglob
-          files=(
-            "apps/electron/release/Storyflow-$MAC_ARCH.dmg"
-            "apps/electron/release/Storyflow-$MAC_ARCH.zip"
-            "apps/electron/release/latest-mac-$MAC_ARCH.yml"
-            apps/electron/release/Storyflow-*.dmg.blockmap
-            apps/electron/release/Storyflow-*.zip.blockmap
-          )
+          cd apps/electron/release
+          files=(Storyflow-arm64.dmg Storyflow-arm64.zip latest-mac.yml latest-mac-arm64.yml)
+          for file in Storyflow-arm64.{dmg,zip}.blockmap; do
+            if [ -f "$file" ]; then files+=("$file"); fi
+          done
           bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-
-  build-x64:
-    needs: create-release
-    if: *build-mac
-    runs-on: macos-15-intel
-    timeout-minutes: 360
-    env:
-      MAC_ARCH: x64
-    outputs: *package-outputs
-    steps: *mac-steps
 
   check-allocation-1:
     needs: build-arm64-1
@@ -381,7 +364,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-1.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -399,7 +381,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-2.result == 'success' }}
     runs-on: macos-latest
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -417,7 +398,6 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.check-allocation-3.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -613,7 +593,7 @@ jobs:
   check-packages:
     outputs:
       attempt: ${{ github.run_attempt }}
-    needs: [build-arm64-1, build-arm64-2, build-arm64-3, build-arm64-4, build-x64, build-windows]
+    needs: [build-arm64-1, build-arm64-2, build-arm64-3, build-arm64-4, build-windows]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -638,7 +618,6 @@ jobs:
               exit 1
             fi
             require_upload build-arm64-
-            require_upload build-x64
           fi
           if [[ "$PROFILE" != macos-hotfix ]]; then
             require_upload build-windows
@@ -677,27 +656,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - name: Merge macOS update manifests
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          cd "$tmp"
-          gh release download "$RELEASE_TAG" \
-            --pattern 'latest-mac-arm64.yml' \
-            --pattern 'latest-mac-x64.yml'
-          python3 "$GITHUB_WORKSPACE/scripts/merge-macos-update-manifests.py" \
-            latest-mac.yml \
-            arm64=latest-mac-arm64.yml \
-            x64=latest-mac-x64.yml
-          bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
-          gh release upload "$RELEASE_TAG" latest-mac.yml --clobber
-
       - name: Verify release assets
         id: verify
         env:
@@ -713,12 +671,9 @@ jobs:
 
           if [ "$RELEASE_PROFILE" = "full" ] || [ "$RELEASE_PROFILE" = "macos-hotfix" ]; then
             echo "$asset_names" | grep -E '^Storyflow-arm64\.dmg$'
-            echo "$asset_names" | grep -E '^Storyflow-x64\.dmg$'
             echo "$asset_names" | grep -E '^Storyflow-arm64\.zip$'
-            echo "$asset_names" | grep -E '^Storyflow-x64\.zip$'
             echo "$asset_names" | grep -E '^latest-mac\.yml$'
             echo "$asset_names" | grep -E '^latest-mac-arm64\.yml$'
-            echo "$asset_names" | grep -E '^latest-mac-x64\.yml$'
           fi
 
           if [ "$RELEASE_PROFILE" = "full" ] || [ "$RELEASE_PROFILE" = "windows-hotfix" ]; then
@@ -841,7 +796,6 @@ jobs:
           case "$RELEASE_PROFILE" in
             full)
               verify_head Storyflow-arm64.dmg
-              verify_head Storyflow-x64.dmg
               verify_head Storyflow-x64.exe
               verify_head install-app.sh
               verify_head install-app.ps1
@@ -850,7 +804,6 @@ jobs:
               ;;
             macos-hotfix)
               verify_head Storyflow-arm64.dmg
-              verify_head Storyflow-x64.dmg
               verify_head install-app.sh
               curl "${curl_args[@]}" "$base_url/latest-mac.yml" | grep -F "version: $version"
               ;;

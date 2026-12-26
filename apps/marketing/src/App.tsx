@@ -237,6 +237,7 @@ function DownloadMenu({ marked = false }: { marked?: boolean }) {
               </span>
             </a>
           ))}
+          <small className="intel-notice"><a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">Intel Mac 不再提供新版本，下载 v0.26.13</a></small>
         </div>
       ) : null}
     </div>
@@ -502,7 +503,7 @@ function LandingPage() {
             </a>
           </div>
           <p className="hero-platforms">
-            macOS 12+ · Apple Silicon / Intel · Windows x64
+            macOS 12+ · Apple Silicon · Windows x64
           </p>
         </div>
       </section>
@@ -698,7 +699,7 @@ export function App({ releaseNotes = [] }: { releaseNotes?: ReleaseNote[] }) {
         </address>
         <div className="container footer-meta">
           <span>© 2026 Storyflow</span>
-          <span>支持 Apple Silicon、Intel Mac 和 Windows x64。</span>
+          <span>支持 Apple Silicon 和 Windows x64。</span>
         </div>
       </footer>
     </div>

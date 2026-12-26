@@ -67,6 +67,10 @@ test('only allocation checks read Actions and all retries share the same build s
     expect(jobs[check].steps).toBe(jobs['check-allocation-1'].steps);
   }
   expect(jobs['build-arm64-5']).toBeUndefined();
+  for (const name of ['build-arm64-1', 'build-arm64-2', 'build-arm64-3', 'build-arm64-4']) {
+    // An empty `env:` parses as null and makes the workflow invalid. Omitted env is valid.
+    expect(jobs[name].env).not.toBe(null);
+  }
   expect(gate.permissions).toEqual({});
   expect(gate.outputs).toEqual({ attempt: '${{ github.run_attempt }}' });
   expect(jobs['verify-release'].needs).toContain('check-packages');
@@ -112,7 +116,7 @@ test('first through fourth success can proceed with exactly one current upload p
     expect(jobs[name].steps.find(step => step.id === 'upload')?.run)
       .toMatch(/gh release upload.*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
   }
-  for (const name of ['build-arm64-1', 'build-x64', 'build-windows']) {
+  for (const name of ['build-arm64-1', 'build-windows']) {
     for (const build of ['122/2/abc', '123/1/abc', '123/2/old']) {
       expect(packages(1, { [name]: { result: 'success', outputs: { build } } }).status).toBe(1);
     }
@@ -125,8 +129,8 @@ test('exhaustion fails explicitly and hotfixes only require their own platform',
   expect(exhausted.status).toBe(1);
   expect(exhausted.stdout).toContain('allocation attempts exhausted (4/4)');
   expect(packages(1, { 'build-windows': skipped }, 'macos-hotfix').status).toBe(0);
-  expect(packages(0, { 'build-x64': skipped }, 'windows-hotfix').status).toBe(0);
-  expect(packages(0, { 'build-x64': skipped }).status).toBe(1);
+  expect(packages(0, { 'build-windows': success }, 'windows-hotfix').status).toBe(0);
+  expect(packages(0, { 'build-windows': skipped }).status).toBe(1);
 });
 
 // Run the actual write steps with a local gh substitute. Any attempted write is observable.
@@ -152,11 +156,11 @@ function writeStep(script: string, draft: string, profile = 'full') {
     touch apps/electron/release/Storyflow-x64.exe
     python3() { :; }
     mktemp() { echo "$RUNNER_TEMP"; }
-  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile, MAC_ARCH: 'arm64' });
+  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile });
 }
 
 test('every metadata edit and clobber checks the live draft state, including after creation', () => {
-  expect(writers).toHaveLength(9);
+  expect(writers).toHaveLength(7);
   for (const { step } of writers) {
     expect(step.env.RELEASE_PROFILE).toContain('inputs.release_profile');
     for (const draft of ['false', 'unavailable']) {
@@ -176,8 +180,8 @@ const publish = jobs['publish-r2'];
 const download = publish.steps.find(step => step.name === 'Download release assets')!;
 const verify = jobs['verify-release'];
 const fixtureNames = [
-  'Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'Storyflow-x64.dmg', 'Storyflow-x64.zip',
-  'latest-mac.yml', 'latest-mac-arm64.yml', 'latest-mac-x64.yml', 'latest.yml', 'Storyflow-x64.exe',
+  'Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'Storyflow-arm64.dmg.blockmap', 'Storyflow-arm64.zip.blockmap',
+  'latest-mac.yml', 'latest-mac-arm64.yml', 'latest.yml', 'Storyflow-x64.exe',
   'install-app.sh', 'install-app.ps1', 'whats-new.json', 'Storyflow-x64.exe.blockmap',
 ];
 

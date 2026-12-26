@@ -3,9 +3,8 @@
 // pos: Release safety guard for signed artifacts, updates, and independent landing delivery
 
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { annotateMacManifest } from './macos-update-manifest';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
 
@@ -13,17 +12,6 @@ const rootDir = join(import.meta.dir, '..', '..');
 
 function readRepoFile(path: string): string {
   return readFileSync(join(rootDir, path), 'utf8');
-}
-
-function mergeMacManifests(output: string, ...inputs: string[]): unknown {
-  const result = spawnSync(
-    'python3',
-    [join(rootDir, 'scripts/merge-macos-update-manifests.py'), output, ...inputs],
-    { encoding: 'utf8' },
-  );
-
-  expect(result.status).toBe(0);
-  return yaml.load(readFileSync(output, 'utf8'));
 }
 
 describe('macOS release configuration', () => {
@@ -34,7 +22,10 @@ describe('macOS release configuration', () => {
     expect(builderConfig).toContain('notarize: true');
     expect(builderConfig).toContain('sign: true');
     expect(builderConfig).toContain('CFBundleIconName: icon');
-    expect(builderConfig).toMatch(/target:\n\s+- dmg\n\s+- zip/);
+    expect((yaml.load(builderConfig) as { mac: { target: unknown } }).mac.target).toEqual([
+      { target: 'dmg', arch: ['arm64'] },
+      { target: 'zip', arch: ['arm64'] },
+    ]);
   });
 
   test('fails closed before draft creation when official release credentials are unavailable', () => {
@@ -79,19 +70,19 @@ describe('macOS release configuration', () => {
       workflow.indexOf('Publish release assets to Cloudflare R2'),
     );
     expect(workflow).toContain('Annotate macOS update manifest');
-    expect(workflow).toContain('${{ env.MAC_ARCH }}=$manifest');
-    expect(workflow).toContain('latest-mac-${{ env.MAC_ARCH }}.yml');
-    expect(workflow).not.toContain('files+=(apps/electron/release/latest-mac.yml)');
-    expect(workflow).toContain('Merge macOS update manifests');
-    expect(workflow).toContain("gh release download \"$RELEASE_TAG\"");
-    expect(workflow).toContain('scripts/merge-macos-update-manifests.py');
+    expect(workflow).toContain('bun scripts/build/macos-update-manifest.ts "$manifest"');
+    expect(workflow).toContain('cp "$manifest" "apps/electron/release/latest-mac-arm64.yml"');
+    expect(workflow).toContain('files=(Storyflow-arm64.dmg Storyflow-arm64.zip latest-mac.yml latest-mac-arm64.yml)');
+    expect(workflow).toContain('gh release upload "$RELEASE_TAG" "${files[@]}" --clobber');
+    expect(workflow).not.toContain('Merge macOS update manifests');
     expect(workflow).not.toContain('awk');
-    expect(workflow).toContain("gh release upload \"$RELEASE_TAG\" latest-mac.yml --clobber");
-    expect(workflow).toContain("grep -E '^Storyflow-arm64\\.dmg$'");
-    expect(workflow).toContain("grep -E '^Storyflow-x64\\.dmg$'");
-    expect(workflow).toContain("grep -E '^Storyflow-arm64\\.zip$'");
-    expect(workflow).toContain("grep -E '^Storyflow-x64\\.zip$'");
-    expect(existsSync(join(rootDir, 'scripts/merge-macos-update-manifests.py'))).toBe(true);
+    expect(workflow.replaceAll('Storyflow-x64.exe', '')).not.toContain('Storyflow-x64');
+    expect(workflow).not.toMatch(/latest-mac-x64|macos-15-intel/);
+    for (const asset of ['Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'latest-mac.yml', 'latest-mac-arm64.yml', 'latest.yml']) {
+      expect(workflow).toContain(`grep -E '^${asset.replace('.', '\\.')}$'`);
+    }
+    expect(workflow.match(/verify_head Storyflow-arm64\.dmg/g)).toHaveLength(2);
+    expect(workflow.match(/verify_head Storyflow-x64\.exe/g)).toHaveLength(2);
     expect(existsSync(join(rootDir, 'scripts/upload-r2-release-assets.ts'))).toBe(true);
   });
 
@@ -147,20 +138,13 @@ describe('macOS release configuration', () => {
     expect(workflow).not.toContain('STORYFLOW_WHATS_NEW_OPENAI_API_KEY');
   });
 
-  test('runs packaged macOS E2E on a native runner for each architecture', () => {
+  test('runs packaged macOS E2E on the native Apple Silicon runner', () => {
     const workflow = readRepoFile('.github/workflows/release.yml');
 
-    const { jobs } = yaml.load(workflow) as { jobs: Record<string, {
-      'runs-on': string;
-      env: { MAC_ARCH: string };
-      steps: unknown[];
-    }> };
-    const arm = jobs['build-arm64-1'];
-    expect(arm['runs-on']).toBe('macos-latest');
-    expect(arm.env.MAC_ARCH).toBe('arm64');
-    expect(jobs['build-x64']['runs-on']).toBe('macos-15-intel');
-    expect(jobs['build-x64'].env.MAC_ARCH).toBe('x64');
-    expect(jobs['build-x64'].steps).toBe(arm.steps);
+    expect(workflow).toContain('runs-on: macos-latest');
+    expect(workflow).toContain('electron:dist:mac -- --arch=arm64');
+    expect(workflow).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
+    expect(workflow).toContain('release/mac-arm64/Storyflow.app/Contents/MacOS/Storyflow');
     expect(workflow).toContain('Run packaged core E2E');
   });
 
@@ -260,7 +244,7 @@ describe('macOS release configuration', () => {
     expect(installScript).toContain('mv "$INSTALL_DIR/$APP_NAME" "$backup_app"');
     expect(installScript).toContain('mv "$staged_app" "$INSTALL_DIR/$APP_NAME"');
     expect(installScript).toContain('mv "$backup_app" "$INSTALL_DIR/$APP_NAME"');
-    expect(installScript).toContain('endswith(\\".zip\\")');
+    expect(installScript).toContain('test(\\"[.]zip$\\")');
     expect(installScript).toContain('Expected exactly one .zip artifact for architecture');
     expect(installScript.indexOf('verify_macos_app_trust "$app_source"')).toBeLessThan(
       installScript.indexOf('Removing previous installation'),
@@ -283,62 +267,48 @@ describe('macOS release configuration', () => {
   });
 
   test('macOS manifest helper annotates every file without replacing its checksum', () => {
-    const tempDir = mkdtempSync(join(tmpdir(), 'storyflow-mac-manifest-'));
-    try {
-      const input = join(tempDir, 'latest-mac.yml');
-      const output = join(tempDir, 'latest-mac-arm64.yml');
-      writeFileSync(input, [
-        'version: 0.26.11',
-        'files:',
-        '  - url: Storyflow-arm64.zip',
-        '    sha512: zip-sha512',
-        '    size: 1234',
-        '  - url: Storyflow-arm64.dmg',
-        '    sha512: dmg-sha512',
-        '    size: 5678',
-        'path: Storyflow-arm64.zip',
-        'sha512: zip-sha512',
-        "releaseDate: '2026-12-07T21:04:34.778Z'",
-        '',
-      ].join('\n'));
+    const input = [
+      'version: 0.26.11',
+      'files:',
+      '  - url: Storyflow-arm64.zip',
+      '    sha512: zip-sha512',
+      '    size: 1234',
+      '  - url: Storyflow-arm64.dmg',
+      '    sha512: dmg-sha512',
+      '    size: 5678',
+      'path: Storyflow-arm64.zip',
+      'sha512: zip-sha512',
+      "releaseDate: '2026-12-07T21:04:34.778Z'",
+      '',
+    ].join('\n');
 
-      expect(mergeMacManifests(output, `arm64=${input}`)).toEqual({
-        version: '0.26.11',
-        files: [
-          { url: 'Storyflow-arm64.zip', sha512: 'zip-sha512', arch: 'arm64', size: 1234 },
-          { url: 'Storyflow-arm64.dmg', sha512: 'dmg-sha512', arch: 'arm64', size: 5678 },
-        ],
-        path: 'Storyflow-arm64.zip',
-        sha512: 'zip-sha512',
-        releaseDate: '2026-12-07T21:04:34.778Z',
-      });
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(yaml.load(annotateMacManifest(input))).toEqual({
+      version: '0.26.11',
+      files: [
+        { url: 'Storyflow-arm64.zip', sha512: 'zip-sha512', arch: 'arm64', size: 1234 },
+        { url: 'Storyflow-arm64.dmg', sha512: 'dmg-sha512', arch: 'arm64', size: 5678 },
+      ],
+      path: 'Storyflow-arm64.zip',
+      sha512: 'zip-sha512',
+      releaseDate: '2026-12-07T21:04:34.778Z',
+    });
+    expect(() => annotateMacManifest(input.replace('arm64.dmg', 'x64.dmg'))).toThrow('Invalid Apple Silicon');
+    expect(() => annotateMacManifest(input.replace('zip-sha512', 'wrong'))).toThrow('matching Apple Silicon ZIP');
+    expect(() => annotateMacManifest(input.replace('arm64.dmg', 'arm64.zip'))).toThrow('matching Apple Silicon ZIP');
   });
 
-  test('macOS manifest helper merges the published v0.26.11 manifests', () => {
-    // These release assets already contain stray path and releaseDate fields in files.
-    const fixtureDir = join(import.meta.dir, 'fixtures/macos-update/v0.26.11');
-    const arm64 = join(fixtureDir, 'latest-mac-arm64.yml');
-    const x64 = join(fixtureDir, 'latest-mac-x64.yml');
-    type Manifest = { files: { url: string; sha512: string; arch: string; size: number }[] };
-    const arm64Manifest = yaml.load(readFileSync(arm64, 'utf8')) as Manifest;
-    const x64Manifest = yaml.load(readFileSync(x64, 'utf8')) as Manifest;
-    const tempDir = mkdtempSync(join(tmpdir(), 'storyflow-mac-manifest-'));
-    try {
-      const output = join(tempDir, 'latest-mac.yml');
-      expect(mergeMacManifests(output, `arm64=${arm64}`, `x64=${x64}`)).toEqual({
-        version: '0.26.11',
-        files: [...arm64Manifest.files, ...x64Manifest.files].map(({ url, sha512, arch, size }) => ({
-          url, sha512, arch, size,
-        })),
-        path: 'Storyflow-arm64.zip',
-        sha512: arm64Manifest.files[0].sha512,
-        releaseDate: '2026-12-07T21:04:34.778Z',
-      });
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+  test('cleans stray file metadata in the published v0.26.11 Apple Silicon manifest', () => {
+    const source = readRepoFile('scripts/build/fixtures/macos-update/v0.26.11/latest-mac-arm64.yml');
+    const { sha512 } = yaml.load(source) as { sha512: string };
+    const result = annotateMacManifest(source);
+    expect(yaml.load(result)).toEqual({
+      version: '0.26.11',
+      files: [{ url: 'Storyflow-arm64.zip', sha512, arch: 'arm64', size: 193589778 }],
+      path: 'Storyflow-arm64.zip',
+      sha512,
+      releaseDate: '2026-12-07T21:04:34.778Z',
+    });
+    expect(annotateMacManifest(result)).toBe(result);
+    expect(() => annotateMacManifest(source.replace('arch: arm64', 'arch: x64'))).toThrow('Invalid Apple Silicon');
   });
 });

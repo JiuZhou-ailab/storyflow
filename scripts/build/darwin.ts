@@ -202,8 +202,7 @@ export async function packageDarwin(config: BuildConfig): Promise<string> {
 
     await runElectronBuilderWithRetries(electronDir, builderArgs);
 
-    const macDir = arch === 'arm64' ? 'mac-arm64' : 'mac';
-    const appPath = join(electronDir, 'release', macDir, 'Storyflow.app');
+    const appPath = join(electronDir, 'release', 'mac-arm64', 'Storyflow.app');
 
     // Verify the DMG was built.
     const dmgName = `Storyflow-${arch}.dmg`;

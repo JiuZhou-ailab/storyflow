@@ -49,7 +49,7 @@ describe("upload-r2-release-assets", () => {
     expect(result.stdout).toContain(`https://story-storage.zjding.com/latest/${releaseAssetFiles.macArm64Dmg}`);
     expect(result.stdout).not.toContain("https://story-storage.zjding.com/latest/Storyflow-0.9.12-arm64.dmg");
     expect(result.stdout).toContain(`https://story-storage.zjding.com/latest/${releaseAssetFiles.macManifest}`);
-    expect(result.stdout).toContain("Published 9 asset(s)");
+    expect(result.stdout).toContain("Published 7 asset(s)");
 
     const immutableInstaller = result.stdout.indexOf(
       `releases/v0.9.12/${releaseAssetFiles.macArm64Dmg}`,
@@ -63,6 +63,20 @@ describe("upload-r2-release-assets", () => {
     expect(immutableInstaller).toBeGreaterThan(-1);
     expect(latestInstaller).toBeGreaterThan(immutableInstaller);
     expect(latestManifest).toBeGreaterThan(latestInstaller);
+  });
+
+  test.each(["full", "macos"])("excludes stale Intel artifacts from %s uploads", profile => {
+    const assetsDir = makeAssetsDir([
+      ...requiredPublicReleaseAssets, "latest-mac-arm64.yml", "Storyflow-arm64.zip.blockmap",
+      "Storyflow-x64.dmg", "Storyflow-x64.zip", "Storyflow-x64.zip.blockmap", "latest-mac-x64.yml",
+    ]);
+    const result = runUpload(["--dry-run", `--profile=${profile}`], assetsDir);
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toMatch(/x64\.(dmg|zip)|latest-mac-x64/);
+    for (const file of ["Storyflow-arm64.dmg", "Storyflow-arm64.zip", "Storyflow-arm64.zip.blockmap", "latest-mac-arm64.yml", "latest-mac.yml"]) {
+      expect(result.stdout).toContain(`/latest/${file}`);
+    }
+    expect(result.stdout).toContain(profile === "full" ? "Published 9 asset(s)" : "Published 6 asset(s)");
   });
 
   test("fails before upload when a required public asset is missing", () => {
@@ -110,5 +124,51 @@ describe("upload-r2-release-assets", () => {
     expect(plan.deleteKeys).toContain("releases/v0.9.8/Storyflow-x64.exe");
     expect(plan.deleteKeys).toContain("releases/v0.9.8/latest.yml");
     expect(plan.deleteKeys).toContain("releases/v0.9.9/Storyflow-x64.exe");
+  });
+
+  test("always keeps v0.26.13 outside the rolling retention count", () => {
+    const tags = ["v0.26.12", "v0.26.13", "v0.26.14", "v0.26.15", "v0.26.16", "v0.26.17", "v0.26.18", "v0.26.19"];
+    const plan = planR2ReleaseRetention({
+      objectKeys: tags.map((tag) => `releases/${tag}/Storyflow-arm64.dmg`),
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+
+    expect(plan.keptTags).toEqual(["v0.26.19", "v0.26.18", "v0.26.17", "v0.26.16", "v0.26.15", "v0.26.13"]);
+    expect(plan.deletedTags).toEqual(["v0.26.14", "v0.26.12"]);
+    expect(plan.deleteKeys).toEqual(["releases/v0.26.12/Storyflow-arm64.dmg", "releases/v0.26.14/Storyflow-arm64.dmg"]);
+  });
+
+  test.each([
+    {
+      name: "keeps all releases when there are no more than five rolling tags",
+      tags: ["v0.26.10", "v0.26.11", "v0.26.12", "v0.26.13", "v0.26.14"],
+      expectedKept: ["v0.26.14", "v0.26.12", "v0.26.11", "v0.26.10", "v0.26.13"],
+    },
+    {
+      name: "keeps all releases when the protected tag is absent",
+      tags: ["v0.26.14", "v0.26.15"],
+      expectedKept: ["v0.26.15", "v0.26.14"],
+    },
+  ])("$name", ({ tags, expectedKept }) => {
+    const plan = planR2ReleaseRetention({
+      objectKeys: tags.map((tag) => `releases/${tag}/Storyflow-arm64.dmg`),
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+    expect(plan.keptTags).toEqual(expectedKept);
+    expect(plan.deletedTags).toEqual([]);
+    expect(plan.deleteKeys).toEqual([]);
+  });
+
+  test("keeps v0.26.13 when it is the only release directory", () => {
+    const plan = planR2ReleaseRetention({
+      objectKeys: ["releases/v0.26.13/Storyflow-arm64.dmg"],
+      releasePrefix: "releases",
+      retainReleases: 5,
+    });
+    expect(plan.keptTags).toEqual(["v0.26.13"]);
+    expect(plan.deletedTags).toEqual([]);
+    expect(plan.deleteKeys).toEqual([]);
   });
 });

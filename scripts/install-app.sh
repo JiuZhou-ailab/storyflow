@@ -59,6 +59,22 @@ case "$OS" in
     *)      error "Unsupported operating system: $OS" ;;
 esac
 
+# Detect architecture
+case "$(uname -m)" in
+    x86_64|amd64) arch="x64" ;;
+    arm64|aarch64) arch="arm64" ;;
+    *) error "Unsupported architecture: $(uname -m)" ;;
+esac
+
+if [ "$OS_TYPE" = "darwin" ] && [ "$arch" = "x64" ]; then
+    # A translated shell reports x86_64 even on Apple Silicon.
+    if [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = "1" ]; then
+        arch="arm64"
+    else
+        error "Intel Macs are no longer supported. The last supported version is v0.26.13. Download it from https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13."
+    fi
+fi
+
 # Check for required dependencies
 DOWNLOADER=""
 if command -v curl >/dev/null 2>&1; then
@@ -180,13 +196,6 @@ ensure_single_manifest_value() {
     esac
 }
 
-# Detect architecture
-case "$(uname -m)" in
-    x86_64|amd64) arch="x64" ;;
-    arm64|aarch64) arch="arm64" ;;
-    *) error "Unsupported architecture: $(uname -m)" ;;
-esac
-
 # Set platform-specific variables
 if [ "$OS_TYPE" = "darwin" ]; then
     macos_version="$(sw_vers -productVersion 2>/dev/null || echo "")"
@@ -234,7 +243,7 @@ fi
 
 # Extract version from YAML manifest
 if [ "$HAS_YQ" = true ]; then
-    version=$(echo "$manifest_yaml" | yq -r '.version // empty')
+    version=$(echo "$manifest_yaml" | yq -r '.version // ""')
 else
     version=$(echo "$manifest_yaml" | grep -m1 '^version:' | sed 's/^version:[[:space:]]*//')
 fi
@@ -247,8 +256,8 @@ info "Latest version: $version"
 
 # Extract sha512 and filename for our architecture
 if [ "$HAS_YQ" = true ]; then
-    checksum=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | endswith(\".zip\"))) | .sha512")
-    filename=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | endswith(\".zip\"))) | .url")
+    checksum=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | test(\"[.]zip$\"))) | .sha512")
+    filename=$(echo "$manifest_yaml" | yq -r ".files[] | select(.arch == \"$arch\" and (.url | test(\"[.]zip$\"))) | .url")
     ensure_single_manifest_value "$checksum" "checksum"
     ensure_single_manifest_value "$filename" "filename"
 else

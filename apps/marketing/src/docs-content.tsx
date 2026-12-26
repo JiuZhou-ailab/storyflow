@@ -97,7 +97,18 @@ export const docsChapters = [
             <h2 id="install-title">安装并连接模型</h2>
             <p>这里是教程网页。下面的写作操作要在安装后的 Storyflow 桌面应用里完成。</p>
             <h3 id="choose-installer">选择安装包</h3>
-            <p>Mac：点屏幕左上角苹果菜单，打开“关于本机”。芯片是 Apple M 系列就选 Apple Silicon，处理器是 Intel 就选 Intel Mac。Windows 电脑选择 Windows 版。</p>
+            <p>Mac：点屏幕左上角苹果菜单，打开“关于本机”。芯片是 Apple M 系列就选 Apple Silicon。Windows 电脑选择 Windows 版。</p>
+            <details className="docs-more">
+              <summary>Intel Mac 不再提供新版本</summary>
+              <p>v0.26.13 是最后支持 Intel Mac 的版本，之后的新版本不再提供 Intel Mac 下载。请从 <a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">v0.26.13 的 GitHub Release</a> 下载，不要使用后续版本的 latest 下载。</p>
+              <h4>v0.26.12 及更早版本反复提示“Storyflow 无法启动”时</h4>
+              <ol>
+                <li>关闭“无法启动”弹窗，完全退出 Storyflow。</li>
+                <li>打开“终端”，运行下方命令启动。只在这一次关闭更新检查，使用期间不要关终端窗口。（适用于装在“应用程序”目录的情况）<br /><code>CRAFT_DISABLE_AUTO_UPDATE=1 /Applications/Storyflow.app/Contents/MacOS/Storyflow</code></li>
+                <li>从 v0.26.13 的 GitHub Release 下载 <code>Storyflow-x64.dmg</code>。</li>
+                <li>退出 Storyflow，把新版拖到“应用程序”并替换旧版，之后正常打开。</li>
+              </ol>
+            </details>
             <div className="installer-grid">
               {downloadOptions.map((option) => (
                 <a download href={option.href} key={option.id}>

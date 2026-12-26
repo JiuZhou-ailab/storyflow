@@ -130,9 +130,8 @@ function normalizeBaseUrl(value: string): string {
 
 function shouldUploadFile(fileName: string): boolean {
   return (
-    /^Storyflow-.+\.(dmg|zip|exe)$/.test(fileName) ||
-    /^Storyflow-.+\.(dmg|zip|exe)\.blockmap$/.test(fileName) ||
-    /^latest(?:-mac(?:-(?:arm64|x64))?)?\.yml$/.test(fileName) ||
+    /^Storyflow-(?:arm64\.(?:dmg|zip)|.+\.exe)(?:\.blockmap)?$/.test(fileName) ||
+    /^latest(?:-mac(?:-arm64)?)?\.yml$/.test(fileName) ||
     /^install-app\.(?:sh|ps1)$/.test(fileName) ||
     fileName === "whats-new.json"
   );
@@ -153,9 +152,8 @@ function shouldUploadFileForProfile(fileName: string, profile: ReleaseAssetProfi
 
   if (profile === "macos") {
     return (
-      /^Storyflow-.+\.(dmg|zip)$/.test(fileName) ||
-      /^Storyflow-.+\.(dmg|zip)\.blockmap$/.test(fileName) ||
-      /^latest-mac(?:-(?:arm64|x64))?\.yml$/.test(fileName) ||
+      /^Storyflow-arm64\.(dmg|zip)(?:\.blockmap)?$/.test(fileName) ||
+      /^latest-mac(?:-arm64)?\.yml$/.test(fileName) ||
       fileName === releaseAssetFiles.installSh
     );
   }
@@ -178,9 +176,7 @@ function requiredAssetsForProfile(profile: ReleaseAssetProfile): readonly string
   if (profile === "macos") {
     return [
       releaseAssetFiles.macArm64Dmg,
-      releaseAssetFiles.macX64Dmg,
       releaseAssetFiles.macArm64Zip,
-      releaseAssetFiles.macX64Zip,
       releaseAssetFiles.macManifest,
     ];
   }
@@ -322,8 +318,16 @@ export function planR2ReleaseRetention(input: R2ReleaseRetentionInput): R2Releas
   }
 
   const sortedTags = Array.from(tags).sort(compareReleaseTagsDesc);
-  const keptTags = sortedTags.slice(0, input.retainReleases);
-  const deletedTags = sortedTags.slice(input.retainReleases);
+  // v0.26.13 is the final Intel release. Keep its immutable R2 prefix even
+  // after newer releases exceed the rolling retention window.
+  const protectedTag = "v0.26.13";
+  const rollingTags = sortedTags.filter((tag) => tag !== protectedTag);
+  const keptRollingTags = rollingTags.slice(0, input.retainReleases);
+  const keptTags = sortedTags.includes(protectedTag)
+    ? [...keptRollingTags, protectedTag]
+    : keptRollingTags;
+  const keptTagSet = new Set(keptTags);
+  const deletedTags = sortedTags.filter((tag) => !keptTagSet.has(tag));
   const deletedTagSet = new Set(deletedTags);
   const deleteKeys = input.objectKeys
     .filter((key) => {

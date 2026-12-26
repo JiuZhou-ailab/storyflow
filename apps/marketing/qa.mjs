@@ -129,9 +129,12 @@ assert.match(
   /飞书：派大星/,
 );
 await page.press("#downloads button", "Enter");
+assert.match(
+  await page.evaluate(() => document.querySelector("#installer-options").textContent),
+  /Intel Mac 不再提供新版本/,
+);
 const expectedInstallers = [
   "Storyflow-arm64.dmg",
-  "Storyflow-x64.dmg",
   "Storyflow-x64.exe",
 ].map(
   (name) =>
