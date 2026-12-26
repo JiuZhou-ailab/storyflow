@@ -63,6 +63,55 @@ function turnFor(tool: typeof tools[number], content: string, isError: boolean) 
 }
 
 describe('tool error display projection', () => {
+  it('keeps escaped and literal line breaks equivalent', () => {
+    const cases = [
+      'sk-example12345678',
+      'Bearer sample-token-value-123456',
+      'pwd=pwd=sample-password-123456',
+    ]
+
+    for (const value of cases) {
+      const json = `{"message":"first\\n${value}"}`
+      const plain = `first\n${value}`
+      const masked = '[REDACTED]'
+
+      const redactedJson = getToolOutputForDisplay(json, true)
+      const redactedPlain = getToolOutputForDisplay(plain, true)
+
+      expect(redactedJson).toContain(masked)
+      expect(redactedPlain).toContain(masked)
+      expect(redactedJson).not.toContain(value)
+      expect(redactedPlain).not.toContain(value)
+    }
+  })
+
+  it('separates escaped prefixes at multiple depths', () => {
+    const value = 'pwd={{SECRET_q7m2xvda}}'
+    const separators = [String.raw`\t`, String.raw`\r`, String.raw`\u000a`, String.raw`\\n`]
+
+    for (const separator of separators) {
+      const raw = `{"message":"first${separator}${value}"}`
+      const redacted = getToolOutputForDisplay(raw, true)
+
+      expect(redacted).toContain('[REDACTED]')
+      expect(redacted).not.toContain(value)
+    }
+  })
+
+  it('keeps ordinary path text unchanged', () => {
+    const path = 'C:\\new\\token-list'
+
+    expect(getToolOutputForDisplay(path, true)).toBe(path)
+  })
+
+  it('preserves completed output in expanded details', () => {
+    const raw = resultFor('json')
+    const activity = activityFor(tools[0], raw, 'completed')
+    const output = extractOverlayCards(activity).find(card => card.id === 'output')
+
+    expect(JSON.stringify(output?.data)).toContain(SECRET)
+  })
+
   for (const tool of tools) {
     for (const kind of ['text', 'json'] as const) {
       it(`${tool.name} masks ${kind} errors in the row and full-turn details`, () => {

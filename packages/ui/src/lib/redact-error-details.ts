@@ -222,7 +222,7 @@ function authorityEnd(text: string, start: number): number {
 export function redactErrorDetails(text: string): string {
   // The shortest field names are three characters. Recognize the URL
   // separator independently so the scheme can have any length.
-  const words = /[\w-]{3,}|:\/\//g
+  const words = /\\+(?:u[0-9a-fA-F]{4}|[\s\S])?|[\w-]{3,}|:\/\//g
   const quotedEnd = quoteReader(text)
   const plainEnd = runReader(text, PLAIN_VALUE, true)
   const authEnd = runReader(text, AUTH_VALUE, true)
@@ -239,6 +239,7 @@ export function redactErrorDetails(text: string): string {
   let match: RegExpExecArray | null
   while ((match = words.exec(text))) {
     const word = match[0]
+    if (word.startsWith('\\')) continue
     const end = words.lastIndex
     if (word === '://') {
       mask(end, authorityEnd(text, end))
