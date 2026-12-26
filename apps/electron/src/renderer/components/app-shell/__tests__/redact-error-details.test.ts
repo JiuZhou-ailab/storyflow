@@ -219,7 +219,8 @@ describe('credential boundaries in error messages', () => {
       const result = redactErrorDetails('token: expired ' + value)
       expect(result).not.toContain(value.replace(/[.)]$/, ''))
     }
-    for (const date of ['2026-12-26', '2026-12-26T07:19:06Z', '2026/12/26 07:19:06+08:00']) {
+    for (const date of ['2026-12-26', '2026-12-26T07:19:06Z', '2026/12/26 07:19:06+08:00',
+      '(2026-12-26T07:19:06Z)']) {
       const message = 'token: expired ' + date
       expect(redactErrorDetails(message)).toBe(message)
     }
@@ -230,6 +231,19 @@ describe('credential boundaries in error messages', () => {
       const value = '{{SECRET_ab12cd34}}'
       const message = 'token: expired' + suffix + value
       expect(redactErrorDetails(message)).not.toContain(value)
+    }
+  })
+
+  it('keeps masking after alternating closing punctuation', () => {
+    const value = '{{SECRET_r7n4q2zx}}'
+    const message = 'token: expired).]!}?' + value
+    expect(redactErrorDetails(message)).not.toContain(value)
+  })
+
+  it('masks values beginning with punctuation when no diagnostic phrase matches', () => {
+    const value = 'q7Lm2x9R'
+    for (const prefix of ['token: ', 'secret: ', 'Bearer ', '--token ']) {
+      expect(redactErrorDetails(prefix + '.)' + value)).not.toContain(value)
     }
   })
 
