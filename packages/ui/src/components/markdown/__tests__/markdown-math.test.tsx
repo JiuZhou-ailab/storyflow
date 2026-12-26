@@ -25,6 +25,10 @@ describe('Markdown math', () => {
 
     expect(html).toContain('🚀')
     expect(html).toContain('class="katex"')
+    expect(html).toContain('class="katex-base"')
+    expect(html).toContain('class="katex-strut"')
+    expect(html).not.toContain('class="base"')
+    expect(html).not.toContain('class="strut"')
     expect(html).toContain('encoding="application/x-tex">x^2</annotation>')
     expect(html).toContain('🎉')
   })
