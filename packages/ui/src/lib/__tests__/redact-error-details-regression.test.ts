@@ -16,4 +16,13 @@ describe('redact error details regressions', () => {
       expect(redactErrorDetails(input)).not.toContain(VALUE)
     }
   })
+
+  it('keeps repeated nested structures within the redaction time budget', () => {
+    const nested = String.raw`\token={`
+    const input = `cookie: ${nested.repeat(Math.ceil(160 * 1024 / nested.length))}`.slice(0, 160 * 1024)
+
+    const started = performance.now()
+    redactErrorDetails(input)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
 })

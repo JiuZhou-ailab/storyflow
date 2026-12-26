@@ -219,7 +219,7 @@ function authorityEnd(text: string, start: number): number {
 
 /** The main cursor advances by a word or through a masked value. URL lookahead
  * stops at the next slash and JWT lookahead spans at most two more words. */
-export function redactErrorDetails(text: string): string {
+function redactErrorDetailsBase(text: string): string {
   // The shortest field names are three characters. Recognize the URL
   // separator independently so the scheme can have any length.
   const words = /[\w-]{3,}|:\/\//g
@@ -240,13 +240,6 @@ export function redactErrorDetails(text: string): string {
   while ((match = words.exec(text))) {
     const word = match[0]
     const end = words.lastIndex
-    const copiedBefore = copied
-    const retryAfterEscape = () => {
-      if (copied !== copiedBefore || match === null || match.index === 0 || text[match.index - 1] !== '\\') return
-      const unicodeEscape = /^u[0-9a-fA-F]{4}/i.exec(word)
-      const offset = unicodeEscape ? unicodeEscape[0].length : /^[ntrbf]/i.test(word) ? 1 : 0
-      if (offset > 0 && offset < word.length) words.lastIndex = match.index + offset
-    }
     if (word === '://') {
       mask(end, authorityEnd(text, end))
       continue
@@ -262,19 +255,13 @@ export function redactErrorDetails(text: string): string {
     if (key) mask(match.index + key.index, end)
 
     let start = fieldValueStart(text, match.index, word)
-    if (start === end) {
-      retryAfterEscape()
-      continue
-    }
+    if (start === end) continue
     let mustMask = match.index < copied
     if (!mustMask) {
       // A lone delimiter in a parser error must not swallow the stack trace.
       if (/^token$/i.test(word) && /[({\[]/.test(text[start] ?? '')
         && /\bunexpected\s+$/i.test(text.slice(Math.max(0, match.index - 24), match.index))
-        && matchEnd(PARSER_DELIMITER, text, start) > start) {
-        retryAfterEscape()
-        continue
-      }
+        && matchEnd(PARSER_DELIMITER, text, start) > start) continue
       const phrase = diagnosticEnd(text, match.index, word, start)
       if (phrase > start) {
         const next = matchEnd(SPACE, text, phrase)
@@ -300,9 +287,43 @@ export function redactErrorDetails(text: string): string {
     if (mustMask || !isDiagnostic(text, match.index, word, start, finish)) {
       mask(start, finish)
     }
-    retryAfterEscape()
   }
   if (!copied) return text
   pieces.push(text.slice(copied))
   return pieces.join('')
+}
+
+const JSON_LITERAL = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)/g
+
+function redactJsonStrings(text: string, depth: number): string {
+  if (depth < 4 && text.includes('\\')) {
+    text = text.replace(JSON_LITERAL, literal => {
+      if (literal[0] !== '"' || !literal.includes('\\')) return literal
+      let value: string
+      try {
+        value = JSON.parse(literal)
+      } catch {
+        return literal
+      }
+      const redacted = redactJsonStrings(value, depth + 1)
+      if (redacted !== value) return JSON.stringify(redacted)
+      if (depth < 4) {
+        try {
+          const decoded = JSON.parse(`"${value}"`)
+          if (decoded !== value) {
+            const normalized = redactJsonStrings(decoded, depth + 1)
+            if (normalized !== decoded) return JSON.stringify(normalized)
+          }
+        } catch {
+          // The decoded value is ordinary text rather than another JSON string.
+        }
+      }
+      return literal
+    })
+  }
+  return redactErrorDetailsBase(text)
+}
+
+export function redactErrorDetails(text: string): string {
+  return redactJsonStrings(text, 0)
 }
