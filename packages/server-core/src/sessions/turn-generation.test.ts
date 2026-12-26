@@ -191,6 +191,37 @@ it('does not continue after the user sends a new message during takeover', async
   expect(resumeCount).toBe(0)
 })
 
+it('does not resume when a real user send marks takeover cancelled', async () => {
+  const chats: string[] = []
+  let resumeCount = 0
+  installChat(async function* (message: string) {
+    chats.push(message)
+    if (message !== 'user follow-up') {
+      resumeCount += 1
+    }
+    yield { type: 'complete' }
+  })
+
+  // Seed an interrupted takeover, then let the real user send run after the
+  // interrupted turn has stopped. This isolates the cancelled guard from the
+  // generation and processing guards below it.
+  managed.isProcessing = true
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  const takeoverGeneration = managed.processingGeneration
+  managed.isProcessing = false
+  await manager.sendMessage(managed.id, 'user follow-up')
+  expect(internal.browserTakeoverTurns.get(managed.id)?.cancelled).toBe(true)
+
+  // Keep the other release guards neutral so this assertion protects cancelled itself.
+  managed.isProcessing = false
+  managed.processingGeneration = takeoverGeneration
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+
+  expect(chats).toEqual(['user follow-up'])
+  expect(resumeCount).toBe(0)
+  expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
+})
+
 it('does not continue when takeover is released with resume false', async () => {
   const started = gate(), release = gate()
   const chats: string[] = []

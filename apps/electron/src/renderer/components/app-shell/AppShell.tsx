@@ -3052,7 +3052,10 @@ function AppShellContent({
   const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
   React.useEffect(() => {
     const browserPane = window.electronAPI?.browserPane
-    if (!browserPane || !effectiveSessionId || !activeRightWorkspaceScopeKey) return
+    if (!browserPane
+      || typeof browserPane.onStateChanged !== 'function'
+      || !effectiveSessionId
+      || !activeRightWorkspaceScopeKey) return
 
     const handleBrowserReveal = createBrowserRevealListener({
       sessionId: effectiveSessionId,

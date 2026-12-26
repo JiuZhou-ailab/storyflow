@@ -1,3 +1,4 @@
+preflight: bun run electron:build
 command: bun run e2e/issue-439-browser-flow.ts
 user-data: temporary isolated Electron profile under the system temp directory
 model_requests: 12

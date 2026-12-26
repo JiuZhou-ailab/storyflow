@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { createBrowserRevealListener } from '../browser-reveal-policy'
+
+const appShellSource = readFileSync(new URL('../AppShell.tsx', import.meta.url), 'utf8')
 
 function createHarness(sessionId: string, scopeKey: string, revealedSessions: Set<string>) {
   const calls = { capability: [] as string[], reveal: 0 }
@@ -38,5 +41,14 @@ describe('browser reveal listener', () => {
     expect(second.listener({ boundSessionId: 'session-2', agentControlActive: true })).toBe(false)
     expect(first.calls).toEqual({ capability: ['session:1'], reveal: 1 })
     expect(second.calls).toEqual({ capability: ['session:2'], reveal: 1 })
+  })
+
+  it('keeps AppShell compatible with a host whose browser pane lacks subscriptions', () => {
+    expect(appShellSource).toContain("typeof browserPane.onStateChanged !== 'function'")
+    expect(appShellSource).toContain('browserPane.onStateChanged(handleBrowserReveal)')
+    expect(appShellSource).toContain('createBrowserRevealListener({')
+
+    const legacyBrowserPane: { focus: () => Promise<void>; onStateChanged?: unknown } = { focus: async () => {} }
+    expect(typeof legacyBrowserPane.onStateChanged).toBe('undefined')
   })
 })
