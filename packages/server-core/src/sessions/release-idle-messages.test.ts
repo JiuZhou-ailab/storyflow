@@ -106,6 +106,49 @@ describe('releaseIdleSessionMessages', () => {
     expect(after?.messages).toHaveLength(1)
   })
 
+  it('refuses to release while a session snapshot is being read', async () => {
+    const sessionId = 'sess-read-active'
+    seedSession(sessionId, [
+      { id: 'u1', role: 'user', content: 'hi', timestamp: 1 },
+    ] as unknown as StoredMessage[])
+    await sm.getSession(sessionId)
+
+    const manager = sm as unknown as {
+      beginSessionOperationLease: (managed: unknown) => () => void
+      sessions: Map<string, unknown>
+    }
+    const managed = manager.sessions.get(sessionId)!
+    const releaseOperation = manager.beginSessionOperationLease(managed)
+    try {
+      expect(await sm.releaseIdleSessionMessages(sessionId)).toBe(false)
+      expect((await sm.getSession(sessionId))?.messages).toHaveLength(1)
+    } finally {
+      releaseOperation()
+    }
+  })
+
+  it('keeps a real getSession read safe when cleanup is already flushing', async () => {
+    const sessionId = 'sess-real-read-race'
+    seedSession(sessionId, [
+      { id: 'u1', role: 'user', content: 'hi', timestamp: 1 },
+    ] as unknown as StoredMessage[])
+    await sm.getSession(sessionId)
+
+    const manager = sm as unknown as {
+      persistence: { flushSession: (id: string) => Promise<void> }
+    }
+    const flush = Promise.withResolvers<void>()
+    manager.persistence.flushSession = () => flush.promise
+
+    const cleanup = sm.releaseIdleSessionMessages(sessionId)
+    await Promise.resolve()
+    const reading = sm.getSession(sessionId)
+    flush.resolve()
+
+    expect(await cleanup).toBe(false)
+    expect((await reading)?.messages).toHaveLength(1)
+  })
+
   it('is a no-op success when messages were never loaded', async () => {
     const sessionId = 'sess-cold'
     seedSession(sessionId, [

@@ -51,6 +51,8 @@ export interface PersistenceDeps {
   getSession: (sessionId: string) => ManagedSession | undefined
   setSession: (sessionId: string, managed: ManagedSession) => void
   deleteSession: (sessionId: string) => void
+  /** True while an RPC is reading or otherwise using the live session snapshot. */
+  hasActiveOperations?: (sessionId: string) => boolean
   hasExecuteGrant: (workspace: Workspace, session: { id: string; createdAt: number }) => boolean
   /**
    * D→J edge: a hydrated transcript may contain orphaned queued messages from a
@@ -620,6 +622,9 @@ export class SessionPersistence {
     if (managed.isProcessing) return false
     if (managed.messageQueue.length > 0) return false
     if (managed.agent?.isProcessing?.()) return false
+    // A fast switch-back can overlap this asynchronous cleanup with getSession.
+    // Never clear the transcript while that read still owns the session.
+    if (this.deps.hasActiveOperations?.(sessionId)) return false
     if (this.messageLoadingPromises.has(sessionId)) return false
 
     // Ensure any debounced snapshot is on disk before dropping memory.
@@ -628,6 +633,7 @@ export class SessionPersistence {
     // Re-check after await — a send may have started while we flushed.
     if (managed.isProcessing || managed.messageQueue.length > 0) return false
     if (managed.agent?.isProcessing?.()) return false
+    if (this.deps.hasActiveOperations?.(sessionId)) return false
     if (!managed.messagesLoaded) return true
 
     const dropped = managed.messages.length

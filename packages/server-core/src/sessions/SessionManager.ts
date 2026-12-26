@@ -364,6 +364,7 @@ export class SessionManager implements ISessionManager {
     getSession: id => this.sessions.get(id),
     setSession: (id, managed) => this.sessions.set(id, managed),
     deleteSession: id => { this.sessions.delete(id) },
+    hasActiveOperations: id => this.agentLease.hasActiveOperations(id),
     hasExecuteGrant: (workspace, session) => this.permissionModePreferences.hasExecuteGrant(workspace, session),
     onQueuedRecovery: sessionId => this.processNextQueuedMessage(sessionId),
     prepareBootServices: async (skipFree) => {

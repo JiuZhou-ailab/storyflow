@@ -611,25 +611,22 @@ function scrollElementWithinViewport(
 }
 
 /** Scrolls the owned viewport before browser paint. */
-function ScrollOnMount({
-  viewportRef,
-  onMount,
-  onScroll,
-  skip = false
-}: {
+function ScrollOnMount(props: {
   viewportRef: React.RefObject<HTMLDivElement | null>
   onMount?: () => void
   onScroll?: () => void
   skip?: boolean
 }) {
+  // Search can consume its scroll request immediately. Only the initial
+  // skip value should decide whether this transcript opens at the bottom.
+  const initial = React.useRef(props)
   React.useLayoutEffect(() => {
+    const { viewportRef, onMount, onScroll, skip } = initial.current
     onMount?.()
-  }, [])
-  React.useLayoutEffect(() => {
     if (skip) return
     scrollViewportToBottom(viewportRef.current)
     onScroll?.()
-  }, [skip])
+  }, [])
   return null
 }
 
@@ -822,7 +819,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // User can type during streaming - submitting will stop the stream and send
   const isInputDisabled = disabled
   const scrollViewportRef = React.useRef<HTMLDivElement>(null)
-  const prevSessionIdRef = React.useRef<string | null>(null)
   // Reverse pagination: show last N turns initially, load more on scroll up
   const TURNS_PER_PAGE = 20
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
@@ -1044,9 +1040,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
 
-  // On a session switch the new turns mount only after the old ones have faded out, which is
-  // later than the search effects first run. Counting mounts lets those effects run again.
+  // Lazy-loaded turns can mount after the search effects first run. Count mounts to retry them.
   const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
+
+  // Reset following before search takes control. An already visible hit
+  // doesn't fire a scroll event to turn following off again.
+  useEffect(() => {
+    isStickToBottomRef.current = true
+  }, [session?.id])
 
   // Reset match state when session or search query changes
   useEffect(() => {
@@ -1490,14 +1491,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const viewport = scrollViewportRef.current
     if (!viewport) return
 
-    const isSessionSwitch = prevSessionIdRef.current !== session?.id
-    prevSessionIdRef.current = session?.id ?? null
-
-    // On session switch: reset UI state (scroll handled by ScrollOnMount)
-    if (isSessionSwitch) {
-      isStickToBottomRef.current = true
-    }
-
     const resizeObserver = new ResizeObserver(() => {
       // Unfocused panels: always scroll to bottom instantly (user isn't reading them)
       if (!isFocusedPanelRef.current) {
@@ -1513,9 +1506,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Evicting an old turn can fire a scroll event before this runs. Search
       // cancels the timer explicitly so that layout shifts don't cancel following.
       bottomScrollTimerRef.current = window.setTimeout(() => {
-        // Skip smooth scroll if we just did an instant scroll (session switch/lazy load)
-        if (Date.now() < skipSmoothScrollUntilRef.current) return
-        scrollViewportToBottom(viewport, 'smooth')
+        const settling = Date.now() < skipSmoothScrollUntilRef.current
+        if (settling && !isStickToBottomRef.current) return
+        scrollViewportToBottom(viewport, settling ? 'auto' : 'smooth')
       }, 200)
     })
 
@@ -1975,7 +1968,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Compute if we should skip scroll-to-bottom (when search is active on session switch)
   // At render time, prevSessionIdForScrollRef still has the OLD session ID, so we can detect the switch
   const isSessionSwitchForScroll = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
-  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive
+  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive && matchingOccurrences.length > 0
   const hasUnrenderedLoadedMessages = !messagesLoading
     && turns.length === 0
     && queuedUserMessages.length === 0
@@ -2015,17 +2008,15 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 "mx-auto min-w-0",
                 compactMode ? "px-3 py-4 space-y-2" : [CHAT_LAYOUT.containerPaddingX, "pt-12 pb-8", CHAT_LAYOUT.messageSpacing]
               )}>
-                {/* Session-level AnimatePresence: Prevents layout jump when switching sessions */}
-                <AnimatePresence mode={compactMode ? "sync" : "wait"} initial={false}>
-                  <motion.div
-                    key={compactMode ? 'compact-session' : session?.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
-                  >
-                    {/* Loading/Content AnimatePresence: sync mode avoids stale loading exits masking ready content */}
-                    <AnimatePresence mode="sync" initial={false}>
+                {/* Replace the transcript immediately. Waiting for the previous session's exit
+                    can commit its pending replacement after the user has already switched back. */}
+                <motion.div
+                  key={compactMode ? 'compact-session' : `transcript-${session.id}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
+                >
+                  <AnimatePresence mode="sync" initial={false}>
                     {messagesLoading ? (
                       /* Loading State: Show spinner while messages are being lazy loaded */
                       <motion.div
@@ -2423,9 +2414,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   })}
                     </motion.div>
                     )}
-                    </AnimatePresence>
-                  </motion.div>
-                </AnimatePresence>
+                  </AnimatePresence>
+                </motion.div>
                 {/* Processing Indicator - always visible while processing */}
                 {session.isProcessing && (
                   <ProcessingIndicator
