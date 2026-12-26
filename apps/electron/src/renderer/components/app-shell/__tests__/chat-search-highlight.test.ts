@@ -224,6 +224,11 @@ const switchChecks = `async () => {
 
   await focus('a')
   const chat = document.querySelector('[data-radix-scroll-area-viewport]')
+  await wait(100)
+  chat.scrollTop = Math.max(0, chat.scrollHeight - chat.clientHeight - 600)
+  chat.dispatchEvent(new Event('scroll'))
+  await wait(1200)
+  result.userScrolledUp = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
   await focus('lateHistory')
   await wait(1200)
   result.lateHistoryAtBottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 20
@@ -335,6 +340,10 @@ describe('switching loaded transcripts', () => {
 
   it('opens a long transcript at the bottom from an empty session when the list query has no hits', () => {
     expect(result.noMatchAtBottom).toBe(true)
+  })
+
+  it('does not pull a user scroll back to the bottom during session settling', () => {
+    expect(result.userScrolledUp).toBe(false)
   })
 
   it('keeps the hit visible after 200 ms in a session without matches', () => {

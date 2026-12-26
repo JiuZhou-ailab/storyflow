@@ -1506,7 +1506,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Evicting an old turn can fire a scroll event before this runs. Search
       // cancels the timer explicitly so that layout shifts don't cancel following.
       bottomScrollTimerRef.current = window.setTimeout(() => {
-        scrollViewportToBottom(viewport, Date.now() < skipSmoothScrollUntilRef.current ? 'auto' : 'smooth')
+        const settling = Date.now() < skipSmoothScrollUntilRef.current
+        if (settling && !isStickToBottomRef.current) return
+        scrollViewportToBottom(viewport, settling ? 'auto' : 'smooth')
       }, 200)
     })
 
