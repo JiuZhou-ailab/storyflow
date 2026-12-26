@@ -21,7 +21,7 @@ app.whenReady().then(async () => {
       })
       const ime = name === 'send: composition survives confirmation' || name === 'send: select all and compose'
       const cdp = win.webContents.debugger
-      if (ime || name.startsWith('send: caret after ')) {
+      if (ime || (name.startsWith('send: caret ') && name.includes('menu')) || name.startsWith('draft: rapid')) {
         // A hidden window needs focus emulation for native blur and composition events.
         cdp.attach('1.3')
         await cdp.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -73,6 +73,18 @@ test('separate attachments finishing together keep pending text and every file o
 test('a draft still being typed survives a project switch', () => {
   const draft = { text: 'hello', files: [] }
   expect(results['draft: switch project and back']).toEqual({ other: empty, kept: draft, composer: draft })
+})
+
+test('rapidly returning to a session sends the next characters to that session', () => {
+  expect(results['draft: rapid session return and type']).toEqual({
+    composer: { text: 'typed', files: [] },
+    chat: { text: 'typed', files: [] },
+    elsewhere: { text: 'other', files: [] },
+    visited: true,
+    immediate: true,
+    shortcut: true,
+    focused: true,
+  })
 })
 
 test('editing a message brings back its attachments when the event beats the result', () => {
@@ -160,6 +172,13 @@ test.each([
 test('the next character lands at the live caret within the addition after confirmation', () => {
   const draft = { text: 'world', files: [] }
   expect(results['send: caret in the addition']).toEqual({ composer: draft, saved: draft })
+})
+
+test('confirmation while the permission menu is open preserves a middle caret', () => {
+  expect(results['send: caret middle while permission menu is open']).toEqual({
+    composer: { text: 'wo!rld', files: [] },
+    saved: { text: 'wo!rld', files: [] },
+  })
 })
 
 test.each(['plan', 'composer'])('overlapping sends clear the draft with %s confirmed first', first => {

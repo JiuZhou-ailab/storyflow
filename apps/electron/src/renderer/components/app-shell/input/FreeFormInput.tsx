@@ -6,7 +6,7 @@ import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { usePendingAction } from './usePendingAction'
 import { toast } from 'sonner'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import {
   Paperclip,
   ArrowUp,
@@ -753,16 +753,19 @@ export function FreeFormInput({
   // writing that shared ref directly would let the exiting instance null the
   // survivor and open menus off-screen at (0, 0).
   const richInputRef = React.useRef<RichTextInputHandle | null>(null)
+  // A quick return can revive an exiting editor without remounting it.
+  // Republish its handle when it becomes present so keyboard focus follows it.
+  const present = useIsPresent()
   const assignRichInputRef = React.useCallback((handle: RichTextInputHandle | null) => {
     assignSharedInputHandle(
       richInputRef,
-      externalInputRef as React.MutableRefObject<RichTextInputHandle | null> | undefined,
+      present ? externalInputRef : undefined,
       handle,
     )
-  }, [externalInputRef])
+  }, [externalInputRef, present])
 
-  // Track last caret position for focus restoration (e.g., after permission mode popover closes)
-  const lastCaretPositionRef = React.useRef<number | null>(null)
+  // The editor owns the position, including any prefix trimmed while blurred.
+  const restoreCaretRef = React.useRef(false)
 
   // Listen for craft:insert-text events (generic mechanism for inserting text into input)
   // Used by components that want to pre-fill the input with text
@@ -1019,6 +1022,22 @@ export function FreeFormInput({
 
   // Listen for craft:focus-input events (restore focus after popover/dropdown closes)
   React.useEffect(() => {
+    // An inert editor can still be mounted when the request to return arrives.
+    // Leave the request queued until its layer is interactive again.
+    if (!present) return
+
+    const focusEditor = () => {
+      const editor = richInputRef.current
+      if (!editor) return
+      const caret = editor.selectionStart
+      editor.focus()
+      if (restoreCaretRef.current) {
+        editor.setSelectionRange(caret, caret)
+        restoreCaretRef.current = false
+      }
+    }
+    if (consumePendingFocusForSession(sessionId)) focusEditor()
+
     const handleFocusInput = (e: Event) => {
       const detail = (e as CustomEvent<{ sessionId?: string }>).detail
       const targetSessionId = detail?.sessionId
@@ -1028,31 +1047,12 @@ export function FreeFormInput({
         clearPendingFocusForSession(targetSessionId)
       }
 
-      richInputRef.current?.focus()
-      // Restore caret position if saved, then clear it (one-shot)
-      if (lastCaretPositionRef.current !== null) {
-        richInputRef.current?.setSelectionRange(
-          lastCaretPositionRef.current,
-          lastCaretPositionRef.current
-        )
-        lastCaretPositionRef.current = null
-      }
+      focusEditor()
     }
 
     window.addEventListener('craft:focus-input', handleFocusInput)
     return () => window.removeEventListener('craft:focus-input', handleFocusInput)
-  }, [sessionId, isFocusedPanel, richInputRef])
-
-  // Recover queued focus requests after session switch/mount races.
-  React.useEffect(() => {
-    if (!consumePendingFocusForSession(sessionId)) return
-
-    const timer = setTimeout(() => {
-      richInputRef.current?.focus()
-    }, 0)
-
-    return () => clearTimeout(timer)
-  }, [sessionId, richInputRef])
+  }, [sessionId, isFocusedPanel, present])
 
   // Get the next available number for a pasted file prefix (e.g., pasted-image-1, pasted-image-2)
   const getNextPastedNumber = (
@@ -2238,8 +2238,7 @@ export function FreeFormInput({
           onLongTextPaste={handleLongTextPaste}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true) }}
           onBlur={() => {
-            // Save caret position before losing focus (for restoration via craft:focus-input)
-            lastCaretPositionRef.current = richInputRef.current?.selectionStart ?? null
+            restoreCaretRef.current = true
             setIsFocused(false)
             onFocusChange?.(false)
           }}
