@@ -58,7 +58,7 @@ async function runChild(
   sessionPath: string,
   port: number,
   prompt: string,
-  stop: (event: Event, child: Child) => boolean,
+  stop: (event: Event, child: Child) => boolean | Promise<boolean>,
 ): Promise<void> {
   const child = Bun.spawn([process.execPath, join(repo, 'packages/pi-agent-server/src/index.ts')], {
     cwd: root,
@@ -80,7 +80,7 @@ async function runChild(
         if (message.type === 'ready') {
           send(child, { type: 'prompt', id: 'turn', message: prompt, systemPrompt: 'You are a test assistant.' });
         }
-        if (message.type === 'event' && message.event && stop(message.event, child)) return;
+        if (message.type === 'event' && message.event && await stop(message.event, child)) return;
       }
     }
   })();
@@ -101,6 +101,8 @@ async function exercise(mode: 'graceful' | 'forced'): Promise<void> {
   await mkdir(agentDir);
   await mkdir(sessionPath);
   const requests: Request[] = [];
+  let resolveSummaryRequest: (() => void) | undefined;
+  const summaryRequestReceived = new Promise<void>(resolve => { resolveSummaryRequest = resolve; });
   const provider = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -109,6 +111,7 @@ async function exercise(mode: 'graceful' | 'forced'): Promise<void> {
       requests.push(body);
       if (requests.length === 1) return completion(body.model ?? 'fixture', 'VISIBLE-PARTIAL', 'length');
       if (requests.length === 2) {
+        resolveSummaryRequest?.();
         // The process is terminated while this summary request is still pending.
         await new Promise(resolveDelay => setTimeout(resolveDelay, 1_000));
         return completion(body.model ?? 'fixture', 'SUMMARY', 'stop');
@@ -118,9 +121,11 @@ async function exercise(mode: 'graceful' | 'forced'): Promise<void> {
   });
   try {
     let compactionStarted = false;
-    await runChild(root, agentDir, sessionPath, provider.port, 'Earlier context '.repeat(12_000), (event, child) => {
+    await runChild(root, agentDir, sessionPath, provider.port, 'Earlier context '.repeat(12_000), async (event, child) => {
       if (event.type !== 'compaction_start' || compactionStarted) return false;
       compactionStarted = true;
+      // Ensure the termination happens after the summary request is in flight.
+      await summaryRequestReceived;
       if (mode === 'graceful') send(child, { type: 'shutdown' });
       else child.kill();
       return true;
