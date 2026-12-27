@@ -5901,6 +5901,7 @@ export class SessionManager implements ISessionManager {
     }
     results.push(...await Promise.allSettled(shutdownSessions.map(async ({ managed, epoch }) => {
       if (this.sessions.get(managed.id) === managed && managed.runtimeState === 'invalidating' && managed.runtimeEpoch === epoch) {
+        if (this.commitShutdownTranscript(managed)) this.persistence.persistSession(managed)
         // Only persist writes deferred during this drain; leave untouched history on disk.
         this.persistence.enqueueInvalidationSnapshot(managed, true)
       }
@@ -5908,6 +5909,30 @@ export class SessionManager implements ISessionManager {
     await this.flushAllSessions()
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Host runtime cleanup incomplete')
+  }
+
+  /** Make an in-flight turn visible before the host exits. */
+  private commitShutdownTranscript(managed: ManagedSession): boolean {
+    if (!managed.isProcessing && !managed.streamingText) return false
+    if (managed.streamingText) {
+      managed.messages.push({
+        id: generateMessageId(),
+        role: 'assistant',
+        content: managed.streamingText,
+        timestamp: this.monotonic(),
+        isStreaming: false,
+        isPending: false,
+        isIntermediate: false,
+      })
+      managed.streamingText = ''
+    }
+    managed.messages.push({
+      id: generateMessageId(),
+      role: 'info',
+      content: 'Response interrupted',
+      timestamp: this.monotonic(),
+    })
+    return true
   }
 
   /**

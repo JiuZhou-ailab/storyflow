@@ -109,7 +109,7 @@ describe('summarizeLocalUsage', () => {
     expect(source).toContain('strokeWidth: 1.5')
     expect(source).toContain('hoveredPeriodKey')
     expect(source).toContain('<SettingsCard divided={false}>')
-    expect(buildUsagePeriodBuckets([], 'month', new Date(2026, 0, 1))).toHaveLength(12)
+    expect(buildUsagePeriodBuckets([], 'month', new Date(2026, 0, 1))).toHaveLength(13)
     expect(source).toContain('getSessionMessages(session.id)')
     expect(source).toContain('usageSummaryLoads.get(workspaceId)')
     expect(source).not.toContain('Promise.all(sessions.map')
