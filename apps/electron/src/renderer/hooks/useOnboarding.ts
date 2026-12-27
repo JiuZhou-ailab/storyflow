@@ -642,7 +642,7 @@ export function useOnboarding({
   // server persists that credential once and emits this client-scoped result.
   useEffect(() => window.electronAPI.onClaudeOAuthCompleted((result) => {
     const attempt = oauthAttempt.current
-    if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
+    if (!isCurrentOnboardingAttempt(attempt, submission.current) || attempt === null) return
     setIsWaitingForCode(false)
     if (!result.success) {
       setState(s => ({
