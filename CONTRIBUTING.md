@@ -14,7 +14,7 @@ Thank you for your interest in contributing to Storyflow! This document provides
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/JiuZhou-ailab/craft-agents-oss.git storyflow
+   git clone https://github.com/JiuZhou-ailab/storyflow.git storyflow
    cd storyflow
    ```
 
