@@ -1963,10 +1963,13 @@ function AppContent() {
   ) => {
     try {
       const accepted = await window.electronAPI.respondToPermission(sessionId, requestId, allowed, alwaysAllow, options)
-      if (!accepted) toast.error(t('chat.responseExpired'))
+      if (!accepted) {
+        toast.error(t('chat.responseExpired'))
+        return
+      }
     } catch {
       toast.error(t('chat.responseUnknown'))
-      return
+      throw new Error(t('chat.responseUnknown'))
     }
     setPendingPermissions(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t])
@@ -1997,6 +2000,7 @@ function AppContent() {
             : message),
         }
       })
+      return
     }
     setPendingCredentials(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t, updateSessionDirect])
@@ -2006,8 +2010,17 @@ function AppContent() {
     requestId: string,
     response: import('../shared/types').UserQuestionResponse,
   ) => {
-    const accepted = await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
-    if (!accepted) toast.error(t('chat.responseExpired'))
+    let accepted: boolean
+    try {
+      accepted = await window.electronAPI.respondToUserQuestion(sessionId, requestId, response)
+    } catch (error) {
+      toast.error(t('chat.responseUnknown'))
+      throw error
+    }
+    if (!accepted) {
+      toast.error(t('chat.responseExpired'))
+      return
+    }
     setPendingUserQuestions(current => removeRequestForSession(current, sessionId, requestId))
   }, [t])
 

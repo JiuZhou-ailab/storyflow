@@ -128,11 +128,7 @@ export function UserQuestionRequest({
                 })}
                 <input
                   value={custom[question.question] ?? ''}
-                  onClick={() => {
-                    setSelected(current => ({ ...current, [question.question]: [] }))
-                  }}
                   onChange={(event) => {
-                    setSelected(current => ({ ...current, [question.question]: [] }))
                     setCustom(current => ({ ...current, [question.question]: event.target.value }))
                   }}
                   placeholder={t('chat.questionOther', '其他答案…')}
