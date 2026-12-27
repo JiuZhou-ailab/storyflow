@@ -44,12 +44,12 @@ function setup(llmConnections: any[]) {
     'utf-8',
   )
 
-  function runUpdate(slug: string, updates: Record<string, unknown>): boolean {
+  function runUpdate(slug: string, updates: Record<string, unknown>, undefinedKeys: string[] = []): boolean {
     const updatesJson = JSON.stringify(updates)
     const run = Bun.spawnSync([
       process.execPath,
       '--eval',
-      `import { updateLlmConnection } from '${STORAGE_MODULE_PATH}'; const ok = updateLlmConnection(${JSON.stringify(slug)}, ${updatesJson}); process.exit(ok ? 0 : 1);`,
+      `import { updateLlmConnection } from '${STORAGE_MODULE_PATH}'; const updates = ${updatesJson}; for (const key of ${JSON.stringify(undefinedKeys)}) updates[key] = undefined; const ok = updateLlmConnection(${JSON.stringify(slug)}, updates); process.exit(ok ? 0 : 1);`,
     ], {
       env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
       stdout: 'pipe',
@@ -107,6 +107,25 @@ function makeConnection(overrides: Record<string, unknown> = {}) {
 }
 
 describe('updateLlmConnection – customEndpoint', () => {
+  it('restores explicitly absent optional metadata during a snapshot rollback', () => {
+    const { runUpdate, readConnection } = setup([makeConnection({
+      baseUrl: 'https://example.test/v1',
+      models: ['model-a'],
+      defaultModel: 'model-a',
+      customEndpoint: { api: 'openai-completions' },
+      hidden: true,
+    })])
+
+    expect(runUpdate('custom-compat', {}, ['baseUrl', 'models', 'defaultModel', 'customEndpoint', 'hidden'])).toBe(true)
+
+    const connection = readConnection('custom-compat')
+    expect(connection.baseUrl).toBeUndefined()
+    expect(connection.models).toBeUndefined()
+    expect(connection.defaultModel).toBeUndefined()
+    expect(connection.customEndpoint).toBeUndefined()
+    expect(connection.hidden).toBeUndefined()
+  })
+
   it('does not rewrite config when the persisted connection is unchanged', () => {
     const models = [
       { id: 'model-a', name: 'Model A', contextWindow: 128_000, maxTokens: 8192 },
