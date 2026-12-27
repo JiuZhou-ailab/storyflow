@@ -31,6 +31,7 @@
 
 .tiptap-toolbar {
   display: flex;
+  min-width: 0;
   min-height: 38px;
   align-items: center;
   gap: 0.25rem;
@@ -114,7 +115,7 @@
   --tiptap-manuscript-width: min(100%, 1120px);
   --tiptap-manuscript-line-height: 1.75;
   --tiptap-manuscript-paragraph-spacing: 0.45em;
-  --tiptap-line-number: color-mix(in oklch, var(--foreground) 64%, transparent);
+  --tiptap-line-number: color-mix(in oklch, var(--foreground) 78%, transparent);
   --tiptap-manuscript-ink: color-mix(in oklch, var(--foreground) 95%, transparent);
   --tiptap-manuscript-muted: color-mix(in oklch, var(--foreground) 54%, transparent);
   --tiptap-manuscript-rule: color-mix(in oklch, var(--foreground) 6%, transparent);
@@ -318,6 +319,20 @@
 }
 
 @container (max-width: 520px) {
+  .tiptap-editor--manuscript .tiptap-toolbar {
+    overflow-x: auto;
+    justify-content: flex-start;
+  }
+
+  .tiptap-editor--manuscript .tiptap-toolbar-scroll {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .tiptap-editor--manuscript .tiptap-toolbar-accessory {
+    flex: 0 0 auto;
+  }
+
   .tiptap-editor--manuscript .tiptap-editor-content {
     padding: 4px 0 24px;
   }
@@ -371,6 +386,8 @@
 .tiptap-editor .tiptap-prose p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
+  display: block;
+  max-width: 100%;
   color: var(--foreground);
   opacity: 0.3;
   pointer-events: none;

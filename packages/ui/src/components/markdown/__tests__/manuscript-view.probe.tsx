@@ -14,7 +14,8 @@ export async function probe() {
   async function show(name: string, content: string, loading = false) {
     flushSync(() => root.render(
       <TiptapMarkdownEditor contentIdentity={name} ariaLabel={name} content={content} positions={positions}
-        loading={loading} placeholder="空章节" surface="manuscript" showLineNumbers showToolbar />
+        loading={loading} placeholder="空章节" surface="manuscript" showLineNumbers showToolbar
+        toolbarAccessory={<span style={{ display: 'block', width: 140 }}>视图</span>} />
     ))
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   }
