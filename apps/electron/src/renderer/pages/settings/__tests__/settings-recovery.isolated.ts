@@ -166,6 +166,58 @@ const entry = `
       await wait(30)
       check(!writes.length && text() === 'credentials', 'discard closed validation')
     }
+    if (scenario === 'oauthCancel') {
+      let wizard, claudeCompleted, releaseCopilot, releaseExchange
+      api.checkGitBash = async () => ({ platform: 'darwin', found: true })
+      api.clearClaudeOAuthState = async () => {}
+      api.startClaudeOAuth = async () => ({ success: true })
+      api.startCopilotOAuth = async () => new Promise(resolve => { releaseCopilot = resolve })
+      api.exchangeClaudeCode = async () => new Promise(resolve => { releaseExchange = resolve })
+      api.onClaudeOAuthCompleted = callback => {
+        claudeCompleted = callback
+        return () => { claudeCompleted = null }
+      }
+      api.setupLlmConnection = async data => {
+        writes.push(data.slug)
+        return { success: true }
+      }
+      function Harness() {
+        wizard = useOnboarding({ onComplete() {} })
+        return wizard.state.step
+      }
+      root.render(<Harness />)
+      await until(() => wizard && !wizard.state.isCheckingGitBash, 'OAuth harness ready')
+
+      await wizard.handleStartOAuth('claude_oauth')
+      await until(() => claudeCompleted, 'Claude OAuth callback subscribed')
+      await wizard.handleCancelOAuth()
+      claudeCompleted({ success: true, connectionSlug: 'claude-max' })
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'cancelled Claude callback ignored')
+
+      await wizard.handleStartOAuth('claude_oauth')
+      await until(() => claudeCompleted, 'Claude OAuth callback resubscribed')
+      wizard.reset()
+      claudeCompleted({ success: true, connectionSlug: 'claude-max' })
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'reset Claude callback ignored')
+
+      const copilot = wizard.handleStartOAuth('pi_copilot_oauth')
+      await until(() => releaseCopilot, 'Copilot OAuth pending')
+      await wizard.handleCancelOAuth()
+      releaseCopilot({ success: true })
+      await copilot
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'late Copilot OAuth ignored')
+
+      const exchange = wizard.handleSubmitAuthCode('fixture-code')
+      await until(() => releaseExchange, 'Claude code exchange pending')
+      await wizard.handleCancelOAuth()
+      releaseExchange({ success: true })
+      await exchange
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'late Claude code exchange ignored')
+    }
     if (scenario === 'tiers' || scenario === 'defaultModel') {
       const pending = {}
       api.getPiProviderModels = provider => new Promise(resolve => { pending[provider] = resolve })
@@ -305,6 +357,7 @@ const cases = {
   bootstrap: 'retries failed and hung startup reads without losing auth events',
   gitBash: 'wires Git Bash controls in the settings overlay',
   reset: 'discards validation after closing setup',
+  oauthCancel: 'ignores cancelled and reset OAuth completions',
   tiers: 'ignores stale provider models and blocks pending submits',
   defaultModel: 'retains a selected default independently of tier order',
   language: 'syncs document language on startup and switch',
