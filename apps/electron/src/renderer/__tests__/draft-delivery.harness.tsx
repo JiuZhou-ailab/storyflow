@@ -686,9 +686,14 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     const kept = choice.checked
     other.click()
     await pause(50)
-    const cleared = !choice.checked
-    if (!choice.checked) choice.click()
+    const focused = choice.checked
+    document.execCommand('insertText', false, 'custom answer')
     await pause(50)
+    const cleared = !choice.checked
+    other.select()
+    document.execCommand('delete')
+    await pause(50)
+    const restored = choice.checked
     const submit = button('Submit', card.closest('.input-container')!) as HTMLButtonElement
     submit.click()
     await pause(50)
@@ -698,7 +703,7 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     const failure = document.querySelector('.input-container [role=alert]')?.textContent
     submit.click()
     await settle()
-    return { kept, cleared, busy, failure: failure?.includes('offline'), calls }
+    return { kept, focused, cleared, restored, busy, failure: failure?.includes('offline'), calls }
   },
 
   async 'cards: manuscript'() {

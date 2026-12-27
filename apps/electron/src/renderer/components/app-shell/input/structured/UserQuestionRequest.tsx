@@ -27,6 +27,7 @@ export function UserQuestionRequest({
   const { run: respond, pending, failure } = usePendingAction(onResponse)
   const [selected, setSelected] = React.useState<Record<string, string[]>>({})
   const [custom, setCustom] = React.useState<Record<string, string>>({})
+  const previousSelections = React.useRef<Record<string, string[]>>({})
   const [activeQuestion, setActiveQuestion] = React.useState('0')
 
   const buildAnswers = React.useCallback(() => Object.fromEntries(
@@ -128,12 +129,22 @@ export function UserQuestionRequest({
                 })}
                 <input
                   value={custom[question.question] ?? ''}
-                  onClick={() => {
-                    setSelected(current => ({ ...current, [question.question]: [] }))
-                  }}
                   onChange={(event) => {
-                    setSelected(current => ({ ...current, [question.question]: [] }))
-                    setCustom(current => ({ ...current, [question.question]: event.target.value }))
+                    const value = event.target.value
+                    const questionKey = question.question
+                    setCustom(current => ({ ...current, [questionKey]: value }))
+                    setSelected(current => {
+                      if (value.trim()) {
+                        if (!previousSelections.current[questionKey]) {
+                          previousSelections.current[questionKey] = current[questionKey] ?? []
+                        }
+                        return { ...current, [questionKey]: [] }
+                      }
+                      const restored = previousSelections.current[questionKey]
+                      if (!restored) return current
+                      delete previousSelections.current[questionKey]
+                      return { ...current, [questionKey]: restored }
+                    })
                   }}
                   placeholder={t('chat.questionOther', '其他答案…')}
                   className="h-8 rounded-md border border-border/50 bg-background px-3 text-xs outline-none focus:border-info/60"
@@ -166,7 +177,7 @@ export function UserQuestionRequest({
         {pending && <span role="status" className="text-xs">{t('chat.submittingResponse')}</span>}
         {failure && (
           <span role="alert" className="max-h-16 min-w-0 overflow-y-auto break-words text-xs text-destructive">
-            {t('chat.responseUnknown')} {failure.reason}
+            {failure.reason}
           </span>
         )}
       </div>

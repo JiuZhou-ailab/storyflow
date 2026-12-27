@@ -297,8 +297,8 @@ test('Enter and repeated form submissions deliver one credential and reset the n
   expect(results['cards: credential']).toEqual({ calls: ['first'], busy: true, labels: 1, next: '' })
 })
 
-test('focus preserves choices, click switches modes, and a rejected answer can be resubmitted', () => {
-  expect(results['cards: question']).toEqual({ kept: true, cleared: true, busy: true, failure: true, calls: ['A', 'A'] })
+test('focus preserves choices, typing switches modes, clearing restores choices, and a rejected answer can be resubmitted', () => {
+  expect(results['cards: question']).toEqual({ kept: true, focused: true, cleared: true, restored: true, busy: true, failure: true, calls: ['A', 'A'] })
 })
 
 test('sends a manuscript with a follow-up example verbatim', () => {

@@ -1966,7 +1966,7 @@ function AppContent() {
       if (!accepted) toast.error(t('chat.responseExpired'))
     } catch {
       toast.error(t('chat.responseUnknown'))
-      return
+      throw new Error(t('chat.responseUnknown'))
     }
     setPendingPermissions(prev => removeRequestForSession(prev, sessionId, requestId))
   }, [t])
