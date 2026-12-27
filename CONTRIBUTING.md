@@ -6,8 +6,8 @@ Thank you for your interest in contributing to Storyflow! This document provides
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) runtime
-- Node.js 18+ (for some tooling)
+- [Bun](https://bun.sh/) 1.3.14+ runtime
+- Node.js 22.12+ (for some tooling)
 - macOS, Linux, or Windows
 
 ### Development Setup
