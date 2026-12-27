@@ -37,7 +37,6 @@ const ACTIVITY_COLORS = {
 const ACTIVITY_CELL_SIZE = 9
 const ACTIVITY_CELL_GAP = 3
 const ACTIVITY_CELL_STEP = ACTIVITY_CELL_SIZE + ACTIVITY_CELL_GAP
-const usageSummaryLoads = new Map<string, Promise<LocalUsageSummary>>()
 
 interface ToolLoadStatus {
   total: number
@@ -45,14 +44,34 @@ interface ToolLoadStatus {
   failed: number
 }
 
-function loadUsageSummary(
+interface UsageSummaryLoad {
+  promise: Promise<LocalUsageSummary>
+  status: ToolLoadStatus
+  listeners: Set<(status: ToolLoadStatus) => void>
+}
+
+const usageSummaryLoads = new Map<string, UsageSummaryLoad>()
+
+export function loadUsageSummary(
   workspaceId: string,
   sessions: Array<Pick<Session, 'id' | 'tokenUsage'>>,
-  onSessionSettled?: (failed: boolean) => void,
+  onProgress?: (status: ToolLoadStatus) => void,
 ): Promise<LocalUsageSummary> {
   const existing = usageSummaryLoads.get(workspaceId)
-  if (existing) return existing
+  if (existing) {
+    if (onProgress) {
+      existing.listeners.add(onProgress)
+      onProgress({ ...existing.status })
+    }
+    return existing.promise
+  }
 
+  const status: ToolLoadStatus = { total: sessions.length, completed: 0, failed: 0 }
+  const listeners = new Set<(nextStatus: ToolLoadStatus) => void>()
+  const notifyProgress = () => {
+    const snapshot = { ...status }
+    for (const listener of listeners) listener(snapshot)
+  }
   const load = (async () => {
     const toolMessages: Message[] = []
     for (const session of sessions) {
@@ -65,15 +84,28 @@ function loadUsageSummary(
         console.warn(`[LocalUsageSection] Failed to read tools for session ${session.id}:`, error)
       } finally {
         await window.electronAPI.releaseSessionMessages(session.id).catch(() => false)
-        onSessionSettled?.(failed)
+        status.completed += 1
+        if (failed) status.failed += 1
+        notifyProgress()
       }
     }
     return summarizeLocalUsage(sessions, toolMessages)
   })()
-  usageSummaryLoads.set(workspaceId, load)
+  const entry: UsageSummaryLoad = { promise: load, status, listeners }
+  usageSummaryLoads.set(workspaceId, entry)
+  if (onProgress) {
+    listeners.add(onProgress)
+    onProgress({ ...status })
+  }
   void load.then(
-    () => usageSummaryLoads.delete(workspaceId),
-    () => usageSummaryLoads.delete(workspaceId),
+    () => {
+      listeners.clear()
+      if (usageSummaryLoads.get(workspaceId) === entry) usageSummaryLoads.delete(workspaceId)
+    },
+    () => {
+      listeners.clear()
+      if (usageSummaryLoads.get(workspaceId) === entry) usageSummaryLoads.delete(workspaceId)
+    },
   )
   return load
 }
@@ -105,15 +137,11 @@ export function LocalUsageSection() {
           })
         }
 
-        const summary = await loadUsageSummary(workspaceId, sessions, failed => {
+        const summary = await loadUsageSummary(workspaceId, sessions, status => {
           if (cancelled) return
           setResult(previous => previous?.workspaceId === workspaceId ? {
             ...previous,
-            toolLoad: {
-              total: sessions.length,
-              completed: (previous.toolLoad?.completed ?? 0) + 1,
-              failed: (previous.toolLoad?.failed ?? 0) + (failed ? 1 : 0),
-            },
+            toolLoad: status,
           } : previous)
         })
         if (!cancelled) {
