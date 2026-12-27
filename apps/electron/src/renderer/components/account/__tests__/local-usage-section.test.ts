@@ -2,9 +2,17 @@
 // output: Regression coverage for scoped usage aggregation and routing
 // pos: Minimal runnable check for the dedicated settings usage page
 
-import { describe, expect, it } from 'bun:test'
+import { beforeAll, describe, expect, it, mock } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { buildUsageCalendar, buildUsagePeriodBuckets, summarizeLocalUsage, summarizeUsageActivity } from '../local-usage'
+
+mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
+mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: () => ({}) }))
+
+let loadUsageSummary: typeof import('../LocalUsageSection').loadUsageSummary
+beforeAll(async () => {
+  ({ loadUsageSummary } = await import('../LocalUsageSection'))
+})
 
 const source = readFileSync(new URL('../LocalUsageSection.tsx', import.meta.url), 'utf8')
 
@@ -109,10 +117,46 @@ describe('summarizeLocalUsage', () => {
     expect(source).toContain('strokeWidth: 1.5')
     expect(source).toContain('hoveredPeriodKey')
     expect(source).toContain('<SettingsCard divided={false}>')
-    expect(buildUsagePeriodBuckets([], 'month', new Date(2026, 0, 1))).toHaveLength(12)
+    expect(buildUsagePeriodBuckets([], 'month', new Date(2026, 0, 1))).toHaveLength(13)
     expect(source).toContain('getSessionMessages(session.id)')
     expect(source).toContain('usageSummaryLoads.get(workspaceId)')
     expect(source).not.toContain('Promise.all(sessions.map')
     expect(source).not.toContain('for (const workspace')
+  })
+})
+
+describe('loadUsageSummary progress subscriptions', () => {
+  it('replays and continues progress for a second subscriber hitting the shared load', async () => {
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    const firstRead = new Promise<unknown>(resolve => { releaseFirst = () => resolve({ messages: [] }) })
+    const secondRead = new Promise<unknown>(resolve => { releaseSecond = () => resolve({ messages: [] }) })
+    let reads = 0
+    Object.assign(globalThis, {
+      window: {
+        electronAPI: {
+          getSessionMessages: () => reads++ === 0 ? firstRead : secondRead,
+          releaseSessionMessages: async () => true,
+        },
+      },
+    })
+    const sessions = [
+      { id: 'session-a', tokenUsage: undefined },
+      { id: 'session-b', tokenUsage: undefined },
+    ]
+    const firstStatuses: Array<{ total: number, completed: number, failed: number }> = []
+    const secondStatuses: Array<{ total: number, completed: number, failed: number }> = []
+    const first = loadUsageSummary('progress-cache-test', sessions, status => firstStatuses.push(status))
+    await Promise.resolve()
+    const second = loadUsageSummary('progress-cache-test', sessions, status => secondStatuses.push(status))
+
+    expect(secondStatuses.at(-1)).toEqual({ total: 2, completed: 0, failed: 0 })
+    releaseFirst()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(secondStatuses.at(-1)).toEqual({ total: 2, completed: 1, failed: 0 })
+    releaseSecond()
+    await Promise.all([first, second])
+    expect(secondStatuses.at(-1)).toEqual({ total: 2, completed: 2, failed: 0 })
+    expect(firstStatuses.at(-1)).toEqual({ total: 2, completed: 2, failed: 0 })
   })
 })

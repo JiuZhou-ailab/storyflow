@@ -74,6 +74,15 @@ describe('buildUsagePeriodBuckets', () => {
     expect(getUsagePeriodKey(new Date(2026, 8, 1), 'month')).toBe('2026-09-01')
     expect(getUsagePeriodKey(new Date(2026, 8, 30), 'month')).toBe('2026-09-01')
   })
+
+  it('includes the first visible calendar month in the monthly buckets', () => {
+    const endDate = new Date(2026, 11, 22)
+    const buckets = buildUsagePeriodBuckets([
+      { date: '2025-12-29', inputTokens: 0, outputTokens: 0, totalTokens: 88 },
+    ], 'month', endDate)
+    expect(buckets).toHaveLength(13)
+    expect(buckets[0]).toEqual({ startDate: '2025-12-01', totalTokens: 88 })
+  })
 })
 
 describe('isLocalDateKey', () => {

@@ -380,6 +380,18 @@ it('flushes a deferred write when shutdown acquires a newer runtime epoch', asyn
   expect(readFileSync(getSessionFilePath(root, managed.id), 'utf8')).toContain('durable on shutdown')
 })
 
+it('persists an in-flight reply and an interruption notice during shutdown', async () => {
+  managed.isProcessing = true
+  managed.streamingText = 'reply that was still arriving'
+  installChat(async function* () { await new Promise<void>(() => {}) })
+
+  await manager.shutdown()
+
+  const persisted = readFileSync(getSessionFilePath(root, managed.id), 'utf8')
+  expect(persisted).toContain('reply that was still arriving')
+  expect(persisted).toContain('Response interrupted')
+})
+
 it('publishes Stop immediately but keeps completion behind native settlement', async () => {
   const settled = gate()
   internal.persistSession(managed)

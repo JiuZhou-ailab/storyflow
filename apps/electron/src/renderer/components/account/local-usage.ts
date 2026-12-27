@@ -158,8 +158,17 @@ export function buildUsagePeriodBuckets(
   period: UsagePeriod,
   endDate = new Date(),
 ): UsagePeriodBucket[] {
-  const bucketCount = period === 'day' ? 365 : period === 'week' ? 53 : 12
+  const visibleStart = new Date(endDate)
+  visibleStart.setHours(12, 0, 0, 0)
+  visibleStart.setDate(visibleStart.getDate() - 364)
   const latestStart = startOfUsagePeriod(endDate, period)
+  const firstStart = startOfUsagePeriod(visibleStart, period)
+  const bucketCount = period === 'day'
+    ? 365
+    : period === 'week'
+      ? 53
+      : (latestStart.getFullYear() - firstStart.getFullYear()) * 12
+        + latestStart.getMonth() - firstStart.getMonth() + 1
   const buckets = Array.from({ length: bucketCount }, (_, index) => {
     const start = new Date(latestStart)
     const offset = index - bucketCount + 1

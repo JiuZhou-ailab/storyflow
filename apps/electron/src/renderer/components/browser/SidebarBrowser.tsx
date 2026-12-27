@@ -99,7 +99,7 @@ function GuestPage(props: PageProps) {
   const [size, setSize] = useState({ width: 640, height: 480 })
   const [controlled, setControlled] = useState(false)
   const [humanTakeover, setHumanTakeover] = useState(false)
-  const [error, setError] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const { sessionId, selected, visible, initialUrl } = props
   const shown = selected && visible
   const latest = useRef(props)
@@ -126,25 +126,45 @@ function GuestPage(props: PageProps) {
       latest.current.onTitle(url ? wc.getTitle() || getHostname(url) : '')
       setState({ url, loading: wc.isLoading(), canGoBack: wc.canGoBack(), canGoForward: wc.canGoForward() })
     }
+    const failed = (event: Event) => {
+      const detail = event as Event & { errorCode?: number; errorDescription?: string }
+      const reason = detail.errorDescription?.trim()
+      setError(reason
+        ? `${reason}${detail.errorCode !== undefined ? ` (${detail.errorCode})` : ''}`
+        : t('browser.loadFailed', '无法加载此网页'))
+      update()
+    }
+    const started = () => {
+      setError(null)
+      update()
+    }
     const events = ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']
     wc.addEventListener('dom-ready', ready)
-    events.forEach(name => wc.addEventListener(name, update))
+    wc.addEventListener('did-start-loading', started)
+    events.filter(name => name !== 'did-start-loading').forEach(name => wc.addEventListener(name, update))
+    wc.addEventListener('did-fail-load', failed)
     return () => {
       observer.disconnect()
       wc.removeEventListener('dom-ready', ready)
-      events.forEach(name => wc.removeEventListener(name, update))
+      wc.removeEventListener('did-start-loading', started)
+      events.filter(name => name !== 'did-start-loading').forEach(name => wc.removeEventListener(name, update))
+      wc.removeEventListener('did-fail-load', failed)
     }
   }, [])
 
   useEffect(() => {
     if (!id) return
-    void window.sidebarBrowser.command(id, { type: 'sync', sessionId, selected, visible: shown }).catch(() => setError(true))
+    void window.sidebarBrowser.command(id, { type: 'sync', sessionId, selected, visible: shown }).catch(error => {
+      setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
+    })
   }, [id, sessionId, selected, shown])
 
   useEffect(() => {
     if (!id) return
     if (initialUrl !== 'about:blank') {
-      void window.sidebarBrowser.command(id, { type: 'navigate', url: initialUrl }).catch(() => setError(true))
+      void window.sidebarBrowser.command(id, { type: 'navigate', url: initialUrl }).catch(error => {
+        setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
+      })
     }
     return window.sidebarBrowser.subscribe((target, event) => {
       if (target !== id) return
@@ -161,8 +181,10 @@ function GuestPage(props: PageProps) {
 
   function command(action: SidebarCommand) {
     if (!id) return
-    setError(false)
-    void window.sidebarBrowser.command(id, action).catch(() => setError(true))
+    setError(null)
+    void window.sidebarBrowser.command(id, action).catch(error => {
+      setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
+    })
   }
 
   return (
@@ -188,7 +210,17 @@ function GuestPage(props: PageProps) {
               className="ml-1 rounded p-1.5 hover:bg-foreground/10"><ExternalLink size={15} /></button>
           } />
       </fieldset>
-      {shown && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{t('common.error')}</div>}
+      {shown && error && (
+        <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-destructive">
+          <span className="min-w-0 flex-1">{t('browser.loadFailed', '网页加载失败')}: {error}</span>
+          <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => {
+            setError(null)
+            guest().reload()
+          }}>
+            {t('common.retry', '重试')}
+          </button>
+        </div>
+      )}
       {/* Chromium needs a composited surface for Page.captureScreenshot. */}
       <div className="relative min-h-0 flex-1" ref={element => { if (element) element.inert = !shown || controlled }}
         style={shown ? undefined : capturing
