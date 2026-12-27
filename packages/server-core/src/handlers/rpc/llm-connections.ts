@@ -83,6 +83,8 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       // Ensure connection exists in config
       let connection = existingConnection
       let isNewConnection = false
+      const previousConnection = existingConnection ? structuredClone(existingConnection) : undefined
+      const previousDefaultConnection = getDefaultLlmConnection()
       if (!connection) {
         // Reauth guard: if updateOnly is set, the connection must already exist.
         // Clean up any orphaned credentials from a preceding OAuth flow.
@@ -292,6 +294,20 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
           } catch {
             deps.platform.logger?.error('Failed to restore connection credentials')
           }
+        }
+        try {
+          if (isNewConnection) {
+            deleteLlmConnection(setup.slug)
+            if (previousDefaultConnection) setDefaultLlmConnection(previousDefaultConnection)
+          } else if (previousConnection) {
+            // Restore the complete metadata snapshot as well as credentials. This
+            // prevents a failed credential write or lifecycle refresh from leaving
+            // an edited connection with only half of its new configuration.
+            const { slug: _slug, ...snapshot } = previousConnection
+            updateLlmConnection(setup.slug, snapshot)
+          }
+        } catch {
+          deps.platform.logger?.error('Failed to restore connection configuration')
         }
         throw error
       } finally {

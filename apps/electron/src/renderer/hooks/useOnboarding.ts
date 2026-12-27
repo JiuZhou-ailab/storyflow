@@ -200,6 +200,7 @@ export function useOnboarding({
   existingSlugs = new Set(),
 }: UseOnboardingOptions): UseOnboardingReturn {
   const submission = useRef(0)
+  const oauthAttempt = useRef<number | null>(null)
   useEffect(() => () => { submission.current++ }, [])
 
   // Main wizard state
@@ -506,13 +507,16 @@ export function useOnboarding({
   // `method` is passed explicitly to break the stale-closure chain — the OAuth
   // await crosses renders, so handleSaveConfig's closure may have an outdated
   // state.apiSetupMethod.
-  const saveAndValidateConnection = useCallback(async (connectionSlug: string, method: CredentialSetupMethod, credential?: string, updateOnly?: boolean): Promise<boolean> => {
+  const saveAndValidateConnection = useCallback(async (connectionSlug: string, method: CredentialSetupMethod, credential?: string, updateOnly?: boolean, expectedAttempt = submission.current): Promise<boolean> => {
+    if (expectedAttempt !== submission.current) return false
     const saved = await handleSaveConfig(credential, undefined, method, connectionSlug, updateOnly)
+    if (expectedAttempt !== submission.current) return false
     if (!saved) {
       setState(s => ({ ...s, credentialStatus: 'error' }))
       return false
     }
     const testResult = await window.electronAPI.testLlmConnection(connectionSlug)
+    if (expectedAttempt !== submission.current) return false
     if (testResult.success) {
       setState(s => ({ ...s, credentialStatus: 'success', step: 'complete' }))
       return true
@@ -530,6 +534,8 @@ export function useOnboarding({
 
   // Start OAuth flow (Claude or ChatGPT depending on selected method)
   const handleStartOAuth = useCallback(async (methodOverride?: CredentialSetupMethod, connectionSlugOverride?: string) => {
+    const attempt = ++submission.current
+    oauthAttempt.current = attempt
     const effectiveMethod = methodOverride ?? state.apiSetupMethod
 
     if (methodOverride && methodOverride !== state.apiSetupMethod) {
@@ -568,8 +574,9 @@ export function useOnboarding({
         try {
           const result = await window.electronAPI.startCopilotOAuth(connectionSlug)
 
+          if (attempt !== submission.current) return
           if (result.success) {
-            await saveAndValidateConnection(connectionSlug, effectiveMethod, undefined, isReauth)
+            await saveAndValidateConnection(connectionSlug, effectiveMethod, undefined, isReauth, attempt)
           } else {
             setState(s => ({
               ...s,
@@ -604,6 +611,7 @@ export function useOnboarding({
       ).slug
       const result = await window.electronAPI.startClaudeOAuth(connectionSlug)
 
+      if (attempt !== submission.current) return
       if (result.success) {
         // Wait for Pi's callback; pasted code remains available for remote hosts.
         setIsWaitingForCode(true)
@@ -627,6 +635,8 @@ export function useOnboarding({
   // Pi's localhost callback can complete before the user pastes a code. The
   // server persists that credential once and emits this client-scoped result.
   useEffect(() => window.electronAPI.onClaudeOAuthCompleted((result) => {
+    const attempt = oauthAttempt.current
+    if (attempt === null || attempt !== submission.current) return
     setIsWaitingForCode(false)
     if (!result.success) {
       setState(s => ({
@@ -644,11 +654,14 @@ export function useOnboarding({
       'claude_oauth',
       undefined,
       updateOnly,
+      attempt,
     )
   }), [saveAndValidateConnection, editingSlug, existingSlugs])
 
   // Submit authorization code (second step of OAuth flow)
   const handleSubmitAuthCode = useCallback(async (code: string) => {
+    const attempt = ++submission.current
+    oauthAttempt.current = attempt
     if (!code.trim()) {
       setState(s => ({
         ...s,
@@ -664,9 +677,10 @@ export function useOnboarding({
       const connectionSlug = apiSetupMethodToConnectionSetup('claude_oauth', {}, editingSlug, existingSlugs).slug
       const result = await window.electronAPI.exchangeClaudeCode(code.trim(), connectionSlug)
 
+      if (attempt !== submission.current) return
       if (result.success) {
         setIsWaitingForCode(false)
-        await saveAndValidateConnection(connectionSlug, 'claude_oauth', undefined, !!editingSlug)
+        await saveAndValidateConnection(connectionSlug, 'claude_oauth', undefined, !!editingSlug, attempt)
       } else {
         setState(s => ({
           ...s,
@@ -712,6 +726,8 @@ export function useOnboarding({
 
   // Cancel OAuth flow
   const handleCancelOAuth = useCallback(async () => {
+    submission.current++
+    oauthAttempt.current = null
     setIsWaitingForCode(false)
     setState(s => ({ ...s, credentialStatus: 'idle', errorMessage: undefined }))
     // Clear OAuth state on backend
@@ -787,6 +803,7 @@ export function useOnboarding({
   // Reset onboarding to initial state (used after logout or modal close)
   const reset = useCallback(() => {
     submission.current++
+    oauthAttempt.current = null
     setState({
       step: initialStep,
       loginStatus: 'idle',

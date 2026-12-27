@@ -2602,36 +2602,37 @@ export function updateLlmConnection(slug: string, updates: Partial<Omit<LlmConne
   if (index === -1) return false;
 
   const existing = connections[index]!;
+  const hasUpdate = (key: string): boolean => Object.prototype.hasOwnProperty.call(updates, key);
   const toModelIds = (models?: Array<{ id: string } | string>): string[] =>
     (models ?? []).map(m => typeof m === 'string' ? m : m.id);
 
   connections[index] = {
     // Preserve required fields from existing
     slug: existing.slug,
-    name: updates.name ?? existing.name,
-    providerType: updates.providerType ?? existing.providerType,
-    type: updates.type ?? existing.type, // Legacy field
-    authType: updates.authType ?? existing.authType,
-    createdAt: updates.createdAt ?? existing.createdAt,
+    name: hasUpdate('name') ? updates.name! : existing.name,
+    providerType: hasUpdate('providerType') ? updates.providerType! : existing.providerType,
+    type: hasUpdate('type') ? updates.type : existing.type, // Legacy field
+    authType: hasUpdate('authType') ? updates.authType! : existing.authType,
+    createdAt: hasUpdate('createdAt') ? updates.createdAt! : existing.createdAt,
     // Optional fields from updates or existing
-    baseUrl: updates.baseUrl !== undefined ? updates.baseUrl : existing.baseUrl,
-    models: updates.models !== undefined ? updates.models : existing.models,
-    defaultModel: updates.models?.length === 0 ? undefined
-      : updates.defaultModel !== undefined ? updates.defaultModel : existing.defaultModel,
-    modelSelectionMode: updates.modelSelectionMode !== undefined ? updates.modelSelectionMode : existing.modelSelectionMode,
+    baseUrl: hasUpdate('baseUrl') ? updates.baseUrl : existing.baseUrl,
+    models: hasUpdate('models') ? updates.models : existing.models,
+    defaultModel: hasUpdate('models') && updates.models?.length === 0 ? undefined
+      : hasUpdate('defaultModel') ? updates.defaultModel : existing.defaultModel,
+    modelSelectionMode: hasUpdate('modelSelectionMode') ? updates.modelSelectionMode : existing.modelSelectionMode,
     // Pi auth provider
-    piAuthProvider: updates.piAuthProvider !== undefined ? updates.piAuthProvider : existing.piAuthProvider,
+    piAuthProvider: hasUpdate('piAuthProvider') ? updates.piAuthProvider : existing.piAuthProvider,
     // Custom endpoint protocol (Anthropic/OpenAI compatible)
-    customEndpoint: updates.customEndpoint !== undefined ? updates.customEndpoint : existing.customEndpoint,
+    customEndpoint: hasUpdate('customEndpoint') ? updates.customEndpoint : existing.customEndpoint,
     // Mid-stream send behavior (steer vs queue) — read via resolveMidStreamBehavior()
-    midStreamBehavior: updates.midStreamBehavior !== undefined ? updates.midStreamBehavior : existing.midStreamBehavior,
+    midStreamBehavior: hasUpdate('midStreamBehavior') ? updates.midStreamBehavior : existing.midStreamBehavior,
     // Distribution metadata
-    hidden: updates.hidden !== undefined ? updates.hidden : existing.hidden,
-    managed: updates.managed !== undefined ? updates.managed : existing.managed,
-    autoFallback: typeof updates.autoFallback === 'boolean' ? updates.autoFallback : existing.autoFallback,
-    source: updates.source !== undefined ? updates.source : existing.source,
+    hidden: hasUpdate('hidden') ? updates.hidden : existing.hidden,
+    managed: hasUpdate('managed') ? updates.managed : existing.managed,
+    autoFallback: hasUpdate('autoFallback') ? updates.autoFallback : existing.autoFallback,
+    source: hasUpdate('source') ? updates.source : existing.source,
     // Timestamps
-    lastUsedAt: updates.lastUsedAt !== undefined ? updates.lastUsedAt : existing.lastUsedAt,
+    lastUsedAt: hasUpdate('lastUsedAt') ? updates.lastUsedAt : existing.lastUsedAt,
   };
 
   const updated = connections[index]!;
