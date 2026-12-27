@@ -265,6 +265,13 @@ export function registerLlmConnectionsHandlers(server: RpcServer, deps: HandlerD
       const save = Promise.withResolvers<void>()
       pendingSaves.set(setup.slug, save.promise)
       if (prior) await prior
+      // A concurrent create with the same slug may have completed while this
+      // request was waiting. Never let its rollback delete the winner.
+      if (isNewConnection && getLlmConnection(setup.slug)) {
+        save.resolve()
+        if (pendingSaves.get(setup.slug) === save.promise) pendingSaves.delete(setup.slug)
+        return { success: false, error: 'Connection already exists' }
+      }
       const rollback: Array<() => Promise<unknown>> = []
       try {
         if (credential && !isMaskedCredential(credential)) {

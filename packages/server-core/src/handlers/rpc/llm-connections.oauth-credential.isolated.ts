@@ -60,8 +60,8 @@ mock.module('@craft-agent/shared/config', () => ({
     return true
   },
   updateLlmConnection: (slug: string, updates: Partial<LlmConnection>) => {
-    if (failConfig) return false
     if (slug === groq.slug && stored) stored = { ...stored, ...updates }
+    if (failConfig) return false
     updateLlmConnectionCalls += 1
     if (slug === CHATGPT_PLAN_CONNECTION_SLUG && storedPlan) storedPlan = { ...storedPlan, ...updates }
     return true
@@ -285,6 +285,32 @@ describe('model connection setup persistence', () => {
     try {
       expect(await setupConnection(ctx, setup)).toMatchObject({ success: false })
       expect(key).toBe('fixture-old')
+    } finally {
+      failConfig = false
+    }
+  })
+
+  it('restores the complete metadata snapshot when updating the configuration fails', async () => {
+    const { setupConnection, ctx } = createHarness()
+    const initial = {
+      ...groq,
+      baseUrl: 'https://old.example/v1',
+      models: ['pi/old'],
+      defaultModel: 'pi/old',
+      customEndpoint: { api: 'openai-completions' as const },
+      hidden: true,
+    }
+    stored = initial
+    failConfig = true
+    try {
+      expect(await setupConnection(ctx, {
+        ...setup,
+        baseUrl: 'https://new.example/v1',
+        models: ['pi/new'],
+        defaultModel: 'pi/new',
+        customEndpoint: { api: 'anthropic-messages' },
+      })).toMatchObject({ success: false })
+      expect(stored).toEqual(initial)
     } finally {
       failConfig = false
     }

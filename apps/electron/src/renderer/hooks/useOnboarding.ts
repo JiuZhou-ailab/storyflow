@@ -127,6 +127,11 @@ export function normalizeCredentialForSetup(credential?: string): string | undef
   return trimmed
 }
 
+/** Ignore completions that belong to a cancelled or superseded setup attempt. */
+export function isCurrentOnboardingAttempt(expectedAttempt: number | null, currentAttempt: number): boolean {
+  return expectedAttempt !== null && expectedAttempt === currentAttempt
+}
+
 // Map ApiSetupMethod to LlmConnectionSetup for the new unified connection system
 function isLoopbackEndpoint(baseUrl?: string): boolean {
   if (!baseUrl?.trim()) return false
@@ -508,15 +513,15 @@ export function useOnboarding({
   // await crosses renders, so handleSaveConfig's closure may have an outdated
   // state.apiSetupMethod.
   const saveAndValidateConnection = useCallback(async (connectionSlug: string, method: CredentialSetupMethod, credential?: string, updateOnly?: boolean, expectedAttempt = submission.current): Promise<boolean> => {
-    if (expectedAttempt !== submission.current) return false
+    if (!isCurrentOnboardingAttempt(expectedAttempt, submission.current)) return false
     const saved = await handleSaveConfig(credential, undefined, method, connectionSlug, updateOnly)
-    if (expectedAttempt !== submission.current) return false
+    if (!isCurrentOnboardingAttempt(expectedAttempt, submission.current)) return false
     if (!saved) {
       setState(s => ({ ...s, credentialStatus: 'error' }))
       return false
     }
     const testResult = await window.electronAPI.testLlmConnection(connectionSlug)
-    if (expectedAttempt !== submission.current) return false
+    if (!isCurrentOnboardingAttempt(expectedAttempt, submission.current)) return false
     if (testResult.success) {
       setState(s => ({ ...s, credentialStatus: 'success', step: 'complete' }))
       return true
@@ -574,7 +579,7 @@ export function useOnboarding({
         try {
           const result = await window.electronAPI.startCopilotOAuth(connectionSlug)
 
-          if (attempt !== submission.current) return
+          if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
           if (result.success) {
             await saveAndValidateConnection(connectionSlug, effectiveMethod, undefined, isReauth, attempt)
           } else {
@@ -611,7 +616,7 @@ export function useOnboarding({
       ).slug
       const result = await window.electronAPI.startClaudeOAuth(connectionSlug)
 
-      if (attempt !== submission.current) return
+      if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
       if (result.success) {
         // Wait for Pi's callback; pasted code remains available for remote hosts.
         setIsWaitingForCode(true)
@@ -624,6 +629,7 @@ export function useOnboarding({
         }))
       }
     } catch (error) {
+      if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
       setState(s => ({
         ...s,
         credentialStatus: 'error',
@@ -636,7 +642,7 @@ export function useOnboarding({
   // server persists that credential once and emits this client-scoped result.
   useEffect(() => window.electronAPI.onClaudeOAuthCompleted((result) => {
     const attempt = oauthAttempt.current
-    if (attempt === null || attempt !== submission.current) return
+    if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
     setIsWaitingForCode(false)
     if (!result.success) {
       setState(s => ({
@@ -677,7 +683,7 @@ export function useOnboarding({
       const connectionSlug = apiSetupMethodToConnectionSetup('claude_oauth', {}, editingSlug, existingSlugs).slug
       const result = await window.electronAPI.exchangeClaudeCode(code.trim(), connectionSlug)
 
-      if (attempt !== submission.current) return
+      if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
       if (result.success) {
         setIsWaitingForCode(false)
         await saveAndValidateConnection(connectionSlug, 'claude_oauth', undefined, !!editingSlug, attempt)
@@ -689,6 +695,7 @@ export function useOnboarding({
         }))
       }
     } catch (error) {
+      if (!isCurrentOnboardingAttempt(attempt, submission.current)) return
       setState(s => ({
         ...s,
         credentialStatus: 'error',
