@@ -8,7 +8,7 @@
  * (which breaks transitive imports that need real fs exports).
  */
 
-import { describe, it, expect, afterEach, mock } from 'bun:test'
+import { describe, it, expect, afterEach, mock, setDefaultTimeout } from 'bun:test'
 import { mkdtempSync, writeFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -42,8 +42,13 @@ interface PushCall {
 }
 
 let tempDirs: string[] = []
-const WATCH_NOTIFICATION_TIMEOUT_MS = 1_000
+// Bun's recursive fs.watch on macOS can take several seconds to deliver an
+// event. Keep the polling interval short, but allow the platform notification
+// queue to drain without treating a 1-second delay as a test failure.
+const WATCH_NOTIFICATION_TIMEOUT_MS = 10_000
 const WATCH_QUIET_WINDOW_MS = 650
+
+setDefaultTimeout(15_000)
 
 async function waitFor(predicate: () => boolean): Promise<void> {
   const deadline = Date.now() + WATCH_NOTIFICATION_TIMEOUT_MS
