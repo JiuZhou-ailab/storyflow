@@ -36,7 +36,8 @@ it('keeps the manuscript accessible and restores the loaded chapter', () => {
     })
     expect(result.status, result.stderr).toBe(0)
     expect(JSON.parse(result.stdout.trim().split('\n').at(-1)!)).toEqual({
-      undoVisible: true, narrow: true, wide: true, role: 'textbox', multiline: 'true',
+      undoVisible: true, toolbarOverflowX: 'auto', toolbarScrollable: true,
+      narrow: true, wide: true, role: 'textbox', multiline: 'true',
       other: ['人物.md', 0, 1], restored: ['第一章.md', 3000, 703],
     })
   } finally {
