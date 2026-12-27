@@ -10,6 +10,8 @@ import { isSensitiveFilePath } from '@craft-agent/shared/utils/file-safety'
 import { resolveRuntimeWorkspaceById } from '@craft-agent/shared/workspaces'
 import type { PlatformServices } from '../runtime/platform'
 
+export { sanitizeFilename } from '@craft-agent/shared/utils/binary-detection'
+
 /**
  * Get workspace by exact Host ID, throwing if not found.
  * Use this when a workspace must exist for the operation to proceed.
@@ -29,28 +31,6 @@ export function buildBackendHostRuntimeContext(platform: PlatformServices) {
     isPackaged: platform.isPackaged,
     getChatGptPlanAccessToken: platform.getChatGptPlanAccessToken,
   }
-}
-
-/**
- * Sanitizes a filename to prevent path traversal and filesystem issues.
- * Removes dangerous characters and limits length.
- */
-export function sanitizeFilename(name: string): string {
-  return name
-    // Remove path separators and traversal patterns
-    .replace(/[/\\]/g, '_')
-    // Remove Windows-forbidden characters: < > : " | ? *
-    .replace(/[<>:"|?*]/g, '_')
-    // Remove control characters (ASCII 0-31)
-    .replace(/[\x00-\x1f]/g, '')
-    // Collapse multiple dots (prevent hidden files and extension tricks)
-    .replace(/\.{2,}/g, '.')
-    // Remove leading/trailing dots and spaces (Windows issues)
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    // Limit length (200 chars is safe for all filesystems)
-    .slice(0, 200)
-    // Fallback if name is empty after sanitization
-    || 'unnamed'
 }
 
 /**

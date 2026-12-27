@@ -16,8 +16,25 @@ import {
   extractBase64Binary,
   detectExtensionFromMagic,
   getMimeExtension,
+  sanitizeFilename,
 } from '../binary-detection.ts';
 import { guardLargeResult } from '../large-response.ts';
+
+describe('sanitizeFilename', () => {
+  test('removes controls and filesystem traversal hazards while preserving spaces', () => {
+    expect(sanitizeFilename('\u0000report..final. ')).toBe('report.final')
+    expect(sanitizeFilename('a  b')).toBe('a  b')
+    expect(sanitizeFilename('  ..  ')).toBe('unnamed')
+  })
+
+  test('replaces separators and forbidden characters', () => {
+    expect(sanitizeFilename('a/b\\c:d*e?f')).toBe('a_b_c_d_e_f')
+  })
+
+  test('limits names to 200 characters', () => {
+    expect(sanitizeFilename('x'.repeat(201))).toHaveLength(200)
+  })
+})
 
 // ============================================================
 // Test Fixtures
