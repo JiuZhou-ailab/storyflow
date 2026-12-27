@@ -386,8 +386,6 @@
 .tiptap-editor .tiptap-prose p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
-  display: block;
-  max-width: 100%;
   color: var(--foreground);
   opacity: 0.3;
   pointer-events: none;

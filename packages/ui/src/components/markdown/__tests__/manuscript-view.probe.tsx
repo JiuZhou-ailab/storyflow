@@ -25,6 +25,9 @@ export async function probe() {
   const toolbar = host.querySelector<HTMLElement>('.tiptap-toolbar-scroll')!
   const first = toolbar.querySelector('button')!
   const undoVisible = first.getBoundingClientRect().left >= toolbar.getBoundingClientRect().left
+  const toolbarFrame = toolbar.closest<HTMLElement>('.tiptap-toolbar')!
+  const toolbarOverflowX = getComputedStyle(toolbarFrame).overflowX
+  const toolbarScrollable = toolbarFrame.scrollWidth > toolbarFrame.clientWidth
   const prose = host.querySelector<HTMLElement & { editor: Editor }>('.tiptap-prose')!
   const placeholder = () => {
     const style = getComputedStyle(prose.firstElementChild!, '::before')
@@ -42,7 +45,7 @@ export async function probe() {
   await show('第一章.md', '', true)
   await show('第一章.md', text)
   return {
-    undoVisible, narrow, wide, other,
+    undoVisible, toolbarOverflowX, toolbarScrollable, narrow, wide, other,
     role: prose.getAttribute('role'), multiline: prose.getAttribute('aria-multiline'),
     restored: [prose.getAttribute('aria-label'), scroller.scrollTop, prose.editor.state.selection.head],
   }
