@@ -66,7 +66,7 @@ storyflow/
 ## 快速开始
 
 ```bash
-git clone https://github.com/JiuZhou-ailab/craft-agents-oss.git storyflow
+git clone https://github.com/JiuZhou-ailab/storyflow.git storyflow
 cd storyflow
 bun install
 bun run electron:dev
