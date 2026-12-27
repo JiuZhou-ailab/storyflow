@@ -7,7 +7,7 @@ set -e
 
 RELEASE_DOWNLOAD_URL="${STORYFLOW_DOWNLOAD_BASE_URL:-https://story-storage.zjding.com/latest}"
 DOWNLOAD_DIR="$HOME/.craft-agent/downloads"
-MIN_MACOS_VERSION="12.0"
+MIN_MACOS_VERSION="13.0"
 
 # Colors for output
 RED='\033[0;31m'
