@@ -502,7 +502,7 @@ function LandingPage() {
             </a>
           </div>
           <p className="hero-platforms">
-            macOS 12+ · Apple Silicon / Intel · Windows x64
+            macOS 13+ · Apple Silicon / Intel · Windows x64
           </p>
         </div>
       </section>
