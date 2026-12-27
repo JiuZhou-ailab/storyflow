@@ -173,6 +173,8 @@ const entry = `
       api.startClaudeOAuth = async () => ({ success: true })
       api.startCopilotOAuth = async () => new Promise(resolve => { releaseCopilot = resolve })
       api.exchangeClaudeCode = async () => new Promise(resolve => { releaseExchange = resolve })
+      api.onCopilotDeviceCode = () => () => {}
+      api.testLlmConnection = async () => ({ success: true })
       api.onClaudeOAuthCompleted = callback => {
         claudeCompleted = callback
         return () => { claudeCompleted = null }
