@@ -56,9 +56,12 @@ beforeAll(async () => {
     bundle: true, platform: 'node', format: 'cjs', outfile, metafile: true, external: ['@aws-sdk/client-s3'],
     minifySyntax: true, minifyWhitespace: true, legalComments: 'inline',
   });
-  const versions = Object.keys(bundle.metafile!.inputs).filter(path => /pdf-parse.*\/build\/pdf\.js$/.test(path));
+  const inputs = Object.keys(bundle.metafile!.inputs);
+  const versions = inputs.filter(path => /pdf-parse.*\/build\/pdf\.js$/.test(path));
   expect(versions).toHaveLength(1);
   expect(versions[0]).toContain('/v1.10.100/');
+  expect(inputs.some(path => /node-tesseract-ocr/i.test(path))).toBe(false);
+  expect(readFileSync(outfile, 'utf8')).not.toContain('tesseract');
   store = (await import(outfile)).storeAttachmentFiles;
 }, 30_000);
 
