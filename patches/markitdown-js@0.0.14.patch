@@ -45,3 +45,29 @@ index 55583e4f7ea611fbd68b1a1f783503741f4c960c..f9d7ab403d44ccbbcefd7ff2f18495d6
      "pdf-parse-tt-message-gone": "^1.1.2",
      "tmp": "^0.2.3",
      "turndown": "^7.2.0",
+diff --git a/dist/markitdown.cjs b/dist/markitdown.cjs
+--- a/dist/markitdown.cjs
++++ b/dist/markitdown.cjs
+@@ -1377,7 +1377,6 @@
+ // src/converters/image.ts
+ var import_fs9 = __toESM(require("fs"), 1);
+ var import_mime_types2 = __toESM(require("mime-types"), 1);
+-var import_node_tesseract_ocr = __toESM(require("node-tesseract-ocr"), 1);
+ var ImageConverter = class extends MediaConverter {
+   /**
+    * Converts an image file to markdown format with metadata, OCR text, and AI description.
+@@ -1425,14 +1424,6 @@
+         }
+       });
+     }
+-    try {
+-      const text = await import_node_tesseract_ocr.default.recognize(localPath);
+-      if (text) mdContent += `
+-# Text:
+-
+-${text.trim()}`;
+-    } catch (error) {
+-    }
+     const description = await this._getLlmDescription({
+       localPath,
+       fileExtension: extension,
