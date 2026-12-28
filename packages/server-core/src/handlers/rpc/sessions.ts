@@ -65,26 +65,35 @@ export function cleanupSessionFileWatchForClient(clientId: string, consumerId?: 
   if (consumers.size === 0) clientSessionWatches.delete(clientId)
 }
 
-// Each directory is enumerated and sorted eagerly. Share the scan budget across
-// levels, counting non-hidden directories even when their children are empty.
+// Each directory is consumed incrementally and sorted only within its bounded prefix.
+// Share the scan budget across levels, counting non-hidden directories even when their children are empty.
 async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTree> {
-  const { readdir, stat } = await import('fs/promises')
+  const { opendir, stat } = await import('fs/promises')
   let remaining = SESSION_FILE_TREE_MAX_ENTRIES
   let truncated = false
 
   async function scan(dirPath: string): Promise<SessionFile[]> {
-    const entries = await readdir(dirPath, { withFileTypes: true })
-    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-    const files: SessionFile[] = []
-    for (const entry of entries) {
+    // Dir is consumed incrementally so a large directory cannot allocate or sort its
+    // complete contents before the shared response budget takes effect.
+    const directory = await opendir(dirPath)
+    const entries: import('fs').Dirent[] = []
+    for await (const entry of directory) {
       if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
       if (remaining === 0) {
+        // Reading one extra visible entry distinguishes exactly-full from truncated.
         truncated = true
         break
       }
-
-      const path = join(dirPath, entry.name)
+      entries.push(entry)
       remaining -= 1
+    }
+
+    // Preserve the existing directory-first, name-sorted presentation for the bounded
+    // prefix. Entries beyond the prefix are deliberately never read or sorted.
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+    const files: SessionFile[] = []
+    for (const entry of entries) {
+      const path = join(dirPath, entry.name)
       try {
         if (entry.isDirectory()) {
           const children = await scan(path)
@@ -94,7 +103,7 @@ async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTre
           files.push({ name: entry.name, path, type: 'file', size, modifiedAt: mtimeMs })
         }
       } catch (error) {
-        // Only a child that vanished after readdir is skippable. Root failures propagate.
+        // Only a child that vanished after enumeration is skippable. Root failures propagate.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         remaining += 1
       }

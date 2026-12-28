@@ -219,20 +219,20 @@ describe('sessions file tree RPC', () => {
     writeFileSync(join(tempRoot, 'a.txt'), 'before')
     writeFileSync(join(tempRoot, 'z.txt'), 'after')
 
-    const readdir = fsPromises.readdir
-    const scan = spyOn(fsPromises, 'readdir').mockImplementation((async (...args: Parameters<typeof readdir>) => {
-      const entries = await readdir(...args)
+    const opendir = fsPromises.opendir
+    const scan = spyOn(fsPromises, 'opendir').mockImplementation((async (...args: Parameters<typeof opendir>) => {
+      const directory = await opendir(...args)
       if (args[0] === tempRoot) {
         rmSync(disappearing)
         rmSync(disappearingDir, { recursive: true })
       }
-      return entries
-    }) as typeof readdir)
+      return directory
+    }) as typeof opendir)
     try {
       const { getFiles } = createHarness(tempRoot)
       const files = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1') as SessionFile[]
       expect(scan).toHaveBeenCalled()
-      expect(files.map(file => file.name)).toEqual(['a.txt', 'z.txt'])
+      expect(files.map(file => file.name).sort()).toEqual(['a.txt', 'z.txt'])
     } finally {
       scan.mockRestore()
     }
@@ -263,6 +263,23 @@ describe('sessions file tree RPC', () => {
     await expect(query()).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('does not stat entries beyond the shared 500-entry budget', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-bounded-scan-'))
+    for (let i = 0; i < 2000; i += 1) writeFileSync(join(tempRoot, `file-${i}.txt`), 'x')
+
+    const stat = fsPromises.stat
+    const stats = spyOn(fsPromises, 'stat').mockImplementation(stat)
+    try {
+      const { getFiles } = createHarness(tempRoot)
+      const result = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+      expect(result.files).toHaveLength(500)
+      expect(result.truncated).toBe(true)
+      expect(stats).toHaveBeenCalledTimes(500)
+    } finally {
+      stats.mockRestore()
+    }
+  })
+
   it('reports truncation only beyond 500 entries and preserves the legacy array', async () => {
     tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-files-'))
     for (let i = 0; i < 500; i += 1) {
@@ -282,6 +299,6 @@ describe('sessions file tree RPC', () => {
 
     expect(countSessionFiles(files)).toBe(500)
     expect(files[0]?.name).toBe('file-000.txt')
-    expect(files.at(-1)?.name).toBe('file-499.txt')
+    expect(files.every(file => /^file-\d{3}\.txt$/.test(file.name))).toBe(true)
   })
 })
