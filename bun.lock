@@ -2264,7 +2264,7 @@
 
     "marked-cjk-friendly": ["marked-cjk-friendly@0.1.2", "", { "peerDependencies": { "marked": ">=15.0.0" } }, "sha512-GUj8HjiEbur9yhgUo52FBgKizggF1QtT6gVdrYdWW6ZB4lVVjgS3EyyXPyfyRD0V4ghGRPlO7MO80rgSWbm0eA=="],
 
-    "markitdown-js": ["markitdown-js@0.0.14", "", { "dependencies": { "@azure-rest/ai-document-intelligence": "^1.0.0", "@azure/identity": "^3.1.0", "@kenjiuno/msgreader": "^1.22.0", "axios": "^1.3.4", "exiftool-vendored": "^29.1.0", "fluent-ffmpeg": "^2.1.3", "iconv-lite": "^0.6.3", "mammoth": "^1.6.0", "mime-types": "^2.1.35", "node-html-parser": "^6.1.5", "node-pptx-parser": "^1.0.1", "node-tesseract-ocr": "^2.2.1", "pdf-parse-tt-message-gone": "^1.1.2", "tmp": "^0.2.3", "turndown": "^7.2.0", "unzipper": "^0.12.3", "xlsx": "^0.18.5", "xmldom": "^0.6.0" }, "peerDependencies": { "typescript": "^5.7.3" } }, "sha512-8SVA76OW2IUblmkQm7Xh2O60ZcOaonoiHzS9GJGpdrel+3dJgLxsOB+H6ITAbItVO0rvhhVr0gpJnQM+b03eGw=="],
+    "markitdown-js": ["markitdown-js@0.0.14", "", { "dependencies": { "@azure-rest/ai-document-intelligence": "^1.0.0", "@azure/identity": "^3.1.0", "@kenjiuno/msgreader": "^1.22.0", "axios": "^1.3.4", "exiftool-vendored": "^29.1.0", "fluent-ffmpeg": "^2.1.3", "iconv-lite": "^0.6.3", "mammoth": "^1.6.0", "mime-types": "^2.1.35", "node-html-parser": "^6.1.5", "node-pptx-parser": "^1.0.1", "pdf-parse-tt-message-gone": "^1.1.2", "tmp": "^0.2.3", "turndown": "^7.2.0", "unzipper": "^0.12.3", "xlsx": "^0.18.5", "xmldom": "^0.6.0" }, "peerDependencies": { "typescript": "^5.7.3" } }, "sha512-8SVA76OW2IUblmkQm7Xh2O60ZcOaonoiHzS9GJGpdrel+3dJgLxsOB+H6ITAbItVO0rvhhVr0gpJnQM+b03eGw=="],
 
     "matcher": ["matcher@3.0.0", "", { "dependencies": { "escape-string-regexp": "^4.0.0" } }, "sha512-OkeDaAZ/bQCxeFAozM55PKcKU0yJMPGifLwV4Qgjitu+5MoAfSQN4lsLJeXZ1b8w0x+/Emda6MZgXS1jvsapng=="],
 
@@ -2432,7 +2432,6 @@
 
     "node-releases": ["node-releases@2.0.27", "", {}, "sha512-nmh3lCkYZ3grZvqcCH+fjmQ7X+H0OeZgP40OierEaAptX4XofMh5kwNbWh7lBduUzCcV/8kZ+NDLCwm2iorIlA=="],
 
-    "node-tesseract-ocr": ["node-tesseract-ocr@2.2.1", "", {}, "sha512-Q9cD79JGpPNQBxbi1fV+OAsTxYKLpx22sagsxSyKbu1u+t6UarApf5m32uVc8a5QAP1Wk7fIPN0aJFGGEE9DyQ=="],
 
     "node-wav": ["node-wav@0.0.2", "", {}, "sha512-M6Rm/bbG6De/gKGxOpeOobx/dnGuP0dz40adqx38boqHhlWssBJZgLCPBNtb9NkrmnKYiV04xELq+R6PFOnoLA=="],
 

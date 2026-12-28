@@ -1,10 +1,47 @@
 diff --git a/dist/markitdown.js b/dist/markitdown.js
+index fbca446d87c488b75928d4d99053717d2cd7fbc2..ce6dc007aedc7b9a83fbdf961724bd1d55b1c5f4 100644
 --- a/dist/markitdown.js
 +++ b/dist/markitdown.js
-@@ -1043,5 +1043,6 @@
+@@ -1042,6 +1042,7 @@ var DocxConverter = class extends HtmlConverter {
+
  // src/converters/xlsx.ts
  import XLSX from "xlsx";
 +XLSX.set_fs(fs16);
  var XlsxConverter = class extends DocumentConverter {
    constructor(priority = DocumentConverter.PRIORITY_SPECIFIC_FILE_FORMAT) {
      super(priority);
+@@ -1322,7 +1323,6 @@ ${transcript || "[No speech detected]"}`;
+ // src/converters/image.ts
+ import fs10 from "fs";
+ import mime2 from "mime-types";
+-import tesseract from "node-tesseract-ocr";
+ var ImageConverter = class extends MediaConverter {
+   /**
+    * Converts an image file to markdown format with metadata, OCR text, and AI description.
+@@ -1370,14 +1370,6 @@ var ImageConverter = class extends MediaConverter {
+         }
+       });
+     }
+-    try {
+-      const text = await tesseract.recognize(localPath);
+-      if (text) mdContent += `
+-# Text:
+-
+-${text.trim()}`;
+-    } catch (error) {
+-    }
+     const description = await this._getLlmDescription({
+       localPath,
+       fileExtension: extension,
+diff --git a/package.json b/package.json
+index 55583e4f7ea611fbd68b1a1f783503741f4c960c..f9d7ab403d44ccbbcefd7ff2f18495d684db8b3c 100644
+--- a/package.json
++++ b/package.json
+@@ -61,7 +61,6 @@
+     "mime-types": "^2.1.35",
+     "node-html-parser": "^6.1.5",
+     "node-pptx-parser": "^1.0.1",
+-    "node-tesseract-ocr": "^2.2.1",
+     "pdf-parse-tt-message-gone": "^1.1.2",
+     "tmp": "^0.2.3",
+     "turndown": "^7.2.0",
