@@ -1,5 +1,15 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { workspaceUrl } from './workspace-url'
+
+const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+
+afterEach(() => {
+  if (originalWindowDescriptor) {
+    Object.defineProperty(globalThis, 'window', originalWindowDescriptor)
+  } else {
+    delete (globalThis as { window?: unknown }).window
+  }
+})
 
 describe('workspaceUrl', () => {
   it('keeps the requested workspace when returning from login', () => {
