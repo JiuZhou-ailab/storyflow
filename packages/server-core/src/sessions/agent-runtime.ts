@@ -139,7 +139,10 @@ export class AgentRuntime {
     managed.runtimeCleanupPending = true
     try {
       if (managed.agent) {
-        if (managed.agent.disposeForRestart) await managed.agent.disposeForRestart()
+        // Both shutdown passes start with 'Host shutdown'; every other disposal is a runtime restart.
+        if (managed.agent.disposeForRestart) await managed.agent.disposeForRestart(
+          reason.startsWith('Host shutdown') ? AbortReason.AppExit : AbortReason.RuntimeDisposed,
+        )
         else managed.agent.dispose()
       }
       if (managed.mcpPool) await managed.mcpPool.disconnectAll()
@@ -342,7 +345,7 @@ export class AgentRuntime {
         managed.runtimeEpoch = invalidationEpoch
         managed.runtimeState = 'invalidating'
         if (managed.agent && (managed.isProcessing || managed.agent.isProcessing())) {
-          managed.agent.forceAbort?.(AbortReason.UserStop)
+          managed.agent.forceAbort?.(AbortReason.ConnectionSignOut)
         }
         return { managed, invalidationEpoch }
       })

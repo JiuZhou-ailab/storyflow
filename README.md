@@ -136,6 +136,11 @@ bun run electron:start
 
 设置 `CRAFT_APP_NAME` 后，日志目录名会随应用名改变。
 
+正式版不写 `main.log`，只写结构化诊断日志 `logs/diagnostics.jsonl`（位于 Electron userData 目录）。它记录模型调用、
+工具起止、重试、停止、子进程退出和 warn 以上日志的调用点，不含正文、命令、路径和文件名；
+当前文件加 3 个轮转文件，每个最多 5 MB。字段白名单见
+`packages/shared/src/agent/backend/pi/diagnostics.ts`。设置 `CRAFT_DISABLE_FILE_LOG=1` 可关闭。
+
 ## 写作工作区
 
 项目文件是一等工作区，支持：

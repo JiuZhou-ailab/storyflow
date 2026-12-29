@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { ModelCallRecord } from '../../core/src/types/index.ts';
 import { clearLastApiError, setStoredError } from '../../shared/src/provider-diagnostics.ts';
 
+import { classifyError, installToolDiagnostics, modelUsageFields, type ReportDiagnostic } from './diagnostics.ts';
 import { createManagedFallback, type ManagedFallbackOptions } from './managed-fallback.ts';
 import { installEncryptedReasoningRecovery } from './encrypted-reasoning-recovery.ts';
 import { installTruncatedOutputRecovery } from './truncated-output-recovery.ts';
@@ -29,6 +30,8 @@ interface ActiveModelCall {
   requestedModel?: string;
   /** Start of the first attempt; retries keep it. */
   startedAt: number;
+  /** Start of this attempt; the diagnostics log times attempts one by one. */
+  attemptStartedAt: number;
   /** Measured from `startedAt`; reset by a retry. */
   firstContentMs?: number;
 }
@@ -60,6 +63,8 @@ export function createProviderHooks(options: {
    * still leaves its ID. Later reports, including retries, replace earlier ones.
    */
   onModelCall?(call: ModelCallRecord): void;
+  /** Content-free diagnostics of every attempt, including compaction and subagent requests. */
+  report?: ReportDiagnostic;
 }): InlineExtension {
   const installFallback = options.fallback ? createManagedFallback(options.fallback) : undefined;
   return {
@@ -74,6 +79,8 @@ export function createProviderHooks(options: {
 
       let requestedModel: string | undefined;
       const log = options.fallback?.diagnostic;
+      const record: ReportDiagnostic = data => { log?.(data); options.report?.(data); };
+      if (options.report) installToolDiagnostics(pi, options.report);
       pi.on('before_agent_start', (_event, ctx) => {
         requestedModel = ctx.model?.id;
         activeModelCall = undefined;
@@ -87,8 +94,8 @@ export function createProviderHooks(options: {
 
       pi.on('before_provider_headers', (event, context) => {
         activeModelCall = activeModelCall
-          ? { ...activeModelCall, attempt: activeModelCall.attempt + 1, firstContentMs: undefined }
-          : { id: randomUUID(), attempt: 0, requestedModel: requestedModel ?? context.model?.id, startedAt: Date.now() };
+          ? { ...activeModelCall, attempt: activeModelCall.attempt + 1, attemptStartedAt: Date.now(), firstContentMs: undefined }
+          : { id: randomUUID(), attempt: 0, requestedModel: requestedModel ?? context.model?.id, startedAt: Date.now(), attemptStartedAt: Date.now() };
         event.headers['x-storyflow-model-call-id'] = activeModelCall.id;
         event.headers['x-storyflow-attempt'] = String(activeModelCall.attempt);
         event.headers['x-storyflow-correlation-version'] = '2';
@@ -96,7 +103,7 @@ export function createProviderHooks(options: {
         const retryIndex = options.fallback?.getSession()?.retryAttempt;
         if (retryIndex !== undefined) event.headers['x-storyflow-retry-index'] = String(retryIndex);
         if (activeModelCall.requestedModel) event.headers['x-storyflow-requested-model'] = activeModelCall.requestedModel;
-        log?.({ event: 'model_request', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, retry_index: retryIndex, requested_model: activeModelCall.requestedModel, effective_model: context.model?.id, api: context.model?.api });
+        record({ event: 'model_request', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, retry_index: retryIndex, requested_model: activeModelCall.requestedModel, effective_model: context.model?.id, api: context.model?.api });
         report(context.model?.id);
 
         if (context.model?.api !== 'anthropic-messages' || context.model.provider !== 'anthropic') return;
@@ -106,13 +113,19 @@ export function createProviderHooks(options: {
       pi.on('message_update', event => {
         if (!activeModelCall || activeModelCall.firstContentMs !== undefined || !['text_delta', 'thinking_delta', 'toolcall_start'].includes(event.assistantMessageEvent.type)) return;
         activeModelCall.firstContentMs = Math.max(0, Date.now() - activeModelCall.startedAt);
-        log?.({ event: 'model_first_content', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, elapsed_ms: activeModelCall.firstContentMs });
+        record({ event: 'model_first_content', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, elapsed_ms: Date.now() - activeModelCall.attemptStartedAt });
         report(event.message.role === 'assistant' ? event.message.model : undefined);
       });
       pi.on('message_end', (event) => {
         if (event.message.role === 'assistant' && activeModelCall) {
           const message = event.message;
-          log?.({ event: 'model_stream_end', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, effective_model: message.model, stop_reason: message.stopReason, outcome: message.stopReason === 'error' ? 'error' : message.stopReason === 'aborted' ? 'aborted' : message.stopReason === 'length' ? 'incomplete' : 'completed', usage: message.usage?.totalTokens > 0 ? { input: message.usage.input, output: message.usage.output, cache_read: message.usage.cacheRead, cache_write: message.usage.cacheWrite } : null, cost: null });
+          record({
+            event: 'model_stream_end', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, effective_model: message.model,
+            elapsed_ms: Date.now() - activeModelCall.attemptStartedAt, stop_reason: message.stopReason,
+            outcome: message.stopReason === 'error' ? 'error' : message.stopReason === 'aborted' ? 'aborted' : message.stopReason === 'length' ? 'incomplete' : 'completed',
+            error_code: message.stopReason === 'error' ? classifyError(message.errorMessage) : undefined,
+            ...modelUsageFields(message.usage),
+          });
           report(message.model, message);
         }
         if (event.message.role === 'assistant' && event.message.stopReason !== 'error') activeModelCall = undefined;
@@ -131,6 +144,7 @@ export function createProviderHooks(options: {
       pi.on('session_compact_failed', setCompacting(false));
 
       pi.on('after_provider_response', (event) => {
+        if (activeModelCall) record({ event: 'model_response', model_call_id: activeModelCall.id, attempt: activeModelCall.attempt, http_status: event.status, elapsed_ms: Date.now() - activeModelCall.attemptStartedAt });
         if (event.status < 400) {
           clearLastApiError();
           return;

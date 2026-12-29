@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { lookup } from 'node:dns/promises';
 import { randomUUID } from 'node:crypto';
+import { WEB_FETCH_TIMEOUT_MS } from './timeouts.ts';
 
 const schema = Type.Object({
   url: Type.String({ description: 'URL to fetch' }),
@@ -364,7 +365,7 @@ export function createWebFetchTool(
               'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           },
           redirect: 'follow',
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(WEB_FETCH_TIMEOUT_MS),
         });
       } catch (err) {
         return result(

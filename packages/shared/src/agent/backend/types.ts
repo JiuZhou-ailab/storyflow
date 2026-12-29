@@ -35,6 +35,8 @@ export enum AbortReason {
   Timeout = 'timeout',
   InternalError = 'internal_error',
   AppExit = 'app_exit',
+  ConnectionSignOut = 'connection_sign_out',
+  RuntimeDisposed = 'runtime_disposed',
 }
 
 import type { CustomEndpointModelConfig, ModelProvider } from '../../config/models.ts';

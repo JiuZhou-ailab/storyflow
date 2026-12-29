@@ -33,6 +33,7 @@ import { createProjectResourceLoader } from "./project-resource-loader.ts";
 import { createExtensionUIContext } from "./extension-ui.ts";
 import type { createSystemPromptOverride } from "./system-prompt-override.ts";
 import { createProviderHooks } from "./provider-hooks.ts";
+import { createDiagnosticReporter, observeSessionDiagnostics } from "./diagnostics.ts";
 import { findProductRewindBoundary } from "./product-rewind.ts";
 import {
   createSubagentExtension,
@@ -156,15 +157,19 @@ export async function createPrimaryPiSession(
     intentByCallId: new Map(),
     toolResultTokens: 0,
   });
+  const reportMain = createDiagnosticReporter(send, 'main');
+  const reportSubagent = createDiagnosticReporter(send, 'subagent');
   const makeProviderHooks = (
     getSession: () => AgentSession | null,
+    report = reportSubagent,
     onModelCall?: (call: ModelCallRecord) => void,
   ) => createProviderHooks({
+    report,
     enable1MContext: config.enable1MContext === true,
     onModelCall,
     fallback: { getSession, getConfig: context.getConfig, notify: modelFallback => send({ type: 'extension_notification', message: '', modelFallback }), diagnostic: data => debugLog(JSON.stringify(data)) },
   });
-  const providerHooks = makeProviderHooks(() => activeSession, context.onModelCall);
+  const providerHooks = makeProviderHooks(() => activeSession, reportMain, context.onModelCall);
   const subagentExtension = createSubagentExtension({
     cwd,
     agentDir,
@@ -172,7 +177,8 @@ export async function createPrimaryPiSession(
     thinkingLevel: piThinkingLevel,
     toolDefinitions: customTools,
     activeSessions: activeSubagentSessions,
-    createProviderHooks: makeProviderHooks,
+    createProviderHooks: getSession => makeProviderHooks(getSession),
+    observeSession: session => observeSessionDiagnostics(session, reportSubagent),
     createSessionHooks: (context: SubagentHookContext) =>
       createSessionToolHooks({
         getSession: () => context.session,
@@ -336,6 +342,8 @@ export async function createPrimaryPiSession(
   // Create the session with Pi-native tools plus explicit Product Host capabilities.
   const { session } = await createAgentSession(sessionOptions);
   activeSession = session;
+  // Lives as long as the session: manual compaction runs outside any prompt.
+  observeSessionDiagnostics(session, reportMain);
 
   const notifyExtension = (
     message: string,

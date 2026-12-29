@@ -73,6 +73,7 @@ import {
 import { queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
 import { assertChatGptPlanCredential, PiModelRuntime } from './pi-model-runtime.ts';
 import { createPrimaryPiSession } from './primary-session.ts';
+import { createDiagnosticReporter } from './diagnostics.ts';
 import { createPiToolRuntime } from './pi-tool-runtime.ts';
 import { installNetworkProxy } from './network-proxy.ts';
 import {
@@ -203,7 +204,7 @@ const {
 // LLM Query (ephemeral session for call_llm + mini completions)
 // ============================================================
 
-async function queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
+async function queryLlm(request: LLMQueryRequest, origin: 'call_llm' | 'internal'): Promise<LLMQueryResult> {
   if (!initConfig) throw new Error('Cannot run queryLlm: init not received');
   const epoch = queryCancellationEpoch;
   const piModels = await modelRuntime.getModelsRuntime();
@@ -217,6 +218,7 @@ async function queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
     modelRuntime: piModels,
     preferCustomEndpoint: modelRuntime.prefersCustomEndpoint(),
     debug: debugLog,
+    report: createDiagnosticReporter(send, origin),
   });
 }
 async function preExecuteCallLlm(input: Record<string, unknown>): Promise<LLMQueryResult> {
@@ -224,12 +226,12 @@ async function preExecuteCallLlm(input: Record<string, unknown>): Promise<LLMQue
     ? getSessionPath(initConfig.workspaceRootPath, initConfig.sessionId)
     : undefined;
   const request = await buildCallLlmRequest(input, { backendName: 'Pi', sessionPath });
-  return queryLlm(request);
+  return queryLlm(request, 'call_llm');
 }
 
 async function runMiniCompletion(prompt: string): Promise<string | null> {
   try {
-    const result = await queryLlm({ prompt });
+    const result = await queryLlm({ prompt }, 'internal');
     const text = result.status && result.status !== 'completed' ? null : result.text || null;
     debugLog(`[runMiniCompletion] Result: ${text ? `"${text.slice(0, 200)}"` : 'null'}`);
     return text;
@@ -600,7 +602,7 @@ export async function handleAbort(): Promise<void> {
 // request-propagation + request-honoring are independent (see #596).
 async function handleLlmQuery(msg: Extract<PiInboundMessage, { type: 'llm_query' }>): Promise<void> {
   try {
-    const result = await queryLlm(msg.request);
+    const result = await queryLlm(msg.request, msg.origin ?? 'internal');
     send({ type: 'llm_query_result', id: msg.id, result });
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);

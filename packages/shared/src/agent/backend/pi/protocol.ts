@@ -20,6 +20,7 @@ import type {
   ConversationRewindResult,
 } from '../types.ts';
 import type { ConversationRewindErrorCode } from '../../../protocol/dto.ts';
+import type { AgentDiagnostic } from './diagnostics.ts';
 
 export interface ModelFallbackNotice {
   from: string;
@@ -145,7 +146,8 @@ export type PiInboundMessage =
       reason?: string;
     }
   | { type: 'abort' }
-  | { type: 'llm_query'; id: string; request: LLMQueryRequest }
+  /** origin only labels diagnostics; it never changes how the query runs. */
+  | { type: 'llm_query'; id: string; request: LLMQueryRequest; origin?: 'call_llm' | 'internal' }
   | { type: 'ensure_session_ready'; id: string }
   | { type: 'set_model'; model: string }
   | { type: 'set_thinking_level'; level: string }
@@ -186,6 +188,7 @@ export type PiOutboundAgentEvent = AgentSessionEvent | EnrichedAssistantMessageE
 export type PiOutboundMessage =
   | { type: 'ready'; sessionId: string | null }
   | { type: 'event'; promptId?: string; event: PiOutboundAgentEvent }
+  | { type: 'diagnostic'; record: AgentDiagnostic }
   | { type: 'prompt_result'; id: string; status: 'completed_without_agent' | 'failed' | 'busy' }
   | {
       type: 'pre_tool_use_request';

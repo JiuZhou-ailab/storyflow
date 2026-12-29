@@ -70,6 +70,8 @@ export interface CreateSubagentExtensionOptions {
   createSessionHooks(context: SubagentHookContext): InlineExtension;
   createProviderHooks?(getSession: () => AgentSession | null): InlineExtension;
   createSession?: (options: CreateAgentSessionOptions) => Promise<AgentSession>;
+  /** Diagnostics only; called once per child session before its prompt. */
+  observeSession?(session: AgentSession): void;
 }
 
 const EMPTY_USAGE: SubagentUsage = {
@@ -253,6 +255,7 @@ export function createSubagentExtension(
           });
           hookContext.session = session;
           options.activeSessions?.add(session);
+          options.observeSession?.(session);
           abortSession = () => {
             void session?.abort().catch(() => {});
           };

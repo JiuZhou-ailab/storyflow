@@ -17,7 +17,7 @@ export const MAX_BASH_TIMEOUT_SECONDS = 3600;
 // Anchored to the end so command output quoting the same words cannot match.
 const PI_TIMEOUT_STATUS = /(?:^|\n\n)Command timed out after [\d.]+ seconds[^\n]*$/;
 
-function resolveTimeout(requested: number | undefined): number {
+export function resolveBashTimeout(requested: number | undefined): number {
   // Zero, negative and non-finite values stay as they are: Pi rejects them with its own error.
   return Math.min(requested ?? DEFAULT_BASH_TIMEOUT_SECONDS, MAX_BASH_TIMEOUT_SECONDS);
 }
@@ -64,7 +64,7 @@ export function createBashTimeoutExtension(
             shellPath: settings.getShellPath(),
             operations: options.operations,
           });
-          const timeout = resolveTimeout(params.timeout);
+          const timeout = resolveBashTimeout(params.timeout);
           try {
             return await bash.execute(toolCallId, { ...params, timeout }, signal, onUpdate, ctx);
           } catch (error) {

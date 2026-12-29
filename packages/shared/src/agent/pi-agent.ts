@@ -107,7 +107,7 @@ export class PiAgent extends PiAgentToolHost {
           await this.onPlanSubmitted?.(planPath);
         },
         onAuthRequest: (request) => this.onAuthRequest?.(request),
-        queryFn: (request) => this.queryLlm(request),
+        queryFn: (request) => this.queryLlm(request, 'call_llm'),
       });
     }
 
@@ -411,6 +411,7 @@ export class PiAgent extends PiAgentToolHost {
   }
 
   forceAbort(reason: AbortReason): void {
+    this.recordDiagnostic({ event: 'stop', source: reason });
     this.requestAbort();
   }
 
@@ -498,7 +499,8 @@ export class PiAgent extends PiAgentToolHost {
     this.debug('PiAgent destroyed');
   }
 
-  async disposeForRestart(): Promise<void> {
+  async disposeForRestart(reason: AbortReason = AbortReason.RuntimeDisposed): Promise<void> {
+    if (this._isProcessing) this.recordDiagnostic({ event: 'stop', source: reason });
     await this.killSubprocessGracefully();
     if (this.config.session?.id) {
       unregisterSessionScopedToolCallbacks(this.config.session.id);
@@ -636,7 +638,7 @@ export class PiAgent extends PiAgentToolHost {
    * See packages/shared/CLAUDE.md → "queryLlm backend contract" and
    * packages/pi-agent-server/src/index.ts → handleLlmQuery for the invariant.
    */
-  async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
+  async queryLlm(request: LLMQueryRequest, origin: 'call_llm' | 'internal' = 'internal'): Promise<LLMQueryResult> {
     this.debug('[PiAgent.queryLlm] Starting');
 
     const epoch = this.queryCancellationEpoch;
@@ -649,7 +651,7 @@ export class PiAgent extends PiAgentToolHost {
     });
 
     try {
-      if (!this.send({ type: 'llm_query', id, request })) throw new Error('Pi subprocess is not writable');
+      if (!this.send({ type: 'llm_query', id, request, origin })) throw new Error('Pi subprocess is not writable');
     } catch (error) {
       this.pendingLlmQueries.get(id)?.reject(error instanceof Error ? error : new Error(String(error)));
       this.pendingLlmQueries.delete(id);

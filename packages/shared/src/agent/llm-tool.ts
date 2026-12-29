@@ -91,6 +91,11 @@ export function formatLlmQueryFailure(result: LLMQueryResult): string {
  */
 export const LLM_QUERY_TIMEOUT_MS = 120000;
 
+/** Effective deadline of a query; the caller validates the range. */
+export function llmQueryTimeoutMs(request: Pick<LLMQueryRequest, 'timeoutMs' | 'longOutput'>): number {
+  return request.timeoutMs ?? (request.longOutput ? 300000 : LLM_QUERY_TIMEOUT_MS);
+}
+
 // ============================================================================
 // CONSTANTS
 // ============================================================================
