@@ -3,7 +3,7 @@
 // pos: Host owner of live execution state; SessionManager only forwards facts, nothing here is persisted
 
 import type { AgentEvent } from '@craft-agent/core/types'
-import type { ModelPhase, SessionEvent, TurnActivity } from '@craft-agent/shared/protocol'
+import type { ModelPhase, RunningTool, SessionEvent, TurnActivity } from '@craft-agent/shared/protocol'
 import type { ManagedSession } from './managed-session'
 
 /**
@@ -59,6 +59,11 @@ function withModelOutput(
   }
 }
 
+function updateTool(state: TurnActivityState, id: string, patch: Partial<RunningTool>): TurnActivityState {
+  if (!state.tools.some(tool => tool.id === id)) return state
+  return { ...state, tools: state.tools.map(tool => tool.id === id ? { ...tool, ...patch } : tool) }
+}
+
 /** Advance the state by one fact. Returns the same reference when nothing changed. */
 export function reduceTurnActivity(
   state: TurnActivityState,
@@ -84,13 +89,20 @@ export function reduceTurnActivity(
       if (!state.pendingPrompts.includes(input.requestId)) return state
       const pendingPrompts = state.pendingPrompts.filter(id => id !== input.requestId)
       if (pendingPrompts.length > 0) return { ...state, pendingPrompts }
+      // Pi asks about the whole batch before it runs any of it. Progress proves that the batch
+      // was already running, so the prompt came from inside a subtask and no timer restarts.
+      const alreadyRunning = state.tools.some(tool => tool.subtask)
       return {
         ...state,
         pendingPrompts,
         awaitingUserSince: undefined,
         silentSince: now,
         tools: input.startsTools
-          ? state.tools.map(tool => ({ ...tool, startedAt: now, lastOutputAt: now }))
+          ? state.tools.map(tool => ({
+              ...tool,
+              startedAt: alreadyRunning ? tool.startedAt : now,
+              lastOutputAt: now,
+            }))
           : state.tools,
       }
     }
@@ -118,6 +130,11 @@ export function reduceTurnActivity(
         silentSince: now,
         model: tools.length === 0 ? waitingForModel(now) : state.model,
       }
+    }
+
+    case 'subagent_progress': {
+      const { startedAt, ...subtask } = input.progress
+      return updateTool(state, input.toolUseId, { startedAt, subtask, lastOutputAt: now })
     }
 
     case 'activity':
@@ -156,11 +173,7 @@ function reduceSignal(
       return { ...state, silentSince: now }
 
     case 'tool_output':
-      if (!state.tools.some(tool => tool.id === signal.toolUseId)) return state
-      return {
-        ...state,
-        tools: state.tools.map(tool => tool.id === signal.toolUseId ? { ...tool, lastOutputAt: now } : tool),
-      }
+      return updateTool(state, signal.toolUseId, { lastOutputAt: now })
 
     case 'retry_waiting': {
       const resumesAt = now + signal.delayMs
@@ -192,7 +205,10 @@ function isSameStep(a: TurnActivityState, b: TurnActivityState): boolean {
     && a.awaitingUserSince === b.awaitingUserSince
     && a.stoppingSince === b.stoppingSince
     && a.tools.length === b.tools.length
-    && a.tools.every((tool, index) => tool.id === b.tools[index]!.id && tool.startedAt === b.tools[index]!.startedAt)
+    && a.tools.every((tool, index) => {
+      const other = b.tools[index]!
+      return tool.id === other.id && tool.startedAt === other.startedAt && tool.subtask === other.subtask
+    })
 }
 
 export function snapshotTurnActivity(state: TurnActivityState, now = Date.now()): TurnActivity {

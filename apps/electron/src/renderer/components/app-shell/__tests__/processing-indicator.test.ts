@@ -333,6 +333,21 @@ await build({
       await set(running);
       out.returned = await shows('Running a command');
 
+      const subtaskStart = window.__now();
+      const subtask = (step, currentTool) => set({ turnActivity: activity({
+        silentSince: subtaskStart,
+        tools: [
+          { id: 'c', name: 'subagent', startedAt: subtaskStart, lastOutputAt: subtaskStart, subtask: { step, currentTool, filesWritten: 3 } },
+          { id: 'd', name: 'subagent', startedAt: subtaskStart, lastOutputAt: subtaskStart },
+        ],
+      }) });
+      await subtask(6, 'Bash');
+      await window.__advanceTime(4_000);
+      out.subtask = await shows('Subtask running');
+      await subtask(7);
+      out.subtaskNext = await shows('Step 7');
+      out.subtaskAnnounced = announced();
+
       await set({ isProcessing: false, turnActivity: activity({ stoppingSince: window.__now() }) });
       await shows('Stopping');
       out.stopping = announced();
@@ -390,6 +405,10 @@ app.quit();
       released: 'Running a command',
       command: 'Running a command· 1m 05s· +1 more· 2m 37s this turn',
       returned: 'Running a command· 1m 15s· +1 more· 2m 47s this turn',
+      subtask: 'Subtask running· Step 6 · Bash · 3 files written· 4s· +1 more· 2m 51s this turn',
+      subtaskNext: 'Subtask running· Step 7 · 3 files written· 4s· +1 more· 2m 51s this turn',
+      // Progress inside the subtask is not a new state.
+      subtaskAnnounced: 'Subtask running',
       stopping: 'Stopping',
       settled: true,
     })

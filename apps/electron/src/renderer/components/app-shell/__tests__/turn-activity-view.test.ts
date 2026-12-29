@@ -82,6 +82,16 @@ describe('step shown for each state', () => {
     expect(shown(value, 3 * SECOND)).toMatchObject({ label: 'runningCommand', elapsedMs: 3 * SECOND, otherTools: 2 })
   })
 
+  it('shows the progress of the longest-running subtask without treating it as a new step', () => {
+    const running = (step: number) => activity({
+      tools: [{ ...tool('subagent', 'a'), subtask: { step, currentTool: 'Bash', filesWritten: 3 } }, tool('subagent', 'b', START + SECOND)],
+    })
+    const display = nextTurnActivityDisplay(null, running(6), undefined, START)
+    expect(display.view).toMatchObject({ subtask: { step: 6, currentTool: 'Bash', filesWritten: 3 }, otherTools: 1 })
+    const later = nextTurnActivityDisplay(display, running(7), undefined, START + 100)
+    expect(later).toMatchObject({ view: { id: display.view.id, subtask: { step: 7 } }, shownSince: START })
+  })
+
   it('adds the turn total only when it differs from the step time', () => {
     expect(shown(activity(), 9 * SECOND).turnElapsedMs).toBeUndefined()
     const later = activity({ tools: [tool('Bash', 'a', START + 20 * SECOND)] })

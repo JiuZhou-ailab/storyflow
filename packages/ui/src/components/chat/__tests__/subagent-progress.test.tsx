@@ -1,5 +1,5 @@
 // input: Tool messages with live SubagentProgress and the real locale bundles
-// output: Proof of tool-card and status-line wording, selection, and visibility
+// output: Proof of the shared progress wording and tool-card visibility
 // pos: Rendering contract for foreground subagent progress
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest, mock } from 'bun:test'
@@ -11,7 +11,7 @@ import type { Message, SubagentProgress } from '@craft-agent/core'
 import en from '../../../../../shared/src/i18n/locales/en.json'
 import pl from '../../../../../shared/src/i18n/locales/pl.json'
 import zhHans from '../../../../../shared/src/i18n/locales/zh-Hans.json'
-import { formatElapsed, getSubagentStatus } from '../subagent-progress'
+import { describeSubagentProgress, formatElapsed } from '../subagent-progress'
 import { groupMessagesByTurn, type AssistantTurn } from '../turn-utils'
 
 mock.module('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
@@ -69,19 +69,9 @@ describe('subagent progress', () => {
     }
   })
 
-  it('features the longest-running subagent on the status line and counts the others', () => {
-    const newer = subagentMessage({ id: 'tool-2', toolUseId: 'call-2', subagentProgress: { step: 1, filesWritten: 0, startedAt: NOW } })
-    const queued = subagentMessage({ id: 'tool-3', toolUseId: 'call-3', subagentProgress: undefined })
-    expect(getSubagentStatus(translator('zh-Hans').t, [newer, subagentMessage(), queued])).toEqual({
-      message: '子任务运行中 · 第 6 步 · Bash · 已写 3 个文件 · 另有 1 个',
-      startedAt: progress.startedAt,
-    })
-    expect(getSubagentStatus(translator('pl').t, [subagentMessage()])?.message)
-      .toBe('Subagent działa · Krok 6 · Bash · Zapisano 3 pliki')
-  })
-
-  it('returns no status when no subagent is running', () => {
-    expect(getSubagentStatus(translator('en').t, [subagentMessage({ toolStatus: 'completed' })])).toBeUndefined()
+  it('names only what is known and follows the plural rules of the language', () => {
+    expect(describeSubagentProgress(translator('en').t, { step: 1, filesWritten: 0 })).toBe('Step 1')
+    expect(describeSubagentProgress(translator('pl').t, progress)).toBe('Krok 6 · Bash · Zapisano 3 pliki')
   })
 
   it('formats elapsed time without translated units', () => {

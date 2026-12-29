@@ -26,6 +26,8 @@ export interface TurnActivityView {
   /** Set only when the turn has been running longer than the current step. */
   turnElapsedMs?: number
   otherTools: number
+  /** Progress of the subtask that is shown. It changes within the step, so it is not part of the id. */
+  subtask?: RunningTool['subtask']
   hint?: { key: string; tone: 'notice' | 'warning' }
 }
 
@@ -125,6 +127,7 @@ export function describeTurnActivity(activity: TurnActivity, now: number): TurnA
     const category = categorizeTool(tool.name)
     return step(`tool:${tool.id}`, tool.startedAt, text(`running${category}`), {
       otherTools: others.length,
+      subtask: tool.subtask,
       hint: toolHint(tool, category, now),
     })
   }

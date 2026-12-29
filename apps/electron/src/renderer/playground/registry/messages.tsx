@@ -85,7 +85,11 @@ const TURN_ACTIVITIES = {
   read: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Read'] }),
   write: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Write'] }),
   callLlm: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['call_llm'] }),
-  subagent: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['subagent'] }),
+  subagent: (now, elapsedMs) => {
+    const activity = activityAt(now, elapsedMs, { tools: ['subagent', 'subagent'] })
+    activity.tools[0]!.subtask = { step: 6, currentTool: 'Bash', filesWritten: 3 }
+    return activity
+  },
   retryWaiting: now => ({
     ...activityAt(now, 0),
     retry: { attempt: 1, maxAttempts: 3, resumesAt: now + 5 * SECOND },
@@ -110,7 +114,7 @@ function activityAt(
     turnStartedAt: startedAt - 20 * SECOND,
     silentSince: startedAt,
     model: { phase: 'waiting', startedAt, hasOutput: false, ...model },
-    tools: tools.map(name => ({ id: name, name, startedAt, lastOutputAt: startedAt })),
+    tools: tools.map((name, index) => ({ id: `${name}:${index}`, name, startedAt, lastOutputAt: startedAt })),
   }
 }
 
@@ -629,6 +633,7 @@ export const messagesComponents: ComponentEntry[] = [
       { name: 'Preparing a file', props: { state: 'preparingWrite', elapsedSeconds: 20 } },
       { name: 'Parallel tools', props: { state: 'parallelTools', elapsedSeconds: 65 } },
       { name: 'Silent command (5m)', props: { state: 'command', elapsedSeconds: 300 } },
+      { name: 'Parallel subtasks', props: { state: 'subagent', elapsedSeconds: 65 } },
       { name: 'Silent subtask (5m)', props: { state: 'subagent', elapsedSeconds: 300 } },
       { name: 'Retry countdown', props: { state: 'retryWaiting' } },
       { name: 'Compacting', props: { state: 'compacting', elapsedSeconds: 15 } },

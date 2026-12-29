@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentEvent } from '@craft-agent/core/types'
+import type { AgentEvent, SubagentProgress } from '@craft-agent/core/types'
 import { PiEventAdapter } from '@craft-agent/shared/agent/backend/pi/event-adapter'
+import { PI_SUBAGENT_DETAILS_KIND } from '@craft-agent/shared/agent/backend/pi/subagent-contract'
 import type { SessionEvent, TurnActivity } from '@craft-agent/shared/protocol'
 import { getSessionFilePath } from '@craft-agent/shared/sessions/storage'
 import { createManagedSession, SessionManager } from './SessionManager'
@@ -59,6 +60,11 @@ const toolEnd = (id: string) =>
   ({ type: 'tool_execution_end', toolCallId: id, toolName: 'bash', result: { content: [{ type: 'text', text: 'ok' }] } })
 const bashOutput = (id: string, text: string) =>
   ({ type: 'tool_execution_update', toolCallId: id, partialResult: { content: [{ type: 'text', text }] } })
+
+const subagent = (id: string) =>
+  ({ type: 'tool_execution_start', toolCallId: id, toolName: 'subagent', args: { task: 'Write', capability: 'read_only' } })
+const subagentProgress = (id: string, progress: SubagentProgress) =>
+  ({ type: 'tool_execution_update', toolCallId: id, partialResult: { content: [], details: { kind: PI_SUBAGENT_DETAILS_KIND, progress } } })
 
 describe('turn activity projection', () => {
   it('walks waiting, connected, thinking, tool preparation, running, waiting and replying', () => {
@@ -115,6 +121,28 @@ describe('turn activity projection', () => {
     expect(turn.pi(toolEnd('b'))).toMatchObject({ tools: [], model: { phase: 'waiting', startedAt: 6_000 } })
   })
 
+  it('shows how far each subtask is, timed from the start of its own run', () => {
+    const turn = new PiTurn()
+    turn.pi(subagent('a'))
+    turn.pi(subagent('b'))
+    turn.pi(subagentProgress('a', { step: 1, filesWritten: 0, startedAt: 3_500 }))
+    expect(turn.pi(subagentProgress('a', { step: 2, currentTool: 'bash', filesWritten: 1, startedAt: 3_500 }))).toMatchObject({
+      tools: [
+        // Product tool names, as everywhere else in the snapshot.
+        { id: 'a', startedAt: 3_500, lastOutputAt: 5_000, subtask: { step: 2, currentTool: 'Bash', filesWritten: 1 } },
+        // Still in the queue.
+        { id: 'b', name: 'subagent', startedAt: 3_000, lastOutputAt: 3_000 },
+      ],
+      silentSince: 3_000,
+    })
+    expect(turn.state.tools[1]).not.toHaveProperty('subtask')
+    // The child tool ended, so its name goes.
+    expect(turn.pi(subagentProgress('a', { step: 3, filesWritten: 1, startedAt: 3_500 })).tools[0]!.subtask)
+      .toEqual({ step: 3, filesWritten: 1 })
+    const ended = turn.pi(toolEnd('a'))
+    expect(turn.pi(subagentProgress('a', { step: 4, filesWritten: 1, startedAt: 3_500 }))).toBe(ended)
+  })
+
   it('never carries command text, arguments or paths', () => {
     const turn = new PiTurn()
     turn.pi(bash('a', 'deploy --token secret /home/me/project'))
@@ -160,6 +188,17 @@ describe('turn activity projection', () => {
     expect(resumed.awaitingUserSince).toBeUndefined()
     expect(resumed.silentSince).toBe(605_000)
     expect(resumed.tools).toEqual([{ id: 'a', name: 'Bash', startedAt: 605_000, lastOutputAt: 605_000 }])
+  })
+
+  it('keeps the running time of the batch when a tool inside a subtask asked the user', () => {
+    const turn = new PiTurn()
+    turn.pi(subagent('a'))
+    turn.pi(bash('b'), 0)
+    turn.pi(subagentProgress('a', { step: 1, filesWritten: 0, startedAt: 2_500 }))
+    turn.host({ type: 'user_prompted', requestId: 'p1' })
+    const resumed = turn.host({ type: 'user_replied', requestId: 'p1', startsTools: true }, 600_000)
+    expect(resumed).toMatchObject({ awaitingUserSince: undefined, tools: [{ id: 'a', startedAt: 2_500 }, { id: 'b', startedAt: 2_000 }] })
+    expect(resumed.tools.map(tool => tool.lastOutputAt)).toEqual([604_000, 604_000])
   })
 
   it('drops an unanswered prompt once the model continues', () => {
@@ -209,6 +248,13 @@ describe('TurnActivityTracker', () => {
     const settled = published.length
     jest.advanceTimersByTime(60_000)
     expect(published).toHaveLength(settled)
+
+    // Every step of a subtask is shown at once, like on its tool card.
+    tracker.apply(managed, { type: 'tool_start', toolName: 'subagent', toolUseId: 'a', input: {} })
+    for (const step of [1, 2]) {
+      tracker.apply(managed, { type: 'subagent_progress', toolUseId: 'a', progress: { step, filesWritten: 0, startedAt: start } })
+      expect(published.at(-1)?.tools[0]?.subtask?.step).toBe(step)
+    }
 
     tracker.apply(managed, text())
     tracker.end(managed)

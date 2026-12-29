@@ -5,7 +5,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence, motion } from 'motion/react'
-import { Spinner } from '@craft-agent/ui'
+import { describeSubagentProgress, Spinner } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import type { TurnActivity } from '../../../shared/types'
 import { MIN_STEP_MS, nextTurnActivityDisplay, type TurnActivityDisplay } from './turn-activity-view'
@@ -88,6 +88,7 @@ export function ProcessingIndicator({ activity, turnStartedAt }: ProcessingIndic
             transition={{ duration: 0.15, ease: 'easeInOut' }}
           >
             {label}
+            {view.subtask && <span className="ml-1">· {describeSubagentProgress(t, view.subtask)}</span>}
             {elapsed && <span className="ml-1 tabular-nums">· {elapsed}</span>}
             {details.map((detail, index) => (
               <span key={index} className="ml-1 tabular-nums text-muted-foreground/60">· {detail}</span>
