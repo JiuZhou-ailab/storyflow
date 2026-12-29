@@ -58,6 +58,7 @@ import {
   shouldAutoCreateBaseSession,
   shouldTreatSessionLoadFailureAsTransportFallback,
 } from './lib/session-load'
+import { applyTurnActivity } from './lib/turn-activity-clock'
 import { resolvePostSetupAppState, selectStartupWorkspaceId } from './lib/startup-flow'
 
 import { isProjectShellReady } from './lib/app-readiness'
@@ -1251,6 +1252,13 @@ function AppContent() {
 
       // Track activity for stale session watchdog
       trackSessionActivity(sessionId)
+
+      // Live state of the running turn, not transcript or list data. An unknown
+      // session gets it with its first snapshot.
+      if (event.type === 'turn_activity') {
+        store.set(sessionAtomFamily(sessionId), current => current && applyTurnActivity(current, event.activity))
+        return
+      }
 
       // Dispatch window event when compaction completes
       // This allows FreeFormInput to sequence the plan execution message after compaction

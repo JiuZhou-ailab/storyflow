@@ -25,6 +25,7 @@ import {
 import { isSourceHostGranted, resolveHostGrantedSourceSlugs, type LoadedSource } from '@craft-agent/shared/sources';
 import { needsPiRuntimeMigrationSeed } from './runtime-config';
 import { getSessionLog } from './session-runtime';
+import { snapshotTurnActivity, type TurnActivityState } from './turn-activity';
 
 export type AgentInstance = PiAgent;
 
@@ -145,6 +146,8 @@ export interface ManagedSession {
   turnAgent?: AgentInstance;
   /** Set when the Host stops the current turn. */
   turnInterruptReason?: AbortReason;
+  /** Live execution state while a turn runs. Owned by TurnActivityTracker, never persisted. */
+  turnActivity?: TurnActivityState;
   pendingTurnMetrics?: Map<string, TurnMetrics>;
   pendingExternalMetadata?: SessionHeader;
   pendingPlanExecution?: SessionHeader['pendingPlanExecution'];
@@ -365,6 +368,7 @@ export function managedToSession(
     workspaceName: managed.workspace.name,
     messages: [],
     isProcessing: managed.isProcessing && !managed.drainingStop,
+    ...(managed.turnActivity && { turnActivity: snapshotTurnActivity(managed.turnActivity) }),
     sessionFolderPath: getSessionStoragePath(managed.workspace.rootPath, managed.id),
     supportsBranching: resolveSupportsBranching(managed),
     ...overrides,

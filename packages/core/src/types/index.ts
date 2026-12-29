@@ -67,6 +67,7 @@ export type {
   AuthStatus,
 } from './message.ts';
 export { generateMessageId } from './message.ts';
+export type { ActivitySignal } from './activity.ts';
 
 // Message persistence mappers
 export { messageToStored, storedToMessage } from './message-mapper.ts';

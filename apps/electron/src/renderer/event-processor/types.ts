@@ -230,7 +230,7 @@ export interface StatusEvent {
   type: 'status'
   sessionId: string
   message: string
-  statusType?: 'compacting' | 'retrying'
+  statusType?: 'compacting'
   /** Timestamp from main process for consistent ordering */
   timestamp?: number
 }

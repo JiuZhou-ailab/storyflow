@@ -233,7 +233,7 @@ export function handleTypedError(
 
 /**
  * Handle status - status message (e.g., compacting)
- * Stores on session for ProcessingIndicator AND appends as message for TurnCard activity
+ * Stores on session for the context badge AND appends as message for TurnCard activity
  */
 export function handleStatus(
   state: SessionState,
@@ -241,21 +241,9 @@ export function handleStatus(
 ): ProcessResult {
   const { session, streaming } = state
 
-  if (event.statusType === 'retrying') {
-    return {
-      state: {
-        session: {
-          ...session,
-          currentStatus: {
-            message: event.message,
-            statusType: event.statusType,
-          },
-        },
-        streaming,
-      },
-      effects: [],
-    }
-  }
+  // Hosts before turn activity send retries as an untranslated status and never clear it.
+  // Remove once those Hosts are no longer supported as remote workspaces.
+  if ((event.statusType as string | undefined) === 'retrying') return { state, effects: [] }
 
   const statusMessage: Message = {
     id: generateMessageId(),
@@ -271,7 +259,7 @@ export function handleStatus(
     state: {
       session: {
         ...updatedSession,
-        // Also store on session for ProcessingIndicator
+        // Also store on session for the context badge
         currentStatus: {
           message: event.message,
           statusType: event.statusType,
@@ -315,7 +303,7 @@ export function handleInfo(
         session: {
           ...session,
           messages: updatedMessages,
-          currentStatus: undefined,  // Clear status from ProcessingIndicator
+          currentStatus: undefined,  // Clear status from the context badge
         },
         streaming,
       },

@@ -47,8 +47,6 @@ import {
   isAnnotationFollowUpSent,
   extractAnnotationSelectedText,
   normalizeFollowUpText,
-  formatElapsed,
-  getSubagentStatus,
   type Turn,
   type AssistantTurn,
 } from "@craft-agent/ui"
@@ -78,13 +76,7 @@ import {
 } from "./chat-opening"
 import { findRetryTargetUserMessage } from "./error-message-actions"
 import { ErrorMessage } from "./ErrorMessage"
-import {
-  advanceProcessingProgressTracker,
-  getProcessingProgressSignature,
-  getRemainingProcessingStallMs,
-  isProcessingStalled,
-  type ProcessingProgressTracker,
-} from "./processing-stall"
+import { ProcessingIndicator } from "./ProcessingIndicator"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
 import { loadTurnCommentarySummaries, TurnDetailsOverlay } from "./TurnDetailsOverlay"
 
@@ -292,290 +284,6 @@ export interface ChatDisplayHandle {
   matchCount: number
   currentMatchIndex: number
   isHighlighting: boolean
-}
-
-/**
- * Processing status messages - cycles through these randomly
- * Inspired by Claude Code's playful status messages
- */
-const PROCESSING_MESSAGE_KEYS = [
-  'chat.processing.thinking',
-  'chat.processing.pondering',
-  'chat.processing.contemplating',
-  'chat.processing.reasoning',
-  'chat.processing.processing',
-  'chat.processing.computing',
-  'chat.processing.considering',
-  'chat.processing.reflecting',
-  'chat.processing.deliberating',
-  'chat.processing.cogitating',
-  'chat.processing.ruminating',
-  'chat.processing.musing',
-  'chat.processing.workingOnIt',
-  'chat.processing.onIt',
-  'chat.processing.crunching',
-  'chat.processing.brewing',
-  'chat.processing.connectingDots',
-  'chat.processing.mullingItOver',
-  'chat.processing.deepInThought',
-  'chat.processing.hmm',
-  'chat.processing.letMeSee',
-  'chat.processing.oneMoment',
-  'chat.processing.holdOn',
-  'chat.processing.bearWithMe',
-  'chat.processing.justASec',
-  'chat.processing.hangTight',
-  'chat.processing.gettingThere',
-  'chat.processing.almost',
-  'chat.processing.working',
-  'chat.processing.busyBusy',
-  'chat.processing.whirring',
-  'chat.processing.churning',
-  'chat.processing.percolating',
-  'chat.processing.simmering',
-  'chat.processing.cooking',
-  'chat.processing.baking',
-  'chat.processing.stirring',
-  'chat.processing.spinningUp',
-  'chat.processing.warmingUp',
-  'chat.processing.revving',
-  'chat.processing.buzzing',
-  'chat.processing.humming',
-  'chat.processing.ticking',
-  'chat.processing.clicking',
-  'chat.processing.whizzing',
-  'chat.processing.zooming',
-  'chat.processing.zipping',
-  'chat.processing.chugging',
-  'chat.processing.trucking',
-  'chat.processing.rolling',
-]
-
-interface ProcessingIndicatorProps {
-  /** Start timestamp (persists across remounts) */
-  startTime?: number
-  /** Override cycling messages with explicit status (e.g., "Compacting...") */
-  statusMessage?: string
-  /** Whether no observable turn progress has arrived within the stall threshold */
-  isStalled?: boolean
-}
-
-/**
- * Derive stall state for the active turn using the shared pure tracker
- * so UI timing, pause/resume transitions, and unit tests follow one state machine.
- */
-function useProcessingStalled({
-  session,
-  transcriptMessages,
-  messagesLoading = false,
-  hasStructuredPrompt = false,
-}: {
-  session: Session | null | undefined
-  transcriptMessages: readonly Message[]
-  messagesLoading?: boolean
-  hasStructuredPrompt?: boolean
-}): boolean {
-  const trackerRef = React.useRef<ProcessingProgressTracker | null>(null)
-  const prevStateRef = React.useRef<{
-    sessionId: string | null
-    isProcessing: boolean
-    hasStructuredPrompt: boolean
-    wasIdlePendingResume: boolean
-    wasPromptOpenPendingResume: boolean
-  }>({
-    sessionId: null,
-    isProcessing: false,
-    hasStructuredPrompt: false,
-    wasIdlePendingResume: false,
-    wasPromptOpenPendingResume: false,
-  })
-  const [stalledTracker, setStalledTracker] = React.useState<ProcessingProgressTracker | null>(null)
-  const stalledTrackerRef = React.useRef<ProcessingProgressTracker | null>(null)
-  stalledTrackerRef.current = stalledTracker
-
-  const sessionId = session?.id
-  const isProcessing = session?.isProcessing
-  const lastMessageAt = session?.lastMessageAt
-  const statusType = session?.currentStatus?.statusType
-  const statusMessage = session?.currentStatus?.message
-  const contextTokens = session?.tokenUsage?.contextTokens
-  const stallSession = React.useMemo(() => {
-    if (!sessionId) return null
-    return {
-      id: sessionId,
-      isProcessing: Boolean(isProcessing),
-      lastMessageAt: lastMessageAt ?? 0,
-      currentStatus: statusMessage !== undefined || statusType !== undefined
-        ? { message: statusMessage ?? '', statusType }
-        : undefined,
-      tokenUsage: contextTokens !== undefined
-        ? { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens, costUsd: 0 }
-        : undefined,
-    }
-  }, [sessionId, isProcessing, lastMessageAt, statusType, statusMessage, contextTokens])
-
-  const currentSignature = React.useMemo(() => {
-    if (messagesLoading || hasStructuredPrompt) return null
-    return getProcessingProgressSignature(stallSession, transcriptMessages)
-  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
-
-  React.useEffect(() => {
-    const now = Date.now()
-    const prev = prevStateRef.current
-    const currentSessionId = stallSession?.id ?? null
-    const activeProcessing = Boolean(stallSession?.isProcessing)
-    const isSameSession = currentSessionId !== null && prev.sessionId === currentSessionId
-
-    let wasIdlePendingResume = isSameSession ? prev.wasIdlePendingResume : false
-    let wasPromptOpenPendingResume = isSameSession ? prev.wasPromptOpenPendingResume : false
-
-    if (!activeProcessing) {
-      wasIdlePendingResume = false
-      wasPromptOpenPendingResume = false
-    } else {
-      if (isSameSession && !prev.isProcessing) {
-        wasIdlePendingResume = true
-      }
-      if (isSameSession && prev.hasStructuredPrompt && !hasStructuredPrompt) {
-        wasPromptOpenPendingResume = true
-      }
-    }
-
-    const nextTracker = advanceProcessingProgressTracker(trackerRef.current, {
-      session: stallSession,
-      transcriptMessages,
-      messagesLoading,
-      hasStructuredPrompt,
-      wasIdleOnSameSession: wasIdlePendingResume,
-      wasStructuredPromptOpen: wasPromptOpenPendingResume,
-      now,
-    })
-    trackerRef.current = nextTracker
-
-    prevStateRef.current = {
-      sessionId: currentSessionId,
-      isProcessing: activeProcessing,
-      hasStructuredPrompt,
-      wasIdlePendingResume: nextTracker ? false : wasIdlePendingResume,
-      wasPromptOpenPendingResume: nextTracker ? false : wasPromptOpenPendingResume,
-    }
-
-    if (!nextTracker) {
-      if (stalledTrackerRef.current === null) return
-      const timer = window.setTimeout(() => {
-        setStalledTracker(null)
-      }, 0)
-      return () => window.clearTimeout(timer)
-    }
-
-    const remainingMs = isProcessingStalled(nextTracker, now)
-      ? 0
-      : (getRemainingProcessingStallMs(nextTracker, now) ?? 0)
-    if (remainingMs === 0 && stalledTrackerRef.current === nextTracker) {
-      return
-    }
-
-    const timer = window.setTimeout(() => {
-      setStalledTracker(current => (current === nextTracker ? current : nextTracker))
-    }, remainingMs)
-    return () => window.clearTimeout(timer)
-  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
-
-  return (
-    stalledTracker !== null
-    && stalledTracker === trackerRef.current
-    && currentSignature !== null
-    && stalledTracker.sessionId === sessionId
-    && stalledTracker.signature === currentSignature
-  )
-}
-
-/**
- * ProcessingIndicator - Shows cycling status messages with elapsed time
- * and surfaces a calm stall warning if no observable progress arrives.
- * Matches TurnCard header layout for visual continuity.
- */
-function ProcessingIndicator({
-  startTime,
-  statusMessage,
-  isStalled = false,
-}: ProcessingIndicatorProps) {
-  const { t } = useTranslation()
-  const [elapsed, setElapsed] = React.useState(0)
-  const [messageIndex, setMessageIndex] = React.useState(() =>
-    Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-  )
-
-  // Update elapsed time every second using provided startTime
-  React.useEffect(() => {
-    const start = startTime || Date.now()
-    // Set initial elapsed immediately
-    setElapsed(Math.floor((Date.now() - start) / 1000))
-
-    const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - start) / 1000))
-    }, 1000)
-    return () => clearInterval(interval)
-  }, [startTime])
-
-  // Cycle through messages every 10 seconds (only when not showing status or stall hint)
-  React.useEffect(() => {
-    if (statusMessage || isStalled) return  // Don't cycle when showing status or stall hint
-    const interval = setInterval(() => {
-      setMessageIndex(prev => {
-        // Pick a random different message
-        let next = Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-        while (next === prev && PROCESSING_MESSAGE_KEYS.length > 1) {
-          next = Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-        }
-        return next
-      })
-    }, 10000)
-    return () => clearInterval(interval)
-  }, [statusMessage, isStalled])
-
-  const stalledMessage = isStalled
-    ? (statusMessage
-        ? `${statusMessage} · ${t('chat.processing.stalled')}`
-        : t('chat.processing.stalled'))
-    : undefined
-  // Use stall hint or status message if provided, otherwise cycle through default messages
-  const displayMessage = stalledMessage || statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
-
-  return (
-    <div
-      data-testid="processing-indicator"
-      role={isStalled ? 'status' : undefined}
-      className={cn(
-        'flex items-center gap-2 px-3 py-1 -mb-1 text-[13px]',
-        isStalled ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground',
-      )}
-    >
-      {/* Spinner in same location as TurnCard chevron */}
-      <div className="w-3 h-3 flex items-center justify-center shrink-0">
-        <Spinner className="text-[10px]" />
-      </div>
-      {/* Label with crossfade animation on content change only */}
-      <span className="relative min-h-5 flex flex-wrap items-center">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={displayMessage}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.4, ease: 'easeInOut' }}
-          >
-            {displayMessage}
-          </motion.span>
-        </AnimatePresence>
-        {elapsed >= 1 && (
-          <span className={cn('ml-1 tabular-nums', isStalled ? 'opacity-75' : 'text-muted-foreground/60')}>
-            {formatElapsed(elapsed)}
-          </span>
-        )}
-      </span>
-    </div>
-  )
 }
 
 function scrollViewportToBottom(
@@ -1796,19 +1504,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return undefined
   }, [pendingPermission, pendingCredential, pendingUserQuestion])
 
-  const isTurnStalled = useProcessingStalled({
-    session,
-    transcriptMessages,
-    messagesLoading,
-    hasStructuredPrompt: Boolean(structuredInput),
-  })
-
-  // Temporary wiring: #686 replaces this with the Host activity snapshot.
-  const subagentStatus = React.useMemo(
-    () => session?.isProcessing ? getSubagentStatus(t, transcriptMessages) : undefined,
-    [session?.isProcessing, t, transcriptMessages],
-  )
-
   const onSendMessageRef = React.useRef(onSendMessage)
   onSendMessageRef.current = onSendMessage
   const sessionMessagesRef = React.useRef(session?.messages)
@@ -2414,13 +2109,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     )}
                   </AnimatePresence>
                 </motion.div>
-                {/* Processing Indicator - always visible while processing */}
-                {session.isProcessing && (
+                {/* Visible while processing, and after Stop until the Host settles the turn */}
+                {(session.isProcessing || session.turnActivity?.stoppingSince !== undefined) && (
                   <ProcessingIndicator
                     key={session.id}
-                    startTime={subagentStatus?.startedAt ?? latestUserMessage?.timestamp}
-                    statusMessage={subagentStatus?.message ?? session.currentStatus?.message}
-                    isStalled={isTurnStalled}
+                    activity={session.turnActivity}
+                    turnStartedAt={latestUserMessage?.timestamp}
                   />
                 )}
               </div>
@@ -2550,7 +2244,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
  * - user:      Right-aligned, blue (bg-foreground), white text
  * - assistant: Left-aligned, gray (bg-muted), markdown rendered with clickable links
  * - error:     Left-aligned, red border/bg, warning icon + error message
- * - status:    Centered pill badge with pulsing dot (e.g., t("chat.processing.thinking"))
+ * - status:    Centered pill badge with pulsing dot
  *
  * Note: Tool messages are rendered by TurnCard, not MessageBubble
  */

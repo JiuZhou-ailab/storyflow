@@ -6,6 +6,8 @@
  * Message types for conversations
  */
 
+import type { ActivitySignal } from './activity.ts';
+
 /**
  * Message roles for display (runtime)
  */
@@ -648,7 +650,8 @@ export type AgentEventUsage = TurnUsage;
  * turnId: Correlation ID from the API's message.id, groups all events in an assistant turn
  */
 export type AgentEvent =
-  | { type: 'status'; message: string; statusType?: 'compacting' | 'retrying' }
+  | { type: 'status'; message: string; statusType?: 'compacting' }
+  | { type: 'activity'; signal: ActivitySignal }
   | { type: 'info'; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' }
   // Set isIntermediate only when the runtime knows the text is a process step before completion.
   | { type: 'text_delta'; text: string; turnId?: string; parentToolUseId?: string; isIntermediate?: true }
