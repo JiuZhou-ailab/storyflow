@@ -74,7 +74,10 @@ export function formatLlmQueryFailure(result: LLMQueryResult): string {
   const status = result.status ?? 'failed';
   const reason = result.warning?.trim() || result.stopReason || 'The model did not return a complete response.';
   const context = [
+    `stopReason=${result.stopReason ?? 'unknown'}`,
     result.model ? `model=${result.model}` : undefined,
+    result.maxTokens !== undefined ? `maxTokens=${result.maxTokens}` : undefined,
+    result.outputTokens !== undefined ? `outputTokens=${result.outputTokens}` : undefined,
     result.timeoutMs !== undefined ? `timeout=${result.timeoutMs}ms` : undefined,
   ].filter((value): value is string => Boolean(value));
   const suffix = context.length > 0 ? ` (${context.join(', ')})` : '';
