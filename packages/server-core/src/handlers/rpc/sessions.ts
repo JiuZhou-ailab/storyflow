@@ -65,35 +65,40 @@ export function cleanupSessionFileWatchForClient(clientId: string, consumerId?: 
   if (consumers.size === 0) clientSessionWatches.delete(clientId)
 }
 
-// Each directory is consumed incrementally and sorted only within its bounded prefix.
 // Share the scan budget across levels, counting non-hidden directories even when their children are empty.
+// Each directory contributes a bounded prefix, sorted directory-first by name, instead of its full listing.
 async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTree> {
   const { opendir, stat } = await import('fs/promises')
   let remaining = SESSION_FILE_TREE_MAX_ENTRIES
   let truncated = false
 
   async function scan(dirPath: string): Promise<SessionFile[]> {
-    // Dir is consumed incrementally so a large directory cannot allocate or sort its
-    // complete contents before the shared response budget takes effect.
-    const directory = await opendir(dirPath)
+    // Collect up to budget + 1 visible entries without charging them: how much of the prefix fits
+    // depends on earlier siblings' children, known only after sorting. The extra entry refills a
+    // slot whose entry vanishes before stat. The handle closes before recursion, so deep trees
+    // never hold one handle per level. Node's Dir reads in small batches; Bun 1.4's Dir loads the
+    // whole listing on first read, so on Bun only sorting and stat stay bounded until that changes.
+    const capacity = remaining + 1
     const entries: import('fs').Dirent[] = []
-    for await (const entry of directory) {
+    let unread = false
+    for await (const entry of await opendir(dirPath)) {
       if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
-      if (remaining === 0) {
-        // Reading one extra visible entry distinguishes exactly-full from truncated.
-        truncated = true
+      if (entries.length === capacity) {
+        unread = true
         break
       }
       entries.push(entry)
-      remaining -= 1
     }
 
-    // Preserve the existing directory-first, name-sorted presentation for the bounded
-    // prefix. Entries beyond the prefix are deliberately never read or sorted.
     entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
     const files: SessionFile[] = []
     for (const entry of entries) {
+      if (remaining === 0) {
+        truncated = true
+        break
+      }
       const path = join(dirPath, entry.name)
+      remaining -= 1
       try {
         if (entry.isDirectory()) {
           const children = await scan(path)
@@ -108,6 +113,9 @@ async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTre
         remaining += 1
       }
     }
+    // Entries past the collected prefix are never read back. Several vanished siblings can leave
+    // budget unspent, but the listing is still incomplete, so it must not be reported as whole.
+    if (unread) truncated = true
     return files
   }
 
