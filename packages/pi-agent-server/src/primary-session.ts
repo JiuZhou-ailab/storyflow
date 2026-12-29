@@ -26,6 +26,7 @@ import { createSearchTool } from "./tools/search/create-search-tool.ts";
 import { resolveSearchProvider } from "./tools/search/resolve-provider.ts";
 import { createWebFetchTool } from "./tools/web-fetch.ts";
 import { createWebScrapeTool } from "./tools/web-scrape.ts";
+import { createBashTimeoutExtension } from "./bash-tool.ts";
 import { createCreateOnlyWriteToolDefinition } from "./write-tool.ts";
 import { createProjectResourceLoader } from "./project-resource-loader.ts";
 import { createExtensionUIContext } from "./extension-ui.ts";
@@ -123,7 +124,8 @@ export async function createPrimaryPiSession(
   const webTools = [searchTool, webFetchTool, createWebScrapeTool()];
 
   // Pi owns its built-in tool implementations. Storyflow registers only
-  // product capabilities plus the create-only write safety contract.
+  // product capabilities plus two contracts over native tools: create-only
+  // write, and the bash timeout added as an Extension below (ADR 0018).
   const nativeToolNames = [
     "read",
     "bash",
@@ -203,6 +205,7 @@ export async function createPrimaryPiSession(
         providerHooks,
         toolHooks,
         subagentExtension,
+        createBashTimeoutExtension(cwd),
       ],
     },
   );
