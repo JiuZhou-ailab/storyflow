@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileArchive,
   Folder,
   FolderOpen,
   Loader2,
@@ -23,7 +24,7 @@ import {
   SquarePen,
   Trash2,
 } from 'lucide-react'
-import { useAtomValue } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
@@ -44,6 +45,7 @@ import {
 } from '@/components/ui/styled-context-menu'
 import type { SessionMeta } from '@/atoms/sessions'
 import { hasPendingPromptAtomFamily } from '@/atoms/pending-requests'
+import { canExportDiagnosticBundle, diagnosticBundleRequestAtom } from '@/atoms/diagnostic-bundle'
 import { formatRelativeTimestamp } from '@/lib/display-format'
 import { getSessionTitle } from '@/utils/session'
 import { deriveSessionRuntimeStatus } from '@craft-agent/shared/statuses/runtime'
@@ -112,6 +114,7 @@ export function RecentConversationRow({
 }) {
   const { t, i18n } = useTranslation()
   const hasPendingPrompt = useAtomValue(hasPendingPromptAtomFamily(meta.id))
+  const exportDiagnosticBundle = useSetAtom(diagnosticBundleRequestAtom)
   const runtimeStatus = deriveSessionRuntimeStatus({
     isProcessing: meta.isProcessing,
     hasPendingPrompt,
@@ -237,6 +240,12 @@ export function RecentConversationRow({
           <Copy className="h-3.5 w-3.5" />
           {t('sessionMenu.copyId')}
         </StyledContextMenuItem>
+        {canExportDiagnosticBundle() && (
+          <StyledContextMenuItem onSelect={() => exportDiagnosticBundle({ sessionId: meta.id })}>
+            <FileArchive className="h-3.5 w-3.5" />
+            {t('diagnosticBundle.title')}
+          </StyledContextMenuItem>
+        )}
         {meta.isPinned && sessionActions.onUnpin ? (
           <StyledContextMenuItem onSelect={() => { void sessionActions.onUnpin?.(meta.id, meta.workspaceId) }}>
             <PinOff className="h-3.5 w-3.5" />

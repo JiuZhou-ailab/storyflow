@@ -10,14 +10,16 @@
  * Settings:
  * - Notifications
  * - Network (proxy)
- * - About (version, updates)
+ * - About (version, updates, diagnostic bundle)
  *
  * Note: AI settings (connections, model, thinking) have been moved to AiSettingsPage.
  * Note: Appearance settings (theme, font) have been moved to AppearanceSettingsPage.
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
+import { diagnosticBundleRequestAtom } from '@/atoms/diagnostic-bundle'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Button } from '@/components/ui/button'
@@ -142,6 +144,7 @@ export default function AppSettingsPage() {
   // Auto-update state (Check Now / Update Ready only shown in Electron, not WebUI)
   const isElectron = window.electronAPI.getRuntimeEnvironment() === 'electron'
   const updateChecker = useUpdateChecker()
+  const exportDiagnosticBundle = useSetAtom(diagnosticBundleRequestAtom)
   const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false)
 
   const handleCheckForUpdates = useCallback(async () => {
@@ -399,6 +402,13 @@ export default function AppSettingsPage() {
                         onClick={updateChecker.installUpdate}
                       >
                         {t("settings.about.restartToUpdate", { version: updateChecker.updateInfo.latestVersion })}
+                      </Button>
+                    </SettingsRow>
+                  )}
+                  {isElectron && (
+                    <SettingsRow label={t("diagnosticBundle.title")} description={t("diagnosticBundle.settingsDescription")}>
+                      <Button variant="outline" size="sm" onClick={() => exportDiagnosticBundle({})}>
+                        {t("diagnosticBundle.open")}
                       </Button>
                     </SettingsRow>
                   )}

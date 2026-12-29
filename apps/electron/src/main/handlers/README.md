@@ -14,4 +14,5 @@ Electron-only handler registration. RPC handlers stay on the local server. `ipcM
 - `client-auth-ipc.ts` - Account sign-in, verification, and sign-out.
 - `market-ipc.ts` - Skills Market and MCP subregistry IPC.
 - `feedback-ipc.ts` - Feedback submission IPC.
+- `diagnostic-bundle-ipc.ts` - Diagnostic bundle preview, local ZIP export, and reveal.
 - `host-ipc.ts` - Workspace, transfer, relaunch, language, and loopback sync IPC. Registered only with a local Host.

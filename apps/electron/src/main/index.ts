@@ -22,6 +22,7 @@ import { registerShellIpc } from './handlers/shell-ipc'
 import { registerClientAuthIpc } from './handlers/client-auth-ipc'
 import { registerMarketIpc } from './handlers/market-ipc'
 import { registerFeedbackIpc } from './handlers/feedback-ipc'
+import { registerDiagnosticBundleIpc } from './handlers/diagnostic-bundle-ipc'
 import { registerHostIpc } from './handlers/host-ipc'
 import { registerChatGptPlanIpc } from './handlers/chatgpt-plan-ipc'
 import { createChatGptPlanService } from './chatgpt-plan'
@@ -578,6 +579,7 @@ app.whenReady().then(async () => {
     registerFeedbackIpc({
       fetch: (url, init) => net.fetch(url, init),
     })
+    registerDiagnosticBundleIpc({ getSessionManager: () => sessionManager })
 
     let scheduleDeferredRuntime: (() => void) | null = null
 

@@ -15,6 +15,8 @@ Electron main-process shell: app startup, native windows, IPC registration, auth
 - `file-dialog.ts` - Native picker and isolated preload file grants for user attachment reads; renderer path strings cannot grant access.
 - `handlers/` - GUI RPC handlers and domain `ipcMain` registrars. `index.ts` calls them; channel bodies live in `shell-ipc`, `client-auth-ipc`, `market-ipc`, `feedback-ipc`, and `host-ipc`. See `handlers/README.md`.
 - `feedback.ts` - Feedback issue submission adapter.
+- `diagnostic-bundle.ts` - Assembles the size-limited files and manifest of a diagnostic bundle.
+- `diagnostic-redaction.ts` - Masks credentials and user directories in diagnostic bundle records.
 - `entry.ts` - Minimal loader with native diagnostics for module initialization failures.
 - `index.ts` - Main-process bootstrap with preflight data ownership and shared Host teardown.
 - `logger.ts` - Main-process logging setup.
