@@ -19,7 +19,7 @@ const ESCAPED_BREAK = /((?<!\\)\\+[nrt])/
 
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----/g
 /** Encrypted PEM keys (RFC 1421) and PGP armor (RFC 4880) put header lines between the marker and the key. */
-const PRIVATE_KEY_HEADERS = /(?:(?:\\+[nr]|\s)*(?:(?:Proc-Type|DEK-Info):[ \t]*[^\s\\]+|(?:Version|Comment|MessageID|Hash|Charset):[^\r\n\\]*))*/y
+const PRIVATE_KEY_HEADERS = /^(?:(?:\\+[nr]|\s)*(?:(?:Proc-Type|DEK-Info):[ \t]*[^\s\\]+|(?:Version|Comment|MessageID|Hash|Charset):[^\r\n\\]*))*/
 const PRIVATE_KEY_BODY = /(?:(?:\\+[nr]|\s)*[A-Za-z0-9+/=]{16,})+/y
 /** Longer than any real key, so one unclosed marker cannot reach far into the text. */
 const PRIVATE_KEY_WINDOW = 16 * 1024
@@ -46,10 +46,13 @@ function redactPrivateKeys(text: string): string {
       end = start + closing.index + closing[0].length
     } else {
       // Without its own END marker only key material goes; the rest of the log must survive.
-      PRIVATE_KEY_HEADERS.lastIndex = start
-      PRIVATE_KEY_HEADERS.test(text)
-      PRIVATE_KEY_BODY.lastIndex = PRIVATE_KEY_HEADERS.lastIndex
-      if (PRIVATE_KEY_BODY.test(text)) end = PRIVATE_KEY_BODY.lastIndex
+      const headers = PRIVATE_KEY_HEADERS.exec(window.slice(0, closing?.index))![0]
+      const bodyEnd = (offset: number) => {
+        PRIVATE_KEY_BODY.lastIndex = start + offset
+        return PRIVATE_KEY_BODY.test(text) ? PRIVATE_KEY_BODY.lastIndex : undefined
+      }
+      // On text flattened to one line, a free-form header value runs on into the key itself.
+      end = bodyEnd(headers.length) ?? bodyEnd(Math.max(headers.search(/\s[A-Za-z0-9+/=]{16}/), 0)) ?? start
     }
     pieces.push(text.slice(copied, match.index), MASK)
     PRIVATE_KEY_BEGIN.lastIndex = copied = end

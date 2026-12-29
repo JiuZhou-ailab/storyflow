@@ -185,7 +185,9 @@ describe('diagnostic redaction', () => {
     ['CRLF line breaks', '\r\n', 'RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: DES-EDE3-CBC,0123456789ABCDEF||'],
     ['escaped line breaks', '\\n', 'EC PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF||'],
     ['lines joined by spaces', ' ', 'RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF||'],
-    ['PGP armor headers', '\n', 'PGP PRIVATE KEY BLOCK', 'Version: GnuPG v2|Comment: laptop key||'],
+    ['PGP armor headers', '\n', 'PGP PRIVATE KEY BLOCK', 'Version: GnuPG v2|Comment: Fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567|Comment: laptop key||'],
+    ['PGP armor headers with CRLF', '\r\n', 'PGP PRIVATE KEY BLOCK', 'Version: GnuPG v2|Comment: laptop key||'],
+    ['PGP armor joined by spaces', ' ', 'PGP PRIVATE KEY BLOCK', 'Version: GnuPG v2|Comment: laptop key||'],
   ])('masks an unclosed key body behind its headers: %s', (_name, eol, label, headers) => {
     const lines = (text: string) => text.replaceAll('|', eol)
     const key = lines(`${fake('-----', 'BEGIN ')}${label}-----|${headers}${SECRETS.keyMaterial}|${SECRETS.keyMaterial}`)
@@ -213,7 +215,7 @@ describe('diagnostic redaction', () => {
   it('stays fast on long runs of backslashes, slashes and unclosed key markers', () => {
     const started = performance.now()
     for (const part of ['\\', '\\n', '/Users/', pem('BEGIN')]) redact(part.repeat(200_000 / part.length))
-    for (const part of ['\nProc-Type: 4,ENCRYPTED', '\nComment: ', ' ', '\\']) redact(pem('BEGIN') + part.repeat(200_000 / part.length))
+    for (const part of ['\nProc-Type: 4,ENCRYPTED', '\nComment: ', 'Comment: ', ' ', '\\', `${pem('BEGIN')}Comment: `]) redact(`${pem('BEGIN')}Comment: ${part.repeat(200_000 / part.length)}`)
     expect(performance.now() - started).toBeLessThan(2_000)
   })
 
