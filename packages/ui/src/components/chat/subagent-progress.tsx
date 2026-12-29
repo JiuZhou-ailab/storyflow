@@ -52,8 +52,9 @@ export function SubagentProgressLabel({ progress }: { progress: SubagentProgress
   }, [])
   const elapsed = Math.max(0, Math.floor((now - progress.startedAt) / 1000))
   return (
-    <span data-testid="subagent-progress" className="shrink-0 tabular-nums">
-      {describeSubagentProgress(t, progress)} · {formatElapsed(elapsed)}
+    <span data-testid="subagent-progress" className="flex min-w-0 tabular-nums">
+      <span className="truncate">{describeSubagentProgress(t, progress)}</span>
+      <span className="shrink-0 whitespace-pre"> · {formatElapsed(elapsed)}</span>
     </span>
   )
 }

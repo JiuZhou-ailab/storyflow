@@ -57,9 +57,9 @@ describe('subagent progress', () => {
   afterEach(() => { jest.useRealTimers() })
 
   it('shows step, tool, written files, and elapsed time on the running tool card', () => {
-    const html = renderCard(subagentMessage())
-    expect(html).toContain('Write chapters')
-    expect(html).toContain('第 6 步 · Bash · 已写 3 个文件 · 4:05')
+    const text = renderCard(subagentMessage()).replace(/<[^>]*>/g, '')
+    expect(text).toContain('Write chapters')
+    expect(text).toContain('第 6 步 · Bash · 已写 3 个文件 · 4:05')
   })
 
   it('hides progress once the tool ends', () => {
