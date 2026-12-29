@@ -142,6 +142,7 @@ import {
   getLastFinalOutputMessageId,
 } from './session-runtime'
 import { SessionBroadcaster } from './session-broadcaster'
+import { promptInputFrom, TurnActivityTracker } from './turn-activity'
 import { suggestNextMessage } from './next-message-suggestion'
 import { revokeShare } from './share-service'
 import { MessageEdits } from './message-edits'
@@ -323,6 +324,10 @@ export class SessionManager implements ISessionManager {
   }
   /** Outbound event delivery — sole owner of the EventSink and delta batching state. */
   private broadcaster = new SessionBroadcaster()
+  private turnActivity = new TurnActivityTracker((managed, activity) => {
+    if (this.sessions.get(managed.id) !== managed) return
+    this.sendEvent({ type: 'turn_activity', sessionId: managed.id, activity }, managed.workspace.id)
+  })
   private messageEdits = new MessageEdits({
     getSession: id => this.getMutableSession(id),
     persistSession: managed => this.persistSession(managed),
@@ -535,6 +540,8 @@ export class SessionManager implements ISessionManager {
     const was = managed.isProcessing
     managed.isProcessing = processing
     this.clearStopTimer(managed)
+    if (processing) this.turnActivity.begin(managed)
+    else this.turnActivity.end(managed)
     if (!was && processing) {
       getSessionRuntimeHooks().onSessionStarted()
     } else if (was && !processing) {
@@ -627,6 +634,7 @@ export class SessionManager implements ISessionManager {
 
     managed.messages.push(timeoutMessage)
     managed.turnInterruptReason = AbortReason.Timeout
+    this.turnActivity.apply(managed, { type: 'stop_requested' })
     managed.agent?.forceAbort(AbortReason.Timeout)
     managed.drainingStop = true
     this.ensureStopDrainWaiter(managed, generation)
@@ -4026,7 +4034,7 @@ export class SessionManager implements ISessionManager {
 
       let hasMarkedFirstAgentEvent = false
       for await (const event of chatIterator) {
-        if (!hasMarkedFirstAgentEvent) {
+        if (!hasMarkedFirstAgentEvent && event.type !== 'activity') {
           sendSpan.mark('agent.first_event')
           hasMarkedFirstAgentEvent = true
         }
@@ -4038,8 +4046,8 @@ export class SessionManager implements ISessionManager {
           getSessionLog().info('Dropping stale agent event after newer generation started', { sessionId, eventType: event.type })
           break
         }
-        // Log events (skip noisy text_delta)
-        if (event.type !== 'text_delta') {
+        // Log events (skip noisy text_delta and activity)
+        if (event.type !== 'text_delta' && event.type !== 'activity') {
           if (event.type === 'tool_start') {
             getSessionLog().info(`tool_start: ${event.toolName} (${event.toolUseId})`)
           } else if (event.type === 'tool_result') {
@@ -4355,6 +4363,7 @@ export class SessionManager implements ISessionManager {
     managed.wasInterrupted = true
     managed.turnInterruptReason = reason
     this.ensureStopDrainWaiter(managed, generation)
+    this.turnActivity.apply(managed, { type: 'stop_requested' })
     managed.agent?.forceAbort(reason)
     this.cancelPendingUserQuestionsForSession(sessionId)
 
@@ -4411,6 +4420,7 @@ export class SessionManager implements ISessionManager {
       managed.turnInterruptReason = AbortReason.Redirect
       const generation = managed.processingGeneration
       this.ensureStopDrainWaiter(managed, generation)
+      this.turnActivity.apply(managed, { type: 'stop_requested' })
 
       if (managed.agent) {
         managed.agent.forceAbort(AbortReason.Redirect)
@@ -4862,6 +4872,7 @@ export class SessionManager implements ISessionManager {
         this.permissionModePreferences.save(managed.workspace, managed, 'allow-all')
       }
       this.pendingPermissionRequests.delete(requestId)
+      this.turnActivity.apply(managed, { type: 'user_replied', requestId, startsTools: true })
 
       if (requestMeta?.type === 'admin_approval') {
         const brokerResult = this.privilegedExecutionBroker.resolveApproval(requestId, allowed, {
@@ -5094,6 +5105,7 @@ export class SessionManager implements ISessionManager {
   private async processEvent(managed: ManagedSession, event: AgentEvent, compactPlan?: ManagedSession['pendingPlanExecution']): Promise<void> {
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
+    this.turnActivity.apply(managed, event)
 
     switch (event.type) {
       case 'text_delta':
@@ -5665,6 +5677,9 @@ export class SessionManager implements ISessionManager {
 
   private sendEvent(event: SessionEvent, workspaceId?: string): void {
     this.broadcaster.sendEvent(event, workspaceId)
+    const prompt = promptInputFrom(event)
+    const prompted = prompt && this.sessions.get(event.sessionId)
+    if (prompted) this.turnActivity.apply(prompted, prompt)
   }
 
   /**
@@ -6015,6 +6030,7 @@ export class SessionManager implements ISessionManager {
 
     // Clear all pending delta flush timers
     this.broadcaster.dispose()
+    this.turnActivity.dispose()
 
     // Clear pending credential resolvers (they won't be resolved, but prevents memory leak)
     this.pendingCredentialResolvers.clear()

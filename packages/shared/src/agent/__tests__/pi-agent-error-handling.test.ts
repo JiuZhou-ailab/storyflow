@@ -448,7 +448,7 @@ describe('PiAgent subprocess error handling', () => {
       errorMessage: 'Compaction failed: summary is empty',
     }))
 
-    expect(await collecting).toEqual([])
+    expect(await collecting).toEqual([{ type: 'activity', signal: { kind: 'compaction_started' } }])
     agent.destroy()
   })
 
@@ -476,6 +476,7 @@ describe('PiAgent subprocess error handling', () => {
     }))
 
     expect(await collecting).toEqual([
+      { type: 'activity', signal: { kind: 'compaction_started' } },
       { type: 'error', message: 'Compaction failed: summary is empty' },
       { type: 'complete' },
     ])

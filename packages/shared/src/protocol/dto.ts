@@ -26,6 +26,7 @@ import type { ThinkingLevel } from '../agent/thinking-levels'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type { ModelDefinition } from '../config/models'
 import type { SessionTokenUsage } from '../sessions/types'
+import type { TurnActivity } from './turn-activity'
 import type {
   AuthRequest as SharedAuthRequest,
   CredentialInputMode as SharedCredentialInputMode,
@@ -110,6 +111,8 @@ export interface Session {
     message: string
     statusType?: string
   }
+  /** Live execution state of the running turn; absent when idle, never persisted to disk. */
+  turnActivity?: TurnActivity
   createdAt?: number
   messageCount?: number
   tokenUsage?: SessionTokenUsage
@@ -207,7 +210,8 @@ export type SessionEvent =
       stoppedQueue?: Message[]
       reason?: 'queued_handoff'
     }
-  | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' | 'retrying' }
+  | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' }
+  | { type: 'turn_activity'; sessionId: string; activity: TurnActivity | null }
   | { type: 'info'; sessionId: string; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' | 'success'; timestamp?: number }
   | { type: 'title_generated'; sessionId: string; title: string }
   | { type: 'next_message_suggested'; sessionId: string; suggestion: NextMessageSuggestion }

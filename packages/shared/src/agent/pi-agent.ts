@@ -127,6 +127,8 @@ export class PiAgent extends PiAgentToolHost {
       const compactMatch = trimmedMessage.match(/^\/compact(?:\s+([\s\S]+))?$/i);
       if (compactMatch) {
         const customInstructions = compactMatch[1]?.trim() || undefined;
+        // Pi's own compaction events are not drained while this RPC is pending.
+        yield { type: 'activity', signal: { kind: 'compaction_started' } };
         const compactResult = await this.requestCompact(customInstructions);
         // Stop can race the compact RPC after the subprocess has already
         // produced its result. The stop owns the turn in that case, so do not

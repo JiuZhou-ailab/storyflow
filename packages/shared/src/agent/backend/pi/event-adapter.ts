@@ -54,17 +54,18 @@ type PiEvent = PiAgentEvent | AgentSessionEvent | PiModelCallEvent | { type: 'en
  * Maps Pi SDK facts to renderer-visible Product Host events.
  *
  * Event mapping:
+ * - message_start (assistant) → activity: model connected
  * - message_update (thinking_delta/end) → intermediate text_delta/text_complete
  * - message_update (text_delta) → text_delta
+ * - message_update (thinking_start, toolcall_start/delta) → activity, tool name only
  * - message_end → text_complete
  * - tool_execution_start → tool_start
- * - tool_execution_update → subagent_progress for subagent; otherwise kept as a result fallback
+ * - tool_execution_update → subagent_progress for subagent; otherwise a result fallback, plus activity when it changed
  * - tool_execution_end → tool_result
  * - agent_settled → complete
- * - compaction_start → status
- * - compaction_end → info/error + current context estimate
- * - auto_retry_start → status
- * - auto_retry_end → ignored (message_end owns final failure projection)
+ * - compaction_start → status + activity
+ * - compaction_end → activity + info/error + current context estimate
+ * - auto_retry_start/end → activity (message_end owns final failure projection)
  * - model_call → collected for getTurnModelCalls()
  * - queue_update / entry_appended → ignored (no current UI consumer)
  */
@@ -373,6 +374,9 @@ export class PiEventAdapter {
       case 'message_start':
         // Pi SDK emits message_start for user messages too. They are not the
         // lifecycle boundary for overflow recovery, so skip them here.
+        if ((event.message as { role?: string } | undefined)?.role === 'assistant') {
+          yield { type: 'activity', signal: { kind: 'model_connected' } };
+        }
         break;
 
       case 'message_update': {
@@ -381,6 +385,20 @@ export class PiEventAdapter {
 
         if (amEvent.type === 'thinking_start') {
           this.contentBlockTurnId ??= this.nextSubTurnId('m');
+          // Encrypted or unsummarized reasoning may never send a delta.
+          yield { type: 'activity', signal: { kind: 'thinking_started' } };
+          break;
+        }
+
+        if (amEvent.type === 'toolcall_start') {
+          const block = amEvent.partial?.content?.[amEvent.contentIndex];
+          const rawName = block?.type === 'toolCall' ? block.name : '';
+          yield { type: 'activity', signal: { kind: 'tool_call_started', toolName: this.resolveToolName(rawName) } };
+          break;
+        }
+
+        if (amEvent.type === 'toolcall_delta') {
+          yield { type: 'activity', signal: { kind: 'tool_call_delta' } };
           break;
         }
 
@@ -589,7 +607,9 @@ export class PiEventAdapter {
         // Pi progress is a replacement snapshot. Keep only the latest update.
         // Bash relies on the same behavior and its final result still carries
         // the exit status and truncation details when available.
+        if (this.commandOutput.get(toolCallId) === text) break;
         this.commandOutput.set(toolCallId, text);
+        yield { type: 'activity', signal: { kind: 'tool_output', toolUseId: toolCallId } };
         break;
       }
 
@@ -663,10 +683,12 @@ export class PiEventAdapter {
 
       case 'compaction_start':
         yield { type: 'status', message: 'Compacting context...', statusType: 'compacting' };
+        yield { type: 'activity', signal: { kind: 'compaction_started' } };
         break;
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        yield { type: 'activity', signal: { kind: 'compaction_ended' } };
         if (compactionEvent.aborted) break;
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
@@ -728,9 +750,13 @@ export class PiEventAdapter {
       case 'auto_retry_start': {
         const retryEvent = event as Extract<AgentSessionEvent, { type: 'auto_retry_start' }>;
         yield {
-          type: 'status',
-          message: `Retrying (attempt ${retryEvent.attempt}/${retryEvent.maxAttempts})...`,
-          statusType: 'retrying',
+          type: 'activity',
+          signal: {
+            kind: 'retry_waiting',
+            attempt: retryEvent.attempt,
+            maxAttempts: retryEvent.maxAttempts,
+            delayMs: retryEvent.delayMs,
+          },
         };
         break;
       }
@@ -738,6 +764,7 @@ export class PiEventAdapter {
       case 'auto_retry_end':
         // Pi already emits the exhausted attempt as message_end. Projecting
         // finalError here would create a second visible failure for one turn.
+        yield { type: 'activity', signal: { kind: 'retry_ended' } };
         break;
 
       case 'queue_update':

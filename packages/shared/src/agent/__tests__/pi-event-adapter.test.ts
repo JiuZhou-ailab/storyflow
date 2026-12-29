@@ -63,8 +63,9 @@ it('settles incomplete output with a usable error and usage in a fresh headless 
 });
 
 // Helper: collect all events from a generator
+/** Transcript-facing events. Live activity signals are covered in pi-event-adapter-activity.test.ts. */
 function collect(gen: Generator<any>): any[] {
-  return [...gen];
+  return [...gen].filter(event => event.type !== 'activity');
 }
 
 describe('PiEventAdapter', () => {
@@ -1607,21 +1608,6 @@ describe('PiEventAdapter', () => {
         type: 'error',
         message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
       }]);
-    });
-
-    it('should emit status for auto_retry_start', () => {
-      const events = collect(adapter.adaptEvent({
-        type: 'auto_retry_start',
-        attempt: 2,
-        maxAttempts: 3,
-      } as any));
-
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        type: 'status',
-        message: 'Retrying (attempt 2/3)...',
-        statusType: 'retrying',
-      });
     });
 
     it('should leave final failure projection to message_end when auto_retry_end fails', () => {

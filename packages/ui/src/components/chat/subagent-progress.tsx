@@ -1,11 +1,11 @@
 // input: Live SubagentProgress snapshots carried by running subagent tool messages
-// output: Shared progress wording, selection of the run to feature, and the ticking tool-card label
-// pos: Keeps the tool card and the session status line consistent
+// output: Progress wording shared with the processing indicator, and the ticking tool-card label
+// pos: Keeps the tool card and the processing indicator consistent
 
 import * as React from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { Message, SubagentProgress } from '@craft-agent/core'
+import type { SubagentProgress } from '@craft-agent/core'
 
 /** Compact clock that needs no translation: "42s", "4:05". */
 export function formatElapsed(seconds: number): string {
@@ -14,33 +14,12 @@ export function formatElapsed(seconds: number): string {
   return `${minutes}:${(seconds % 60).toString().padStart(2, '0')}`
 }
 
-function describeSubagentProgress(t: TFunction, progress: SubagentProgress): string {
+export function describeSubagentProgress(t: TFunction, progress: Omit<SubagentProgress, 'startedAt'>): string {
   return [
     t('chat.subagent.step', { step: progress.step }),
     progress.currentTool,
     progress.filesWritten > 0 ? t('chat.subagent.filesWritten', { count: progress.filesWritten }) : undefined,
   ].filter(Boolean).join(' · ')
-}
-
-export interface SubagentStatus {
-  message: string
-  startedAt: number
-}
-
-/** Status line for the longest-running subagent, or undefined when none is running. */
-export function getSubagentStatus(t: TFunction, messages: readonly Message[]): SubagentStatus | undefined {
-  let featured: SubagentProgress | undefined
-  let running = 0
-  for (const { toolStatus, subagentProgress } of messages) {
-    if (toolStatus !== 'executing' || !subagentProgress) continue
-    running++
-    if (!featured || subagentProgress.startedAt < featured.startedAt) featured = subagentProgress
-  }
-  if (!featured) return undefined
-
-  const parts = [t('chat.subagent.running'), describeSubagentProgress(t, featured)]
-  if (running > 1) parts.push(t('chat.subagent.moreRunning', { count: running - 1 }))
-  return { message: parts.join(' · '), startedAt: featured.startedAt }
 }
 
 export function SubagentProgressLabel({ progress }: { progress: SubagentProgress }) {
