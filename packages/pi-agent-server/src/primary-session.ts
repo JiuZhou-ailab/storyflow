@@ -14,6 +14,7 @@ import type {
   ModelRuntime,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { ModelCallRecord } from "../../core/src/types/index.ts";
 import type { UserQuestionResponse } from "../../session-tools-core/src/types.ts";
 import { getSessionPath } from "../../shared/src/sessions/storage.ts";
 import type {
@@ -67,6 +68,8 @@ interface PrimaryPiSessionContext {
     boundary: ConversationRewindBoundary,
   ): Promise<Awaited<ReturnType<AgentSession["navigateTree"]>>>;
   handleShutdown(): void;
+  /** Main-session calls only; subagents run in their own sessions. */
+  onModelCall(call: ModelCallRecord): void;
   send(message: PiOutboundMessage): void;
   debug(message: string): void;
 }
@@ -151,11 +154,15 @@ export async function createPrimaryPiSession(
     intentByCallId: new Map(),
     toolResultTokens: 0,
   });
-  const makeProviderHooks = (getSession: () => AgentSession | null) => createProviderHooks({
+  const makeProviderHooks = (
+    getSession: () => AgentSession | null,
+    onModelCall?: (call: ModelCallRecord) => void,
+  ) => createProviderHooks({
     enable1MContext: config.enable1MContext === true,
+    onModelCall,
     fallback: { getSession, getConfig: context.getConfig, notify: modelFallback => send({ type: 'extension_notification', message: '', modelFallback }), diagnostic: data => debugLog(JSON.stringify(data)) },
   });
-  const providerHooks = makeProviderHooks(() => activeSession);
+  const providerHooks = makeProviderHooks(() => activeSession, context.onModelCall);
   const subagentExtension = createSubagentExtension({
     cwd,
     agentDir,

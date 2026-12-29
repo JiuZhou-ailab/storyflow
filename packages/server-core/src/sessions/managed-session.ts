@@ -4,7 +4,7 @@
 
 import type { PiAgent, AgentEvent, AuthRequest, PermissionMode } from '@craft-agent/shared/agent';
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend';
-import type { ConversationRewindBoundary } from '@craft-agent/shared/agent/backend/types';
+import type { AbortReason, ConversationRewindBoundary } from '@craft-agent/shared/agent/backend/types';
 import { normalizeLlmConnectionSlug, type Workspace } from '@craft-agent/shared/config';
 import type { McpClientPool } from '../mcp';
 import type { FileAttachment, SendMessageOptions, Session } from '@craft-agent/shared/protocol';
@@ -141,6 +141,10 @@ export interface ManagedSession {
   lastFinalMessageId?: string;
   turnStartFinalMessageId?: string;
   turnStartedAt?: number;
+  /** Runs the current turn. Its measurements stay readable after the runtime is disposed. */
+  turnAgent?: AgentInstance;
+  /** Set when the Host stops the current turn. */
+  turnInterruptReason?: AbortReason;
   pendingTurnMetrics?: Map<string, TurnMetrics>;
   pendingExternalMetadata?: SessionHeader;
   pendingPlanExecution?: SessionHeader['pendingPlanExecution'];

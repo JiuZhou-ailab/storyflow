@@ -29,7 +29,7 @@ const { getSessionFilePath, getSessionPath, getSessionPlansPath } = await import
 
 const { getLastApiError, setStoredError } = await import('../../../shared/src/provider-diagnostics.ts');
 
-type Scenario = 'handoff' | 'extension' | 'host' | 'watchdog' | 'rewind' | 'delete' | 'exit' | 'approve' | 'reject' | 'send';
+type Scenario = 'handoff' | 'extension' | 'host' | 'watchdog' | 'rewind' | 'delete' | 'exit' | 'quit' | 'crash' | 'approve' | 'reject' | 'send';
 async function runScenario(scenario: Scenario) {
   const planDecision = scenario === 'approve' || scenario === 'reject' || scenario === 'send';
   const configDir = process.env.CRAFT_CONFIG_DIR!;
@@ -70,7 +70,7 @@ async function runScenario(scenario: Scenario) {
     const { model, messages } = JSON.parse(raw);
     const latest = JSON.stringify(messages.at(-1).content);
     inputs.push(latest);
-    if (call === 1 && (scenario === 'host' || scenario === 'watchdog' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit')) {
+    if (call === 1 && (scenario === 'host' || scenario === 'watchdog' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit' || scenario === 'quit' || scenario === 'crash')) {
       // Keep the real Pi tool IPC pending at the host dispatch boundary.
       runtimeSession().agent.routeToolCall = () => {
         entered.resolve();
@@ -133,6 +133,15 @@ async function runScenario(scenario: Scenario) {
     processingGeneration: number;
     agent: { routeToolCall: () => Promise<never>; subprocess: ChildProcessWithoutNullStreams; getSessionId(): string; activePromptId: string | null };
   }> }).sessions.get(sessionId)!;
+  /** Messages in session.jsonl that carry a turn's measurements or interruption reason. */
+  const readTurnRecords = async () => (await readFile(getSessionFilePath(project, sessionId), 'utf8')).trim().split('\n').slice(1)
+    .map(line => JSON.parse(line))
+    .filter(message => message.turnMetrics || message.interruptReason)
+    .map(message => ({
+      type: message.type,
+      interruptReason: message.interruptReason,
+      stopReasons: message.turnMetrics?.modelCalls?.map((call: { stopReason?: string }) => call.stopReason),
+    }));
   const pendingAtComplete: boolean[] = [];
   manager.setEventSink((_channel, _target, event) => {
     if (planDecision && event.type === 'plan_submitted') {
@@ -176,10 +185,21 @@ async function runScenario(scenario: Scenario) {
         });
       `);
     }
-    if (scenario === 'host' || scenario === 'watchdog' || scenario === 'extension' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit') {
+    if (scenario === 'host' || scenario === 'watchdog' || scenario === 'extension' || scenario === 'rewind' || scenario === 'delete' || scenario === 'exit' || scenario === 'quit' || scenario === 'crash') {
       const running = manager.sendMessage(sessionId, 'HANG');
       await Promise.race([entered.promise, running.then(() => { throw new Error('Tool did not block'); })]);
       oldChild = runtimeSession().agent.subprocess;
+      if (scenario === 'quit' || scenario === 'crash') {
+        if (scenario === 'crash') {
+          oldChild.kill('SIGTERM');
+          await running;
+          await manager.flushAllSessions();
+        } else await manager.shutdown(running);
+        expect(await readTurnRecords()).toEqual([scenario === 'crash'
+          ? { type: 'error', interruptReason: undefined, stopReasons: ['toolUse'] }
+          : { type: 'info', interruptReason: 'app_exit', stopReasons: ['toolUse'] }]);
+        return;
+      }
       const start = Date.now();
       const stop = scenario === 'watchdog'
         ? (manager as unknown as { handleTurnWatchdogTimeout(id: string, generation: number, timeout: object): void })
@@ -257,6 +277,12 @@ async function runScenario(scenario: Scenario) {
       expect(snapshot).toContain('AFTER_STOP');
       expect(snapshot).toContain('"isQueued":true');
       expect(history).not.toContain('Pi subprocess exited');
+      // A second Stop adds another notice; the measurements go on the last one.
+      expect((await readTurnRecords()).find(record => record.stopReasons)).toEqual({
+        type: scenario === 'watchdog' ? 'error' : 'info',
+        interruptReason: scenario === 'watchdog' ? 'timeout' : 'user_stop',
+        stopReasons: ['toolUse'],
+      });
       if (scenario === 'watchdog') expect(history).toContain('正在停止');
       expect(events.filter(e => e.type === 'error' || e.type === 'typed_error')).toHaveLength(scenario === 'watchdog' ? 1 : 0);
       expect(exitedBeforeRetry).toBe(true);
@@ -282,6 +308,7 @@ async function runScenario(scenario: Scenario) {
       const held = await manager.getSession(sessionId);
       expect(held?.messages.filter(m => !m.isQueued).at(-1)?.role).toBe('plan');
       expect(held?.messages.find(m => m.id === 'older')?.isQueued).toBe(true);
+      expect(await readTurnRecords()).toEqual([{ type: 'plan', interruptReason: undefined, stopReasons: ['toolUse'] }]);
       const decision = scenario === 'approve' ? 'Plan approved' : scenario === 'reject' ? '拒绝该计划' : 'NEW_INPUT';
       if (scenario === 'approve') await manager.acceptPlan(sessionId);
       else await manager.sendMessage(sessionId, decision);
@@ -379,4 +406,5 @@ test.each(['approve', 'reject', 'send'] as const)('holds the queue for a plan de
   scenario => runScenario(scenario), 60_000);
 test.each(['extension', 'host', 'watchdog'] as const)('hung tool %s', scenario => runScenario(scenario), 60_000);
 test('rewind during a real stop waits for Pi settlement', () => runScenario('rewind'), 60_000);
+test.each(['quit', 'crash'] as const)('a turn cut off by %s keeps its model calls', scenario => runScenario(scenario), 60_000);
 test.each(['delete', 'exit'] as const)('lifecycle transition during a real stop does not deadlock: %s', scenario => runScenario(scenario), 60_000);

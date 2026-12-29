@@ -9,7 +9,7 @@
  * product event vocabulary without controlling Pi lifecycle.
  */
 
-import type { AgentEvent as ProductAgentEvent, TurnUsage } from '@craft-agent/core/types';
+import type { AgentEvent as ProductAgentEvent, ModelCallRecord, TurnUsage } from '@craft-agent/core/types';
 import type {
   AgentEvent as PiAgentEvent,
 } from '@earendil-works/pi-agent-core';
@@ -20,6 +20,7 @@ import type { AssistantMessage, AssistantMessageEvent } from '@earendil-works/pi
 import { isContextOverflow } from '@earendil-works/pi-ai';
 import { parseReadCommand, type ReadCommandInfo } from '../read-patterns.ts';
 import { PI_TOOL_NAME_MAP } from './constants.ts';
+import type { PiModelCallEvent } from './protocol.ts';
 import {
   isPiSubagentDetails,
   parsePiSubagentUsage,
@@ -46,7 +47,7 @@ const CONTEXT_OVERFLOW_RECOVERY_FAILURE =
  * AgentSessionEvent is a superset of PiAgentEvent. Pi also emits persistence-only
  * entry_appended events that have no renderer projection.
  */
-type PiEvent = PiAgentEvent | AgentSessionEvent | { type: 'entry_appended' };
+type PiEvent = PiAgentEvent | AgentSessionEvent | PiModelCallEvent | { type: 'entry_appended' };
 
 /**
  * Maps Pi SDK facts to renderer-visible Product Host events.
@@ -62,6 +63,7 @@ type PiEvent = PiAgentEvent | AgentSessionEvent | { type: 'entry_appended' };
  * - compaction_end → info/error + current context estimate
  * - auto_retry_start → status
  * - auto_retry_end → ignored (message_end owns final failure projection)
+ * - model_call → collected for getTurnModelCalls()
  * - queue_update / entry_appended → ignored (no current UI consumer)
  */
 export class PiEventAdapter {
@@ -106,6 +108,9 @@ export class PiEventAdapter {
     costUsd: number;
     contextTokens: number;
   } | undefined;
+
+  // Keyed by model call ID; each report replaces the previous state of that call.
+  private turnModelCalls = new Map<string, ModelCallRecord>();
 
   // Raw overflow errors stay hidden while Pi attempts its native compact-and-retry.
   // If Pi settles without recovery or an explicit compaction failure, surface it once.
@@ -186,6 +191,7 @@ export class PiEventAdapter {
     toolName: string,
     result: string,
     isError: boolean,
+    durationMs?: number,
     parentToolUseId?: string,
   ): ProductAgentEvent {
     return {
@@ -194,6 +200,7 @@ export class PiEventAdapter {
       toolName,
       result,
       isError,
+      ...(durationMs !== undefined && { durationMs }),
       turnId: this.currentTurnId || undefined,
       parentToolUseId,
     };
@@ -261,6 +268,11 @@ export class PiEventAdapter {
       : undefined;
   }
 
+  /** Main-session model calls of the current turn, one per call ID, in order. */
+  getTurnModelCalls(): ModelCallRecord[] {
+    return [...this.turnModelCalls.values()];
+  }
+
   private addSubagentUsage(details: unknown): void {
     const usage = parsePiSubagentUsage(details);
     if (!usage) return;
@@ -289,6 +301,7 @@ export class PiEventAdapter {
     this.subTurnCounter = 0;
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
+    this.turnModelCalls.clear();
     this.pendingOverflowError = null;
     this.agentStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
@@ -622,11 +635,11 @@ export class PiEventAdapter {
         // Check if this was classified as a file read
         const readInfo = this.consumeReadCommand(toolCallId);
         if (readInfo) {
-          yield this.createToolResult(toolCallId, 'Read', result, isError);
+          yield this.createToolResult(toolCallId, 'Read', result, isError, event.durationMs);
           break;
         }
 
-        yield this.createToolResult(toolCallId, resolvedToolName, result, isError);
+        yield this.createToolResult(toolCallId, resolvedToolName, result, isError, event.durationMs);
         break;
       }
 
@@ -720,6 +733,10 @@ export class PiEventAdapter {
         break;
 
       case 'entry_appended':
+        break;
+
+      case 'model_call':
+        this.turnModelCalls.set(event.call.modelCallId, event.call);
         break;
 
       default:

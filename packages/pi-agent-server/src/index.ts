@@ -103,6 +103,7 @@ let initConfig: Extract<PiInboundMessage, { type: 'init' }> | null = null;
 // Mutable state
 let currentUserMessage = '';
 let currentPromptAttemptState: PromptAttemptState | null = null;
+let currentPromptId: string | undefined;
 let pendingProductRewindBoundary: Extract<PiInboundMessage, { type: 'prompt' }>['rewindBoundary'] | null = null;
 
 // Pending promises for async handshakes
@@ -170,6 +171,7 @@ async function ensureSession(): Promise<AgentSession> {
     requestHostTool,
     executeSessionRewind,
     handleShutdown,
+    onModelCall: call => send({ type: 'event', promptId: currentPromptId, event: { type: 'model_call', call } }),
     send,
     debug: debugLog,
   });
@@ -405,6 +407,7 @@ export async function handlePrompt(msg: Extract<PiInboundMessage, { type: 'promp
     }
 
     currentUserMessage = msg.message;
+    currentPromptId = msg.id;
     currentPromptAttemptState = promptAttemptState;
     pendingProductRewindBoundary = msg.rewindBoundary ?? null;
 
