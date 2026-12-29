@@ -13,7 +13,7 @@ import type {
   ImageContent as PiImageContent,
   TextContent as PiTextContent,
 } from '@earendil-works/pi-ai';
-import type { LLMQueryResult } from '../../shared/src/agent/llm-tool.ts';
+import { formatLlmQueryFailure, type LLMQueryResult } from '../../shared/src/agent/llm-tool.ts';
 import { handleLargeResponse, estimateTokens, tokenLimitFor } from '../../shared/src/utils/large-response.ts';
 import { getSessionPath } from '../../shared/src/sessions/storage.ts';
 import { PI_TOOL_NAME_MAP } from '../../shared/src/agent/backend/pi/constants.ts';
@@ -249,7 +249,13 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
       if (def.name === 'mcp__session__call_llm' && params.outputPath === undefined) {
         try {
           const result = await preExecuteCallLlm(params as Record<string, unknown>);
-          if (result.status && result.status !== 'completed') throw new Error(JSON.stringify(result));
+          if (result.status && result.status !== 'completed') {
+            return {
+              content: [{ type: 'text', text: formatLlmQueryFailure(result) }],
+              details: { isError: true, status: result.status, stopReason: result.stopReason },
+              isError: true,
+            };
+          }
           const { text, ...details } = result;
           return {
             content: [{ type: 'text', text: text || '(Model returned empty response)' }],
@@ -262,6 +268,13 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
       }
 
       const result = await requestHostTool(def.name, params as Record<string, unknown>);
+      if (result.isError && def.name === 'mcp__session__call_llm') {
+        return {
+          content: [{ type: 'text', text: result.content || 'call_llm failed without a reason.' }],
+          details: { isError: true },
+          isError: true,
+        };
+      }
       if (result.isError) throw new Error(result.content);
 
       const supportsImages = ctx?.model?.input ? ctx.model.input.includes('image') : true;

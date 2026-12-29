@@ -27,7 +27,7 @@ test('exact read/generated content stays recoverable and logs remain explicitly 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('file-output proxy failures propagate as Pi tool failures', async () => {
+test('call_llm file-output failures preserve the host reason as a visible tool result', async () => {
   const pendingToolExecutions = new Map<string, any>();
   const runtime = createPiToolRuntime({ getConfig: () => null,
     getProxyToolDefs: () => [{ name: 'mcp__session__call_llm', description: 'query', inputSchema: { type: 'object' } } as any],
@@ -35,5 +35,31 @@ test('file-output proxy failures propagate as Pi tool failures', async () => {
     send(message: any) { queueMicrotask(() => pendingToolExecutions.get(message.requestId).resolve({ content: 'incomplete', isError: true })); },
     debug() {}, async runMiniCompletion() { return null; }, async preExecuteCallLlm() { throw new Error('must route to Host'); },
   });
-  await expect(runtime.buildProxyTools()[0]!.execute('fixture', { prompt: 'write', outputPath: 'episode.txt' }, undefined, undefined, {} as any)).rejects.toThrow('incomplete');
+  const result = await runtime.buildProxyTools()[0]!.execute('fixture', { prompt: 'write', outputPath: 'episode.txt' }, undefined, undefined, {} as any);
+  expect(result).toMatchObject({
+    isError: true,
+    details: { isError: true },
+    content: [{ text: 'incomplete' }],
+  });
+});
+
+test('inline call_llm failures include the query reason instead of a generic error', async () => {
+  const runtime = createPiToolRuntime({ getConfig: () => null,
+    getProxyToolDefs: () => [{ name: 'mcp__session__call_llm', description: 'query', inputSchema: { type: 'object' } } as any],
+    pendingPreToolUse: new Map(), pendingToolExecutions: new Map(), pendingConversationRewinds: new Map(),
+    send() {}, debug() {}, async runMiniCompletion() { return null; },
+    async preExecuteCallLlm() {
+      return {
+        text: '', status: 'failed', model: 'deepseek-v4-flash', stopReason: 'error',
+        warning: 'HTTP 504: Timed out waiting for the model to respond', timeoutMs: 120_000,
+      };
+    },
+  });
+  const result = await runtime.buildProxyTools()[0]!.execute('fixture', { prompt: 'extract', outputFormat: 'extraction' }, undefined, undefined, {} as any);
+  expect(result).toMatchObject({
+    isError: true,
+    details: { isError: true, status: 'failed', stopReason: 'error' },
+  });
+  expect(JSON.stringify(result.content)).toContain('HTTP 504: Timed out waiting for the model to respond');
+  expect(JSON.stringify(result.content)).toContain('deepseek-v4-flash');
 });
