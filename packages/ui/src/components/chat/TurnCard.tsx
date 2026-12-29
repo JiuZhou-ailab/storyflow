@@ -6,7 +6,7 @@ import * as React from 'react'
 import { useMemo, useEffect, useRef, useCallback, useState } from 'react'
 import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ToolDisplayMeta, AnnotationV1, TurnMetrics } from '@craft-agent/core'
+import type { ToolDisplayMeta, AnnotationV1, SubagentProgress, TurnMetrics } from '@craft-agent/core'
 import {
   isWindowsPath,
   normalizePath,
@@ -47,6 +47,7 @@ import { getDiffStats, getUnifiedDiffStats } from '../code-viewer'
 import { TurnCardActionsMenu } from './TurnCardActionsMenu'
 import { computeLastChildSet, groupActivitiesByParent, isActivityGroup, formatDuration, formatTokens, deriveTurnPhase, shouldShowThinkingIndicator, type ActivityGroup, type AssistantTurn } from './turn-utils'
 import { extractAnnotationSelectedText } from './follow-up-helpers'
+import { SubagentProgressLabel } from './subagent-progress'
 import {
   formatAnnotationFollowUpTooltipText,
   getAnnotationNoteText,
@@ -246,6 +247,7 @@ export interface ActivityItem {
   shellId?: string        // For background Bash shells
   elapsedSeconds?: number // Live progress updates
   isBackground?: boolean  // Flag for UI differentiation
+  subagentProgress?: SubagentProgress
 }
 
 export interface ResponseContent {
@@ -1073,6 +1075,9 @@ function ActivityRow({ activity, isTurnActive, onOpenDetails, isLastChild, sessi
               </>
             )}
           </span>
+        )}
+        {activity.subagentProgress && activity.status === 'running' && isTurnActive && (
+          <SubagentProgressLabel progress={activity.subagentProgress} />
         )}
         {/* Background task info (task/shell ID + elapsed time) */}
         {backgroundInfo && (

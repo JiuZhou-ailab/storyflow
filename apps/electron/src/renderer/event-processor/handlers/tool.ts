@@ -5,7 +5,7 @@
  * Pure functions that return new state - no side effects.
  */
 
-import type { SessionState, ToolStartEvent, ToolResultEvent, TaskBackgroundedEvent, ShellBackgroundedEvent, TaskProgressEvent, TaskCompletedEvent } from '../types'
+import type { SessionState, ToolStartEvent, ToolResultEvent, TaskBackgroundedEvent, ShellBackgroundedEvent, TaskProgressEvent, SubagentProgressEvent, TaskCompletedEvent } from '../types'
 import type { Message, Session } from '../../../shared/types'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import {
@@ -288,6 +288,19 @@ export function handleTaskProgress(
 
   // Tool not found - shouldn't happen, but return state unchanged
   return state
+}
+
+/** Handle subagent_progress - replace the live snapshot on the running subagent tool */
+export function handleSubagentProgress(
+  state: SessionState,
+  event: SubagentProgressEvent
+): SessionState {
+  const { session, streaming } = state
+  const toolIndex = findToolMessageIndex(session.messages, event.toolUseId)
+  if (toolIndex === -1) return state
+
+  const updatedSession = updateMessageAt(session, toolIndex, { subagentProgress: event.progress })
+  return updatedSession === session ? state : { session: updatedSession, streaming }
 }
 
 /**

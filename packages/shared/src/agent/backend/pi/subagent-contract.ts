@@ -1,6 +1,8 @@
 // input: Unknown Pi tool-result details crossing the agent-server event boundary
-// output: Canonical Subagent Run result types and validated usage data
+// output: Canonical Subagent Run result and progress types with validated parsers
 // pos: Shared contract between the Pi subagent Extension and Craft event projection
+
+import type { SubagentProgress } from '@craft-agent/core/types';
 
 export const PI_SUBAGENT_DETAILS_KIND = 'storyflow-subagent' as const;
 
@@ -17,16 +19,25 @@ export interface PiSubagentTaskResult {
   task: string;
   capability: 'read_only' | 'workspace_write';
   status: 'completed' | 'incomplete' | 'failed' | 'cancelled';
+  /** Pi stop reason, or a PiSubagentTimeoutReason when Storyflow stopped the run. */
   stopReason?: string;
   output: string;
   usage: PiSubagentUsage;
 }
+
+export type PiSubagentTimeoutReason = 'idle_timeout' | 'total_timeout';
 
 export interface PiSubagentDetails {
   kind: typeof PI_SUBAGENT_DETAILS_KIND;
   result?: PiSubagentTaskResult;
   isError?: boolean;
   usage: PiSubagentUsage;
+}
+
+/** Details of a partial tool result sent through Pi's onUpdate while the run is active. */
+export interface PiSubagentProgressDetails {
+  kind: typeof PI_SUBAGENT_DETAILS_KIND;
+  progress: SubagentProgress;
 }
 
 export function isPiSubagentDetails(
@@ -66,4 +77,18 @@ export function parsePiSubagentUsage(value: unknown): PiSubagentUsage | null {
   ) return null;
 
   return typed as PiSubagentUsage;
+}
+
+export function parsePiSubagentProgress(value: unknown): SubagentProgress | null {
+  if (!isPiSubagentDetails(value)) return null;
+  const progress = (value as { progress?: unknown }).progress;
+  if (!progress || typeof progress !== 'object') return null;
+
+  const { step, currentTool, filesWritten, startedAt } = progress as Partial<Record<keyof SubagentProgress, unknown>>;
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 1) return null;
+  if (typeof filesWritten !== 'number' || !Number.isInteger(filesWritten) || filesWritten < 0) return null;
+  if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null;
+  if (currentTool !== undefined && typeof currentTool !== 'string') return null;
+
+  return { step, filesWritten, startedAt, ...(currentTool ? { currentTool } : {}) };
 }

@@ -47,6 +47,8 @@ import {
   isAnnotationFollowUpSent,
   extractAnnotationSelectedText,
   normalizeFollowUpText,
+  formatElapsed,
+  getSubagentStatus,
   type Turn,
   type AssistantTurn,
 } from "@craft-agent/ui"
@@ -348,16 +350,6 @@ const PROCESSING_MESSAGE_KEYS = [
   'chat.processing.trucking',
   'chat.processing.rolling',
 ]
-
-/**
- * Format elapsed time: "45s" under a minute, "1:02" for 1+ minutes
- */
-function formatElapsed(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
-}
 
 interface ProcessingIndicatorProps {
   /** Start timestamp (persists across remounts) */
@@ -1811,6 +1803,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     hasStructuredPrompt: Boolean(structuredInput),
   })
 
+  // Temporary wiring: #686 replaces this with the Host activity snapshot.
+  const subagentStatus = React.useMemo(
+    () => session?.isProcessing ? getSubagentStatus(t, transcriptMessages) : undefined,
+    [session?.isProcessing, t, transcriptMessages],
+  )
+
   const onSendMessageRef = React.useRef(onSendMessage)
   onSendMessageRef.current = onSendMessage
   const sessionMessagesRef = React.useRef(session?.messages)
@@ -2420,8 +2418,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 {session.isProcessing && (
                   <ProcessingIndicator
                     key={session.id}
-                    startTime={latestUserMessage?.timestamp}
-                    statusMessage={session.currentStatus?.message}
+                    startTime={subagentStatus?.startedAt ?? latestUserMessage?.timestamp}
+                    statusMessage={subagentStatus?.message ?? session.currentStatus?.message}
                     isStalled={isTurnStalled}
                   />
                 )}

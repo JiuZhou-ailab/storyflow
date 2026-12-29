@@ -82,6 +82,9 @@ export function getProcessingProgressSignature(
       message.toolStatus ?? '',
       digestText(message.toolResult),
       message.elapsedSeconds ?? '',
+      message.subagentProgress
+        ? `${message.subagentProgress.step}/${message.subagentProgress.currentTool ?? ''}/${message.subagentProgress.filesWritten}`
+        : '',
       digestToolInput(message.toolInput),
     ].join(':'))
   }

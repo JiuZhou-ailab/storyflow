@@ -23,6 +23,7 @@ import { PI_TOOL_NAME_MAP } from './constants.ts';
 import type { PiModelCallEvent } from './protocol.ts';
 import {
   isPiSubagentDetails,
+  parsePiSubagentProgress,
   parsePiSubagentUsage,
 } from './subagent-contract.ts';
 import { setupI18n } from '../../../i18n/index.ts';
@@ -57,6 +58,7 @@ type PiEvent = PiAgentEvent | AgentSessionEvent | PiModelCallEvent | { type: 'en
  * - message_update (text_delta) → text_delta
  * - message_end → text_complete
  * - tool_execution_start → tool_start
+ * - tool_execution_update → subagent_progress for subagent; otherwise kept as a result fallback
  * - tool_execution_end → tool_result
  * - agent_settled → complete
  * - compaction_start → status
@@ -569,6 +571,18 @@ export class PiEventAdapter {
 
       case 'tool_execution_update': {
         const { toolCallId, partialResult } = event;
+        const subagentProgress = parsePiSubagentProgress(partialResult?.details);
+        if (subagentProgress) {
+          yield {
+            type: 'subagent_progress',
+            toolUseId: toolCallId,
+            progress: subagentProgress.currentTool
+              ? { ...subagentProgress, currentTool: this.resolveToolName(subagentProgress.currentTool) }
+              : subagentProgress,
+          };
+          break;
+        }
+
         const text = this.extractContentText(partialResult);
         if (!text) break;
 

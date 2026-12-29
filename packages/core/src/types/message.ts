@@ -322,6 +322,21 @@ export interface TurnMetrics {
 }
 
 /**
+ * Live state of a running Subagent Run. Runtime-only: never written to session.jsonl.
+ * Carries a start time instead of a duration, so a ticking clock is not mistaken for progress.
+ */
+export interface SubagentProgress {
+  /** 1-based step: one model reply plus the tools it calls. Provider retries keep the same step. */
+  step: number;
+  /** Longest-running tool; absent while waiting for the model. */
+  currentTool?: string;
+  /** Distinct files successfully changed by the write/edit tools. Files changed by bash are unknown. */
+  filesWritten: number;
+  /** Epoch milliseconds when the run left the concurrency queue and started. */
+  startedAt: number;
+}
+
+/**
  * Runtime message type (includes transient fields like isStreaming)
  */
 export interface Message {
@@ -350,6 +365,8 @@ export interface Message {
   shellId?: string;         // For Bash with run_in_background
   elapsedSeconds?: number;  // Live progress updates
   isBackground?: boolean;   // Flag for UI differentiation
+  /** Runtime-only; dropped by messageToStored. */
+  subagentProgress?: SubagentProgress;
   // Stored attachments for user messages (persistent, no base64)
   attachments?: StoredAttachment[];
   // Content badges for inline display (sources, skills)
@@ -660,6 +677,8 @@ export type AgentEvent =
   | { type: 'task_backgrounded'; toolUseId: string; taskId: string; intent?: string; turnId?: string }
   | { type: 'shell_backgrounded'; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
   | { type: 'task_progress'; toolUseId: string; elapsedSeconds: number; turnId?: string }
+  // Foreground subagent only. task_progress also registers background tasks, which blocks idle reclaim.
+  | { type: 'subagent_progress'; toolUseId: string; progress: SubagentProgress }
   | { type: 'task_completed'; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; shellId: string; turnId?: string }
   | { type: 'usage_update'; usage: { contextTokens: number; contextWindow?: number } }

@@ -242,6 +242,7 @@ function messageToActivity(message: Message, existingActivities: ActivityItem[] 
     shellId: message.shellId,
     elapsedSeconds: message.elapsedSeconds,
     isBackground: message.isBackground,
+    subagentProgress: message.subagentProgress,
   }
 
   // Calculate depth incrementally using existing activities
@@ -669,6 +670,7 @@ export function tryPatchTurnsForStreamingContentChange(
       || prev.isIntermediate !== next.isIntermediate
       || prev.toolStatus !== next.toolStatus
       || prev.toolUseId !== next.toolUseId
+      || prev.subagentProgress !== next.subagentProgress
       || prev.turnId !== next.turnId
     ) {
       return null

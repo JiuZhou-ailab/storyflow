@@ -1291,6 +1291,36 @@ describe('PiEventAdapter', () => {
       expect(finish('done').result).toBe('done');
     });
 
+    it('should project subagent progress without using it as the tool result', () => {
+      collect(adapter.adaptEvent({ type: 'turn_start' } as any));
+      const call = { toolCallId: 'subagent-call', toolName: 'subagent', args: { task: 'inspect' } };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const update = (progress: unknown) => collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [], details: { kind: 'storyflow-subagent', progress } },
+      } as any));
+
+      expect(update({ step: 2, currentTool: 'bash', filesWritten: 1, startedAt: 10 })).toEqual([{
+        type: 'subagent_progress',
+        toolUseId: 'subagent-call',
+        progress: { step: 2, currentTool: 'Bash', filesWritten: 1, startedAt: 10 },
+      }]);
+      expect(update({ step: 3, filesWritten: 1, startedAt: 10 })).toEqual([{
+        type: 'subagent_progress',
+        toolUseId: 'subagent-call',
+        progress: { step: 3, filesWritten: 1, startedAt: 10 },
+      }]);
+      for (const invalid of [undefined, {}, { step: 0, filesWritten: 0, startedAt: 1 }, { step: 1, filesWritten: '1', startedAt: 1 }]) {
+        expect(update(invalid)).toEqual([]);
+      }
+
+      const [result] = collect(adapter.adaptEvent({
+        type: 'tool_execution_end', ...call, isError: true,
+        result: { content: [{ type: 'text', text: 'Subagent execution aborted' }], details: {} },
+      } as any));
+      expect(result).toMatchObject({ type: 'tool_result', result: 'Subagent execution aborted', isError: true });
+    });
+
     it('should preserve the final result of an atomic subagent call', () => {
       collect(adapter.adaptEvent({ type: 'turn_start' } as any));
       collect(adapter.adaptEvent({

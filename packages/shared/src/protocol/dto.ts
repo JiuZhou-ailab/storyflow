@@ -15,6 +15,7 @@ import type {
   TypedError,
   ContentBadge,
   ToolDisplayMeta,
+  SubagentProgress,
   AnnotationV1,
   AttachmentRepresentation,
   StoredAttachment,
@@ -224,6 +225,7 @@ export type SessionEvent =
   | { type: 'task_backgrounded'; sessionId: string; toolUseId: string; taskId: string; intent?: string; turnId?: string }
   | { type: 'shell_backgrounded'; sessionId: string; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
   | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
+  | { type: 'subagent_progress'; sessionId: string; toolUseId: string; progress: SubagentProgress }
   | { type: 'task_completed'; sessionId: string; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; sessionId: string; shellId: string }
   | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; waitingForStop?: boolean; optimisticMessageId?: string }

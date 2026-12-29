@@ -273,6 +273,7 @@ export {
 
 // Turn utilities (pure functions)
 export * from './components/chat/turn-utils'
+export { formatElapsed, getSubagentStatus, type SubagentStatus } from './components/chat/subagent-progress'
 
 // Icons
 export {
