@@ -41,6 +41,30 @@ interface EphemeralLlmQueryContext {
   debug: (message: string) => void;
 }
 
+const EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS = 5_000;
+
+/** Dispose an ephemeral session without letting a stalled provider block the caller. */
+export async function disposeEphemeralLlmSession(
+  session: AgentSession,
+  debug: (message: string) => void,
+  timeoutMs = EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS,
+): Promise<void> {
+  try {
+    session.dispose();
+  } catch (error) {
+    debug(`[queryLlm] Session dispose failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    await withTimeout(
+      Promise.resolve().then(() => session.abort()),
+      timeoutMs,
+      'queryLlm cleanup timed out',
+    );
+  } catch (error) {
+    debug(`[queryLlm] Session abort cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function queryLlmWithEphemeralPiSession(
   request: LLMQueryRequest,
   context: EphemeralLlmQueryContext,
@@ -217,8 +241,11 @@ export async function queryLlmWithEphemeralPiSession(
         unsubscribe();
       }
     } finally {
-      await session.abort();
-      session.dispose();
+      // A provider can ignore the abort signal while its socket is stalled.
+      // Dispose immediately, then give the SDK a short bounded window to
+      // settle. The query deadline must also bound cleanup, otherwise a call
+      // that timed out can remain visible as running indefinitely.
+      await disposeEphemeralLlmSession(session, debug);
       context.activeSessions?.delete(session);
     }
   };
