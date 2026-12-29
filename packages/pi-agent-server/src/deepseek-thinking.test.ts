@@ -21,6 +21,11 @@ const EXPECTED_EFFORT: Record<string, Record<ThinkingLevel, string | null>> = {
   'DeepSeek V4.1 Flash': { off: null, low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max' },
 };
 
+/** Output cap for `maxTokens: 4000`: the relay counts reasoning against it, so thinking levels add headroom. */
+const EXPECTED_BUDGET: Record<ThinkingLevel, number> = {
+  off: 4000, low: 8096, medium: 12192, high: 20384, xhigh: 20384, max: 20384,
+};
+
 /**
  * Mirrors the relay observed in C10: thinking is on unless explicitly disabled, so a request that
  * omits `thinking` spends the whole budget on reasoning_content and stops with `length`.
@@ -77,7 +82,8 @@ for (const model of DEEPSEEK) {
           { prompt: 'Reply OK', model: model.id, thinkingLevel: level, maxTokens: 4000 }, queryContext(f));
         expect(f.requests).toHaveLength(before + 1);
         expectDialect(f.requests[before]!.body, EXPECTED_EFFORT[model.name]![level]);
-        expect(result).toMatchObject({ status: 'completed', text: 'OK', model: model.id });
+        expect(f.requests[before]!.body.max_completion_tokens).toBe(EXPECTED_BUDGET[level]);
+        expect(result).toMatchObject({ status: 'completed', text: 'OK', model: model.id, maxTokens: EXPECTED_BUDGET[level] });
       }
     }, (id, _index, body) => relay(id, body), undefined, options([model]));
   });
@@ -108,6 +114,7 @@ test('pre-v4 projection reproduces C10: off sends nothing and the relay exhausts
     const result = await queryLlmWithEphemeralPiSession(
       { prompt: 'Reply OK', model: legacy[0]!.id, thinkingLevel: 'off', maxTokens: 4000 }, queryContext(f));
     expect(f.requests[0]!.body).not.toHaveProperty('thinking');
+    expect(f.requests[0]!.body.max_completion_tokens).toBe(4000);
     expect(result).toMatchObject({ status: 'incomplete', stopReason: 'length', text: '' });
   }, (id, _index, body) => relay(id, body), undefined, options(legacy));
 });
