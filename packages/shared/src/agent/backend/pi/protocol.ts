@@ -47,17 +47,18 @@ export type PiCustomEndpointApi =
 /** One projection for initial creation and in-place refresh; capability fields must survive both. */
 export function toPiCustomEndpointModelConfig(model: ModelDefinition | string): CustomEndpointModelConfig {
   if (typeof model === 'string') return model;
-  const { id, contextWindow, thinkingLevelMap, fallbackCapabilities } = model;
+  const { id, contextWindow, thinkingLevelMap, thinkingFormat, fallbackCapabilities } = model;
   const supportsImages = typeof model.supportsImages === 'boolean' ? model.supportsImages : undefined;
   const supportsThinking = typeof model.supportsThinking === 'boolean' ? model.supportsThinking : undefined;
   if (!contextWindow && supportsImages === undefined && supportsThinking === undefined
-    && thinkingLevelMap === undefined && fallbackCapabilities === undefined) return id;
+    && thinkingLevelMap === undefined && thinkingFormat === undefined && fallbackCapabilities === undefined) return id;
   return {
     id,
     ...(contextWindow ? { contextWindow } : {}),
     ...(supportsImages !== undefined ? { supportsImages } : {}),
     ...(supportsThinking !== undefined ? { supportsThinking } : {}),
     ...(thinkingLevelMap !== undefined ? { thinkingLevelMap } : {}),
+    ...(thinkingFormat !== undefined ? { thinkingFormat } : {}),
     ...(fallbackCapabilities !== undefined ? { fallbackCapabilities } : {}),
   };
 }

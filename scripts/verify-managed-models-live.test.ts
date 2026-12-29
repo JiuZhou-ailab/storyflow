@@ -1,7 +1,33 @@
 import { expect, test } from 'bun:test'
-import { MANAGED_MODEL_CATALOG } from '../packages/shared/src/config/managed-model-catalog'
+import {
+  MANAGED_MODEL_CATALOG,
+  MANAGED_MODEL_CATALOG_VERSION,
+  managedModelsForCatalogVersion,
+  type ManagedModelDefinition,
+} from '../packages/shared/src/config/managed-model-catalog'
 import { verifyManagedModelsLive } from './verify-managed-models-live'
 import { protocolCompletion } from '../packages/pi-agent-server/src/managed-fallback.fixture'
+
+/** A relay that thinks regardless of `thinking: {type: "disabled"}`. */
+function reasoningThenText(model: string): Response {
+  const chunk = (delta: object, finish_reason: string | null) => ({
+    id: 'thinking', object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason }],
+  })
+  return new Response([chunk({ role: 'assistant', reasoning_content: 'Thinking.' }, null), chunk({ content: 'OK' }, null), chunk({}, 'stop')]
+    .map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+}
+
+/** Generic `low` canary, then `off`, then each advertised level (Pi's clamp order). */
+const DEEPSEEK_CALLS: Record<string, Array<{ thinking: string; effort?: string }>> = {
+  'DeepSeek V4 Pro': [
+    { thinking: 'enabled', effort: 'high' }, { thinking: 'disabled' },
+    { thinking: 'enabled', effort: 'high' }, { thinking: 'enabled', effort: 'max' },
+  ],
+  'DeepSeek V4.1 Flash': [
+    { thinking: 'enabled', effort: 'low' }, { thinking: 'disabled' },
+    { thinking: 'enabled', effort: 'low' }, { thinking: 'enabled', effort: 'high' }, { thinking: 'enabled', effort: 'max' },
+  ],
+}
 
 function opusThinkingOnlyStream(model: string): Response {
   const events = [
@@ -21,16 +47,19 @@ test('deployment gate calls every catalog model using the desktop native protoco
   const opus = 'claude-opus-5-5'
   const calls: Array<{ id: string; path: string; body: any }> = []
   const catalogVersions: Array<string | null> = []
-  let staleV3Catalog = false
+  let staleLatestCatalog = false
   let extraV2Model = false
   let failedModel: string | undefined
   let emptyOpusAttempts = 0
-  const catalog = MANAGED_MODEL_CATALOG.map(model => ({
+  let relayIgnoresDisabledThinking = false
+  let rejectedEffort: string | undefined
+  const serialize = (model: ManagedModelDefinition) => ({
     id: model.id, name: model.name, short_name: model.shortName, description: model.description,
     provider: model.provider, context_window: model.contextWindow, supports_thinking: model.supportsThinking,
     supports_images: model.supportsImages, thinking_level_map: model.thinkingLevelMap,
+    ...(model.thinkingFormat ? { thinking_format: model.thinkingFormat } : {}),
     fallback_capabilities: model.fallbackCapabilities, api: model.api,
-  }))
+  })
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
     const path = new URL(request.url).pathname
     if (path === '/v1/models') {
@@ -38,10 +67,9 @@ test('deployment gate calls every catalog model using the desktop native protoco
       const version = request.headers.get('x-storyflow-model-catalog-version')
       catalogVersions.push(version)
       const catalogVersion = Number(version ?? 1)
-      const data = catalog.filter((_, index) =>
-        (MANAGED_MODEL_CATALOG[index]?.minimumCatalogVersion ?? 1) <= catalogVersion)
-      const gemini = catalog.find(model => model.id === 'gemini-4-argon')!
-      if (version === '3' && staleV3Catalog) data.push({ ...gemini, id: 'gemini-3.7-flash' })
+      const data = managedModelsForCatalogVersion(MANAGED_MODEL_CATALOG, catalogVersion).map(serialize)
+      const gemini = serialize(MANAGED_MODEL_CATALOG.find(model => model.id === 'gemini-4-argon')!)
+      if (version === MANAGED_MODEL_CATALOG_VERSION && staleLatestCatalog) data.push({ ...gemini, id: 'gemini-3.7-flash' })
       if (version === '2' && extraV2Model) data.push({ ...gemini, id: 'gemini-3.6-pro-preview' })
       return Response.json({ data })
     }
@@ -59,6 +87,8 @@ test('deployment gate calls every catalog model using the desktop native protoco
       if (id === opus) expect(body.thinking.type).toBe('adaptive')
     } else expect(request.headers.get('authorization')).toBe('Bearer local-canary')
     if (id === failedModel) return new Response(null, { status: 503 })
+    if (model.thinkingFormat && rejectedEffort && body.reasoning_effort === rejectedEffort) return new Response(null, { status: 400 })
+    if (model.thinkingFormat && relayIgnoresDisabledThinking) return reasoningThenText(id)
     if (id === opus && emptyOpusAttempts > 0) {
       emptyOpusAttempts--
       return opusThinkingOnlyStream(id)
@@ -70,8 +100,14 @@ test('deployment gate calls every catalog model using the desktop native protoco
   )
   try {
     await verify()
-    expect(catalogVersions).toEqual(['3', null, '2'])
-    expect(calls.map(call => call.id)).toEqual(MANAGED_MODEL_CATALOG.map(model => model.id))
+    expect(catalogVersions).toEqual(['4', null, '2', '3'])
+    expect(calls.map(call => call.id)).toEqual(MANAGED_MODEL_CATALOG.flatMap(model =>
+      Array.from({ length: DEEPSEEK_CALLS[model.name]?.length ?? 1 }, () => model.id)))
+    for (const model of MANAGED_MODEL_CATALOG.filter(model => model.thinkingFormat)) {
+      expect(calls.filter(call => call.id === model.id).map(({ body }) => ({
+        thinking: body.thinking?.type, ...(body.reasoning_effort ? { effort: body.reasoning_effort } : {}),
+      }))).toEqual(DEEPSEEK_CALLS[model.name]!)
+    }
     expect(calls.find(call => call.id === 'gpt-6.1-sol')?.path).toBe('/v1/responses')
     expect(calls.find(call => call.id === 'gpt-6.3-astra')?.path).toBe('/v1/responses')
     expect(calls.find(call => call.id === opus)?.path).toBe('/v1/messages')
@@ -98,17 +134,26 @@ test('deployment gate calls every catalog model using the desktop native protoco
 
     failedModel = 'gpt-6.1-sol'
     await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error)')
+    failedModel = undefined
+
+    relayIgnoresDisabledThinking = true
+    await expect(verify()).rejects.toThrow('Model canary deepseek-v4-pro (openai-completions) kept thinking with thinkingLevel off')
+    relayIgnoresDisabledThinking = false
+    rejectedEffort = 'max'
+    await expect(verify()).rejects.toThrow('Model canary deepseek-v4-pro (openai-completions) did not generate text with thinkingLevel max (error)')
+    rejectedEffort = undefined
+    failedModel = 'gpt-6.1-sol'
     // The same broken model must not be contacted during release.
     calls.length = 0
     catalogVersions.length = 0
     await verify(false)
     expect(calls).toHaveLength(0)
-    expect(catalogVersions).toEqual(['3', null, '2'])
+    expect(catalogVersions).toEqual(['4', null, '2', '3'])
     extraV2Model = true
     await expect(verify(false)).rejects.toThrow('v2 desktop catalog changed unexpectedly')
     await expect(verify())
       .rejects.toThrow('v2 desktop catalog changed unexpectedly')
-    staleV3Catalog = true
+    staleLatestCatalog = true
     calls.length = 0
     await expect(verify())
       .rejects.toThrow('Retired model exposed: gemini-3.7-flash')

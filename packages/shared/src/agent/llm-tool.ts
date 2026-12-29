@@ -39,7 +39,7 @@ export interface LLMQueryRequest {
   systemPrompt?: string;
   /** Model to use (validated against registry) */
   model?: string;
-  /** Max output tokens */
+  /** Output budget; the runtime adds a per-level reserve on top while thinking is on. */
   maxTokens?: number;
   /** Explicit long-form queries default to 16,384 output tokens and a 300s deadline. */
   longOutput?: boolean;

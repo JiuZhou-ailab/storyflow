@@ -6,10 +6,15 @@ The gateway enforces model-to-protocol ownership and merges approved dynamic
 families with NewAPI's live model inventory before exposing `/v1/models`.
 Catalog v3 includes GPT-6.3 Astra (Responses) and Gemini 4 Hydrogen with native
 Gemini thinking levels. Before rollout, verify the gateway's NewAPI group can
-serve `gpt-6.3-astra` via `/v1/responses` (currently `genai` or `vip`). The
-gateway also serves the published legacy and v2 catalogs to older clients.
-Deploy catalog changes to the production worker before tagging a release that
-depends on them. The release canary reads the live catalog.
+serve `gpt-6.3-astra` via `/v1/responses` (currently `genai` or `vip`). Catalog
+v4 declares `thinking_format: "deepseek"` for the relayed DeepSeek models, so Pi
+sends `thinking: {type: "disabled"}` for `off` and `enabled` plus
+`reasoning_effort` otherwise; v1–v3 clients keep the earlier non-thinking
+DeepSeek record. The gateway also serves the published legacy, v2 and v3
+catalogs to older clients. Deploy catalog changes to the production worker
+before tagging a release that depends on them: a pre-v4 worker treats the v4
+header as v1. The release canary reads the live catalog, and the Live model
+canary checks each DeepSeek thinking level, including `off`.
 Files: `wrangler.toml`, `package.json`, and `src/` for the Worker entrypoint plus tests.
 
 `src/upstream-error.ts` adds bounded, safe retry metadata to failures while retaining

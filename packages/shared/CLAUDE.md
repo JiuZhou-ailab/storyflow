@@ -169,7 +169,10 @@ Key integration points:
 
 `call_llm` defaults to 8192 tokens, medium thinking, 120 seconds independently
 of the parent. Explicit `longOutput` selects 16384 tokens and 300 seconds;
-explicit `maxTokens` can select up to 32768 within declared capability.
+explicit `maxTokens` can select up to 32768 within declared capability. While
+thinking is on, the runtime adds a reserve to an explicit `maxTokens` (low 4096,
+medium 8192, high/xhigh/max 16384; same 32768 and capability caps), and
+`LLMQueryResult.maxTokens` reports the value actually sent.
 `outputPath` is optional, checked by the Host as a write before inference, and
 publishes only completed output with create-only protection. It returns a bounded
 preview and exact file reference. Safe mode cannot use file delivery.

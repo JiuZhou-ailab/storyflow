@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { observeModelStream } from './model-stream'
 import { handleRequest, handleScheduled, type Env, type ExecutionContextLike } from './index'
 import type { BillingAuthority, WalletErrorCode } from '../../../packages/shared/src/billing'
-import { MANAGED_MODEL_CATALOG } from '@craft-agent/shared/config/managed-model-catalog'
+import { MANAGED_MODEL_CATALOG, MANAGED_MODEL_CATALOG_VERSION } from '@craft-agent/shared/config/managed-model-catalog'
 
 const CURRENT_MODEL_KEY_ID = 'model-access-2026-07'
 const CURRENT_MODEL_SECRET = 'broker-signing-secret'
@@ -1584,6 +1584,37 @@ describe('model gateway worker', () => {
     expect(await get('3')).toEqual([
       ...v2.slice(0, 1), 'gpt-6.3-astra', ...v2.slice(1, 6), 'gemini-4-hydrogen', ...v2.slice(6),
     ])
+  })
+
+  it('declares the DeepSeek thinking dialect to v4 clients only, keeping older records unchanged', async () => {
+    const token = await signTestJwt(CURRENT_MODEL_SECRET)
+    const get = async (version?: string) => {
+      const response = await handleRequest(new Request('https://model.storyflow.example.com/v1/models', {
+        headers: { Authorization: `Bearer ${token}`, ...(version ? { 'x-storyflow-model-catalog-version': version } : {}) },
+      }), makeEnv(), async () => Response.json({ data: [{ id: 'gemini-4-hydrogen' }] }))
+      expect(response.status).toBe(200)
+      return (await response.json() as { data: Array<Record<string, unknown> & { id: string; name: string }> }).data
+    }
+    const deepseek = MANAGED_MODEL_CATALOG.filter(model => model.shortName === 'DeepSeek')
+    expect(deepseek).toHaveLength(2)
+    for (const version of [undefined, '1', '2', '3']) {
+      const entries = (await get(version)).filter(model => model.name.startsWith('DeepSeek'))
+      expect(entries.map(model => model.id)).toEqual(deepseek.map(model => model.id))
+      for (const entry of entries) {
+        expect(entry.supports_thinking).toBe(false)
+        expect(entry).not.toHaveProperty('thinking_level_map')
+        expect(entry).not.toHaveProperty('thinking_format')
+      }
+    }
+    expect(MANAGED_MODEL_CATALOG_VERSION).toBe('4')
+    const v4 = await get(MANAGED_MODEL_CATALOG_VERSION)
+    expect(v4.map(model => model.id)).toEqual((await get('3')).map(model => model.id))
+    for (const model of deepseek) {
+      expect(v4.find(entry => entry.id === model.id)).toMatchObject({
+        supports_thinking: true, thinking_format: 'deepseek', thinking_level_map: model.thinkingLevelMap,
+      })
+    }
+    expect(v4.filter(entry => 'thinking_format' in entry).map(entry => entry.id)).toEqual(deepseek.map(model => model.id))
   })
 
   it('rejects missing or invalid model access tokens before calling NewAPI', async () => {

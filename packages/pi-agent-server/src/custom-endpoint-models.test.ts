@@ -133,6 +133,25 @@ describe('buildCustomEndpointModelDef', () => {
       expect(clampThinkingLevel(model as never, 'off')).toBe(modelId === 'gemini-4-argon' ? 'low' : 'minimal')
     }
   })
+
+  it('restores the DeepSeek thinking compat for a declared dialect behind a relay', () => {
+    const deepseek = cloneManagedModelCatalog('openai-completions').filter(model => model.shortName === 'DeepSeek')
+    expect(deepseek).toHaveLength(2)
+    for (const managed of deepseek) {
+      const entry = normalizeCustomEndpointModelEntry(managed)
+      expect(entry.thinkingFormat).toBe('deepseek')
+      const model = buildCustomEndpointModelDef(managed.id, undefined, entry)
+      expect(model.reasoning).toBe(true)
+      expect(model.compat).toEqual({ thinkingFormat: 'deepseek', requiresReasoningContentOnAssistantMessages: true })
+      expect(clampThinkingLevel(model as never, 'off')).toBe('off')
+    }
+  })
+
+  it('adds no compat when no thinking dialect is declared', () => {
+    const model = buildCustomEndpointModelDef('plain-model', undefined, { supportsThinking: true })
+    expect(model).not.toHaveProperty('compat')
+    expect(normalizeCustomEndpointModelEntry({ id: 'plain-model', supportsThinking: true })).not.toHaveProperty('thinkingFormat')
+  })
 })
 
 describe('resolveCustomEndpointProviderApiKey', () => {

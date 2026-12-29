@@ -6,6 +6,8 @@ out
 dist
 *.tgz
 .build
+# bun build --compile temp outputs (e.g. .d55e8e083c0e967f-00000000.bun-build), left behind by bun test
+*.bun-build
 apps/electron/release
 apps/electron/resources/session-mcp-server/
 apps/electron/resources/pi-agent-server/

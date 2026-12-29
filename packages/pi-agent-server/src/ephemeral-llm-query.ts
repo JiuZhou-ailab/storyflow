@@ -42,6 +42,16 @@ interface EphemeralLlmQueryContext {
 }
 
 const EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS = 5_000;
+const MAX_QUERY_OUTPUT_TOKENS = 32768;
+
+/**
+ * Headroom added to an explicit `maxTokens` while thinking is on. Providers count reasoning against
+ * the output cap, so an answer-sized value could be spent entirely on thinking (#682). Keyed by the
+ * requested level; the 8192/16384 defaults are already whole budgets and get no reserve.
+ */
+const THINKING_RESERVE_TOKENS: Record<NonNullable<LLMQueryRequest['thinkingLevel']>, number> = {
+  off: 0, low: 4096, medium: 8192, high: 16384, xhigh: 16384, max: 16384,
+};
 
 /** Dispose an ephemeral session without letting a stalled provider block the caller. */
 export async function disposeEphemeralLlmSession(
@@ -79,8 +89,8 @@ export async function queryLlmWithEphemeralPiSession(
   if (plan && request.maxTokens !== undefined) throw new Error('maxTokens is not supported with a ChatGPT subscription');
   const requestedBudget = plan ? undefined : (request.maxTokens ?? (request.longOutput ? 16384 : 8192));
   const timeoutMs = request.timeoutMs ?? (request.longOutput ? 300000 : LLM_QUERY_TIMEOUT_MS);
-  if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > 32768)) {
-    throw new Error('maxTokens must be between 1 and 32768');
+  if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > MAX_QUERY_OUTPUT_TOKENS)) {
+    throw new Error(`maxTokens must be between 1 and ${MAX_QUERY_OUTPUT_TOKENS}`);
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw new Error('timeoutMs must be between 1 and 300000');
   if (!Object.hasOwn(THINKING_TO_PI, request.thinkingLevel ?? 'medium')) throw new Error('Invalid thinkingLevel');
@@ -154,12 +164,17 @@ export async function queryLlmWithEphemeralPiSession(
     const { session } = await createAgentSession(ephemeralOptions);
     let effectiveMaxTokens: number | undefined;
     if (requestedBudget !== undefined) {
-      const maxTokens = Math.min(requestedBudget, Number.isSafeInteger(piModel.maxTokens) && piModel.maxTokens > 0 ? piModel.maxTokens : 8192);
-      session.maxOutputTokens = maxTokens;
-      effectiveMaxTokens = maxTokens;
+      // Native fallback can swap the model, so resolve the budget for the one actually called and keep
+      // Pi's length recovery (session.maxOutputTokens) on the same number.
+      const applyBudget = (model: { reasoning: boolean; maxTokens: number }): number => {
+        const reserve = request.maxTokens !== undefined && model.reasoning ? THINKING_RESERVE_TOKENS[requestedThinkingLevel] : 0;
+        const capacity = Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192;
+        return session.maxOutputTokens = Math.min(MAX_QUERY_OUTPUT_TOKENS, requestedBudget + reserve, capacity);
+      };
+      effectiveMaxTokens = applyBudget(piModel);
       const stream = session.agent.streamFunction;
       session.agent.streamFunction = (model, input, options) => {
-        effectiveMaxTokens = Math.min(maxTokens, Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192);
+        effectiveMaxTokens = applyBudget(model);
         debug(`[queryLlm] model=${model.id} budget=${effectiveMaxTokens} requestedThinking=${requestedThinkingLevel} deadlineMs=${timeoutMs}`);
         return stream(model, input, { ...options, maxTokens: effectiveMaxTokens,
           ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
