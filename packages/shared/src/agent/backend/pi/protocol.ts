@@ -4,6 +4,7 @@
 
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import type { ImageContent as PiImageContent } from '@earendil-works/pi-ai';
+import type { ModelCallRecord } from '@craft-agent/core/types';
 import type { ModelDefinition, CustomEndpointModelConfig } from '../../../config/models.ts';
 
 export type { PiImageContent };
@@ -171,7 +172,16 @@ type EnrichedAssistantMessageEndEvent = Extract<AgentSessionEvent, { type: 'mess
   contextWindow?: number;
 };
 
-export type PiOutboundAgentEvent = AgentSessionEvent | EnrichedAssistantMessageEndEvent;
+/**
+ * Latest state of one model call; replaces earlier ones with the same ID. Sent
+ * apart from `message_end`, which is not forwarded for attempts that Pi retries.
+ */
+export interface PiModelCallEvent {
+  type: 'model_call';
+  call: ModelCallRecord;
+}
+
+export type PiOutboundAgentEvent = AgentSessionEvent | EnrichedAssistantMessageEndEvent | PiModelCallEvent;
 
 export type PiOutboundMessage =
   | { type: 'ready'; sessionId: string | null }

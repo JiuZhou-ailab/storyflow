@@ -34,6 +34,7 @@ export enum AbortReason {
   Redirect = 'redirect',
   Timeout = 'timeout',
   InternalError = 'internal_error',
+  AppExit = 'app_exit',
 }
 
 import type { CustomEndpointModelConfig, ModelProvider } from '../../config/models.ts';

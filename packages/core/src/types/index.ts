@@ -52,6 +52,8 @@ export type {
   TokenUsage,
   TurnUsage,
   TurnMetrics,
+  ModelCallRecord,
+  ModelCallUsage,
   AgentEventUsage,
   RecoveryAction,
   ErrorCode,

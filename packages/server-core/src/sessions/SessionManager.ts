@@ -615,6 +615,7 @@ export class SessionManager implements ISessionManager {
       errorCode: 'turn_timeout',
       errorTitle: '任务超时',
       errorCanRetry: true,
+      interruptReason: AbortReason.Timeout,
     }
 
     getSessionLog().warn('Turn watchdog timed out; forcing processing cleanup', {
@@ -625,6 +626,7 @@ export class SessionManager implements ISessionManager {
     })
 
     managed.messages.push(timeoutMessage)
+    managed.turnInterruptReason = AbortReason.Timeout
     managed.agent?.forceAbort(AbortReason.Timeout)
     managed.drainingStop = true
     this.ensureStopDrainWaiter(managed, generation)
@@ -1330,14 +1332,33 @@ export class SessionManager implements ISessionManager {
   }
 
   private attachTurnMetrics(managed: ManagedSession, message: Message, usage?: TurnUsage): TurnMetrics {
+    const modelCalls = managed.turnAgent?.getCurrentTurnModelCalls?.()
     const metrics: TurnMetrics = {
       durationMs: Math.max(0, Date.now() - (managed.turnStartedAt ?? message.timestamp)),
       ...(usage && { usage }),
+      ...(modelCalls?.length ? { modelCalls } : {}),
     }
     message.turnMetrics = metrics
     managed.pendingTurnMetrics ??= new Map()
     managed.pendingTurnMetrics.set(message.id, metrics)
     return metrics
+  }
+
+  /** Keep the measurements and stop reason of a turn that settled without a final reply. */
+  private recordUnfinishedTurn(managed: ManagedSession): void {
+    const startedAt = managed.turnStartedAt
+    if (startedAt === undefined) return
+    const messages = managed.messages.filter(message =>
+      message.timestamp >= startedAt && message.role !== 'user' && message.role !== 'status')
+    const last = messages.at(-1)
+    if (!last) return
+    // Sending a queued message now stops the turn without a notice of its own.
+    if (managed.turnInterruptReason && !messages.some(message => message.interruptReason)) {
+      last.interruptReason = managed.turnInterruptReason
+    }
+    if (messages.some(message => message.turnMetrics)) return
+    const target = messages.findLast(message => message.role === 'error' || message.interruptReason) ?? last
+    this.attachTurnMetrics(managed, target, managed.turnAgent?.getCurrentTurnUsage?.())
   }
 
   private async handlePlanSubmitted(managed: ManagedSession, planPath: string): Promise<void> {
@@ -3991,6 +4012,7 @@ export class SessionManager implements ISessionManager {
           : ([...managed.messages].reverse().find(entry => entry.role !== 'status')?.id ?? null),
         ...(userMessage ? { draftText: message } : {}),
       }
+      managed.turnAgent = agent
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, {
         oneTimeContext: [interruptionContext, options?.oneTimeContext, workspaceBrief]
           .map(context => context?.trim())
@@ -4235,7 +4257,7 @@ export class SessionManager implements ISessionManager {
     const stopPublication = Promise.withResolvers<void>()
     this.queuedMessagePublications.set(managed, stopPublication.promise)
     try {
-      if (!failedStop) this.requestTurnStop(managed, generation)
+      if (!failedStop) this.requestTurnStop(managed, generation, silent ? AbortReason.Redirect : AbortReason.UserStop)
       await this.commitStop(managed, failedStop?.silent ?? silent)
     } finally {
       this.queuedMessagePublications.delete(managed)
@@ -4275,6 +4297,7 @@ export class SessionManager implements ISessionManager {
       role: 'info',
       content: 'Response interrupted',
       timestamp: this.monotonic(),
+      interruptReason: AbortReason.UserStop,
     }
     const cancelCompaction = !silent && managed.pendingPlanExecution?.awaitingCompaction
     if (cancelCompaction) clearPendingPlanExecution(managed)
@@ -4325,13 +4348,14 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  private requestTurnStop(managed: ManagedSession, generation: number): void {
+  private requestTurnStop(managed: ManagedSession, generation: number, reason: AbortReason): void {
     const sessionId = managed.id
     // Abort immediately, then let the generator drain its remaining events.
     managed.stopRequested = true
     managed.wasInterrupted = true
+    managed.turnInterruptReason = reason
     this.ensureStopDrainWaiter(managed, generation)
-    managed.agent?.forceAbort(AbortReason.UserStop)
+    managed.agent?.forceAbort(reason)
     this.cancelPendingUserQuestionsForSession(sessionId)
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
@@ -4384,6 +4408,7 @@ export class SessionManager implements ISessionManager {
 
       managed.stopRequested = true
       managed.wasInterrupted = true
+      managed.turnInterruptReason = AbortReason.Redirect
       const generation = managed.processingGeneration
       this.ensureStopDrainWaiter(managed, generation)
 
@@ -4465,12 +4490,13 @@ export class SessionManager implements ISessionManager {
    *
    * @param sessionId - The session that stopped processing
    * @param reason - Why processing stopped ('complete' | 'interrupted' | 'error')
+   * @param completed - Whether the turn ended with a complete reply
    */
   private async onProcessingStopped(
     sessionId: string,
     reason: 'complete' | 'interrupted' | 'error' | 'timeout',
     generation: number,
-    suggestFollowUp = false,
+    completed = false,
   ): Promise<boolean | undefined> {
     const managed = this.sessions.get(sessionId)
     if (!managed || !managed.isProcessing || managed.processingGeneration !== generation
@@ -4497,7 +4523,6 @@ export class SessionManager implements ISessionManager {
 
       const turnStartFinalMessageId = managed.turnStartFinalMessageId
       managed.turnStartFinalMessageId = undefined
-      managed.turnStartedAt = undefined
 
       // Clear agent control overlay between turns. The session keeps browser
       // ownership (boundSessionId) — only the visual overlay is removed.
@@ -4550,6 +4575,11 @@ export class SessionManager implements ISessionManager {
           this.applyExternalSessionMetadata(managed, pendingHeader)
         }
         while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        // Stop has published its notice by now, so the record can go on it. On Host
+        // exit the turn usually settles here, before shutdown() can write a notice.
+        if (completed) managed.turnInterruptReason = undefined
+        if (managed.turnInterruptReason === AbortReason.AppExit) this.commitShutdownTranscript(managed)
+        this.recordUnfinishedTurn(managed)
         if (!this.failedQueueStops.has(managed)) {
           this.persistSession(managed)
           await this.flushSession(sessionId)
@@ -4572,6 +4602,9 @@ export class SessionManager implements ISessionManager {
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
       managed.drainingStop = false
+      managed.turnStartedAt = undefined
+      managed.turnAgent = undefined
+      managed.turnInterruptReason = undefined
       this.setProcessing(managed, false)
       saved &&= !this.unsavedSessionSnapshots.has(managed)
       const failedStop = this.failedQueueStops.has(managed)
@@ -4608,7 +4641,7 @@ export class SessionManager implements ISessionManager {
           }),
         }, managed.workspace.id)
         managed.pendingTurnMetrics = undefined
-        if (saved && suggestFollowUp && !wasStopped && didReceiveNewFinalOutput && isViewing && !managed.hidden) {
+        if (saved && completed && !wasStopped && didReceiveNewFinalOutput && isViewing && !managed.hidden) {
           const reply = managed.messages.findLast(message => message.id === currentFinalMessageId)
           if (reply?.role === 'assistant' && reply.content.trim()) {
             void this.publishNextMessageSuggestion(managed, generation, reply.id)
@@ -5287,6 +5320,7 @@ export class SessionManager implements ISessionManager {
           existingToolMsg.toolResult = formattedResult
           existingToolMsg.toolStatus = inferredError ? 'error' : 'completed'
           existingToolMsg.isError = inferredError
+          if (event.durationMs !== undefined) existingToolMsg.toolDuration = event.durationMs
           // If message doesn't have parent set, use event's parentToolUseId
           if (!existingToolMsg.parentToolUseId && event.parentToolUseId) {
             existingToolMsg.parentToolUseId = event.parentToolUseId
@@ -5315,6 +5349,7 @@ export class SessionManager implements ISessionManager {
             toolUseId: event.toolUseId,
             toolResult: formattedResult,
             toolStatus: inferredError ? 'error' : 'completed',
+            toolDuration: event.durationMs,
             toolDisplayMeta: fallbackToolDisplayMeta,
             parentToolUseId,
             isError: inferredError,
@@ -5884,6 +5919,7 @@ export class SessionManager implements ISessionManager {
       managed.runtimeEpoch = epoch
       this.ensureStopDrainWaiter(managed, managed.processingGeneration)
       managed.stopRequested = true
+      if (managed.isProcessing) managed.turnInterruptReason ??= AbortReason.AppExit
     }
     const results = await Promise.allSettled([
       Promise.resolve().then(() => this.cleanup()),
@@ -5931,7 +5967,9 @@ export class SessionManager implements ISessionManager {
       role: 'info',
       content: 'Response interrupted',
       timestamp: this.monotonic(),
+      interruptReason: AbortReason.AppExit,
     })
+    this.recordUnfinishedTurn(managed)
     return true
   }
 

@@ -17,7 +17,7 @@
  * and passed to the subprocess during initialization.
  */
 
-import type { AgentEvent, TurnUsage } from '@craft-agent/core/types';
+import type { AgentEvent, ModelCallRecord, TurnUsage } from '@craft-agent/core/types';
 import { formatAttachmentContextForModel, type FileAttachment } from '../utils/files.ts';
 
 import type {
@@ -64,6 +64,11 @@ export { PI_BACKEND_SESSION_TOOL_NAMES } from './pi-agent-transport.ts';
 export class PiAgent extends PiAgentToolHost {
   getCurrentTurnUsage(): TurnUsage | undefined {
     return this.adapter.getTurnUsageSnapshot();
+  }
+
+  /** Stays readable after the subprocess exits, until the next turn starts. */
+  getCurrentTurnModelCalls(): ModelCallRecord[] {
+    return this.adapter.getTurnModelCalls();
   }
 
   // ============================================================

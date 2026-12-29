@@ -973,6 +973,17 @@ describe('PiEventAdapter', () => {
       });
     });
 
+    it('passes the Pi execution time through for completed, failed and file-read tools', () => {
+      const run = (toolCallId: string, command: string, end: object) => {
+        collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId, toolName: 'bash', args: { command } } as any));
+        return collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId, result: 'x', ...end } as any))[0];
+      };
+      expect(run('ok', 'make', { isError: false, durationMs: 1500 })).toMatchObject({ toolName: 'Bash', durationMs: 1500 });
+      expect(run('bad', 'make', { isError: true, durationMs: 0 })).toMatchObject({ isError: true, durationMs: 0 });
+      expect(run('read', 'cat /tmp/a.txt', { isError: false, durationMs: 12 })).toMatchObject({ toolName: 'Read', durationMs: 12 });
+      expect(run('none', 'make', { isError: false })).not.toHaveProperty('durationMs');
+    });
+
     it('should handle string result in tool_execution_end', () => {
       collect(adapter.adaptEvent({ type: 'turn_start' } as any));
       collect(adapter.adaptEvent({
@@ -1709,6 +1720,25 @@ describe('PiEventAdapter', () => {
   // Pi owns compact-and-retry and emits agent_settled after the full lifecycle.
   // The adapter only hides the transient overflow error and projects one final
   // complete event.
+
+  describe('model calls', () => {
+    const report = (call: object) => collect(adapter.adaptEvent({ type: 'model_call', call } as any));
+
+    it('keeps the latest report per call in order, without emitting events', () => {
+      adapter.startTurn();
+      expect(report({ modelCallId: 'a', attempt: 0 })).toEqual([]);
+      report({ modelCallId: 'b', attempt: 0, stopReason: 'toolUse', durationMs: 5 });
+      report({ modelCallId: 'a', attempt: 1, stopReason: 'stop', durationMs: 9 });
+      expect(adapter.getTurnModelCalls()).toEqual([
+        { modelCallId: 'a', attempt: 1, stopReason: 'stop', durationMs: 9 },
+        { modelCallId: 'b', attempt: 0, stopReason: 'toolUse', durationMs: 5 },
+      ]);
+      collect(adapter.adaptEvent({ type: 'agent_settled' } as any));
+      expect(adapter.getTurnModelCalls()).toHaveLength(2);
+      adapter.startTurn();
+      expect(adapter.getTurnModelCalls()).toEqual([]);
+    });
+  });
 
   describe('overflow recovery', () => {
     const overflowMessage = {

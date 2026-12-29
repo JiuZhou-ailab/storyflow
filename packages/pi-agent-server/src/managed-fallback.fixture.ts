@@ -45,6 +45,7 @@ type FixtureOptions = {
     root: string,
   ): InlineExtension;
   extraTools?: string[];
+  onModelCall?: Parameters<typeof createProviderHooks>[0]['onModelCall'];
   maxRetries?: number;
   providerRetries?: number;
   contextWindow?: number;
@@ -187,6 +188,7 @@ export async function fixture(
         extensionFactories: [
           createProviderHooks({
             enable1MContext: false,
+            onModelCall: options.onModelCall,
             fallback: {
               getSession: () => session ?? null,
               getConfig: () => config,
