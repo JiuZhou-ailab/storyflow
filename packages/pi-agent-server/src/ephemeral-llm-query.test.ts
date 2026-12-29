@@ -66,44 +66,6 @@ for (const text of ['not JSON', '{"count":"2"}', '{}']) {
   });
 }
 
-test('accepts schema-valid visible JSON when reasoning consumes the reported length budget', async () => {
-  await fixture(async f => {
-    const result = await queryLlmWithEphemeralPiSession({
-      prompt: 'Extract records',
-      maxTokens: 3000,
-      outputSchema: {
-        type: 'object',
-        properties: { records: { type: 'array', items: { type: 'string' } } },
-        required: ['records'],
-      },
-    }, context(f));
-    expect(result).toMatchObject({
-      status: 'completed',
-      stopReason: 'length',
-      text: '{"records":[]}',
-      maxTokens: 3000,
-    });
-    expect(f.requests[0]!.body.max_tokens ?? f.requests[0]!.body.max_completion_tokens).toBe(3000);
-  }, () => response('{"records":[]}', 'length'));
-});
-
-test('reports schema failure when a length-limited JSON response is actually truncated', async () => {
-  await fixture(async f => {
-    const result = await queryLlmWithEphemeralPiSession({
-      prompt: 'Extract records',
-      maxTokens: 8000,
-      outputSchema: {
-        type: 'object',
-        properties: { records: { type: 'array', items: { type: 'string' } } },
-        required: ['records'],
-      },
-    }, context(f));
-    expect(result).toMatchObject({ status: 'failed', stopReason: 'length', maxTokens: 8000 });
-    expect(result.warning).toContain('schema');
-    expect(f.requests[0]!.body.max_tokens ?? f.requests[0]!.body.max_completion_tokens).toBe(8000);
-  }, () => response('{"records":[', 'length'));
-});
-
 test('explicit long budget is capped by trusted capacity, deadline aborts and disposes query', async () => {
   await fixture(async f => {
     const result = await queryLlmWithEphemeralPiSession({ prompt: 'Long', longOutput: true, maxTokens: 32768, thinkingLevel: 'high' }, context(f));
@@ -232,12 +194,4 @@ test('explicit query output ceiling does not trigger native truncation recovery 
     catalog: [{ id: 'deepseek-v4-flash', name: 'Fixture', contextWindow: 1000000,
       fallbackCapabilities: { maxOutputTokens: 32768, tools: true, structuredOutput: 'prompt' } } as never],
   });
-});
-
-test('reasoning-only successful responses explain why no final answer was returned', async () => {
-  await fixture(async f => {
-    const result = await queryLlmWithEphemeralPiSession({ prompt: 'Extract records' }, context(f));
-    expect(result).toMatchObject({ status: 'incomplete', stopReason: 'stop', text: '' });
-    expect(result.warning).toBe('Model returned reasoning without a final answer.');
-  }, () => response('', 'stop', true));
 });

@@ -180,13 +180,12 @@ export async function queryLlmWithEphemeralPiSession(
       let lastError = '';
       let stopReason: string | undefined;
       let usage: { input?: number; output?: number } | undefined;
-      let hadReasoningOutput = false;
       const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         if (event.type !== 'message_end') return;
         const message = event.message as {
           role?: string;
           model?: string;
-          content?: string | Array<{ type: string; text?: string; thinking?: string }>;
+          content?: string | Array<{ type: string; text?: string }>;
           stopReason?: string;
           usage?: { input?: number; output?: number };
           errorMessage?: string;
@@ -203,11 +202,6 @@ export async function queryLlmWithEphemeralPiSession(
         if (typeof message.content === 'string') {
           result = message.content;
         } else if (Array.isArray(message.content)) {
-          hadReasoningOutput = message.content.some(content =>
-            (content.type === 'thinking' || content.type === 'reasoning')
-            && typeof content.thinking === 'string'
-            && content.thinking.trim().length > 0,
-          );
           result = message.content
             .filter(content => content.type === 'text' && content.text)
             .map(content => content.text!)
@@ -223,11 +217,7 @@ export async function queryLlmWithEphemeralPiSession(
         );
         if (performance.now() >= deadline) throw new Error(timeoutWarning);
         debug(`[queryLlm] Result length: ${result.trim().length}`);
-        // A provider can spend the output budget on hidden reasoning and still
-        // emit a complete visible JSON value. Validate that value even when
-        // finish_reason is `length` instead of discarding it as incomplete.
-        // Truncated or empty output remains incomplete/failed with a reason.
-        if (!lastError && request.outputSchema && result.trim()) {
+        if (!lastError && stopReason !== 'length' && request.outputSchema) {
           try {
             const original = JSON.parse(result);
             if (!Compile(request.outputSchema).Check(original)) throw new Error('JSON schema validation failed');
@@ -235,19 +225,12 @@ export async function queryLlmWithEphemeralPiSession(
             lastError = `Output does not match the declared JSON schema: ${error instanceof Error ? error.message : String(error)}`;
           }
         }
-        const hasVisibleOutput = result.trim().length > 0;
-        const acceptedLengthLimitedSchema = stopReason === 'length' && !!request.outputSchema && hasVisibleOutput;
         const status = context.isCancelled?.() || stopReason === 'aborted' ? 'cancelled' : lastError ? 'failed'
-          : (stopReason === 'length' && !acceptedLengthLimitedSchema) || !hasVisibleOutput ? 'incomplete' : 'completed';
-        const incompleteWarning = stopReason === 'length'
-          ? `Model output reached maxTokens=${effectiveMaxTokens ?? requestedBudget ?? 'unknown'} before a final answer.`
-          : hadReasoningOutput && !result.trim()
-            ? 'Model returned reasoning without a final answer.'
-            : 'Model output is incomplete.';
+          : stopReason === 'length' || !result.trim() ? 'incomplete' : 'completed';
         return { text: result, model: effectiveModel, status, stopReason, requestedThinkingLevel, timeoutMs,
           ...(effectiveMaxTokens !== undefined ? { maxTokens: effectiveMaxTokens } : {}),
           inputTokens: usage?.input, outputTokens: usage?.output,
-          ...(status !== 'completed' ? { warning: lastError || incompleteWarning } : {}),
+          ...(status !== 'completed' ? { warning: lastError || 'Model output is incomplete.' } : {}),
         };
       } catch (error) {
         const warning = error instanceof Error ? error.message : String(error);
