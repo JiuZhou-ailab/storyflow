@@ -712,7 +712,7 @@ export abstract class PiAgentHost {
    * @param request - The query request (prompt, model, systemPrompt, etc.)
    * @returns The model's response text and optional token usage
    */
-  abstract queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult>;
+  abstract queryLlm(request: LLMQueryRequest, origin?: 'call_llm' | 'internal'): Promise<LLMQueryResult>;
 
   /**
    * Pre-execute a call_llm request: resolve attachments, validate model, run query.
@@ -725,7 +725,7 @@ export abstract class PiAgentHost {
       sessionPath,
       validateModel: this.validateCallLlmModel?.bind(this),
     });
-    return this.queryLlm(request);
+    return this.queryLlm(request, 'call_llm');
   }
 
   /**

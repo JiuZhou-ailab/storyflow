@@ -82,6 +82,6 @@ if (Test-Path -LiteralPath $record) { Get-Content -LiteralPath $record -Raw }
 - 恢复后重新打开 Storyflow。若修复版仍在运行，保存工作后在「设置 → 自由对话存储」
   点「重启并重新连接」。核对历史对话和文件后再新建对话。原盘离线时修复版仍能使用项目对话。
 
-正式版默认关闭 `main.log`。查看 `logs/startup.jsonl` 中 `stage=free-conversation-storage` 的记录，
+正式版不写 `main.log`；`logs/diagnostics.jsonl` 只有不含正文的运行记录。查看 `logs/startup.jsonl` 中 `stage=free-conversation-storage` 的记录，
 其中 `code=ENOENT` 和 `syscall=mkdir` 表示创建目录失败，单凭错误码无法确认目标为何不可用。
 构建后用 `bun e2e/core/free-conversation-storage.ts` 验证断盘、设置入口、回执及接回原盘后的历史。

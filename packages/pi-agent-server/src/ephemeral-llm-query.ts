@@ -20,11 +20,12 @@ import { getDefaultSummarizationModel } from '../../shared/src/config/models.ts'
 import { THINKING_TO_PI } from '../../shared/src/agent/backend/pi/constants.ts';
 import type { PiInitMessage } from '../../shared/src/agent/backend/pi/protocol.ts';
 import {
-  LLM_QUERY_TIMEOUT_MS,
+  llmQueryTimeoutMs,
   type LLMQueryRequest,
   type LLMQueryResult,
 } from '../../shared/src/agent/llm-tool.ts';
 import { withTimeout } from '../../shared/src/utils/with-timeout.ts';
+import { observeSessionDiagnostics, type ReportDiagnostic } from './diagnostics.ts';
 import { createProviderHooks } from './provider-hooks.ts';
 import { createSystemPromptOverride } from './system-prompt-override.ts';
 import { resolveChatGptPlanModel, resolvePiModel, isDeniedMiniModelId } from './model-resolution.ts';
@@ -39,6 +40,7 @@ interface EphemeralLlmQueryContext {
   modelRuntime: ModelRuntime;
   preferCustomEndpoint: boolean;
   debug: (message: string) => void;
+  report?: ReportDiagnostic;
 }
 
 const EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS = 5_000;
@@ -88,7 +90,7 @@ export async function queryLlmWithEphemeralPiSession(
   // Sign in with ChatGPT rejects max_output_tokens, so Pi omits it.
   if (plan && request.maxTokens !== undefined) throw new Error('maxTokens is not supported with a ChatGPT subscription');
   const requestedBudget = plan ? undefined : (request.maxTokens ?? (request.longOutput ? 16384 : 8192));
-  const timeoutMs = request.timeoutMs ?? (request.longOutput ? 300000 : LLM_QUERY_TIMEOUT_MS);
+  const timeoutMs = llmQueryTimeoutMs(request);
   if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > MAX_QUERY_OUTPUT_TOKENS)) {
     throw new Error(`maxTokens must be between 1 and ${MAX_QUERY_OUTPUT_TOKENS}`);
   }
@@ -149,7 +151,7 @@ export async function queryLlmWithEphemeralPiSession(
       settingsManager,
       extensionFactories: [
         promptOverride.extension,
-        createProviderHooks({ enable1MContext: config.enable1MContext === true, fallback: { getSession: () => activeSession, getConfig: context.getConfig ?? (() => config), fixedModel: !!request.model, diagnostic: data => debug(JSON.stringify(data)) } }),
+        createProviderHooks({ enable1MContext: config.enable1MContext === true, report: context.report, fallback: { getSession: () => activeSession, getConfig: context.getConfig ?? (() => config), fixedModel: !!request.model, diagnostic: data => debug(JSON.stringify(data)) } }),
       ],
       noExtensions: true,
       noSkills: true,
@@ -184,6 +186,7 @@ export async function queryLlmWithEphemeralPiSession(
     try {
       activeSession = session;
       context.activeSessions?.add(session);
+      if (context.report) observeSessionDiagnostics(session, context.report);
       await session.bindExtensions({});
       if (context.isCancelled?.()) return { text: '', status: 'cancelled', model: piModel.id, stopReason: 'aborted' };
       const remainingMs = deadline - performance.now();

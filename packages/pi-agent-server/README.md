@@ -6,6 +6,7 @@ The release artifact is a Bun compiled binary so Pi's native virtual-module load
 
 - `patches/` — Version-pinned Bun patches for upstream Pi protocol defects.
 - `src/index.ts` — JSONL process boundary and persistent parent AgentSession lifecycle.
+- `src/diagnostics.ts` — Content-free tool, retry and compaction records; the field whitelist lives in `packages/shared/src/agent/backend/pi/diagnostics.ts`.
 - `src/ephemeral-llm-query.ts` — Disposable Pi queries with explicit budgets, deadlines, schema validation and output integrity.
 - `src/primary-session.ts` — Primary Pi AgentSession construction, resources, Extensions, tools, and resume/branch setup.
 - `src/pi-model-runtime.ts` — Pi provider credentials, custom endpoint registration, and model resolution.

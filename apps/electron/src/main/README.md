@@ -17,6 +17,7 @@ Electron main-process shell: app startup, native windows, IPC registration, auth
 - `feedback.ts` - Feedback issue submission adapter.
 - `diagnostic-bundle.ts` - Assembles the size-limited files and manifest of a diagnostic bundle.
 - `diagnostic-redaction.ts` - Masks credentials and user directories in diagnostic bundle records.
+- `diagnostic-log.ts` - Always-on, content-free diagnostics log: whitelisted agent events plus the call sites of warn/error logs.
 - `entry.ts` - Minimal loader with native diagnostics for module initialization failures.
 - `index.ts` - Main-process bootstrap with preflight data ownership and shared Host teardown.
 - `logger.ts` - Main-process logging setup.
@@ -27,6 +28,7 @@ Electron main-process shell: app startup, native windows, IPC registration, auth
 - `platform.ts` - Electron implementation of shared platform services.
 - `power-manager.ts` - Power and sleep integration.
 - `quit-coordinator.ts` - Idempotent cleanup and updater-safe quit sequencing.
+- `rotating-log.ts` - Size-limited append with numbered backups, shared by the diagnostics and messaging logs.
 - `runtime-paths.ts` - Packaged/dev runtime resource path resolver.
 - `shell-env.ts` - User shell environment loader.
 - `skills-market-client.ts` - Authenticated catalog reads and Skill publication without renderer token exposure. Catalog requests are coalesced and ordinary reads reuse results for 30 seconds. Refresh bypasses result reuse, all catalog and detail network reads bypass HTTP caching, and auth changes and publication invalidate prior catalog reads.

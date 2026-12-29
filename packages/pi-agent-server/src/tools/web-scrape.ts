@@ -4,6 +4,7 @@
 
 import { Type } from '@sinclair/typebox';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { WEB_SCRAPE_TIMEOUT_MS } from './timeouts.ts';
 
 const TOOL_BROKER_URL_ENV = 'STORYFLOW_TOOL_BROKER_URL';
 const TOOL_BROKER_TOKEN_ENV = 'STORYFLOW_TOOL_BROKER_TOKEN';
@@ -39,7 +40,7 @@ export function createWebScrapeTool(): ToolDefinition<typeof schema> {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ url }),
-          signal: AbortSignal.timeout(75_000),
+          signal: AbortSignal.timeout(WEB_SCRAPE_TIMEOUT_MS),
         });
         if (!response.ok) throw new Error(`Managed webpage extraction failed (HTTP ${response.status})`);
 

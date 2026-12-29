@@ -3,6 +3,7 @@
 // pos: Provider-neutral client of the host-owned Managed Tool Operation
 
 import type { WebSearchProvider, WebSearchResult } from './types.ts'
+import { WEB_SEARCH_TIMEOUT_MS } from '../timeouts.ts'
 
 const TOOL_BROKER_URL_ENV = 'STORYFLOW_TOOL_BROKER_URL'
 const TOOL_BROKER_TOKEN_ENV = 'STORYFLOW_TOOL_BROKER_TOKEN'
@@ -28,7 +29,7 @@ export class ManagedSearchProvider implements WebSearchProvider {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ query, count }),
-      signal: AbortSignal.timeout(40_000),
+      signal: AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS),
     })
     if (!response.ok) {
       throw new Error(`Managed web search failed (HTTP ${response.status})`)
