@@ -56,6 +56,7 @@ function createFullMessage(): Message {
     }],
     isStreaming: false,
     isPending: false,
+    subagentProgress: { step: 2, currentTool: 'Bash', filesWritten: 1, startedAt: 1700000000000 },
     isIntermediate: false,
     turnId: 'turn-abc',
     canBranch: false,
@@ -225,6 +226,7 @@ describe('messageToStored/storedToMessage round-trip', () => {
     // These are intentionally transient — NOT persisted
     expect(stored).not.toHaveProperty('isStreaming')
     expect(stored).not.toHaveProperty('isPending')
+    expect(stored).not.toHaveProperty('subagentProgress')
 
     // infoLevel IS persisted for info-message severity restoration after reload
     expect(stored.infoLevel).toBe(msg.infoLevel)

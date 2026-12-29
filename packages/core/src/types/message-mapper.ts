@@ -6,9 +6,10 @@ import type { Message, StoredMessage } from './message.ts';
  * Excludes transient runtime-only fields:
  * - isStreaming
  * - isPending
+ * - subagentProgress
  */
 export function messageToStored(msg: Message): StoredMessage {
-  const { role, isStreaming, isPending, ...rest } = msg;
+  const { role, isStreaming, isPending, subagentProgress, ...rest } = msg;
   return { ...rest, type: role } as StoredMessage;
 }
 

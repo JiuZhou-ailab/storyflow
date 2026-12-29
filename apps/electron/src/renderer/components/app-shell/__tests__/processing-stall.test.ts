@@ -64,6 +64,17 @@ describe('processing-stall detection', () => {
     ])
     expect(sigTaskProgressNext).not.toBe(sigTaskProgress)
 
+    const subagentSignatures = [
+      { step: 1, filesWritten: 0, startedAt: 1200 },
+      { step: 1, filesWritten: 0, startedAt: 1200, currentTool: 'Write' },
+      { step: 1, filesWritten: 1, startedAt: 1200, currentTool: 'Write' },
+      { step: 2, filesWritten: 1, startedAt: 1200, currentTool: 'Write' },
+    ].map(subagentProgress => getProcessingProgressSignature(session, [
+      ...baseMessages,
+      { id: 't1', role: 'tool', content: '', toolName: 'subagent', toolUseId: 'tu-1', toolStatus: 'executing', subagentProgress, timestamp: 1200 },
+    ]))
+    expect(new Set(subagentSignatures).size).toBe(4)
+
     const sigStatus = getProcessingProgressSignature(
       makeSession({ currentStatus: { message: 'Retrying...', statusType: 'retrying' } }),
       baseMessages,

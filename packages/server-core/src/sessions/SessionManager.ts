@@ -5535,6 +5535,14 @@ export class SessionManager implements ISessionManager {
         this.recordTypedError(managed, typedError)
         break
 
+      case 'subagent_progress': {
+        // Kept in memory so a reloaded window shows the current step; messageToStored drops it.
+        const subagentMessage = managed.messages.find(m => m.toolUseId === event.toolUseId)
+        if (subagentMessage) subagentMessage.subagentProgress = event.progress
+        this.sendEvent({ ...event, sessionId }, workspaceId)
+        break
+      }
+
       case 'task_backgrounded':
       case 'task_progress':
         managed.activeBackgroundTasks ??= new Map()

@@ -33,6 +33,7 @@ export type {
   MessageRole,
   ToolStatus,
   ToolDisplayMeta,
+  SubagentProgress,
   AttachmentType,
   AttachmentRepresentationKind,
   AttachmentRepresentation,

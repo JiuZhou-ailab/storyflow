@@ -11,6 +11,7 @@ The release artifact is a Bun compiled binary so Pi's native virtual-module load
 - `src/pi-model-runtime.ts` — Pi provider credentials, custom endpoint registration, and model resolution.
 - `src/pi-tool-runtime.ts` — Pi Extension permission hooks, Host capability proxying, large-result handling, and product rewind handshake.
 - `src/subagent-tool.ts` — built-in ephemeral Subagent Run with Host-enforced capability profiles.
+- `src/subagent-run-monitor.ts` — Subagent Run progress updates and the idle/total time limits.
 - `src/project-resource-loader.ts` — Pi-native resource/package discovery plus Storyflow compatibility paths.
 - `src/system-prompt-override.ts` — Stable product prompt policy plus process-local replay of per-user context snapshots through Pi's native hooks.
 - `src/print-system-prompt.ts` — Safe runtime prompt snapshot without executing user Extensions.

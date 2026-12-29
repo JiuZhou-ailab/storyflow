@@ -368,6 +368,9 @@ export interface TaskProgressEvent {
   turnId?: string
 }
 
+/** Live step of a foreground subagent */
+export type SubagentProgressEvent = Extract<SessionEvent, { type: 'subagent_progress' }>
+
 /**
  * Task completed event - background task finished execution
  * Updates the tool message status and result when a background task completes.
@@ -519,6 +522,7 @@ export type AgentEvent =
   | TaskBackgroundedEvent
   | ShellBackgroundedEvent
   | TaskProgressEvent
+  | SubagentProgressEvent
   | TaskCompletedEvent
   | UserMessageEvent
   | MessageAnnotationsUpdatedEvent

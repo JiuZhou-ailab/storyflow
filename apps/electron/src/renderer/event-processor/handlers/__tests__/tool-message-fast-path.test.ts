@@ -6,6 +6,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
   handleShellBackgrounded,
+  handleSubagentProgress,
   handleTaskBackgrounded,
   handleTaskCompleted,
   handleTaskProgress,
@@ -170,6 +171,20 @@ describe('tool message hot path', () => {
     }
 
     expect(handleTaskProgress(state, event)).toBe(state)
+  })
+
+  it('replaces subagent progress on its own tool message and ignores unknown tools', () => {
+    const state = makeState([
+      { id: 'tool-1', role: 'tool', content: '', timestamp: 1, toolUseId: 'tool-1', toolName: 'subagent', toolStatus: 'executing' },
+      { id: 'tool-2', role: 'tool', content: '', timestamp: 2, toolUseId: 'tool-2', toolName: 'subagent', toolStatus: 'executing' },
+    ])
+    const progress = { step: 2, currentTool: 'Bash', filesWritten: 1, startedAt: 10 }
+
+    const next = handleSubagentProgress(state, { type: 'subagent_progress', sessionId: 'session-1', toolUseId: 'tool-1', progress })
+
+    expect(next.session.messages[0]).toMatchObject({ toolStatus: 'executing', subagentProgress: progress })
+    expect(next.session.messages[1]).toBe(state.session.messages[1])
+    expect(handleSubagentProgress(state, { type: 'subagent_progress', sessionId: 'session-1', toolUseId: 'missing', progress })).toBe(state)
   })
 
   it('keeps the original state for duplicate tool result data', () => {
