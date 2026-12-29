@@ -127,6 +127,8 @@ try {
   const shows = async (name: string, parts: string[], readFor = 0) => {
     await waitFor(live, `${JSON.stringify(parts)}.every(part => ${rows}.includes(part))`, 20_000, `${name}: ${parts.join(', ')}`)
       .catch(async error => { throw new Error(`${error.message}; showing: ${await visible()}`) })
+    // The transcript fades out towards its bottom edge, and the row must stay above that.
+    await waitFor(live, `${indicator}.closest('[data-radix-scroll-area-viewport]').getBoundingClientRect().bottom - ${indicator}.getBoundingClientRect().bottom >= 24`, 5_000, `${name}: the row is clear of the bottom fade`)
     await sleep(readFor)
     const row = await visible()
     for (const part of parts) assert.ok(row.includes(part), `${name} should still show "${part}", got "${row}"`)

@@ -1217,6 +1217,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (content) {
       resizeObserver.observe(content)
     }
+    // A permission prompt shrinks the viewport, which would leave the last row under the bottom fade.
+    resizeObserver.observe(viewport)
 
     return () => {
       resizeObserver.disconnect()
