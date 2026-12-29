@@ -21,6 +21,7 @@ import {
   type PiSubagentTaskResult,
   type PiSubagentUsage,
 } from '../../shared/src/agent/backend/pi/subagent-contract.ts';
+import { createBashTimeoutExtension } from './bash-tool.ts';
 
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'] as const;
 const WORKSPACE_WRITE_TOOLS = [...READ_ONLY_TOOLS, 'edit', 'write', 'bash'] as const;
@@ -217,6 +218,7 @@ export function createSubagentExtension(
             extensionFactories: [
               ...(options.createProviderHooks ? [options.createProviderHooks(() => session)] : []),
               options.createSessionHooks(hookContext),
+              createBashTimeoutExtension(options.cwd),
             ],
             noExtensions: true,
             noSkills: true,

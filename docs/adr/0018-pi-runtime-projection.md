@@ -2,7 +2,7 @@
 
 状态：Accepted
 日期：2026-08-04
-修订：2026-08-16、2026-08-31、2026-09-23
+修订：2026-08-16、2026-08-31、2026-09-23、2026-12-29
 
 ## 背景
 
@@ -62,8 +62,12 @@ Agent runtime。产品必须投影 Pi 的公共契约，而不是镜像 Pi 的�
 - Storyflow Source 激活只改变下一轮可用 capability。它不得中断当前 Pi turn、发出自动重试
   effect，或重放原始用户消息；当前工具调用按现有授权结果完成或失败。
 - Pi 内置 read/bash/edit/grep/find/ls 使用 SDK 原生实现。Storyflow 工具和权限通过 Pi 官方
-  registry/Extension hooks 注入；唯一内置覆盖是 create-only write 数据安全契约，防止无损恢复
-  之前覆盖已有文件。
+  registry/Extension hooks 注入；内置覆盖只有两项，执行仍委托 SDK 原生实现：
+  - create-only write 数据安全契约，防止无损恢复之前覆盖已有文件。
+  - bash 超时契约（#690）：Pi 的 `timeout` 没有默认值，一条卡住的命令会占住整轮，因此缺省
+    300 秒、上限 3600 秒，并在超时结果里说明原因。它以 inline Extension 注册，主会话与
+    Subagent Run 共用；用户 Extension 自带的 `bash`（沙箱、SSH 等）仍然优先，不经 `customTools`
+    顶替。Pi 提供可配置的默认超时后移除。
 - 工具同名覆盖是 Pi 的职责，不是 Storyflow 的。`createAgentSession` 保证 `customTools`
   对同名 Extension 工具的优先权（0.84.4 起已验证）；Storyflow 不维护保留工具名列表、
   包级 denylist 或加载期冲突断言。全局 Extension 与产品工具重名时静默由产品工具胜出，
