@@ -145,6 +145,20 @@ describe('diagnostic bundle contents', () => {
     expect(entry.bytes).toBeLessThanOrEqual(limits.fileBytes)
     expect(manifest.files.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0)).toBeLessThanOrEqual(limits.totalBytes)
   })
+
+  it('stays within both limits when the session header alone exceeds them', async () => {
+    const messages = Array.from({ length: 200 }, (_, index) => ({ id: `m${index}`, type: 'user', content: `第${index}段` }))
+    const limits = { fileBytes: 2_000, totalBytes: 4_000 }
+    const { files, manifest } = await unpack(source({ transcript: jsonl({ id: '261230-fake-session', name: '长'.repeat(7_000) }, ...messages) }), true, limits)
+    const kept = files['session.jsonl']!.trim().split('\n').map(line => JSON.parse(line))
+    const entry = manifest.files.find((item: { name: string }) => item.name === 'session.jsonl')
+    // The oversized header is dropped and counted; the newest messages still use the budget.
+    expect(kept.at(-1).id).toBe('m199')
+    expect(entry).toMatchObject({ status: 'truncated', bytes: Buffer.byteLength(files['session.jsonl']!), droppedLines: 201 - kept.length })
+    expect(JSON.parse(files['session-outline.jsonl']!.split('\n')[0]!)).toMatchObject({ type: 'session', id: '261230-fake-session' })
+    for (const item of manifest.files) expect(item.bytes).toBeLessThanOrEqual(limits.fileBytes)
+    expect(manifest.files.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0)).toBeLessThanOrEqual(limits.totalBytes)
+  })
 })
 
 describe('diagnostic redaction', () => {
@@ -166,6 +180,23 @@ describe('diagnostic redaction', () => {
     expect(redact(`before ${key} after`)).toBe('before [REDACTED] after')
   })
 
+  it.each([
+    ['PEM headers', '\n', 'RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF||'],
+    ['CRLF line breaks', '\r\n', 'RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: DES-EDE3-CBC,0123456789ABCDEF||'],
+    ['escaped line breaks', '\\n', 'EC PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF||'],
+    ['lines joined by spaces', ' ', 'RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED|DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF||'],
+    ['PGP armor headers', '\n', 'PGP PRIVATE KEY BLOCK', 'Version: GnuPG v2|Comment: laptop key||'],
+  ])('masks an unclosed key body behind its headers: %s', (_name, eol, label, headers) => {
+    const lines = (text: string) => text.replaceAll('|', eol)
+    const key = lines(`${fake('-----', 'BEGIN ')}${label}-----|${headers}${SECRETS.keyMaterial}|${SECRETS.keyMaterial}`)
+    expect(redact(`before ${key}${lines('|level: info, retry 2|done')}`)).toBe(`before [REDACTED]${lines('|level: info, retry 2|done')}`)
+  })
+
+  it('keeps the log when an unclosed key has headers but no body', () => {
+    const log = '\nProc-Type: 4,ENCRYPTED\nerror: unexpected end of file\nInvalidKeyFormatException at line 2'
+    expect(redact(`${pem('BEGIN')}${log}`)).toBe(`[REDACTED]${log}`)
+  })
+
   it('finds credentials behind escaped line breaks in text that is not valid JSON', () => {
     expect(redact(`HTTP 200 {"log":"first\\n${SECRETS.platformKey} done"}`)).toBe('HTTP 200 {"log":"first\\n[REDACTED] done"}')
   })
@@ -182,6 +213,7 @@ describe('diagnostic redaction', () => {
   it('stays fast on long runs of backslashes, slashes and unclosed key markers', () => {
     const started = performance.now()
     for (const part of ['\\', '\\n', '/Users/', pem('BEGIN')]) redact(part.repeat(200_000 / part.length))
+    for (const part of ['\nProc-Type: 4,ENCRYPTED', '\nComment: ', ' ', '\\']) redact(pem('BEGIN') + part.repeat(200_000 / part.length))
     expect(performance.now() - started).toBeLessThan(2_000)
   })
 

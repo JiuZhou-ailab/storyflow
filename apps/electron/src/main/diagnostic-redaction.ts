@@ -18,6 +18,8 @@ const RAW_BASE64 = /^[A-Za-z0-9+/=_-]{1024,}$/
 const ESCAPED_BREAK = /((?<!\\)\\+[nrt])/
 
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,10}-----/g
+/** Encrypted PEM keys (RFC 1421) and PGP armor (RFC 4880) put header lines between the marker and the key. */
+const PRIVATE_KEY_HEADERS = /(?:(?:\\+[nr]|\s)*(?:(?:Proc-Type|DEK-Info):[ \t]*[^\s\\]+|(?:Version|Comment|MessageID|Hash|Charset):[^\r\n\\]*))*/y
 const PRIVATE_KEY_BODY = /(?:(?:\\+[nr]|\s)*[A-Za-z0-9+/=]{16,})+/y
 /** Longer than any real key, so one unclosed marker cannot reach far into the text. */
 const PRIVATE_KEY_WINDOW = 16 * 1024
@@ -44,7 +46,9 @@ function redactPrivateKeys(text: string): string {
       end = start + closing.index + closing[0].length
     } else {
       // Without its own END marker only key material goes; the rest of the log must survive.
-      PRIVATE_KEY_BODY.lastIndex = start
+      PRIVATE_KEY_HEADERS.lastIndex = start
+      PRIVATE_KEY_HEADERS.test(text)
+      PRIVATE_KEY_BODY.lastIndex = PRIVATE_KEY_HEADERS.lastIndex
       if (PRIVATE_KEY_BODY.test(text)) end = PRIVATE_KEY_BODY.lastIndex
     }
     pieces.push(text.slice(copied, match.index), MASK)

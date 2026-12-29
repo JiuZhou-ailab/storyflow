@@ -145,23 +145,26 @@ export async function buildDiagnosticBundle(
     name: DiagnosticBundleEntry['name'],
     candidates: string[] | undefined,
     convert: (line: string, index: number) => unknown,
-    /** Written before the kept lines and never dropped. */
+    /** Written before the kept lines; dropped only when it exceeds the limit on its own. */
     head = '',
   ): Promise<void> {
     if (!candidates) {
       entries.push({ name, status: 'missing', bytes: 0 })
       return
     }
-    const headBytes = Buffer.byteLength(head)
-    const kept = await keepNewest(candidates, Math.min(limits.fileBytes, remaining) - headBytes, convert)
+    const limit = Math.min(limits.fileBytes, remaining)
+    const keptHead = Buffer.byteLength(head) <= limit ? head : ''
+    const headBytes = Buffer.byteLength(keptHead)
+    const kept = await keepNewest(candidates, limit - headBytes, convert)
     const bytes = headBytes + kept.bytes
+    const droppedLines = kept.droppedLines + (keptHead === head ? 0 : 1)
     remaining -= bytes
-    files[name] = head + kept.text
+    files[name] = keptHead + kept.text
     entries.push({
       name,
-      status: kept.droppedLines ? 'truncated' : 'included',
+      status: droppedLines ? 'truncated' : 'included',
       bytes,
-      ...(kept.droppedLines ? { droppedLines: kept.droppedLines } : {}),
+      ...(droppedLines ? { droppedLines } : {}),
       ...(kept.invalidLines ? { invalidLines: kept.invalidLines } : {}),
     })
   }
