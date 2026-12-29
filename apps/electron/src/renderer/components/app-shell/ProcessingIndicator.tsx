@@ -63,8 +63,8 @@ export function ProcessingIndicator({ activity, turnStartedAt }: ProcessingIndic
   })
   const announcement = view.announcement ? t(view.announcement.key, view.announcement.params) : label
   const hint = view.hint && t(view.hint.key)
+  const elapsed = view.elapsedMs !== undefined && view.elapsedMs >= 1_000 && formatDuration(view.elapsedMs, t)
   const details = [
-    view.elapsedMs !== undefined && view.elapsedMs >= 1_000 && formatDuration(view.elapsedMs, t),
     view.otherTools > 0 && t('chat.turnActivity.moreTools', { number: view.otherTools }),
     view.turnElapsedMs !== undefined
       && t('chat.turnActivity.turnTotal', { duration: formatDuration(view.turnElapsedMs, t) }),
@@ -88,6 +88,7 @@ export function ProcessingIndicator({ activity, turnStartedAt }: ProcessingIndic
             transition={{ duration: 0.15, ease: 'easeInOut' }}
           >
             {label}
+            {elapsed && <span className="ml-1 tabular-nums">· {elapsed}</span>}
             {details.map((detail, index) => (
               <span key={index} className="ml-1 tabular-nums text-muted-foreground/60">· {detail}</span>
             ))}
