@@ -116,25 +116,47 @@ describe('model stream diagnostics', () => {
     {
       api: 'anthropic-messages', path: '/v1/messages', model: 'claude-opus-5-5', stop: 'end_turn',
       start: [
-        { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0,
+          cache_read_input_tokens: 4, cache_creation_input_tokens: 3 } } },
+        { type: 'content_block_start', content_block: { type: 'thinking', thinking: 'pri' } },
+        { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'vate' } },
+        { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'private' } },
+        { type: 'content_block_start', content_block: { type: 'tool_use', id: 'private', name: 'private', input: {} } },
         { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'private' } },
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'private字' } },
       ],
-      end: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
-        { type: 'message_stop' }],
+      end: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' },
+        usage: { output_tokens: 2, output_tokens_details: { thinking_tokens: 1 } } }, { type: 'message_stop' }],
+      cacheWrite: 3,
     },
     {
       api: 'openai-responses', path: '/v1/responses', model: 'gpt-5.5', stop: 'completed',
-      start: [{ type: 'response.function_call_arguments.delta', delta: 'private' },
+      start: [{ type: 'response.output_item.added', item: { type: 'reasoning' } },
+        { type: 'response.reasoning_summary_text.delta', delta: 'pri' },
+        { type: 'response.reasoning_text.delta', delta: 'vate' },
+        { type: 'response.reasoning_summary_text.done', text: 'private' },
+        { type: 'response.output_item.added', item: { type: 'function_call', name: 'private' } },
+        { type: 'response.function_call_arguments.delta', delta: 'private' },
+        { type: 'response.output_item.done', item: { type: 'function_call', name: 'private', arguments: 'private' } },
         { type: 'response.output_text.delta', delta: 'private字' }],
       end: [{ type: 'response.output_text.done', text: 'private字' },
-        { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 2 } } }],
+        { type: 'response.completed', response: {
+          output: [{ type: 'reasoning', summary: [{ text: 'private' }] }, { type: 'function_call', arguments: 'private' }],
+          usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 4, cache_write_tokens: 3 },
+            output_tokens: 2, output_tokens_details: { reasoning_tokens: 1 } },
+        } }],
+      cacheWrite: 3,
     },
     {
       api: 'openai-completions', path: '/v1/chat/completions', model: 'deepseek-v4-pro', stop: 'stop',
-      start: [{ choices: [{ delta: { content: 'private字', reasoning_content: 'private', tool_calls: ['private'] } }] }],
+      start: [{ choices: [{ delta: { content: '', reasoning_content: 'private', reasoning: 'private' } }] },
+        { choices: [{ delta: { tool_calls: ['private', { index: 0, id: 'private', function: { name: 'private', arguments: '' } }] } }] },
+        { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'private' } }] } }] },
+        { choices: [{ delta: { content: 'private字', reasoning_content: null } }] }],
       end: [{ choices: [{ delta: {}, finish_reason: 'stop' }] },
-        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } }, '[DONE]'],
+        { choices: [], usage: { prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: 3 },
+          completion_tokens: 2, completion_tokens_details: { reasoning_tokens: 1 } } }, '[DONE]'],
+      cacheWrite: 3,
     },
     {
       api: 'google-generative-ai', path: '/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse',
@@ -142,7 +164,8 @@ describe('model stream diagnostics', () => {
       start: [{ candidates: [{ content: { parts: [
         { text: 'private', thought: true }, { functionCall: { args: 'private' } }, { text: 'private字' },
       ] } }] }],
-      end: [{ candidates: [{ finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } }],
+      end: [{ candidates: [{ finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2,
+        thoughtsTokenCount: 1, cachedContentTokenCount: 4 } }],
     },
   ]
 
@@ -151,7 +174,7 @@ describe('model stream diagnostics', () => {
       'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n').join(''))
   }
 
-  for (const { api, path, model, start, end, stop } of samples) {
+  for (const { api, path, model, start, end, stop, cacheWrite } of samples) {
     it.each(['completed', 'upstream_interrupted', 'client_disconnected', 'abort', 'truncated'])(
       api + ' emits one sanitized stream_end on %s', async outcome => {
         const token = await signTestJwt(CURRENT_MODEL_SECRET)
@@ -199,21 +222,18 @@ describe('model stream diagnostics', () => {
           expect(log.mock.calls).toHaveLength(2)
           const summary = log.mock.calls[1]?.[0]
           expect(summary).toMatchObject({
-            ...context, phase: 'stream_end', text_length: 8,
+            ...context, phase: 'stream_end', text_length: 8, reasoning_length: 7, tool_call_count: 1,
             end_reason: outcome === 'truncated' ? 'upstream_interrupted'
               : outcome === 'abort' ? 'client_disconnected' : outcome,
             stop_reason: outcome === 'completed' ? stop : null,
           })
-          expect(summary.first_text_ms).toBeGreaterThanOrEqual(0)
+          expect(summary.first_content_ms).toBeGreaterThanOrEqual(0)
+          expect(summary.first_text_ms).toBeGreaterThanOrEqual(summary.first_content_ms)
           expect(summary.duration_ms).toBeGreaterThanOrEqual(summary.first_text_ms)
-          if (outcome === 'completed') {
-            expect(summary).toMatchObject({ input_tokens: 10, output_tokens: 2 })
-          } else if (api === 'anthropic-messages') {
-            expect(summary).toMatchObject({ input_tokens: 10, output_tokens: 0 })
-          } else {
-            expect(summary).not.toHaveProperty('input_tokens')
-            expect(summary).not.toHaveProperty('output_tokens')
-          }
+          const cache = { cache_read_tokens: 4, ...(cacheWrite && { cache_write_tokens: cacheWrite }) }
+          expect(Object.fromEntries(Object.entries(summary).filter(([key]) => key.endsWith('_tokens')))).toEqual(
+            outcome === 'completed' ? { input_tokens: 10, output_tokens: 2, reasoning_tokens: 1, ...cache }
+              : api === 'anthropic-messages' ? { input_tokens: 10, output_tokens: 0, ...cache } : {})
           if (api !== 'anthropic-messages') expect(summary).not.toHaveProperty('events')
           const logs = JSON.stringify(log.mock.calls)
           for (const secret of ['private', token, makeEnv().NEWAPI_API_KEY]) expect(logs).not.toContain(secret)
@@ -222,6 +242,110 @@ describe('model stream diagnostics', () => {
         }
       })
   }
+
+  async function summarize(api: Parameters<typeof observeModelStream>[1]['api'], events: unknown[]) {
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await observeModelStream(new Response(sse(events), { headers }), { api, model: 'test' }, Date.now()).text()
+      expect(log.mock.calls).toHaveLength(1)
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+      return log.mock.calls[0]?.[0]
+    } finally {
+      log.mockRestore()
+    }
+  }
+
+  it.each([
+    ['anthropic-messages', { type: 'message_start', message: {} },
+      { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'private' } }, 7],
+    ['anthropic-messages', { type: 'content_block_start', content_block: { type: 'text', text: '' } },
+      { type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } }, 0],
+    ['anthropic-messages', { type: 'ping' },
+      { type: 'content_block_start', content_block: { type: 'redacted_thinking', data: 'private' } }, 0],
+    ['openai-responses', { type: 'response.created' },
+      { type: 'response.reasoning_summary_text.delta', delta: 'private' }, 7],
+    ['openai-responses', { type: 'response.output_item.added', item: { type: 'message' } },
+      { type: 'response.output_item.added', item: { type: 'reasoning', encrypted_content: 'private' } }, 0],
+    ['openai-completions', { choices: [{ delta: { role: 'assistant', content: '', reasoning_content: '' } }] },
+      { choices: [{ delta: { content: null, reasoning_content: 'private' } }] }, 7],
+    ['google-generative-ai', { candidates: [{ content: { parts: [{ text: '' }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'private', thought: true }] } }] }, 7],
+  ] as const)('separates a thinking-only %s stream from a stalled one (%#)', async (api, idle, thinking, length) => {
+    const source = new TransformStream<Uint8Array, Uint8Array>()
+    const writer = source.writable.getWriter()
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    const now = spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const reader = observeModelStream(new Response(source.readable, { headers }), { api, model: 'test' }, 1000)
+        .body!.getReader()
+      for (const [at, event] of [[1005, idle], [1020, thinking], [1030, thinking]] as const) {
+        now.mockReturnValue(at)
+        void writer.write(sse([event]))
+        await reader.read()
+      }
+      await reader.cancel()
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        end_reason: 'client_disconnected', first_content_ms: 20, first_text_ms: null,
+        text_length: 0, reasoning_length: length * 2, tool_call_count: 0,
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally {
+      now.mockRestore()
+      log.mockRestore()
+    }
+  })
+
+  it('reports null first content when a stream carries only metadata', async () => {
+    for (const [api, event] of [
+      ['anthropic-messages', { type: 'content_block_start', content_block: { type: 'text', text: '' } }],
+      ['openai-responses', { type: 'response.in_progress' }],
+      ['openai-completions', { choices: [{ delta: { role: 'assistant', content: '' } }] }],
+      ['google-generative-ai', { candidates: [{ content: { parts: [] } }] }],
+    ] as const) {
+      expect(await summarize(api, [event]), api).toMatchObject({
+        first_content_ms: null, first_text_ms: null, reasoning_length: 0, tool_call_count: 0,
+      })
+    }
+  })
+
+  it('counts each tool call once and caps the count', async () => {
+    const chat = (...tool_calls: unknown[]) => ({ choices: [{ delta: { tool_calls } }] })
+    const call = { type: 'response.output_item.added', item: { type: 'custom_tool_call' } }
+    const block = { type: 'content_block_start', content_block: { type: 'tool_use' } }
+    const many = Array.from({ length: 101 }, (_, index) => index)
+    for (const [api, events, expected] of [
+      ['openai-completions', [chat({ index: 0, id: 'private-a' }, { index: 1, id: 'private-b' }),
+        chat({ index: 0 }), chat({ index: 1, id: 'private-b' }), chat(null, {})], 2],
+      ['openai-completions', [chat({ id: 'private-a' }), chat({ id: 'private-a' }), chat({ id: 'private-b' })], 2],
+      ['openai-completions', many.map(index => chat({ index })), 100],
+      ['openai-responses', [call, { ...call, type: 'response.output_item.done' }, call,
+        { type: 'response.output_item.added', item: { type: 'web_search_call' } }], 2],
+      ['openai-responses', many.map(() => call), 100],
+      ['anthropic-messages', many.map(() => block), 100],
+    ] as const) {
+      expect(await summarize(api, [...events])).toMatchObject({ tool_call_count: expected, first_text_ms: null })
+    }
+  })
+
+  it('reads alternative Chat usage fields and omits invalid counts', async () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 2 }
+    for (const [counts, expected] of [
+      [{ prompt_cache_hit_tokens: 4, reasoning_tokens: 1 }, { cache_read_tokens: 4, reasoning_tokens: 1 }],
+      [{ cached_tokens: 0, completion_tokens_details: { reasoning_tokens: 0 } }, { cache_read_tokens: 0, reasoning_tokens: 0 }],
+      [{ cached_tokens: 'private', reasoning_tokens: -1, prompt_tokens_details: { cache_write_tokens: 1.5 } }, {}],
+      [{ prompt_tokens_details: null, completion_tokens_details: null }, {}],
+    ] as const) {
+      const summary = await summarize('openai-completions', [{ choices: [], usage: { ...usage, ...counts } }])
+      expect(Object.fromEntries(Object.entries(summary).filter(([key]) => key.endsWith('_tokens'))))
+        .toEqual({ input_tokens: 10, output_tokens: 2, ...expected })
+    }
+  })
+
+  it('counts a Responses refusal as content without adding text', async () => {
+    const summary = await summarize('openai-responses', [{ type: 'response.refusal.delta', delta: 'private' }])
+    expect(summary).toMatchObject({ first_text_ms: null, text_length: 0, reasoning_length: 0 })
+    expect(summary.first_content_ms).toBeGreaterThanOrEqual(0)
+  })
 
   it('measures from headers through usage registration, ignores invalid IDs and sanitizes in-band failures', async () => {
     const token = await signTestJwt(CURRENT_MODEL_SECRET, { sid: 'session-1' })
@@ -246,7 +370,7 @@ describe('model stream diagnostics', () => {
       const summary = log.mock.calls[1]?.[0]
       expect(summary).toMatchObject({
         phase: 'stream_end', end_reason: 'upstream_interrupted', stop_reason: 'failed',
-        duration_ms: 30, first_text_ms: 30, text_length: 7,
+        duration_ms: 30, first_content_ms: 30, first_text_ms: 30, text_length: 7,
       })
       expect(summary).not.toHaveProperty('input_tokens')
       expect(summary).not.toHaveProperty('output_tokens')
@@ -321,7 +445,9 @@ describe('model stream diagnostics', () => {
       const bytes = new TextEncoder().encode(JSON.stringify(event))
       const result = observeModelStream(new Response(bytes, { headers: jsonHeaders }), gemini, Date.now())
       await result.arrayBuffer()
-      expect(log.mock.calls[0]?.[0]).toMatchObject({ gemini_thought_parts: 100, gemini_thought_chars: 1_000_000, gemini_tool_call_count: 0 })
+      expect(log.mock.calls[0]?.[0]).toMatchObject({
+        gemini_thought_parts: 100, gemini_thought_chars: 1_000_000, gemini_tool_call_count: 0, reasoning_length: 1_010_000,
+      })
     } finally {
       log.mockRestore()
     }
