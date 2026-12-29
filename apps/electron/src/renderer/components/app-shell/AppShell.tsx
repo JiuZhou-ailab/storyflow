@@ -189,6 +189,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { PanelHeader } from "./PanelHeader"
 import { SendToWorkspaceDialog } from "./SendToWorkspaceDialog"
 import { MessagingDialogHost } from "@/components/messaging/MessagingDialogHost"
+import { DiagnosticBundleDialog } from "@/components/diagnostics/DiagnosticBundleDialog"
 import { EditPopover, getEditConfig } from "@/components/ui/EditPopover"
 import { GLOBAL_SETTINGS_SUBPAGES, SettingsDialog } from "@/pages/settings/SettingsNavigator"
 import {
@@ -4869,6 +4870,7 @@ function AppShellContent({
       {/* Messaging dialogs (pairing-code + WA connect) — driven by messagingDialogAtom.
           Mounted here so they survive context-menu / dropdown close. */}
       <MessagingDialogHost />
+      <DiagnosticBundleDialog />
       <FirstRunTour />
 
     </AppShellProvider>

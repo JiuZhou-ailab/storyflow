@@ -15,10 +15,12 @@
  * Provides only essential session actions:
  * - Existing share links and revocation
  * - Rename
+ * - Diagnostic bundle export (desktop only)
  * - Archive / Unarchive
  * - Delete
  */
 
+import { useSetAtom } from 'jotai'
 import { useTranslation } from "react-i18next"
 import {
   Archive,
@@ -26,10 +28,12 @@ import {
   Trash2,
   Pencil,
   CloudUpload,
+  FileArchive,
 } from 'lucide-react'
 import { useMenuComponents } from '@/components/ui/menu-context'
 import { ShareMenuItems } from './SessionMenuParts'
 import type { SessionMeta } from '@/atoms/sessions'
+import { canExportDiagnosticBundle, diagnosticBundleRequestAtom } from '@/atoms/diagnostic-bundle'
 
 export interface SessionMenuProps {
   /** Session data — display state is derived from this */
@@ -52,6 +56,7 @@ export function SessionMenu({
   onDelete,
 }: SessionMenuProps) {
   const { t } = useTranslation()
+  const exportDiagnosticBundle = useSetAtom(diagnosticBundleRequestAtom)
 
   const sessionId = item.id
   const isArchived = item.isArchived ?? false
@@ -79,6 +84,13 @@ export function SessionMenu({
         <Pencil className="h-3.5 w-3.5" />
         <span className="flex-1">{t("common.rename")}</span>
       </MenuItem>
+
+      {canExportDiagnosticBundle() && (
+        <MenuItem onClick={() => exportDiagnosticBundle({ sessionId })}>
+          <FileArchive className="h-3.5 w-3.5" />
+          <span className="flex-1">{t("diagnosticBundle.title")}</span>
+        </MenuItem>
+      )}
 
       {!isArchived ? (
         <MenuItem onClick={onArchive}>
