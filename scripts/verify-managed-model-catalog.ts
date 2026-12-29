@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { SignJWT } from 'jose'
 import { RELEASE_MODEL_CANARY_AUDIENCE, RELEASE_MODEL_CANARY_HEADER, releaseModelCanaryTokenHash } from '../packages/shared/src/auth/release-model-canary'
 import { MANAGED_MODEL_CATALOG, type ManagedModelDefinition } from '../packages/shared/src/config/managed-model-catalog'
+import { MODEL_THINKING_FORMATS } from '../packages/shared/src/config/models'
 
 const THINKING_LEVEL_KEYS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const MODEL_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'])
@@ -31,6 +32,9 @@ function validateDesktopModel(entry: unknown): asserts entry is Record<string, u
     || Object.entries(thinking).some(([key, value]) =>
       !THINKING_LEVEL_KEYS.has(key) || (typeof value !== 'string' && value !== null)))) {
     throw new Error(`Invalid thinking level map: ${entry.id}`)
+  }
+  if (entry.thinking_format !== undefined && !(MODEL_THINKING_FORMATS as readonly unknown[]).includes(entry.thinking_format)) {
+    throw new Error(`Invalid thinking format: ${entry.id}`)
   }
   const fallback = entry.fallback_capabilities
   if (fallback !== undefined && (!isRecord(fallback)
@@ -67,6 +71,7 @@ export function verifyManagedModelCatalog(body: unknown, expectedModels: readonl
       || !Number.isSafeInteger(actual.context_window) || Number(actual.context_window) <= 0
       || actual.supports_thinking !== expected.supportsThinking || actual.supports_images !== expected.supportsImages
       || (expected.thinkingLevelMap !== undefined && !isDeepStrictEqual(actual.thinking_level_map, expected.thinkingLevelMap))
+      || actual.thinking_format !== expected.thinkingFormat
       || (expected.fallbackCapabilities !== undefined && !isDeepStrictEqual(actual.fallback_capabilities, expected.fallbackCapabilities))) {
       failures.push(`Incompatible managed release model: ${expected.id}`)
     }

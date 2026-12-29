@@ -2,7 +2,7 @@
 // output: Normalized model definitions plus provider/auth routing decisions for Pi.
 // pos: Shared, side-effect-free policy for registering and authenticating custom endpoint models.
 
-import type { CustomEndpointModelConfig, ModelDefinition, ModelThinkingLevelMap } from '../../shared/src/config/models.ts'
+import type { CustomEndpointModelConfig, ModelDefinition, ModelThinkingFormat, ModelThinkingLevelMap } from '../../shared/src/config/models.ts'
 
 export type CustomEndpointInput = 'text' | 'image'
 
@@ -15,6 +15,7 @@ export interface CustomEndpointModelOverrides {
   supportsImages?: boolean
   supportsThinking?: boolean
   thinkingLevelMap?: ModelThinkingLevelMap
+  thinkingFormat?: ModelThinkingFormat
   fallbackCapabilities?: ModelDefinition['fallbackCapabilities']
 }
 
@@ -94,9 +95,21 @@ export function normalizeCustomEndpointModelEntry(model: CustomEndpointModelConf
     ...(model.supportsImages !== undefined ? { supportsImages: model.supportsImages } : {}),
     ...(model.supportsThinking !== undefined ? { supportsThinking: model.supportsThinking } : {}),
     ...(model.thinkingLevelMap !== undefined ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    ...(model.thinkingFormat !== undefined ? { thinkingFormat: model.thinkingFormat } : {}),
     ...(model.fallbackCapabilities !== undefined ? { fallbackCapabilities: model.fallbackCapabilities } : {}),
   }
 }
+
+/**
+ * Pi's own DeepSeek detection (provider `deepseek` or a deepseek.com URL) never matches a relay,
+ * so a declared format restores the same compat: `off` sends `thinking: {type: "disabled"}`, other
+ * levels send `enabled` plus the mapped `reasoning_effort`, and replayed assistant turns carry
+ * `reasoning_content` as DeepSeek thinking mode requires after tool calls.
+ */
+const DEEPSEEK_THINKING_COMPAT = {
+  thinkingFormat: 'deepseek',
+  requiresReasoningContentOnAssistantMessages: true,
+} as const
 
 /**
  * Build a synthetic model definition for a custom endpoint.
@@ -119,6 +132,7 @@ export function buildCustomEndpointModelDef(
     ...(overrides?.thinkingLevelMap !== undefined
       ? { thinkingLevelMap: overrides.thinkingLevelMap }
       : {}),
+    ...(overrides?.thinkingFormat === 'deepseek' ? { compat: { ...DEEPSEEK_THINKING_COMPAT } } : {}),
     input,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: overrides?.contextWindow ?? 131_072,

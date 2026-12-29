@@ -571,23 +571,22 @@ export function modelSupportsThinkingLevel(
     && entry.thinkingLevelMap?.[level] !== null;
 }
 
-/** Mirror Pi's nearest-level clamp so persisted effort and the model menu stay aligned. */
+/**
+ * Mirror Pi's `clampThinkingLevel` order (requested, then higher, then lower) so persisted effort,
+ * the model menu and the request agree. A nearest-first search diverges on maps with interior gaps:
+ * DeepSeek V4 Pro (`low: null`) would resolve `low` to `off` and silently disable thinking.
+ */
 export function resolveModelThinkingLevel(
   connection: Pick<LlmConnection, 'providerType' | 'models'>,
   modelId: string,
   level: ThinkingLevel,
 ): ThinkingLevel | undefined {
-  if (modelSupportsThinkingLevel(connection, modelId, level)) return level;
-
-  const selectedIndex = THINKING_LEVEL_IDS.indexOf(level);
-  for (let distance = 1; distance < THINKING_LEVEL_IDS.length; distance++) {
-    const lower = THINKING_LEVEL_IDS[selectedIndex - distance];
-    if (lower && modelSupportsThinkingLevel(connection, modelId, lower)) return lower;
-
-    const upper = THINKING_LEVEL_IDS[selectedIndex + distance];
-    if (upper && modelSupportsThinkingLevel(connection, modelId, upper)) return upper;
-  }
-  return undefined;
+  // Pi falls back to the lowest available level for an unknown input; start the upward scan at off.
+  const selectedIndex = Math.max(0, THINKING_LEVEL_IDS.indexOf(level));
+  return [
+    ...THINKING_LEVEL_IDS.slice(selectedIndex),
+    ...THINKING_LEVEL_IDS.slice(0, selectedIndex).reverse(),
+  ].find(candidate => modelSupportsThinkingLevel(connection, modelId, candidate));
 }
 
 /**

@@ -20,10 +20,12 @@ import type {
   LlmConnection,
   CustomEndpointApi,
   ModelDefinition,
+  ModelThinkingFormat,
   ModelThinkingLevelMap,
 } from '@craft-agent/shared/config'
 import type { CredentialManager } from '@craft-agent/shared/credentials'
 import {
+  MODEL_THINKING_FORMATS,
   getLlmConnections,
   getLlmConnection,
   updateLlmConnection,
@@ -109,6 +111,14 @@ function parseManagedThinkingLevelMap(value: unknown): ModelThinkingLevelMap | u
   return result as ModelThinkingLevelMap
 }
 
+function parseManagedThinkingFormat(value: unknown): ModelThinkingFormat | undefined {
+  if (value === undefined) return undefined
+  if (!(MODEL_THINKING_FORMATS as readonly unknown[]).includes(value)) {
+    throw new Error('Managed model catalog has an invalid thinking format')
+  }
+  return value as ModelThinkingFormat
+}
+
 function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
     throw new Error('Managed model catalog contains an invalid model')
@@ -123,6 +133,7 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     context_window: contextWindow,
     supports_thinking: supportsThinking,
     thinking_level_map: thinkingLevelMap,
+    thinking_format: thinkingFormat,
     supports_images: supportsImages,
     fallback_capabilities: fallbackCapabilities,
     pricing,
@@ -154,6 +165,7 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
   }
 
   const parsedThinkingLevelMap = parseManagedThinkingLevelMap(thinkingLevelMap)
+  const parsedThinkingFormat = parseManagedThinkingFormat(thinkingFormat)
   let parsedFallbackCapabilities: ModelDefinition['fallbackCapabilities']
   if (fallbackCapabilities !== undefined) {
     if (!fallbackCapabilities || typeof fallbackCapabilities !== 'object' || Array.isArray(fallbackCapabilities)) {
@@ -184,6 +196,7 @@ function parseManagedModelDefinition(item: unknown): ManagedGatewayModel {
     contextWindow,
     supportsThinking,
     ...(parsedThinkingLevelMap ? { thinkingLevelMap: parsedThinkingLevelMap } : {}),
+    ...(parsedThinkingFormat ? { thinkingFormat: parsedThinkingFormat } : {}),
     supportsImages,
     ...(parsedFallbackCapabilities ? { fallbackCapabilities: parsedFallbackCapabilities } : {}),
     ...(parsedPricing ? { pricing: parsedPricing } : {}),

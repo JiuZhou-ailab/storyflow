@@ -12,11 +12,37 @@ export interface ManagedModelDefinition extends ModelDefinition {
   minimumCatalogVersion?: number;
 }
 
-export const MANAGED_MODEL_CATALOG_VERSION = '3';
+export const MANAGED_MODEL_CATALOG_VERSION = '4';
+
+/** v4 clients forward `thinkingFormat` to Pi; older desktops would ignore it. */
+export const THINKING_FORMAT_CATALOG_VERSION = 4;
 
 export function getManagedModelCatalogVersion(header: string | null): number {
-  if (header === MANAGED_MODEL_CATALOG_VERSION) return 3;
-  return header === '2' ? 2 : 1;
+  return header === '2' || header === '3' || header === MANAGED_MODEL_CATALOG_VERSION ? Number(header) : 1;
+}
+
+/**
+ * The record a desktop speaking `catalogVersion` receives. A client older than v4 cannot emit a
+ * declared thinking dialect, so advertising thinking would expose levels it cannot honour (`off`
+ * would still send nothing). Those clients keep the legacy no-thinking declaration unchanged.
+ */
+export function projectManagedModelForCatalogVersion(
+  model: ManagedModelDefinition,
+  catalogVersion: number,
+): ManagedModelDefinition {
+  if (!model.thinkingFormat || catalogVersion >= THINKING_FORMAT_CATALOG_VERSION) return model;
+  const { thinkingLevelMap: _thinkingLevelMap, thinkingFormat: _thinkingFormat, ...legacy } = model;
+  return { ...legacy, supportsThinking: false };
+}
+
+/** Entries visible to one negotiated catalog version, projected to what that client can use. */
+export function managedModelsForCatalogVersion(
+  models: readonly ManagedModelDefinition[],
+  catalogVersion: number,
+): ManagedModelDefinition[] {
+  return models
+    .filter(model => (model.minimumCatalogVersion ?? 1) <= catalogVersion)
+    .map(model => projectManagedModelForCatalogVersion(model, catalogVersion));
 }
 
 /**
@@ -26,6 +52,16 @@ export function getManagedModelCatalogVersion(header: string | null): number {
  * Integer arithmetic keeps the result exact. Rationale: docs/model-fallback-qa.md.
  */
 const OUTPUT_HEADROOM_PERCENT = 90;
+
+/**
+ * Managed DeepSeek is relayed (gateway → NewAPI → Volcengine Ark), so Pi cannot detect the
+ * DeepSeek thinking dialect from provider/baseUrl and `off` used to leave the upstream default
+ * thinking on (#682). Level maps copy Pi 1.7.0's vendor metadata
+ * (pi-ai/dist/providers/data/deepseek.json); `xhigh: null` is explicit because Storyflow's level
+ * menu treats an omitted level as supported while Pi treats omitted xhigh/max as unsupported.
+ * `off` must stay non-null: Pi only sends `thinking: {type: "disabled"}` when it is not null.
+ */
+const DEEPSEEK_THINKING = { supportsThinking: true, thinkingFormat: 'deepseek' } as const;
 
 function withOutputHeadroom(documentedMaxOutputTokens: number): NonNullable<ModelDefinition['fallbackCapabilities']> {
   return {
@@ -321,7 +357,15 @@ const DEPLOYED_MANAGED_MODEL_DEFINITIONS: readonly ManagedModelDefinition[] = [
     description: '',
     provider: 'pi',
     contextWindow: 1_000_000,
-    supportsThinking: false,
+    ...DEEPSEEK_THINKING,
+    thinkingLevelMap: {
+      minimal: null,
+      low: null,
+      medium: null,
+      high: 'high',
+      xhigh: null,
+      max: 'max',
+    },
     supportsImages: false,
     api: 'openai-completions',
   },
@@ -333,7 +377,15 @@ const DEPLOYED_MANAGED_MODEL_DEFINITIONS: readonly ManagedModelDefinition[] = [
     description: '',
     provider: 'pi',
     contextWindow: 1_000_000,
-    supportsThinking: false,
+    ...DEEPSEEK_THINKING,
+    thinkingLevelMap: {
+      minimal: null,
+      low: 'low',
+      medium: null,
+      high: 'high',
+      xhigh: null,
+      max: 'max',
+    },
     supportsImages: false,
     api: 'openai-completions',
   },

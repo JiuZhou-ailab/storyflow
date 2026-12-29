@@ -3,6 +3,8 @@
 // pos: Shared model capability policy tests
 
 import { describe, expect, it } from 'bun:test'
+import { clampThinkingLevel } from '@earendil-works/pi-ai'
+import { THINKING_LEVEL_IDS } from '../../agent/thinking-levels.ts'
 import {
   modelSupportsThinking,
   modelSupportsThinkingLevel,
@@ -65,6 +67,24 @@ describe('model thinking levels', () => {
   it('resolves an unsupported persisted level to the nearest supported level', () => {
     expect(resolveModelThinkingLevel(managedConnection, 'gpt-5.6-sol', 'max')).toBe('max')
     expect(resolveModelThinkingLevel(managedConnection, 'gpt-5.6-luna', 'max')).toBe('xhigh')
+  })
+
+  it('resolves DeepSeek levels as Pi clamps them and never turns a thinking level into off', () => {
+    const catalog = cloneManagedModelCatalog('openai-completions').filter(model => model.shortName === 'DeepSeek')
+    const deepseekConnection = connection('pi_compat', catalog)
+    for (const model of catalog) {
+      expect(modelSupportsThinkingLevel(deepseekConnection, model.id, 'off')).toBe(true)
+      for (const level of THINKING_LEVEL_IDS) {
+        const resolved = resolveModelThinkingLevel(deepseekConnection, model.id, level)
+        expect<string | undefined>(resolved).toBe(clampThinkingLevel({ reasoning: true, thinkingLevelMap: model.thinkingLevelMap } as never, level))
+        if (level !== 'off') expect(resolved).not.toBe('off')
+      }
+    }
+    const pro = catalog.find(model => model.name === 'DeepSeek V4 Pro')!
+    const flash = catalog.find(model => model.name === 'DeepSeek V4.1 Flash')!
+    // A nearest-first search returned `off` and `low` here, unlike the request Pi actually sends.
+    expect(resolveModelThinkingLevel(deepseekConnection, pro.id, 'low')).toBe('high')
+    expect(resolveModelThinkingLevel(deepseekConnection, flash.id, 'medium')).toBe('high')
   })
 
   it('exposes supported Gemini thinking levels without offering invalid 3.8 minimal mode', () => {
