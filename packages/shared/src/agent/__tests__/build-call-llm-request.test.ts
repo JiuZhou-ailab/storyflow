@@ -10,7 +10,7 @@
  * and the validateModel callback hook.
  */
 import { describe, it, expect } from 'bun:test';
-import { buildCallLlmRequest } from '../llm-tool.ts';
+import { buildCallLlmRequest, processAttachment } from '../llm-tool.ts';
 import { join } from 'path';
 import { writeFileSync, rmSync } from 'fs';
 
@@ -74,6 +74,22 @@ describe('buildCallLlmRequest()', () => {
     expect(result.temperature).toBe(0.5);
   });
 
+  it('keeps a custom schema when extraction format is also requested', async () => {
+    const schema = {
+      type: 'object',
+      properties: { records: { type: 'array', items: { type: 'string' } } },
+      required: ['records'],
+    };
+    const result = await buildCallLlmRequest(
+      { prompt: 'Extract records', outputFormat: 'extraction', outputSchema: schema, maxTokens: 3000 },
+      { backendName: 'Test' },
+    );
+    expect(result.outputSchema).toEqual(schema);
+    expect(result.systemPrompt).toContain('"records"');
+    expect(result.systemPrompt).not.toContain('"key_points"');
+    expect(result.maxTokens).toBe(3000);
+  });
+
   // --- Attachments ---
 
   it('processes text file attachments', async () => {
@@ -84,6 +100,30 @@ describe('buildCallLlmRequest()', () => {
     expect(result.prompt).toContain('<file path="test.ts">');
     expect(result.prompt).toContain('const x = 1;');
     expect(result.prompt).toContain('Summarize');
+  });
+
+  it('reads a Windows-style absolute path without resolving it under the session directory', async () => {
+    // On POSIX, backslashes are ordinary filename characters. On Windows,
+    // create the file with the native path and send its backslash form.
+    const nativePath = process.platform === 'win32'
+      ? join(TMP_DIR, 'windows-fragment.txt')
+      : 'C:\\storyflow-call-llm-fragment.txt';
+    const windowsPath = process.platform === 'win32'
+      ? nativePath.replaceAll('/', '\\')
+      : nativePath;
+    writeFileSync(nativePath, 'line one\nline two\nline three\n');
+    try {
+      const result = await processAttachment(
+        { path: windowsPath, startLine: 2, endLine: 2 },
+        0,
+        '/definitely-different-session-directory',
+      );
+      expect(result).toMatchObject({ type: 'text', filename: 'storyflow-call-llm-fragment.txt' });
+      expect(result.type === 'text' ? result.content : '').toContain('line two');
+      expect(result.type === 'text' ? result.content : '').not.toContain('line one');
+    } finally {
+      rmSync(nativePath, { force: true });
+    }
   });
 
   it('rejects image attachments', async () => {

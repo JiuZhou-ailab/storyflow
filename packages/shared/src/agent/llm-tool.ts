@@ -316,6 +316,20 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
+/**
+ * Check both path syntaxes. Agent requests can be produced on a different
+ * platform from the host that executes them, so node:path's platform default
+ * alone is not sufficient for a Windows drive or UNC path.
+ */
+function isAbsoluteAttachmentPath(filePath: string): boolean {
+  return path.isAbsolute(filePath) || path.win32.isAbsolute(filePath);
+}
+
+function attachmentBasename(filePath: string): string {
+  // Windows paths use backslashes even when they are received by a POSIX host.
+  return filePath.replaceAll('\\', '/').split('/').pop() || filePath;
+}
+
 // ============================================================================
 // HELPER: CHECK IF CONTENT APPEARS TO BE BINARY
 // Binary files often contain null bytes - check first chunk
@@ -360,18 +374,18 @@ export async function processAttachment(
 
   let { path: filePath, startLine, endLine } = attachment;
 
-  // Resolve relative paths against basePath (session directory)
-  if (basePath && filePath && !path.isAbsolute(filePath) && !filePath.startsWith('~')) {
-    filePath = path.resolve(basePath, filePath);
-  }
-  const filename = filePath.split('/').pop() || filePath;
-  const safeFilename = escapeXml(filename); // Escape for use in XML-like tags
-
-  // --- Validate path exists and is a file ---
   if (!filePath || typeof filePath !== 'string') {
     return { type: 'error', message: `Attachment ${index + 1}: Invalid path (got ${typeof filePath})` };
   }
 
+  // Resolve relative paths against basePath (session directory)
+  if (basePath && filePath && !isAbsoluteAttachmentPath(filePath) && !filePath.startsWith('~')) {
+    filePath = path.resolve(basePath, filePath);
+  }
+  const filename = attachmentBasename(filePath);
+  const safeFilename = escapeXml(filename); // Escape for use in XML-like tags
+
+  // --- Validate path exists and is a file ---
   if (!existsSync(filePath)) {
     return { type: 'error', message: `Attachment ${index + 1}: File not found: ${filePath}` };
   }
