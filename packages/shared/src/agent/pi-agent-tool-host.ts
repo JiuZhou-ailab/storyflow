@@ -48,7 +48,7 @@ import { isLocalMcpEnabled } from '../workspaces/storage.ts';
 // ============================================================
 
 import { prepareLlmOutputFile } from './llm-output-file.ts';
-import type { LLMQueryResult } from './llm-tool.ts';
+import { formatLlmQueryFailure, type LLMQueryResult } from './llm-tool.ts';
 import { PiAgentTransport } from './pi-agent-transport.ts';
 
 export abstract class PiAgentToolHost extends PiAgentTransport {
@@ -482,7 +482,7 @@ export abstract class PiAgentToolHost extends PiAgentTransport {
         try {
           const result = await this.preExecuteCallLlm(args);
           return { content: result.status && result.status !== 'completed'
-            ? JSON.stringify(result) : result.text || '(Model returned empty response)',
+            ? formatLlmQueryFailure(result) : result.text || '(Model returned empty response)',
             isError: !!result.status && result.status !== 'completed' };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);

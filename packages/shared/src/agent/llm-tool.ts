@@ -69,6 +69,19 @@ export interface LLMQueryResult {
   warning?: string;
 }
 
+/** Render a failed or incomplete query for both the model and the user. */
+export function formatLlmQueryFailure(result: LLMQueryResult): string {
+  const status = result.status ?? 'failed';
+  const reason = result.warning?.trim() || result.stopReason || 'The model did not return a complete response.';
+  const context = [
+    result.model ? `model=${result.model}` : undefined,
+    result.timeoutMs !== undefined ? `timeout=${result.timeoutMs}ms` : undefined,
+  ].filter((value): value is string => Boolean(value));
+  const suffix = context.length > 0 ? ` (${context.join(', ')})` : '';
+  const partial = result.text.trim() ? `\nPartial output:\n${result.text}` : '';
+  return `call_llm ${status}: ${reason}${suffix}${partial}`;
+}
+
 /**
  * Unified timeout for secondary LLM calls (call_llm and mini-completion flows).
  * Keep this consistent across backends to avoid model-specific timeout behavior.

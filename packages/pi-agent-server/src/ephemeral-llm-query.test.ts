@@ -3,7 +3,7 @@
 // pos: call_llm public query boundary for spec #43
 import { expect, test } from 'bun:test';
 import { fixture, protocolCompletion } from './managed-fallback.fixture.ts';
-import { queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
+import { disposeEphemeralLlmSession, queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
 
 function response(text: string, reason = 'stop', thinkingOnly = false) {
   const chunk = (delta: object, finish_reason: string | null) => ({
@@ -80,6 +80,17 @@ test('explicit long budget is capped by trusted capacity, deadline aborts and di
     expect(activeSessions.size).toBe(0);
     expect(f.requests).toHaveLength(1);
   }, async () => { await Bun.sleep(100); return response('late'); });
+});
+
+test('stalled provider cleanup is bounded after the query deadline', async () => {
+  let disposed = false;
+  const started = performance.now();
+  await disposeEphemeralLlmSession({
+    dispose() { disposed = true; },
+    abort() { return new Promise<void>(() => {}); },
+  } as any, () => {}, 10);
+  expect(disposed).toBe(true);
+  expect(performance.now() - started).toBeLessThan(1000);
 });
 
 test('two episodes have isolated Model Input and independent create-only outputs', async () => {
