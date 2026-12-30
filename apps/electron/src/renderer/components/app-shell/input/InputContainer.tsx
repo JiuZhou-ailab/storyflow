@@ -128,9 +128,11 @@ export function InputContainer({
     }
   }, [contentKey, isTransitioning])
 
-  // Track isProcessing changes in compact mode - animate height collapse/expand
+  // Track isProcessing changes in compact mode - animate height collapse/expand.
+  // FreeFormInput reports the new height from a layout effect; opening the animation
+  // window in the same phase batches both updates, otherwise the height snaps (#720).
   const prevIsProcessingRef = React.useRef(isProcessing)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (compactMode && prevIsProcessingRef.current !== isProcessing) {
       prevIsProcessingRef.current = isProcessing
       setIsAnimating(true)
@@ -221,8 +223,9 @@ export function InputContainer({
         ease: TRANSITION_EASE
       })
     } else {
-      // Instant update - no animation
-      heightMotionValue.set(targetHeight)
+      // Instant update - no animation. set() would leave a running animation alive,
+      // and its next frame would overwrite this height with the older target (#720).
+      heightMotionValue.jump(targetHeight)
       prevAnimatedHeightRef.current = targetHeight
     }
   }, [targetHeight, shouldAnimateHeight, heightMotionValue])
