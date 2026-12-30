@@ -1,0 +1,127 @@
+# input: Branch source and the release signing credentials
+# output: Signing, notarization and package checks in the log; nothing is uploaded or released
+# pos: One-off trial for #702, generated from release.yml; removed after the run
+name: Trial sign arm64 on Intel
+'on':
+  push:
+    branches:
+      - agent/702
+    paths:
+      - .github/workflows/trial-sign-arm64.yml
+permissions:
+  contents: read
+concurrency:
+  group: trial-sign-arm64
+  cancel-in-progress: false
+jobs:
+  sign:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      MAC_ARCH: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate What's New
+        env:
+          RELEASE_TAG: v0.26.14
+        run: |
+          version="${RELEASE_TAG#v}"
+          bun run release:whats-new -- \
+            --version="$version" \
+            --curated-notes="apps/electron/resources/release-notes/$version.md"
+      - name: Build macOS artifacts
+        run: |
+          if [[ "${{ env.MAC_ARCH }}" == "arm64" ]]; then sw_vers; xcodebuild -version; fi
+          bun run electron:dist:mac -- --arch=${{ env.MAC_ARCH }}
+        env:
+          CRAFT_REQUIRE_MAC_SIGNING: '1'
+          CRAFT_SKIP_INSTALL: '1'
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          CRAFT_MACOS_NOTARIZE_ATTEMPTS: '3'
+          CRAFT_MACOS_NOTARIZE_RETRY_DELAY_SECONDS: '60'
+          CRAFT_CLIENT_AUTH_REQUIRED: 'true'
+          CRAFT_CLIENT_AUTH_BROKER_URL: ${{ vars.CRAFT_CLIENT_AUTH_BROKER_URL }}
+          CRAFT_CLIENT_FEISHU_APP_ID: ${{ vars.CRAFT_CLIENT_FEISHU_APP_ID }}
+          CRAFT_CLIENT_NEON_AUTH_BASE_URL: ${{ vars.CRAFT_CLIENT_NEON_AUTH_BASE_URL }}
+          CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
+          CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
+      - name: Verify macOS signing and notarization
+        run: |
+          set -euo pipefail
+          app_dir="apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app"
+          dmg_file="apps/electron/release/Storyflow-${{ env.MAC_ARCH }}.dmg"
+          zip_file="apps/electron/release/Storyflow-${{ env.MAC_ARCH }}.zip"
+          codesign --verify --deep --strict --verbose=2 "$app_dir"
+          spctl --assess --type execute --verbose=4 "$app_dir"
+          xcrun stapler validate "$app_dir"
+          test -f "$dmg_file"
+          test -f "$zip_file"
+      - name: Annotate macOS update manifest
+        run: |
+          set -euo pipefail
+          manifest="apps/electron/release/latest-mac.yml"
+          python3 scripts/merge-macos-update-manifests.py \
+            "$manifest.tmp" \
+            "${{ env.MAC_ARCH }}=$manifest"
+          mv "$manifest.tmp" "$manifest"
+          cp "$manifest" "apps/electron/release/latest-mac-${{ env.MAC_ARCH }}.yml"
+      - name: Verify macOS package content and size budgets
+        run: bun run electron:package:verify -- --platform=darwin --arch=${{ env.MAC_ARCH }}
+      - name: Re-check the finished DMG and ZIP from the outside
+        run: |
+          set -euo pipefail
+          cd apps/electron/release
+          work=$(mktemp -d)
+          spctl --assess --type open --context context:primary-signature --verbose=4 Storyflow-arm64.dmg
+          xcrun stapler validate Storyflow-arm64.dmg
+          hdiutil attach -nobrowse -readonly -mountpoint "$work/mnt" Storyflow-arm64.dmg >/dev/null
+          mkdir "$work/dmg" "$work/zip" "$work/published"
+          ditto "$work/mnt/Storyflow.app" "$work/dmg/Storyflow.app"
+          hdiutil detach "$work/mnt" >/dev/null
+          ditto -x -k Storyflow-arm64.zip "$work/zip"
+          cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+          requirement() { codesign -d -r- "$1" 2>/dev/null; }
+          for from in dmg zip; do
+            app="$work/$from/Storyflow.app"
+            codesign --verify --deep --strict "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+            xcrun stapler validate "$app"
+            test "$(lipo -archs "$app/Contents/MacOS/Storyflow")" = arm64
+          done
+          test -n "$(cdhash "$work/dmg/Storyflow.app")"
+          test "$(cdhash "$work/dmg/Storyflow.app")" = "$(cdhash "$work/zip/Storyflow.app")"
+          echo "PASS: DMG and ZIP hold the same signed app"
+          # The updater only accepts an app that meets the installed version's designated requirement.
+          curl -fsSL -o "$work/published.zip" "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.26.13/Storyflow-arm64.zip"
+          ditto -x -k "$work/published.zip" "$work/published"
+          test -n "$(requirement "$work/published/Storyflow.app")"
+          test "$(requirement "$work/dmg/Storyflow.app")" = "$(requirement "$work/published/Storyflow.app")"
+          echo "PASS: same signing requirement as the published v0.26.13"
+          {
+            echo "### arm64 signed and notarized on $(uname -m)"
+            echo '```'
+            shasum -a 256 Storyflow-arm64.dmg Storyflow-arm64.zip
+            jq -c '{platform, arch, machO: (.machO | length)}' package-report-darwin-arm64.json
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
