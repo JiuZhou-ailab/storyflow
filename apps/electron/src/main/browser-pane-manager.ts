@@ -204,6 +204,8 @@ type BrowserInstance = BrowserSurface & {
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
   humanTakeover: boolean
+  /** Control was returned, but the AI has not continued yet. Closing this page withdraws the return. */
+  takeoverReturnPending: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -442,6 +444,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       lastAction: null,
       agentControl: null,
       humanTakeover: false,
+      takeoverReturnPending: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -521,6 +524,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           this.pendingAgentControls.delete(command.sessionId)
         }
         this.instances.set(instance.id, instance)
+        this.followSelectedReturnPage(command.sessionId)
         this.pendingSidebarSessions.delete(command.sessionId)
         this.resolveSidebarWaiters(command.sessionId, instance.id)
         if (instance.agentControl) this.reapplyAgentControlVisual(instance)
@@ -2377,7 +2381,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     this.destroyingIds.delete(instance.id)
-    if (instance.humanTakeover && instance.ownerSessionId) {
+    if ((instance.humanTakeover || instance.takeoverReturnPending) && instance.ownerSessionId) {
       void this.humanTakeoverHandler?.(instance.ownerSessionId, false, { resume: false })
     }
     if (instance.ownerSessionId) {
@@ -2739,7 +2743,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (instance.guest) instance.guest.send({ type: 'takeover', active })
       this.emitStateChange(instance)
     }
+    if (active) this.setTakeoverReturnPending(sessionId, false)
     await this.humanTakeoverHandler?.(sessionId, active)
+  }
+
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void {
+    // Only the page browser tools will use waits; closing another tab must not withdraw the return.
+    // A stopped turn has already unbound its pages, so boundSessionId cannot identify it.
+    const page = pending ? this.getSidebarForSession(sessionId) : undefined
+    for (const instance of this.instances.values()) {
+      const next = instance === page
+      if (instance.ownerSessionId !== sessionId || instance.takeoverReturnPending === next) continue
+      instance.takeoverReturnPending = next
+      instance.guest?.send({ type: 'return-pending', active: next })
+    }
+  }
+
+  /** Browser tools use the selected page, so a tab switch moves the wait along with it. */
+  private followSelectedReturnPage(sessionId: string): void {
+    const waiting = Array.from(this.instances.values()).find(i => i.takeoverReturnPending && i.ownerSessionId === sessionId)
+    // Closing the selected tab selects its neighbour without deselecting the closed one, and that sync
+    // can arrive before the page is destroyed. Moving the wait then would lose the withdrawal.
+    if (!waiting || waiting.guest?.selected) return
+    this.setTakeoverReturnPending(sessionId, true)
   }
 
   isHumanTakeoverActive(sessionId: string): boolean {
