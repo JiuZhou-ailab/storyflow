@@ -27,12 +27,16 @@ const pages: Record<string, string> = {
     <iframe id="pay" style="width:200px;height:60px;border:0"></iframe>
     <script>
       window.hits = []
+      window.released = false
       function hit(name) { hits.push(name) }
-      addEventListener('message', event => hit(event.data))
+      addEventListener('message', event => event.data === 'released' ? released = true : hit(event.data))
+      // The guard lets this event through. The click follows in the same task, so a timer runs after both.
+      addEventListener('pointerup', () => setTimeout(() => { released = true }), true)
       host.attachShadow({ mode: 'open' }).innerHTML = '<button onclick="hit(\\'shadow\\')">发送</button>'
       pay.src = location.origin.replace(location.port, new URLSearchParams(location.search).get('other')) + '/pay'
     </script>`,
-  '/pay': `<body style="margin:0"><button style="width:200px;height:60px" onclick="parent.postMessage('pay', '*')">立即支付</button>`,
+  '/pay': `<body style="margin:0"><button style="width:200px;height:60px" onclick="parent.postMessage('pay', '*')">立即支付</button>
+    <script>addEventListener('pointerup', () => setTimeout(() => parent.postMessage('released', '*')), true)</script>`,
   '/article': `
     <title>城市更新 [观察]</title>
     <nav><a href="/other">导航栏</a></nav>
@@ -83,7 +87,8 @@ const server = () => new Promise<number>(resolve => {
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 async function until<T>(read: () => T | Promise<T>, label: string): Promise<NonNullable<T>> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  // Only a failing run waits this long. CI has taken over 3 s to draw its first page.
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
     const value = await read()
     if (value) return value
     await wait(50)
@@ -134,14 +139,32 @@ async function run() {
   })
   await command({ type: 'sync', sessionId: 's1', selected: true, visible: true })
   const id = manager.getBoundForSession('s1')!
-  const open = async (path: string) => {
+  const load = async (path: string) => {
     await command({ type: 'navigate', url: `${origin}${path}` })
-    await until(() => page<boolean>('document.readyState === "complete"'), path)
-    await wait(200)
+    await until(() => page<boolean>('document.readyState === "complete"'), `${path} loaded`)
+  }
+  const open = async (path: string) => {
+    await load(path)
+    await until(() => page<boolean>('performance.getEntriesByType("paint").length > 0'), `${path} drawn`)
   }
   const refOf = async (name: string) => (await manager.getAccessibilitySnapshot(id)).nodes.find(node => node.name.includes(name))!.ref
   const centre = (selector: string) => page<[number, number]>(
     `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+
+  const released = () => page<boolean>('released')
+  /** Click, then wait until the page has seen the whole gesture, whether or not the guard stopped it. */
+  const click = async (selector: string) => {
+    await page('released = false')
+    const [x, y] = await centre(selector)
+    await manager.clickAtCoordinates(id, x, y)
+    await until(released, `click on ${selector} reached the page`)
+  }
+  /** After a stop, the guard in that frame swallows every click for a while. */
+  const guardIdle = () => until(async () => {
+    const passed = await Promise.all(guest.mainFrame.framesInSubtree.map(frame =>
+      frame.executeJavaScript('document.dispatchEvent(new MouseEvent("click", { cancelable: true }))')))
+    return passed.every(Boolean)
+  }, 'guard lets clicks through again')
 
   // ---- user-only actions
   await open(`/actions?other=${other}`)
@@ -165,27 +188,49 @@ async function run() {
   // The clicks below skip that check on purpose: only the guard in the page is left.
   const guarded: Record<string, unknown> = {}
   for (const selector of ['#plain', '#publish', '#scripted', '#fake', '#pay']) {
+    await guardIdle()
     await page('hits.length = 0')
     takeovers.length = 0
     manager.setAgentControl('s1', {})
-    await wait(1100)
-    const [x, y] = await centre(selector)
-    await manager.clickAtCoordinates(id, x, y)
-    await wait(300)
+    await click(selector)
     guarded[selector] = { hits: await page('hits.slice()'), takeovers: [...takeovers] }
     if (manager.isHumanTakeoverActive('s1')) await manager.setHumanTakeover('s1', false)
     manager.clearAgentControl('s1')
   }
-  const takeoverEvents = (await events()).filter(event => event.type === 'takeover')
+  const takeoverEvent = await until(async () => (await events()).find(event => event.type === 'takeover' && event.active), 'takeover event')
   // The same buttons work for the user, including after a stop.
-  await wait(1100)
+  await guardIdle()
   await page('hits.length = 0')
-  for (const selector of ['#publish', '#pay']) {
-    const [x, y] = await centre(selector)
-    await manager.clickAtCoordinates(id, x, y)
-    await wait(200)
-  }
+  for (const selector of ['#publish', '#pay']) await click(selector)
   const userHits = await page('hits.slice()')
+
+  // ---- input before the page is first drawn, which Chromium drops. A hidden page is never drawn.
+  const targets = { plain: await centre('#plain'), publish: await centre('#publish') }
+  const show = async (visible: boolean) => {
+    await host(`document.querySelector('webview').style.display = '${visible ? '' : 'none'}'; 0`)
+    await until(() => page<boolean>(`document.visibilityState === '${visible ? 'visible' : 'hidden'}'`), `visible: ${visible}`)
+  }
+  const clickUndrawn = async (target: [number, number], meanwhile?: () => Promise<void>) => {
+    await show(false)
+    await load(`/actions?other=${other}`)
+    manager.setAgentControl('s1', {})
+    const clicked = manager.clickAtCoordinates(id, ...target).then(() => 'sent', error => String(error))
+    // Long enough to finish the click, had it not waited for the page.
+    await wait(500)
+    await meanwhile?.()
+    await show(true)
+    const outcome = await clicked
+    if (outcome === 'sent') await until(released, 'click before the first paint reached the page')
+    const result = { outcome, hits: await page('hits.slice()') }
+    if (manager.isHumanTakeoverActive('s1')) await manager.setHumanTakeover('s1', false)
+    manager.clearAgentControl('s1')
+    return result
+  }
+  const undrawn = {
+    waited: await clickUndrawn(targets.plain),
+    takenOver: await clickUndrawn(targets.publish, () => manager.setHumanTakeover('s1', true)),
+    stopped: await clickUndrawn(targets.publish, async () => manager.clearAgentControl('s1')),
+  }
 
   // ---- selection
   await open('/article')
@@ -247,7 +292,7 @@ async function run() {
   const windowCapture = solidRed(await host(`sidebarBrowser.captureWindow(${JSON.stringify(box)})`))
 
   return {
-    exposed, byRef, byPoint, byKey, spaceOnButton, guarded, takeoverEvents, userHits,
+    exposed, byRef, byPoint, byKey, spaceOnButton, guarded, takeoverEvent, userHits, undrawn,
     selected, cleared, fieldSelection, laterLoaded, clip, wrapped, regions, sensitive, moved, invalid, windowCapture,
     dpr: await host('devicePixelRatio'), origin,
   }

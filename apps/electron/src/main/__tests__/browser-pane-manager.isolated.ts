@@ -215,6 +215,7 @@ mock.module('../logger', () => {
 mock.module('../browser-cdp', () => ({
   BrowserCDP: class MockBrowserCDP {
     detach = mock(() => {})
+    waitForFirstPaint = mock(async () => {})
     captureGuest = mock(async () => Buffer.from('guest-png'))
     getAccessibilitySnapshot = mock(async () => ({
       url: 'https://example.com',

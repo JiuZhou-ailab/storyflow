@@ -427,6 +427,42 @@ describe('BrowserCDP', () => {
     })
   })
 
+  describe('waitForFirstPaint', () => {
+    const setup = (pages: Array<{ painted: boolean; visible: boolean; startedAt: number }>) => {
+      const wc = createMockWebContents(async () => ({ result: { value: pages.length > 1 ? pages.shift() : pages[0] } }))
+      return { wc, cdp: new BrowserCDP(wc as any) }
+    }
+
+    it('returns once the page reports a paint', async () => {
+      const { wc, cdp } = setup([
+        { painted: false, visible: true, startedAt: 1 },
+        { painted: true, visible: true, startedAt: 1 },
+      ])
+      await cdp.waitForFirstPaint()
+      expect(wc.debugger.sendCommand).toHaveBeenCalledTimes(2)
+    })
+
+    it('refuses input for a hidden page that was never drawn', async () => {
+      const { cdp } = setup([{ painted: false, visible: false, startedAt: 1 }])
+      await expect(cdp.waitForFirstPaint(0)).rejects.toThrow('has not been drawn yet')
+    })
+
+    it('makes only the first input wait on a visible page that draws nothing itself', async () => {
+      const pages = [{ painted: false, visible: true, startedAt: 1 }]
+      const { wc, cdp } = setup(pages)
+      await cdp.waitForFirstPaint(0)
+      wc.debugger.sendCommand.mockClear()
+      await cdp.waitForFirstPaint(60_000)
+      expect(wc.debugger.sendCommand).toHaveBeenCalledTimes(1)
+
+      // The next page has to wait for its own paint.
+      pages.push({ painted: false, visible: true, startedAt: 2 }, { painted: true, visible: true, startedAt: 2 })
+      pages.shift()
+      await cdp.waitForFirstPaint(60_000)
+      expect(wc.debugger.sendCommand).toHaveBeenCalledTimes(3)
+    })
+  })
+
   describe('drag', () => {
     it('dispatches pressed -> moved -> released with expected button state', async () => {
       const mouseEvents: any[] = []

@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import en from '@craft-agent/shared/i18n/locales/en.json'
 
 const electronDir = resolve(import.meta.dir, '../../..')
 // Linux CI runners lack a SUID chrome-sandbox; renderer isolation is still on.
@@ -67,7 +68,7 @@ describe('steps that belong to the user', () => {
       '#plain': { hits: ['plain'], takeovers: [] },
       '#publish': stopped, '#scripted': stopped, '#fake': stopped, '#pay': stopped,
     })
-    expect(seen.takeoverEvents).toContainEqual({ type: 'takeover', active: true, awaitingUser: true })
+    expect(seen.takeoverEvent).toEqual({ type: 'takeover', active: true, awaitingUser: true })
   })
 
   test('stay available to the user', () => {
@@ -76,6 +77,18 @@ describe('steps that belong to the user', () => {
 
   test('give the page nothing to call', () => {
     expect(seen.exposed).toEqual(['undefined', 'undefined', 'undefined', 'undefined'])
+  })
+})
+
+describe('a click before the page is first drawn', () => {
+  test('waits for the page instead of getting lost', () => {
+    expect(seen.undrawn.waited).toEqual({ outcome: 'sent', hits: ['plain'] })
+  })
+
+  test('is never sent once the user took over or stopped the agent', () => {
+    const refused = { outcome: `Error: ${en['browser.takeoverPaused']}`, hits: [] }
+    expect(seen.undrawn.takenOver).toEqual(refused)
+    expect(seen.undrawn.stopped).toEqual(refused)
   })
 })
 
