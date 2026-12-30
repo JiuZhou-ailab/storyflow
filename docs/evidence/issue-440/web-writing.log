@@ -4,7 +4,7 @@ screenshot: 1-selection-bar.png
 screenshot: 1-quote-in-manuscript.png
 1 selection: draft, manuscript and model request each carry the quote, its title and address
 screenshot: 2-saved-page.png
-2 saved page: 284 characters, 1 picture on disk byte for byte, scripted SVG left as a link
+2 saved page: 275 characters, 1 picture on disk byte for byte, scripted SVG and comment form left out
 screenshot: 3-annotate-page.png
 3 page annotation: 400x240 pixels for 200x120 CSS pixels at page y=576, scrolled 416; all four quadrants match
 3 moved page: the capture is refused, nothing reaches the draft, Escape closes the layer
