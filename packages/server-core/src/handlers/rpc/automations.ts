@@ -89,6 +89,9 @@ async function withAutomationMatcher(
       }
 
       replaceAutomationsConfigSync(workspace.rootPath, config)
+      // Bun 1.3.14 (bundled with the headless server) misses atomic renames on macOS,
+      // so the Host would keep running the old rules without this.
+      deps.sessionManager.notifyConfigFileChange(workspace.rootPath, 'automations.json')
     })
   })
 }
