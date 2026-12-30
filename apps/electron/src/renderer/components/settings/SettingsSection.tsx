@@ -3,24 +3,20 @@
 // pos: Shared section primitive for settings pages
 
 /**
- * SettingsSection, SettingsGroup, SettingsDivider
+ * SettingsSection
  *
- * Structural components for organizing settings pages.
+ * Structural component for organizing settings pages.
  */
 
 import * as React from 'react'
 import { cn } from '@/lib/utils'
-
-// ============================================
-// SettingsSection
-// ============================================
 
 export interface SettingsSectionProps {
   /** Section title */
   title: string
   /** Optional description below title (supports ReactNode for inline links) */
   description?: React.ReactNode
-  /** Content - usually SettingsCard or SettingsRadioGroup */
+  /** Content - usually SettingsCard */
   children: React.ReactNode
   /** Additional className */
   className?: string
@@ -35,7 +31,7 @@ export interface SettingsSectionProps {
  *
  * @example
  * <SettingsSection title="Billing" description="Choose how you pay">
- *   <SettingsRadioGroup>...</SettingsRadioGroup>
+ *   <SettingsCard>...</SettingsCard>
  * </SettingsSection>
  */
 export function SettingsSection({
@@ -67,55 +63,4 @@ export function SettingsSection({
       {children}
     </section>
   )
-}
-
-// ============================================
-// SettingsGroup
-// ============================================
-
-export interface SettingsGroupProps {
-  /** Group title (displayed uppercase) */
-  title: string
-  /** Content - usually multiple SettingsSection components */
-  children: React.ReactNode
-  /** Additional className */
-  className?: string
-}
-
-/**
- * SettingsGroup - Top-level divider for major sections (e.g., "App" vs "Workspace")
- *
- * @example
- * <SettingsGroup title="Workspace">
- *   <SettingsSection title="Model">...</SettingsSection>
- *   <SettingsSection title="Permissions">...</SettingsSection>
- * </SettingsGroup>
- */
-export function SettingsGroup({ title, children, className }: SettingsGroupProps) {
-  return (
-    <div className={cn('space-y-6', className)}>
-      <h2 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide pb-2 border-b border-border">
-        {title}
-      </h2>
-      <div className="space-y-8">{children}</div>
-    </div>
-  )
-}
-
-// ============================================
-// SettingsDivider
-// ============================================
-
-export interface SettingsDividerProps {
-  /** Additional className */
-  className?: string
-}
-
-/**
- * SettingsDivider - Horizontal separator between sections
- *
- * Use sparingly - vertical spacing is usually enough.
- */
-export function SettingsDivider({ className }: SettingsDividerProps) {
-  return <div className={cn('h-px bg-border', className)} />
 }
