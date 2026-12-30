@@ -457,7 +457,7 @@ export function useWritingWorkspaceState({
   ])
 
   return {
-    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange,
+    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange, expandWorkspaceTreeDirectory,
     workspaceCreateEntryTarget, setWorkspaceCreateEntryTarget,
     workspaceCreateEntryValue, setWorkspaceCreateEntryValue, workspaceCreatingEntry,
     openWorkspaceCreateEntryDialog, handleSubmitWorkspaceCreateEntry, handleImportNovelFiles,

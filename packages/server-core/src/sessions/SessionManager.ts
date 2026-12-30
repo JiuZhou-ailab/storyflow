@@ -3,7 +3,7 @@
 // pos: Storyflow Product Host session boundary; Pi owns Agent turn execution
 
 import type { EventSink } from '@craft-agent/server-core/transport'
-import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput } from '@craft-agent/server-core/handlers'
+import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, HumanTakeoverChangeOptions } from '@craft-agent/server-core/handlers'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { join } from 'path'
 import { readFile, mkdir, rm } from 'fs/promises'
@@ -692,7 +692,7 @@ export class SessionManager implements ISessionManager {
     bpm.setSessionPathResolver((sessionId) => this.getSessionPath(sessionId))
   }
 
-  private async handleBrowserHumanTakeover(sessionId: string, active: boolean, options?: { resume?: boolean }): Promise<void> {
+  private async handleBrowserHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) return
     const i18n = setupI18n()
@@ -719,7 +719,7 @@ export class SessionManager implements ISessionManager {
           managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
         }
       }
-      notify('browser.humanTakeoverActive', 'info')
+      notify(options?.awaitingUser ? 'browser.awaitingUser' : 'browser.humanTakeoverActive', 'info')
       return
     }
 

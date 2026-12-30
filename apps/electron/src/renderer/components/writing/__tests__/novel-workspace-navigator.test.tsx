@@ -64,6 +64,19 @@ describe('novel writing workspace layout', () => {
     expect(html).toContain('目录')
   })
 
+  it('grows along the row it is embedded in, and keeps its own height when it heads a column', () => {
+    const strip = (embedded: boolean) => {
+      const html = renderLocalized(
+        <NovelDocumentTabStrip files={[]} activePath={null} embedded={embedded} onActivate={() => {}} onClose={() => {}} />
+      )
+      return /data-panel-role="writing-file-tabs" class="([^"]*)"/.exec(html)![1]!.split(' ')
+    }
+
+    expect(strip(true)).toContain('flex-1')
+    expect(strip(false)).not.toContain('flex-1')
+    expect(strip(false)).toContain('h-[38px]')
+  })
+
   it('hides the new-file control when the surface cannot create files', () => {
     const html = renderLocalized(
       <NovelDocumentTabStrip

@@ -1,9 +1,10 @@
 /**
  * Cross-platform preload build script.
  *
- * Builds both preload entry points:
+ * Builds every preload entry point:
  * - apps/electron/src/preload/bootstrap.ts -> dist/bootstrap-preload.cjs
  * - apps/electron/src/preload/browser-toolbar.ts -> dist/browser-toolbar-preload.cjs
+ * - apps/electron/src/preload/sidebar-guest.ts -> dist/sidebar-guest-preload.cjs
  */
 
 import { spawn } from "bun";
@@ -17,16 +18,25 @@ const OUTPUTS = [
   {
     entry: "apps/electron/src/preload/bootstrap.ts",
     outfile: "apps/electron/dist/bootstrap-preload.cjs",
+    platform: "node",
     label: "bootstrap-preload.cjs",
   },
   {
     entry: "apps/electron/src/preload/browser-toolbar.ts",
     outfile: "apps/electron/dist/browser-toolbar-preload.cjs",
+    platform: "node",
     label: "browser-toolbar-preload.cjs",
+  },
+  {
+    entry: "apps/electron/src/preload/sidebar-guest.ts",
+    outfile: "apps/electron/dist/sidebar-guest-preload.cjs",
+    // Loaded into every page, so it must not carry server-side DOM code.
+    platform: "browser",
+    label: "sidebar-guest-preload.cjs",
   },
 ] as const;
 
-async function buildEntry(entry: string, outfile: string): Promise<number> {
+async function buildEntry(entry: string, outfile: string, platform: string): Promise<number> {
   const proc = spawn({
     cmd: [
       "bun", "run", "esbuild",
@@ -36,7 +46,7 @@ async function buildEntry(entry: string, outfile: string): Promise<number> {
       "--minify-whitespace",
       "--minify-syntax",
       "--legal-comments=inline",
-      "--platform=node",
+      `--platform=${platform}`,
       "--format=cjs",
       `--outfile=${outfile}`,
       "--external:electron",
@@ -57,7 +67,7 @@ async function main(): Promise<void> {
   console.log("🔨 Building preload entries...");
 
   for (const output of OUTPUTS) {
-    const exitCode = await buildEntry(output.entry, output.outfile);
+    const exitCode = await buildEntry(output.entry, output.outfile, output.platform);
     if (exitCode !== 0) {
       console.error(`❌ Failed to build ${output.label} (exit code ${exitCode})`);
       process.exit(exitCode);

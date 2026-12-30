@@ -19,6 +19,7 @@ import {
   type WorkspaceFileListResult,
   type StoreAttachmentResult,
 } from '@craft-agent/shared/protocol'
+import { inspectWebImage } from '@craft-agent/shared/browser/web-image'
 import { readFileAttachment, perf } from '@craft-agent/shared/utils'
 import { validateSessionId } from '@craft-agent/shared/sessions'
 import { storeAttachmentFiles } from '@craft-agent/server-core/services'
@@ -43,6 +44,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ,
   RPC_CHANNELS.file.WRITE,
   RPC_CHANNELS.file.CREATE,
+  RPC_CHANNELS.file.CREATE_IMAGE,
   RPC_CHANNELS.file.DELETE,
   RPC_CHANNELS.file.CREATE_DIRECTORY,
   RPC_CHANNELS.file.READ_DATA_URL,
@@ -567,14 +569,14 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     }
   })
 
-  async function writeTextFile(ctx: RequestContext, path: string, content: string, flag: 'w' | 'wx') {
+  async function writeWorkspaceFile(
+    ctx: RequestContext, path: string, content: string | Uint8Array, flag: 'w' | 'wx', check: () => void,
+  ) {
     const workspaceId = resolveContextWorkspaceId(ctx, deps)
     const writeSpan = perf.span('rpc.file.write', { workspaceId: workspaceId ?? null })
 
     try {
-      if (typeof content !== 'string') {
-        throw new Error('File content must be a string')
-      }
+      check()
       return await withWorkspaceMutation(ctx, deps, async (currentWorkspaceId, scopedContext) => {
         const safePath = await validateWorkspaceMutationPath(scopedContext, deps, path)
         const parsedPath = parsePath(safePath)
@@ -593,7 +595,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         }
         writeSpan.mark('file.written')
         writeSpan.setMetadata('status', 'ok')
-        writeSpan.setMetadata('bytes', Buffer.byteLength(content, 'utf-8'))
+        writeSpan.setMetadata('bytes', Buffer.byteLength(content))
         notifyConfigWatcherForWrite(deps, currentWorkspaceId, safePath)
         return 'created' as const
       })
@@ -607,11 +609,22 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     }
   }
 
+  const writeTextFile = (ctx: RequestContext, path: string, content: string, flag: 'w' | 'wx') =>
+    writeWorkspaceFile(ctx, path, content, flag, () => {
+      if (typeof content !== 'string') throw new Error('File content must be a string')
+    })
+
   server.handle(RPC_CHANNELS.file.WRITE, async (ctx, path: string, content: string) => {
     await writeTextFile(ctx, path, content, 'w')
   })
   server.handle(RPC_CHANNELS.file.CREATE, (ctx, path: string, content: string) =>
     writeTextFile(ctx, path, content, 'wx'))
+  // The bytes come from a web page. Only a plain image under its own extension gets in.
+  server.handle(RPC_CHANNELS.file.CREATE_IMAGE, (ctx, path: string, data: Uint8Array) =>
+    writeWorkspaceFile(ctx, path, data, 'wx', () => {
+      const format = data instanceof Uint8Array ? inspectWebImage(data)?.extension : undefined
+      if (!format || parsePath(path).ext !== `.${format}`) throw new Error('Not a supported image')
+    }))
 
   server.handle(RPC_CHANNELS.file.DELETE, async (ctx, path: string) => {
     try {

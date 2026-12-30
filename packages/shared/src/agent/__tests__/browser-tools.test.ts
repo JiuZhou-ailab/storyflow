@@ -172,6 +172,51 @@ describe('executeBrowserToolCommand', () => {
       expect(calls).toEqual(commands.map(() => 'takeover'))
     })
 
+    it('stops before a step that belongs to the user and says it was not performed', async () => {
+      const calls: string[] = []
+      const targets: unknown[] = []
+      mockFns.detectSensitiveAction = async target => { targets.push(target); return 'publish' }
+      mockFns.requestHumanTakeover = async () => { calls.push('takeover') }
+      mockFns.click = async () => { calls.push('click') }
+      mockFns.clickAt = async () => { calls.push('click-at') }
+      mockFns.drag = async () => { calls.push('drag') }
+      mockFns.sendKey = async () => { calls.push('key') }
+
+      for (const command of ['click @e1', 'click-at 10 20', 'drag 1 2 30 40', 'key Enter meta']) {
+        const result = await executeTool(mockFns, { command })
+        expect(result.isError).toBe(true)
+        expect(result.output).toContain('It was not performed')
+        expect(result.output).toContain('publish or send')
+      }
+
+      expect(calls).toEqual(['takeover', 'takeover', 'takeover', 'takeover'])
+      expect(targets).toEqual([
+        { ref: '@e1' }, { x: 10, y: 20 }, { x: 1, y: 2, drag: true }, { key: 'Enter', modifiers: ['meta'] },
+      ])
+    })
+
+    it('a batch does not run past a step that belongs to the user', async () => {
+      const calls: string[] = []
+      mockFns.detectSensitiveAction = async () => 'payment'
+      mockFns.requestHumanTakeover = async () => { calls.push('takeover') }
+      mockFns.fill = async () => { calls.push('fill') }
+      mockFns.sendKey = async () => { calls.push('key') }
+
+      const result = await executeTool(mockFns, { command: 'fill @e1 hello; key Enter; fill @e2 more' })
+
+      expect(result.isError).toBe(true)
+      expect(calls).toEqual(['fill', 'takeover'])
+    })
+
+    it('does not let evaluate write to the site, but keeps reading possible', async () => {
+      const evaluated: string[] = []
+      mockFns.evaluate = async expression => { evaluated.push(expression); return 'ok' }
+
+      expect((await executeTool(mockFns, { command: ['evaluate', 'document.forms[0].submit()'] })).isError).toBe(true)
+      expect((await executeTool(mockFns, { command: ['evaluate', 'document.title'] })).isError).not.toBe(true)
+      expect(evaluated).toEqual(['document.title'])
+    })
+
     it('keeps screenshot usable for a legacy host without challenge detection', async () => {
       let screenshots = 0
       const legacyFns = { ...mockFns, detectChallenge: undefined } as unknown as BrowserPaneFns

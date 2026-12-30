@@ -47,6 +47,8 @@ export interface LaunchAppOptions {
   processLogPath?: string
   /** Deliver an external protocol URL through the real cold-start entry point. */
   deepLink?: string
+  /** Extra Chromium switches, for example a forced device scale factor. */
+  switches?: string[]
 }
 
 /**
@@ -83,7 +85,7 @@ export async function launchApp(fixtureDir: string, options: LaunchAppOptions = 
   const spawnedAt = Date.now()
   const proc = spawn(
     executablePath,
-    [...(packaged ? [] : ['.']), `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0', ...(options.deepLink ? [options.deepLink] : [])],
+    [...(packaged ? [] : ['.']), `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0', ...(options.switches ?? []), ...(options.deepLink ? [options.deepLink] : [])],
     {
       cwd: packaged ? dirname(executablePath) : ELECTRON_APP_DIR,
       env: {

@@ -10,6 +10,12 @@
  */
 
 import type { WebContents } from 'electron'
+import type { BrowserActionTarget } from '@craft-agent/shared/agent'
+import {
+  classifySensitiveAction, keyActionTrigger,
+  type ActionTrigger, type ControlDescriptor, type SensitiveActionKind,
+} from '@craft-agent/shared/browser/sensitive-action'
+import { describeControls } from '../shared/describe-controls'
 import { mainLog } from './logger'
 
 export interface AccessibilityNode {
@@ -89,6 +95,8 @@ function summarizeTopCounts(map: Map<string, number>, maxEntries = 8): string {
 }
 
 const CDP_IDLE_DETACH_MS = 5_000
+/** Covers a slow first frame. A page that draws nothing itself waits this long once. */
+const FIRST_PAINT_TIMEOUT_MS = 5_000
 
 export class BrowserCDP {
   private webContents: WebContents
@@ -102,6 +110,8 @@ export class BrowserCDP {
   // Stable mapping for backend DOM nodes across snapshots.
   private backendNodeRefMap: Map<number, string> = new Map()
   private nextRefCounter = 0
+  /** Start time of a visible page that never reported a paint, so only its first input waits. */
+  private unpaintedPage: number | null = null
 
   constructor(webContents: WebContents) {
     this.webContents = webContents
@@ -172,11 +182,87 @@ export class BrowserCDP {
   async captureGuest(rect?: { x: number; y: number; width: number; height: number }, dpr = 1, format: 'png' | 'jpeg' = 'png', quality = 80): Promise<Buffer> {
     const { scrollX, scrollY, width, height } = await this.getViewportMetrics()
     const box = rect ?? { x: 0, y: 0, width, height }
+    // The clip is in unzoomed pixels, while page coordinates follow the app's zoom.
+    const zoom = this.webContents.getZoomFactor()
     const { data } = await this.send('Page.captureScreenshot', {
       format, quality: format === 'jpeg' ? quality : undefined,
-      clip: { ...box, x: box.x + scrollX, y: box.y + scrollY, scale: 1 / dpr },
+      clip: {
+        x: (box.x + scrollX) * zoom, y: (box.y + scrollY) * zoom,
+        width: box.width * zoom, height: box.height * zoom, scale: 1 / dpr,
+      },
     })
     return Buffer.from(data, 'base64')
+  }
+
+  /** Bytes of something the page already loaded, or null when it is no longer held. */
+  async getLoadedResource(url: string, limit: number): Promise<Uint8Array | null> {
+    await this.send('Page.enable')
+    const { frameTree } = await this.send('Page.getFrameTree')
+    let resource: { content: string; base64Encoded: boolean }
+    try {
+      resource = await this.send('Page.getResourceContent', { frameId: frameTree.frame.id, url })
+    } catch (error) {
+      // Chromium reports a resource that left its cache as an error.
+      mainLog.info(`[browser-cdp] resource not held by the page: ${error instanceof Error ? error.message : String(error)}`)
+      return null
+    }
+    if (!resource.base64Encoded || resource.content.length > limit * 4 / 3 + 4) return null
+    return Buffer.from(resource.content, 'base64')
+  }
+
+  /** What an interaction would activate, when that is the user's to do. */
+  async detectSensitiveAction(target: BrowserActionTarget): Promise<SensitiveActionKind | null> {
+    const trigger: ActionTrigger | null = 'key' in target
+      ? keyActionTrigger(target.key, target.modifiers)
+      : 'x' in target && target.drag ? 'drag' : 'click'
+    if (!trigger) return null
+    return classifySensitiveAction(await this.describeTarget(target, trigger), trigger)
+  }
+
+  private async describeTarget(target: BrowserActionTarget, trigger: ActionTrigger): Promise<ControlDescriptor[]> {
+    let response
+    if ('ref' in target) {
+      const backendNodeId = this.refMap.get(target.ref)
+      if (!backendNodeId) {
+        throw new Error(`Element ${target.ref} not found. Run browser_snapshot first to get current element refs.`)
+      }
+      const { object } = await this.send('DOM.resolveNode', { backendNodeId })
+      response = await this.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: `function(trigger) {
+          return (${describeControls})(this.nodeType === 1 ? this : this.parentElement, trigger)
+        }`,
+        arguments: [{ value: trigger }],
+        returnByValue: true,
+      })
+    } else {
+      // Follow open shadow roots and same-origin frames down to the real element.
+      // Frames from other sites are covered by the guard in the guest preload.
+      const point = 'x' in target ? JSON.stringify([target.x, target.y]) : 'null'
+      response = await this.send('Runtime.evaluate', {
+        expression: `(() => {
+          let [x, y] = ${point} ?? []
+          let root = document
+          for (;;) {
+            const element = ${point} ? root.elementFromPoint(x, y) : root.activeElement
+            const frame = element?.tagName === 'IFRAME' ? element.contentDocument : null
+            const inner = element?.shadowRoot ?? frame
+            if (!inner || inner === root || !(${point} ? inner.elementFromPoint : inner.activeElement)) {
+              return (${describeControls})(element, ${JSON.stringify(trigger)})
+            }
+            if (frame) {
+              const box = element.getBoundingClientRect()
+              x -= box.left + element.clientLeft
+              y -= box.top + element.clientTop
+            }
+            root = inner
+          }
+        })()`,
+        returnByValue: true,
+      })
+    }
+    if (response.exceptionDetails) throw new Error('Could not check what this action would do. Take a new snapshot and retry.')
+    return response.result.value
   }
 
   private allocateRef(backendDOMNodeId?: number): string {
@@ -588,6 +674,39 @@ export class BrowserCDP {
   // ---------------------------------------------------------------------------
   // Native Mouse Input (uses webContents.sendInputEvent for trusted events)
   // ---------------------------------------------------------------------------
+
+  /**
+   * Wait until the page can receive native input. Until a page is first drawn, Chromium drops
+   * clicks and keys without an error, so that nobody presses what they cannot see yet.
+   * `--allow-pre-commit-input` would lift that for the user as well, so wait instead.
+   */
+  async waitForFirstPaint(timeoutMs = FIRST_PAINT_TIMEOUT_MS): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
+        expression: `({
+          painted: performance.getEntriesByType('paint').length > 0,
+          visible: document.visibilityState === 'visible',
+          startedAt: performance.timeOrigin,
+        })`,
+        returnByValue: true,
+      })
+      // A page that replaced these globals cannot be asked, so do not hold its input back.
+      if (exceptionDetails) return
+      const { painted, visible, startedAt } = result.value
+      if (painted || startedAt === this.unpaintedPage) return
+      if (Date.now() >= deadline) {
+        if (!visible) {
+          throw new Error('This page has not been drawn yet, so it would ignore the input. Use "open" to show the browser, then retry.')
+        }
+        // A page that is blank or only holds a frame reports no paint, yet does receive input.
+        mainLog.warn(`[browser-cdp] no first paint after ${timeoutMs}ms, sending input anyway`)
+        this.unpaintedPage = startedAt
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
 
   /**
    * Generate a series of intermediate points between two coordinates.

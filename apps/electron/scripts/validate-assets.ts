@@ -15,6 +15,7 @@ export function validateAssets(distDir: string, platform: string): void {
     ['main.cjs', 'main process'],
     ['bootstrap-preload.cjs', 'window preload'],
     ['browser-toolbar-preload.cjs', 'browser toolbar preload'],
+    ['sidebar-guest-preload.cjs', 'sidebar page preload'],
     ['renderer/index.html', 'renderer entrypoint'],
     ['resources/agent-defaults/global-skills/firecrawl/SKILL.md', 'Firecrawl Skill'],
     ['resources/agent-defaults/global-skills/find-skills/SKILL.md', 'Find Skills Skill'],

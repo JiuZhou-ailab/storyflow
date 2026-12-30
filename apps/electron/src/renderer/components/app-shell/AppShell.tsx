@@ -83,7 +83,9 @@ import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, Te
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
+import { PreviewAnnotator } from "../annotation/PreviewAnnotator"
 import { SidebarBrowser } from "../browser/SidebarBrowser"
+import { useWebPageActions } from "../browser/web-page-actions"
 import { RightWorkspaceHost } from "../right-sidebar/RightWorkspaceHost"
 import {
   clampDirectoryWidth,
@@ -2474,7 +2476,7 @@ function AppShellContent({
   const novelDocumentDirty = !!selectedNovelDocumentState
     && selectedNovelDocumentState.content !== selectedNovelDocumentState.baseline
   const {
-    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange,
+    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange, expandWorkspaceTreeDirectory,
     workspaceCreateEntryTarget, setWorkspaceCreateEntryTarget,
     workspaceCreateEntryValue, setWorkspaceCreateEntryValue, workspaceCreatingEntry,
     openWorkspaceCreateEntryDialog, handleSubmitWorkspaceCreateEntry, handleImportNovelFiles,
@@ -2719,7 +2721,7 @@ function AppShellContent({
     }
   }, [effectiveSessionId, ensureNovelDocumentSaved, selectedNovelFile, t])
 
-  const handleAddNovelSelectionToChat = React.useCallback((message: string) => {
+  const handleAddNovelSelectionToChat = React.useCallback((message: string, files?: File[]) => {
     if (!effectiveSessionId) return
 
     const currentDraft = getDraft(effectiveSessionId)
@@ -2731,6 +2733,9 @@ function AppShellContent({
     window.dispatchEvent(new CustomEvent('craft:restore-input', {
       detail: { sessionId: effectiveSessionId, text: nextDraft },
     }))
+    if (files?.length) {
+      window.dispatchEvent(new CustomEvent('craft:paste-files', { detail: { files, sessionId: effectiveSessionId } }))
+    }
     toast.success(t('writing.selectionContext.addedToChat', '已添加到对话框'))
   }, [effectiveSessionId, getDraft, onInputChange, t])
 
@@ -2759,6 +2764,22 @@ function AppShellContent({
     if (!saved) return
     await handleNovelWorkspaceSendMessage(effectiveSessionId, message)
   }, [effectiveSessionId, ensureNovelDocumentSaved, handleNovelWorkspaceSendMessage])
+
+  const webPageActions = useWebPageActions({
+    addToDraft: handleAddNovelSelectionToChat,
+    sendToChat: handleSendNovelSelectionToChat,
+    document: selectedNovelDocumentModel,
+    documentView: selectedNovelDocumentView,
+    editorRef: novelDocumentEditorRef,
+    openFile: handleSelectNovelFileByPath,
+    projectRoot: isFreeConversationRuntime ? null : novelWorkspaceRoot,
+    showSaved: async (root, directories) => {
+      await refreshNovelWorkspaceFilesAfterMutation(root)
+      directories.forEach(expandWorkspaceTreeDirectory)
+    },
+  })
+  // Only the desktop window can be captured.
+  const annotatePreview = window.sidebarBrowser ? webPageActions.annotate : undefined
 
   // The navigator column now holds exactly one role — the conversation list —
   // so its width no longer flips meaning with the route.
@@ -3747,6 +3768,11 @@ function AppShellContent({
                 </div>
               </div>
             ) : null
+  const annotatableDocumentSurface = selectedNovelFile ? (
+    <PreviewAnnotator path={selectedNovelFile.relativePath} onAnnotate={annotatePreview}>
+      {writingDocumentSurface}
+    </PreviewAnnotator>
+  ) : writingDocumentSurface
 
   const canShowProjectWorkspace = isProjectRuntime && hasPrimarySidebar && !showEmptyProjectSession
   const canShowConversationWorkspace = isFreeConversationRuntime
@@ -3830,6 +3856,7 @@ function AppShellContent({
           onDirectoryResize={beginResize}
           resizingDirectory={isResizing === 'directory-dock'}
           visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'files')}
+          onAnnotate={annotatePreview}
         />
       ) : (
         <WorkspaceDockLayout
@@ -3842,7 +3869,7 @@ function AppShellContent({
           onDismissDirectoryOverlay={() => setNarrowProjectDirectoryOverride(false)}
           resizingDirectory={isResizing === 'directory-dock'}
         >
-          {writingDocumentSurface}
+          {annotatableDocumentSurface}
         </WorkspaceDockLayout>
       ),
     },
@@ -3855,6 +3882,7 @@ function AppShellContent({
       render: (context) => (
         <SidebarBrowser
           sessionId={effectiveSessionId ?? null}
+          actions={webPageActions}
           visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'browser')}
           onVisibilityChange={(sessionId, visible) => {
             if (sessionId !== effectiveSessionId || !canMountRightWorkspace || !isWorkspaceContentRoute) return
@@ -4768,7 +4796,7 @@ function AppShellContent({
         header={writingWorkspaceHeader}
         directory={workspaceDirectoryVisible ? activityWorkspaceDirectory : undefined}
       >
-        {writingDocumentSurface}
+        {annotatableDocumentSurface}
       </CompactWorkspaceDialog>}
 
       <WhatsNewAnnouncementDialog

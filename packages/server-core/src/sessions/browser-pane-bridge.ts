@@ -273,7 +273,11 @@ export function wireBrowserPaneTools(
         }
       },
       requestHumanTakeover: async () => {
-        await bpm.setHumanTakeover(sid, true)
+        await bpm.setHumanTakeover(sid, true, { awaitingUser: true })
+      },
+      detectSensitiveAction: async (target) => {
+        const instanceId = await resolveSessionBrowserInstance('browser_detect_sensitive_action')
+        return bpm.detectSensitiveAction(instanceId, target)
       },
       closeWindow: async (requestedInstanceId) => {
         const resolution = resolveLifecycleWindowTarget('close', requestedInstanceId)

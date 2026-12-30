@@ -145,7 +145,7 @@ async function expectNoContinuation(id: string, name: string) {
   assert.doesNotMatch(await panelText(), WAITING, `${name}: waiting notice is gone`)
 }
 
-const tabs = `Array.from(${PANEL}?.querySelectorAll('button[aria-pressed]') ?? [])`
+const tabs = `Array.from(${PANEL}?.querySelectorAll('button[aria-pressed]:not(fieldset *)') ?? [])`
 const selectTab = (index: number) => evalOn(live, `${tabs}[${index}].click()`)
 const closeTab = (index: number) => evalOn(live, `${tabs}[${index}].nextElementSibling.click()`)
 /** Return control on the first tab, then switch to a second one before the command has stopped. */

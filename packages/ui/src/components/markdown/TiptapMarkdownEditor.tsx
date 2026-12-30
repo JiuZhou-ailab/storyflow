@@ -16,7 +16,7 @@ import Image from '@tiptap/extension-image'
 import FileHandler from '@tiptap/extension-file-handler'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { Markdown as OfficialMarkdown } from '@tiptap/markdown'
-import { type MarkdownToken } from '@tiptap/core'
+import type { MarkdownToken, NodeViewRenderer } from '@tiptap/core'
 import { Lexer } from 'marked'
 import Paragraph from '@tiptap/extension-paragraph'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
@@ -198,6 +198,9 @@ export type IncomingContentSyncAction = 'ignore' | 'record' | 'sync'
 export interface TiptapMarkdownEditorHandle {
   /** Null means the live editor cannot provide a reliable snapshot. */
   getMarkdownSnapshot(): string | null
+  /** Adds blocks after the one holding the caret. False when this file cannot be edited right now. */
+  insertMarkdown(markdown: string): boolean
+  revealCaret(): void
 }
 
 export function getIncomingContentSyncAction({
@@ -419,6 +422,39 @@ export const ManuscriptImages = [
   }).configure({ inline: true, allowBase64: true }),
 ]
 
+/**
+ * Shows an image from where the host can load it. Only the screen uses the
+ * resolved address: copying and saving keep the one written in the file.
+ */
+function imageView(resolve: (src: string) => string): NodeViewRenderer {
+  return ({ node }) => {
+    const dom = document.createElement('img')
+    const show = ({ attrs }: ProseMirrorNode) => {
+      dom.dataset.source = attrs.src ?? ''
+      dom.src = resolve(attrs.src ?? '')
+      dom.alt = attrs.alt ?? ''
+      dom.title = attrs.title ?? ''
+    }
+    show(node)
+    return {
+      dom,
+      update(next) {
+        if (next.type !== node.type) return false
+        show(next)
+        return true
+      },
+    }
+  }
+}
+
+// The standard serializer writes these unescaped, so a paragraph that reads
+// "1. 第一步" or "# 话题" would reopen as a list or a heading.
+function escapeBlockMarkers(markdown: string): string {
+  return markdown
+    .replace(/^( {0,3})(#{1,6}(?=\s|$)|[-+](?=\s|$)|-{2,}(?=\s*$)|=+(?=\s*$))/gm, '$1\\$2')
+    .replace(/^( {0,3}\d{1,9})([.)])(?=\s|$)/gm, '$1\\$2')
+}
+
 // Limit relaxed escaping to unmarked prose. Keep the standard serializer for
 // literal escapes, links, emphasis, code, and anything resembling HTML.
 export const ProseParagraph = Paragraph.extend({
@@ -453,7 +489,7 @@ export const ProseParagraph = Paragraph.extend({
           && inline.map(token => token.type === 'text' ? token.text : '\n').join('') === text) return markdown
       }
     }
-    return Paragraph.config.renderMarkdown!(node, helpers, context)
+    return escapeBlockMarkers(Paragraph.config.renderMarkdown!(node, helpers, context))
   },
 })
 
@@ -536,6 +572,29 @@ export function applyMarkdownReload(editor: Editor, markdown: string) {
     tr.setSelection(caretNear(selection.$from))
   }
   if (tr.docChanged) editor.view.dispatch(tr)
+}
+
+/**
+ * Inserts Markdown as blocks of its own after the one holding the caret, as one undo step.
+ * A caret still at the very start was never placed, so the text goes to the end.
+ */
+export function insertManuscriptBlocks(editor: Editor, markdown: string): boolean {
+  const { doc, schema, selection, tr } = editor.state
+  const parsed = parseManuscript(editor, markdown)
+  if (!parsed.content?.length) return false
+  const blocks = schema.nodeFromJSON(parsed).content
+  const { $to } = selection
+  const placed = !selection.empty || !selection.eq(caretNear(doc.resolve(0)))
+  const end = !placed ? doc.content.size : $to.depth ? $to.after(1) : $to.pos
+  const before = doc.resolve(end).nodeBefore
+  const blank = before?.type.name === 'paragraph' && !before.childCount && !before.attrs.blankMarker
+  const start = blank ? end - before.nodeSize : end
+  closeHistory(tr).replaceWith(start, end, blocks)
+  // Behind the inserted text, so that a second insertion follows the first.
+  const caret = tr.doc.resolve(start + blocks.size)
+  tr.setSelection(Selection.findFrom(caret, -1, true) ?? caretNear(caret))
+  editor.view.dispatch(tr.scrollIntoView())
+  return true
 }
 
 const MERMAID_FILE_EXTENSIONS = new Set(['mmd', 'mermaid'])
@@ -681,6 +740,8 @@ export interface TiptapMarkdownEditorProps {
   onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string | void>
   /** Called when the user adds the current text selection to the chat draft. */
   onAddSelectionToChat?: (request: TiptapSelectionChatRequest) => void
+  /** Where to load an image from, for example one stored next to the file. */
+  resolveImageSrc?: (src: string) => string
 }
 
 export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle, TiptapMarkdownEditorProps>(function TiptapMarkdownEditor({
@@ -704,8 +765,11 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   bottomRightAccessory,
   onAskAiForSelection,
   onAddSelectionToChat,
+  resolveImageSrc,
 }, ref) {
   const { t } = useTranslation()
+  const resolveImageSrcRef = React.useRef(resolveImageSrc)
+  resolveImageSrcRef.current = resolveImageSrc
   const translate = React.useRef(t)
   translate.current = t
   const onUpdateRef = React.useRef(onUpdate)
@@ -749,7 +813,9 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       MermaidBlock,
       LatexBlock,
       Placeholder.configure({ placeholder }),
-      ...ManuscriptImages,
+      ...ManuscriptImages.map(image => image.extend({
+        addNodeView: () => imageView(src => resolveImageSrcRef.current?.(src) ?? src),
+      })),
       ...createTiptapTableKit(),
       FileHandler.configure({
         onPaste: async (editor, files) => {
@@ -892,6 +958,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       if (!editor || syncedContent?.identity !== contentIdentity) return null
       return getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
     },
+    insertMarkdown(markdown) {
+      if (!editor?.isEditable || syncedContent?.identity !== contentIdentity) return false
+      return insertManuscriptBlocks(editor, markdown)
+    },
+    revealCaret() {
+      editor?.chain().focus().scrollIntoView().run()
+    },
   }), [editor, contentIdentity, syncedContent?.identity])
 
   React.useEffect(() => {
@@ -959,6 +1032,14 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       })
     }
   }, [editor, content, contentIdentity, onSyncedText])
+
+  // Two files can name different images alike. The editor keeps the view of an unchanged node.
+  React.useEffect(() => {
+    editor?.view.dom.querySelectorAll<HTMLImageElement>('img[data-source]').forEach(image => {
+      const src = resolveImageSrcRef.current?.(image.dataset.source!) ?? image.dataset.source!
+      if (image.getAttribute('src') !== src) image.src = src
+    })
+  }, [editor, contentIdentity, content])
 
   // Restore a remembered location after the document has been loaded. Search runs
   // in the following effect and intentionally takes precedence over this restore.

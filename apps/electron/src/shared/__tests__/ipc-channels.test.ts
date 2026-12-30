@@ -81,6 +81,7 @@ const EXPECTED_CHANNELS: string[] = [
   'drafts:takeRecovery',
   'file:create',
   'file:createDirectory',
+  'file:createImage',
   'file:delete',
   'file:deleteEntry',
   'file:generateThumbnail',
