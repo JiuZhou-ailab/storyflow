@@ -135,27 +135,33 @@ arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队
 
 ### 备用包的实测与确认
 
-仅在 `build-arm64-cross` 成功、`confirm-arm64` 失败时需要。用一台苹果芯片 Mac，测草稿里的正式签名包，不要用别处下载的包代替。
+仅在 `build-arm64-cross` 成功、`confirm-arm64` 失败时需要。用一台苹果芯片 Mac，登录单独的 macOS 测试用户，测草稿里的正式签名包，不要用别处下载的包代替。
 
-1. 下载草稿里的 DMG，记下 SHA256。下载草稿需要仓库写权限。
+1. 用**浏览器**从草稿 Release 页面下载 `Storyflow-arm64.dmg`，需要仓库写权限。不要用 `gh` 或 `curl` 下载，它们不带系统的隔离标记，测不到 Gatekeeper。确认标记存在并记下 SHA256：
 
    ```bash
-   mkdir arm64-check && cd arm64-check
-   gh release download "$RELEASE_TAG" --repo JiuZhou-ailab/storyflow --pattern Storyflow-arm64.dmg
+   cd ~/Downloads
+   xattr -p com.apple.quarantine Storyflow-arm64.dmg
    ARM64_SHA256=$(shasum -a 256 Storyflow-arm64.dmg | cut -d' ' -f1); echo "$ARM64_SHA256"
    ```
 
-2. 打开 DMG，把 Storyflow 拖到测试目录并双击启动。系统不应提示“已损坏”或“无法验证开发者”；出现就停止发布，不要用 `xattr` 绕过。
-3. 在 `RELEASE_SHA` 的干净 checkout 里执行 `bun install --frozen-lockfile`，再补跑 Intel 上跳过的两项：
+2. 打开 DMG，把 Storyflow 拖到“应用程序”，先验签再双击启动。命令失败，或系统提示“已损坏”“无法验证开发者”，就停止发布，不要用 `xattr` 绕过。
 
    ```bash
-   APP=/测试目录/Storyflow.app/Contents
+   spctl --assess --type execute -vv /Applications/Storyflow.app
+   xcrun stapler validate /Applications/Storyflow.app
+   ```
+
+3. 退出 Storyflow。在 `RELEASE_SHA` 的干净 checkout 里执行 `bun install --frozen-lockfile`，再补跑 Intel 上跳过的两项：
+
+   ```bash
+   APP=/Applications/Storyflow.app/Contents
    CRAFT_E2E_ELECTRON_BIN="$APP/MacOS/Storyflow" bun run e2e:core
    CRAFT_E2E_PI_SERVER_BIN="$APP/Resources/app/dist/resources/pi-agent-server/pi-agent-server" \
      bun test packages/pi-agent-server/src/compiled-subagent.test.ts
    ```
 
-4. 登录真实账号，发一条消息并收到完整回复，退出后重新打开，确认会话还在。
+4. 重新双击启动，登录真实账号，发一条消息并收到完整回复，退出后重新打开，确认会话还在。
 5. 全部通过后，由有仓库写权限的人用**个人账号**记录确认。机器人账号写的不算。`description` 写实测人、机型和 macOS 版本，不超过 140 字。
 
    ```bash
