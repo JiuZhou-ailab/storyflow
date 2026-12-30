@@ -2741,6 +2741,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.toolbarView.webContents.send(TOOLBAR_CHANNELS.STATE_UPDATE, state)
   }
 
+  /** The blank page has no preload API to receive state with. Websites in the same view must not get this call. */
+  private async pushEmptyStateLanguage(instance: BrowserInstance): Promise<void> {
+    if (instance.guest || instance.pageView.webContents.isDestroyed()) return
+    try {
+      const { mainFrame } = instance.pageView.webContents
+      if (!this.isBrowserEmptyStateUrl(mainFrame.url)) return
+      await mainFrame.executeJavaScript(`window.setAppLanguage?.(${JSON.stringify(setupI18n().language)})`)
+    } catch {
+      // A crashed page has no frame to read. It gets the language when it loads again.
+    }
+  }
+
   /** Register IPC handlers for toolbar actions. Call once at app startup. */
   registerToolbarIpc(): void {
     const findInstance = (event: IpcMainInvokeEvent, instanceId: string): BrowserInstance | undefined => {
@@ -2751,9 +2763,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       return instance
     }
 
-    // Open toolbars rename their buttons as soon as the app language changes.
+    // Open windows are translated again as soon as the app language changes.
     setupI18n().on('languageChanged', () => {
-      for (const instance of this.instances.values()) this.pushToolbarState(instance)
+      for (const instance of this.instances.values()) {
+        this.pushToolbarState(instance)
+        void this.pushEmptyStateLanguage(instance)
+      }
     })
 
     ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (event, instanceId: string, url: string) => {
@@ -3567,6 +3582,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     pageWc.on('dom-ready', () => {
+      void this.pushEmptyStateLanguage(instance)
       this.installThemeObserver(instance)
       void this.extractThemeColor(instance)
     })
