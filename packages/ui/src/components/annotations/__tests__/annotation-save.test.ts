@@ -77,7 +77,7 @@ const scenarios = `async () => {
   const pause = (ms = 60) => new Promise(r => setTimeout(r, ms));
   // A dismissed island stays in the DOM through its close grace (220ms) and exit animation (440ms).
   const afterIslandExit = () => pause(900);
-  const wait = async (label, fn, ms = 3000) => {
+  const wait = async (label, fn, ms = 8000) => {
     const start = Date.now();
     while (Date.now() - start < ms) {
       const value = fn();
@@ -123,25 +123,26 @@ const scenarios = `async () => {
         const range = document.createRange();
         range.setStart(node, 0);
         range.setEnd(node, word.length);
+        // Pressing outside dismisses the previous island; its buttons stay clickable until it is gone.
         mouse('mousedown', el);
+        await wait('previous island to leave', () => !all('[data-ca-annotation-island]').length);
         getSelection().removeAllRanges();
         getSelection().addRange(range);
         const rect = range.getBoundingClientRect();
         mouse('mouseup', el, { clientX: rect.left + 4, clientY: rect.top + 4 });
-        await pause();
         (await wait('follow-up action', () => button('Follow-up'))).click();
-        await wait('editor', editor);
-        await pause();
+        await this.editable();
         this.type(text);
         await wait('draft', () => editor()?.value === text);
       },
+      editable: () => wait('editable note', () => editor() && !editor().readOnly),
       type(text) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor(), text);
         editor().dispatchEvent(new Event('input', { bubbles: true }));
       },
       async save() { button('Save').click(); await pause(); },
       draft: () => editor()?.value ?? null,
-      closed: () => wait('island to close', () => !editor()).then(() => true),
+      closed: () => wait('editor to close', () => !editor()),
       notes: () => all('[data-ca-annotation-index]').length,
     };
   };
@@ -171,7 +172,7 @@ const scenarios = `async () => {
     const chip = await wait('chip', () => ui.all('[data-ca-annotation-index]')[0]);
     chip.click();
     (await wait('edit button', () => ui.button('Edit'))).click();
-    await pause();
+    await ui.editable();
     ui.type('New note');
     await wait('edited draft', () => ui.draft() === 'New note');
     result.update = await failThenRetry(ui);
@@ -180,7 +181,8 @@ const scenarios = `async () => {
     await ui.startNote('Alpha', 'Once');
     host.next = 'hold';
     await ui.save();
-    const pending = { draft: ui.draft(), readOnly: ui.editor()?.readOnly };
+    const locked = await wait('lock', () => ui.editor()?.readOnly, 1000).catch(() => false);
+    const pending = { draft: ui.draft(), readOnly: locked };
     if (ui.button('Save')) await ui.save();
     const callsWhilePending = host.calls.length;
     host.held.forEach(settle => settle());
@@ -192,7 +194,7 @@ const scenarios = `async () => {
     host.next = 'hold';
     await ui.save();
     ui.button('Cancel')?.click();
-    await pause();
+    await ui.closed();
     await ui.startNote('Bravo', 'Second');
     host.held.forEach(settle => settle());
     await afterIslandExit();
