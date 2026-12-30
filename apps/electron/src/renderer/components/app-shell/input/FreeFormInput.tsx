@@ -118,10 +118,14 @@ import {
   collectDroppedFiles,
   readAttachmentBatch,
   resolveAutoCapitalisedInput,
+  resolveReportedHeight,
   shouldShowTextInput,
   type ModelMenuOption,
   type ModelMenuSeries,
 } from './free-form-input-behavior'
+
+/** Compact mode keeps only the bottom toolbar visible while a turn runs. */
+const COMPACT_COLLAPSED_HEIGHT = 44
 
 function stripPiPrefixForDisplay(value: string): string {
   return value.startsWith('pi/') ? value.slice(3) : value
@@ -1263,30 +1267,43 @@ export function FreeFormInput({
     return getEditConfig('add-label', workspaceRootPath)
   }, [workspaceRootPath])
 
-  // Report height changes to parent (for external animation sync)
-  React.useLayoutEffect(() => {
-    if (!onHeightChange || !containerRef.current) return
+  // Report height changes to parent (for external animation sync). Compact mode
+  // collapses to the bottom bar while processing, so the observer keeps the
+  // measured height and the reported height is resolved from it. The element
+  // height does not change when a turn ends, so the observer alone would leave
+  // the collapsed height in place (#720).
+  const contentHeightRef = React.useRef(0)
+  const reportHeight = React.useCallback(() => {
+    if (!onHeightChange) return
+    onHeightChange(resolveReportedHeight({
+      compactMode,
+      isProcessing,
+      contentHeight: contentHeightRef.current,
+      collapsedHeight: COMPACT_COLLAPSED_HEIGHT,
+    }))
+  }, [compactMode, isProcessing, onHeightChange])
 
+  React.useLayoutEffect(() => {
+    const element = containerRef.current
+    if (!onHeightChange || !element) return
+
+    // The observer tracks the measured content height; what the parent shows is
+    // resolved from it, so a resize while collapsed must not expand the container.
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        onHeightChange(entry.contentRect.height)
+        contentHeightRef.current = entry.contentRect.height
+        reportHeight()
       }
     })
 
-    observer.observe(containerRef.current)
+    observer.observe(element)
     return () => observer.disconnect()
-  }, [onHeightChange])
+  }, [onHeightChange, reportHeight])
 
-  // In compact mode, immediately report collapsed height when processing state changes
-  // This ensures smooth animation timing when input collapses/expands
-  React.useEffect(() => {
-    if (!onHeightChange || !compactMode) return
-    if (isProcessing) {
-      // Collapsed state - only bottom bar visible (~44px)
-      onHeightChange(44)
-    }
-    // When not processing, ResizeObserver will report the full height
-  }, [compactMode, isProcessing, onHeightChange])
+  // Collapse or expand as soon as the turn starts or ends.
+  React.useLayoutEffect(() => {
+    reportHeight()
+  }, [reportHeight])
 
   // Check if running in Electron environment (has electronAPI)
   const hasElectronAPI = typeof window !== 'undefined' && !!window.electronAPI
