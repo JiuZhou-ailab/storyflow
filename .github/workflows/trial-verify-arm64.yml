@@ -18,7 +18,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.sha }}
+          ref: v0.26.13
           persist-credentials: false
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -58,32 +58,3 @@ jobs:
         run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
         env:
           CRAFT_E2E_PI_SERVER_BIN: ${{ runner.temp }}/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
-  step-timeout:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: sleep 200
-        timeout-minutes: 1
-  step-timeout-result:
-    needs: step-timeout
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'echo "step-timeout reported: ${{ needs.step-timeout.result }}" | tee -a "$GITHUB_STEP_SUMMARY"'
-  step-timeout-next:
-    needs: step-timeout
-    if: ${{ !cancelled() && !failure() && needs.step-timeout.result == 'cancelled' }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'echo "step-timeout reported: ${{ needs.step-timeout.result }}" | tee -a "$GITHUB_STEP_SUMMARY"'
-  job-cancelled:
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - run: sleep 200
-  job-cancelled-next:
-    needs: job-cancelled
-    if: ${{ !cancelled() && !failure() && needs.job-cancelled.result == 'cancelled' }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: 'echo "job-cancelled reported: ${{ needs.job-cancelled.result }}" | tee -a "$GITHUB_STEP_SUMMARY"'
