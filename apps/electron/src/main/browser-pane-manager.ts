@@ -967,8 +967,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(normalizedUrl)
     const isAbout = normalizedUrl.startsWith('about:')
     if (!hasScheme && !isAbout) {
+      // Servers on this machine rarely have a certificate, so https would fail to connect.
+      const isLoopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(normalizedUrl)
       const looksLikeHost = /^(localhost|\d{1,3}(?:\.\d{1,3}){3}|[\w-]+(?:\.[\w-]+)+)(?::\d+)?(?:\/|$)/i.test(normalizedUrl)
-      if (looksLikeHost) {
+      if (isLoopback) {
+        normalizedUrl = `http://${normalizedUrl}`
+      } else if (looksLikeHost) {
         normalizedUrl = `https://${normalizedUrl}`
       } else {
         normalizedUrl = `https://duckduckgo.com/?q=${encodeURIComponent(normalizedUrl)}`
@@ -2668,6 +2672,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       canGoBack: instance.canGoBack,
       canGoForward: instance.canGoForward,
       themeColor: instance.themeColor,
+      language: setupI18n().language,
     }
     instance.toolbarView.webContents.send(TOOLBAR_CHANNELS.STATE_UPDATE, state)
   }
@@ -2681,6 +2686,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (!toolbar || toolbar.isDestroyed() || event.sender !== toolbar || event.senderFrame !== toolbar.mainFrame) return
       return instance
     }
+
+    // Open toolbars rename their buttons as soon as the app language changes.
+    setupI18n().on('languageChanged', () => {
+      for (const instance of this.instances.values()) this.pushToolbarState(instance)
+    })
 
     ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (event, instanceId: string, url: string) => {
       const inst = findInstance(event, instanceId)

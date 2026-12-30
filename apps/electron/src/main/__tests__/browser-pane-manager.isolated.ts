@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os'
 import { describe, it, expect, beforeEach, mock, spyOn } from 'bun:test'
 import { GuestLifecycle } from '../sidebar-browser'
 import { SIDEBAR_COMMAND } from '../../shared/sidebar-browser'
+import { setupI18n } from '@craft-agent/shared/i18n'
 
 const createdWindows: any[] = []
 const promptPermission = mock(async () => ({ response: 0 }))
@@ -962,6 +963,30 @@ describe('BrowserPaneManager', () => {
     expect(instance.pageView.webContents.loadURL).toHaveBeenCalledWith('https://example.com')
   })
 
+  it.each([
+    ['localhost', 'http://localhost'],
+    ['localhost:3000', 'http://localhost:3000'],
+    ['LOCALHOST:3000/a?b=1#c', 'http://LOCALHOST:3000/a?b=1#c'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['127.0.0.1:8080?draft=1', 'http://127.0.0.1:8080?draft=1'],
+    ['[::1]', 'http://[::1]'],
+    ['[::1]:5173/index.html', 'http://[::1]:5173/index.html'],
+    // An explicit scheme always wins.
+    ['https://localhost:3000', 'https://localhost:3000'],
+    ['https://127.0.0.1', 'https://127.0.0.1'],
+    // Everything else keeps https or search.
+    ['example.com:8080/path', 'https://example.com:8080/path'],
+    ['192.168.1.10:3000', 'https://192.168.1.10:3000'],
+    ['localhost.example.com', 'https://localhost.example.com'],
+    ['127.0.0.1.example.com', 'https://127.0.0.1.example.com'],
+    ['http://example.com', 'http://example.com'],
+    ['localhost not working', 'https://duckduckgo.com/?q=localhost%20not%20working'],
+  ])('navigate opens %s as %s', async (typed, opened) => {
+    manager.createInstance('nav-local')
+    await manager.navigate('nav-local', typed)
+    expect((manager as any).instances.get('nav-local').pageView.webContents.loadURL).toHaveBeenLastCalledWith(opened)
+  })
+
   it('navigate treats plain text as search query', async () => {
     manager.createInstance('nav-2')
     await manager.navigate('nav-2', 'craft agents browser tools')
@@ -1198,6 +1223,7 @@ describe('BrowserPaneManager', () => {
         canGoBack: true,
         canGoForward: false,
         themeColor: '#123456',
+        language: 'en',
       },
     ])
   })
@@ -1229,8 +1255,24 @@ describe('BrowserPaneManager', () => {
         canGoBack: true,
         canGoForward: true,
         themeColor: '#654321',
+        language: 'en',
       },
     ])
+  })
+
+  it('sends a language change to open toolbars', async () => {
+    const i18n = setupI18n()
+    manager.registerToolbarIpc()
+    manager.createInstance('toolbar-language')
+    const { send } = (manager as any).instances.get('toolbar-language').toolbarView.webContents
+    send.mockClear()
+
+    try {
+      await i18n.changeLanguage('zh-Hans')
+      expect(send).toHaveBeenLastCalledWith('browser-toolbar:state-update', expect.objectContaining({ language: 'zh-Hans' }))
+    } finally {
+      await i18n.changeLanguage('en')
+    }
   })
 
   it('does not mark toolbar ready for about:blank did-finish-load', () => {
