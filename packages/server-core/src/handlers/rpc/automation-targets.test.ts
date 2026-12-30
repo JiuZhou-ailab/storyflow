@@ -16,14 +16,19 @@ const save = (items: unknown[]) => writeFileSync(join(rootPath, 'automations.jso
 const read = () => JSON.parse(readFileSync(join(rootPath, 'automations.json'), 'utf8')).automations.Manual
 const originalFetch = globalThis.fetch
 const requests: string[] = []
+const notified: string[][] = []
 
 beforeEach(() => {
   rootPath = mkdtempSync(join(tmpdir(), 'automation-targets-'))
   registerAutomationsHandlers({ handle: (key: string, fn: Function) => handlers.set(key, fn) } as any, {
-    platform: { logger: console }, sessionManager: { withProjectLifecycle: run, withProjectOperation: run },
+    platform: { logger: console }, sessionManager: {
+      withProjectLifecycle: run, withProjectOperation: run,
+      notifyConfigFileChange: (...args: string[]) => notified.push(args),
+    },
   } as any)
   save(tasks)
   requests.length = 0
+  notified.length = 0
   globalThis.fetch = (async (url: string) => {
     requests.push(url)
     return new Response('ok')
@@ -48,6 +53,20 @@ it('refuses missing, edited, duplicate and positional deletion targets', async (
     await expect(remove(null, 'ws', 'Manual', 0)).rejects.toThrow()
     expect(read()).toEqual(items)
   }
+  expect(notified).toEqual([])
+})
+
+// Some Bun versions deliver the rename event anyway, so assert the explicit notification itself.
+it('notifies the Host after each saved toggle, duplicate and delete', async () => {
+  const change = [rootPath, 'automations.json']
+  await handlers.get(channels.SET_ENABLED)!(null, 'ws', 'Manual', 0, false)
+  expect(notified).toEqual([change])
+  await handlers.get(channels.SET_ENABLED)!(null, 'ws', 'Manual', 0, true)
+  expect(notified).toEqual([change, change])
+  await handlers.get(channels.DUPLICATE)!(null, 'ws', 'Manual', 0)
+  expect(notified).toEqual([change, change, change])
+  await handlers.get(channels.DELETE)!(null, 'ws', target(1))
+  expect(notified).toEqual([change, change, change, change])
 })
 
 const failure = { ts: 42, method: 'POST', url: actions[1]!.url }
