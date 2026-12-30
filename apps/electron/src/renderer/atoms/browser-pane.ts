@@ -13,14 +13,16 @@ import type { BrowserInstanceInfo } from '../../shared/types'
 /** Map of all browser instances by ID */
 export const browserInstancesMapAtom = atom<Map<string, BrowserInstanceInfo>>(new Map())
 
-export const browserInstanceForSessionAtomFamily = atomFamily(
+/** The separate window AI is using for a session. Sidebar pages show their own notice above the page. */
+export const browserWindowForSessionAtomFamily = atomFamily(
   (sessionId: string | undefined) => selectAtom(
     browserInstancesMapAtom,
     (map) => {
       if (!sessionId) return null
       let match: BrowserInstanceInfo | null = null
       for (const instance of map.values()) {
-        if (instance.boundSessionId === sessionId && instance.agentControlActive && instance.isVisible) {
+        if (instance.surface !== 'sidebar'
+          && instance.boundSessionId === sessionId && instance.agentControlActive && instance.isVisible) {
           match = instance
         }
       }

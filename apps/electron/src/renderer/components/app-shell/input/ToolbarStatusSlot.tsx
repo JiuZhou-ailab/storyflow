@@ -1,5 +1,5 @@
 // input: Toolbar priority state, session ID, and browser-pane IPC events
-// output: Escape or active-session browser status overlay
+// output: Escape overlay, or a status row for the separate browser window AI is using
 // pos: Input-toolbar status owner and renderer-side browser-pane state sync
 
 import * as React from 'react'
@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { Kbd } from '@/components/ui/kbd'
 import { getHostname, getThemeLuminance } from '@/components/browser/utils'
 import {
-  browserInstanceForSessionAtomFamily,
+  browserWindowForSessionAtomFamily,
   removeBrowserInstanceAtom,
   setBrowserInstancesAtom,
   updateBrowserInstanceAtom,
@@ -30,7 +30,7 @@ export function ToolbarStatusSlot({
   showEscapeOverlay,
   sessionId,
 }: ToolbarStatusSlotProps) {
-  const browserInstance = useAtomValue(browserInstanceForSessionAtomFamily(sessionId))
+  const browserInstance = useAtomValue(browserWindowForSessionAtomFamily(sessionId))
   const setBrowserInstances = useSetAtom(setBrowserInstancesAtom)
   const updateBrowserInstance = useSetAtom(updateBrowserInstanceAtom)
   const removeBrowserInstance = useSetAtom(removeBrowserInstanceAtom)
@@ -102,7 +102,8 @@ export function ToolbarStatusSlot({
 }
 
 /**
- * Browser status bar — shows when the agent is actively using a browser window.
+ * Browser status row — shows when the agent is actively using a separate browser window.
+ * It takes its own row above the controls: Stop, Send and the menus must stay reachable meanwhile.
  * Uses the site's theme color as background with luminance-based text contrast.
  */
 function BrowserStatusBar({
@@ -141,10 +142,8 @@ function BrowserStatusBar({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.15 }}
       className={cn(
-        "absolute inset-0 z-10",
-        "rounded-b-[12px]",
-        "flex items-center justify-center gap-2",
-        "pointer-events-auto cursor-pointer",
+        "relative flex w-full items-center justify-center gap-2 px-3 py-1.5",
+        "cursor-pointer",
         "transition-[background-color] duration-200",
         textColorClass,
       )}

@@ -867,6 +867,61 @@ describe('BrowserPaneManager', () => {
     expect(createdWindows).toHaveLength(0)
   })
 
+  describe('stand-in page shown until the sidebar page exists', () => {
+    const standIn = 'sidebar-pending-sess-stand-in'
+    function requestPage() {
+      const states: Array<{ id: string; surface?: string; agentControlActive: boolean }> = []
+      const removed: string[] = []
+      manager.onStateChange(info => states.push(info))
+      manager.onRemoved(id => removed.push(id))
+      manager.getOrCreateForSession('sess-stand-in')
+      manager.setAgentControl('sess-stand-in', { displayName: 'Navigate' })
+      expect(states.at(-1)).toMatchObject({ id: standIn, surface: 'sidebar', agentControlActive: true })
+      expect(removed).toEqual([])
+      return { states, removed }
+    }
+
+    it('is withdrawn when the real page takes over', async () => {
+      const { attach, sync } = setupSidebar()
+      const { states, removed } = requestPage()
+      attach(71)
+      await sync(71, true, 'sess-stand-in')
+      expect(removed).toEqual([standIn])
+      expect(states.at(-1)).toMatchObject({ id: 'sidebar-71', surface: 'sidebar', agentControlActive: true })
+      await sync(71, true, 'sess-stand-in')
+      expect(removed).toEqual([standIn])
+    })
+
+    it('is withdrawn when the page never opens, and a later request sends it again', async () => {
+      const { states, removed } = requestPage()
+      const first = manager.waitForSessionInstance('sess-stand-in', 10)
+      const second = manager.waitForSessionInstance('sess-stand-in', 40)
+      await expect(first).rejects.toThrow('sidebar browser')
+      expect(removed).toEqual([])
+      await expect(second).rejects.toThrow('sidebar browser')
+      expect(removed).toEqual([standIn])
+      states.length = 0
+      manager.getOrCreateForSession('sess-stand-in')
+      expect(states).toContainEqual(expect.objectContaining({ id: standIn, agentControlActive: true }))
+    })
+
+    it('is withdrawn when the turn ends or is stopped first', async () => {
+      const { removed } = requestPage()
+      await manager.clearVisualsForSession('sess-stand-in')
+      expect(removed).toEqual([standIn])
+    })
+
+    it('is withdrawn when the conversation is deleted, without leaving AI control behind', async () => {
+      const { attach, sync } = setupSidebar()
+      const { states, removed } = requestPage()
+      manager.destroyForSession('sess-stand-in')
+      expect(removed).toEqual([standIn])
+      attach(72)
+      await sync(72, true, 'sess-stand-in')
+      expect(states.at(-1)).toMatchObject({ id: 'sidebar-72', agentControlActive: false })
+    })
+  })
+
   it('does not classify ordinary password text or links as a security challenge', async () => {
     const { attach, sync } = setupSidebar()
     const page = attach(61)
