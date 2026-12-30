@@ -139,9 +139,10 @@ function BrowserStatusBar({
   const isDarkTheme = themeLuminance !== null && themeLuminance < 0.42
 
   // Compute styles based on whether we have a theme color
+  // The row lies on the composer, which is brighter than the page, so tint the composer and not the page color.
   const backgroundStyle = themeColor
     ? { backgroundColor: themeColor }
-    : { backgroundColor: 'color-mix(in srgb, var(--accent) 15%, var(--background))' }
+    : { backgroundColor: 'color-mix(in srgb, var(--accent) 15%, transparent)' }
 
   const textColorClass = themeColor
     ? (isDarkTheme ? 'text-white/90' : 'text-black/80')
