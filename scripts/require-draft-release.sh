@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Full builds may replace draft files only. Platform hotfixes update an existing release.
+# Builds that include macOS may replace draft files only: arm64 is checked after its upload.
+# A Windows hotfix is checked before its upload and may update a published release.
 set -euo pipefail
 case "${RELEASE_PROFILE:?}" in
-  macos-hotfix|windows-hotfix) exit 0 ;;
-  full) ;;
+  windows-hotfix) exit 0 ;;
+  full|macos-hotfix) ;;
   *) exit 1 ;;
 esac
 if ! draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft'); then

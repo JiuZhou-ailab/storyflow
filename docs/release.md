@@ -40,20 +40,7 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 2. 在准备 PR 中同步根、`apps/*`、`packages/*` 的所有 package.json 版本及 bun.lock workspace 版本，写 `apps/electron/resources/release-notes/<version>.md`，例如本次的 `0.26.14.md`。`bun install` 后检查 lock diff，避免带入无关依赖更新。执行 `RELEASE_VERSION=vX.Y.Z bun run check-version`，确认相对稳定 tag 的完整 diff 符合范围。CI 绿后合并版本 PR，记录最终提交 SHA。
 3. **触发 Release 前**，在最终候选 SHA 上构建安装包。macOS 用 `bun run electron:dist:mac -- --arch=arm64` / `--arch=x64`（需签名、公证配置），Windows 用 `bun run electron:dist:win`；本机开发预检可用 `bun run electron:dist:dev:mac -- --arch=arm64`，但未签名开发包不能冒充最终签名产物。不要裸跑 electron-builder，脚本负责 runtime staging。
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
-5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网；唯一例外是 arm64 用了 Intel 备用打包，见[备用包的实测与确认](#备用包的实测与确认)。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
-
-## 打标签前探测 arm64
-
-先在候选分支运行 [Probe macOS arm64](../.github/workflows/probe-arm64.yml)。它只请求 GitHub 托管机器并检查原生架构和 Xcode，不读取密钥、不创建版本。
-
-```bash
-gh workflow run probe-arm64.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH" -f runner=macos-latest
-gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 --json databaseId,headSha,status,conclusion
-# 选中刚触发且 headSha 匹配的 PROBE_ID
-gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
-```
-
-只有 probe 和 result 都成功且摘要为 PASS 才算通过。取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
+5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
 ## 打标签前模型检查
 
@@ -101,82 +88,56 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含打包后 core E2E、Pi loader、包内容和体积检查。macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。
+完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含包内容、架构和体积检查；macOS 还签名、公证、验签，Windows 还验证迁移、安装启动和升级。x64 和 Windows 在构建任务里跑打包后 core E2E 和 Pi loader，arm64 在上传草稿后单独跑。
 
-arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询任务用 `github.token`，仅授予 `actions: read`。限流、查询失败、已执行步骤、构建失败、人工取消整轮都停止补排。两种平台 hotfix 仍只构建指定平台一次，允许更新已有版本，不启用备用打包。
+### arm64 打包与启动验证
 
-第 4 次也经 `check-allocation-4` 确认没分到机器后，`build-arm64-cross` 改在 `macos-15-intel` 上打 arm64 包。签名、公证、验签、包内容、架构和体积检查与原生打包相同；Intel 运行不了 arm64 程序，所以跳过打包后 core E2E 和 Pi loader 两项。补上这两项并由人确认之前，`confirm-arm64` 会失败，版本停在草稿，不会公开，也不会写 R2。任何一次真实构建失败都不会转到备用打包。
+1. `build-arm64` 在 `macos-15-intel` 上打包一次，签名、公证后上传到草稿。苹果芯片机器经常分不到，所以不用它打包。
+2. `verify-release` 核对草稿里的全部文件，记下 `Storyflow-arm64.dmg` 的 SHA256。
+3. `verify-arm64-1` 在苹果芯片机器（`macos-latest`）上从草稿下载这个 DMG，核对 SHA256，安装并验签，再跑 core E2E 和 Pi loader。
+4. 排队 15 分钟仍没有机器时，GitHub 会取消任务，`verify-arm64-2`、`verify-arm64-3` 依次接着排。它们只读草稿，不重新打包。检查失败或卡死算失败，不会再排。
+5. 有一次通过，`publish-r2` 才会发布，发布前再核对一遍全部文件的 SHA256。三次都没分到机器时，版本停在草稿，按下表单独重跑即可。
 
-**补排成功后整轮仍会显示失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
+**`macos-15-intel` 由 GitHub 提供到 [2027 年 8 月](https://github.com/actions/runner-images/issues/13045)，这是最后一个 Intel 镜像。** 到期前要把 `build-arm64` 换到当时可用的 macOS 机器。
+
+### hotfix
+
+两种平台 hotfix 只构建指定平台。`windows-hotfix` 在上传前完成检查，可以直接更新已公开的版本，不跑 arm64 启动验证。`macos-hotfix` 要先上传才能验证 arm64，所以**只能写草稿**。目标版本已公开时，先转回草稿再触发，验证通过后会自动重新公开：
+
+```bash
+gh release edit "$RELEASE_TAG" --repo JiuZhou-ailab/storyflow --draft=true
+```
+
+转回草稿期间，GitHub 上的这个版本不可下载，R2 仍提供原来的文件。
+
+### 核对任务结果
+
+**启动验证补排过的话，整轮仍会显示已取消或失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
 
 - `preflight-release-secrets`、`validate`、`verify-managed-auth` 的各项必要检查、`verify-market-contracts`、`create-release`。
-- `build-x64`、`build-windows` 和恰好一个 `build-arm64-N` 或 `build-arm64-cross`。此前的 arm64 任务均须为零步骤取消且对应的 `check-allocation-N` 成功，后续补排跳过。
-- `check-packages` 确认三个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 合并并核验清单和资产，`confirm-arm64` 放行原生包或已由人确认的备用包，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
+- `build-arm64`、`build-x64`、`build-windows`。
+- `check-packages` 确认三个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 合并并核验清单和资产。
+- 恰好一个 `verify-arm64-N`。它前面的应为已取消且没有步骤，后面的应为跳过。
+- `publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
 
 ### 选择重跑方式
 
-先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
+先确认 run、提交和 Release 状态。完整发版和 `macos-hotfix` 仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
 
 | 失败位置或现象 | 在原 run 中选择 |
 | --- | --- |
 | `preflight-release-secrets` 或 `create-release` | **Re-run all jobs** |
 | `validate`、`verify-managed-auth` 或 `verify-market-contracts` | **Re-run all jobs**，否则验证会拒绝上一轮的包 |
-| `check-allocation-N` 查询失败或限流 | 确认读取权限、配额及连接恢复后 **Re-run all jobs** |
-| arm64 四次未分到机器且 Intel 备用打包也被取消、任一平台构建失败或取消 | **Re-run all jobs** |
-| 仅 `confirm-arm64` 失败，提示备用包没有人工确认 | 按[备用包的实测与确认](#备用包的实测与确认)实测并记录后，在 **confirm-arm64** 任务上点 **Re-run job**，`publish-r2` 会接着运行 |
-| `confirm-arm64` 因读取提交状态失败 | 恢复后在 **confirm-arm64** 任务上点 **Re-run job** |
+| 任一平台构建失败或取消 | **Re-run all jobs** |
+| 三个 `verify-arm64-N` 都没分到机器 | 在 **verify-arm64-3** 任务上点 **Re-run job**。不会重新打包，通过后自动发布 |
+| `verify-arm64-N` 检查失败 | 先看日志。偶发的网络或机器问题，在该任务上点 **Re-run job**；安装包本身有问题，修复后重新发版 |
 | `check-packages` 缺包或轮次不符、`verify-release` 失败 | **Re-run all jobs** |
 | 人工取消整轮且尚未通过验证 | 确认可以恢复后 **Re-run all jobs** |
-| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项 |
+| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job** |
 | 下载文件与验证时的文件名或 SHA-256 不一致 | 暂停并排查。仍是草稿时 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖 |
-| 补排成功且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
+| 启动验证补排后成功，且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
 
-不要用整轮的 **Re-run failed jobs** 恢复补排后的发布，它可能选中之前取消的构建。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
-
-### 备用包的实测与确认
-
-仅在 `build-arm64-cross` 成功、`confirm-arm64` 失败时需要。用一台苹果芯片 Mac，登录单独的 macOS 测试用户，测草稿里的正式签名包，不要用别处下载的包代替。
-
-1. 用**浏览器**从草稿 Release 页面下载 `Storyflow-arm64.dmg`，需要仓库写权限。不要用 `gh` 或 `curl` 下载，它们不带系统的隔离标记，测不到 Gatekeeper。确认标记存在并记下 SHA256：
-
-   ```bash
-   cd ~/Downloads
-   xattr -p com.apple.quarantine Storyflow-arm64.dmg
-   ARM64_SHA256=$(shasum -a 256 Storyflow-arm64.dmg | cut -d' ' -f1); echo "$ARM64_SHA256"
-   ```
-
-2. 打开 DMG，把 Storyflow 拖到“应用程序”，先验签再双击启动。命令失败，或系统提示“已损坏”“无法验证开发者”，就停止发布，不要用 `xattr` 绕过。
-
-   ```bash
-   spctl --assess --type execute -vv /Applications/Storyflow.app
-   xcrun stapler validate /Applications/Storyflow.app
-   ```
-
-3. 退出 Storyflow。在 `RELEASE_SHA` 的干净 checkout 里执行 `bun install --frozen-lockfile`，再补跑 Intel 上跳过的两项：
-
-   ```bash
-   APP=/Applications/Storyflow.app/Contents
-   CRAFT_E2E_ELECTRON_BIN="$APP/MacOS/Storyflow" bun run e2e:core
-   CRAFT_E2E_PI_SERVER_BIN="$APP/Resources/app/dist/resources/pi-agent-server/pi-agent-server" \
-     bun test packages/pi-agent-server/src/compiled-subagent.test.ts
-   ```
-
-4. 重新双击启动，登录真实账号，发一条消息并收到完整回复，退出后重新打开，确认会话还在。
-5. 全部通过后，由有仓库写权限的人用**个人账号**记录确认。机器人账号写的不算。`description` 写实测人、机型和 macOS 版本，不超过 140 字。
-
-   ```bash
-   gh api "repos/JiuZhou-ailab/storyflow/statuses/$RELEASE_SHA" -f state=success \
-     -f context="arm64-launch/$ARM64_SHA256" -f description="实测人 / 机型 / macOS 版本 / 启动和对话通过"
-   ```
-
-6. 重跑确认任务，成功后会自动发布：
-
-   ```bash
-   JOB_ID=$(gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json jobs --jq '.jobs[] | select(.name == "confirm-arm64").databaseId')
-   gh run rerun --repo JiuZhou-ailab/storyflow --job "$JOB_ID"
-   ```
-
-任何一步失败都不要记录确认，版本保持草稿。确认绑定到 DMG 的 SHA256，**Re-run all jobs** 会重新打包，需要重新实测和确认。发布前要撤销确认，用同一个 `context` 再写一条 `state=failure`，以最新一条为准。
+单独重跑 `verify-arm64-N` 或 `publish-r2` 都不会重新打包。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 

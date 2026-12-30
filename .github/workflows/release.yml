@@ -208,12 +208,14 @@ jobs:
       - name: Verify live MCP Market consumer contract
         run: bun run scripts/verify-mcp-market.ts
 
-  build-arm64-1:
+  # Intel builds both macOS packages because Apple silicon runners are often not allocated.
+  # GitHub offers macos-15-intel until August 2027; replace it before then.
+  build-arm64:
     needs: create-release
     if: &build-mac ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' || inputs.release_profile == 'macos-hotfix' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 360
-    env: &arm-env
+    env:
       MAC_ARCH: arm64
     outputs: &package-outputs
       build: ${{ steps.upload.outputs.build }}
@@ -271,16 +273,15 @@ jobs:
           CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
           CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
 
-      # Intel cannot run arm64 programs. confirm-arm64 blocks publication until a
-      # person has covered these two checks on Apple silicon.
+      # Intel cannot run arm64 programs; verify-arm64 runs these two checks on the signed DMG.
       - name: Run packaged core E2E
-        if: ${{ github.job != 'build-arm64-cross' }}
+        if: ${{ env.MAC_ARCH == 'x64' }}
         run: bun run e2e:core
         env:
           CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/MacOS/Storyflow
 
       - name: Verify packaged Pi Extension loader
-        if: ${{ github.job != 'build-arm64-cross' }}
+        if: ${{ env.MAC_ARCH == 'x64' }}
         run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
         env:
           CRAFT_E2E_PI_SERVER_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
@@ -345,103 +346,6 @@ jobs:
     timeout-minutes: 360
     env:
       MAC_ARCH: x64
-    outputs: *package-outputs
-    steps: *mac-steps
-
-  check-allocation-1:
-    needs: build-arm64-1
-    if: ${{ !cancelled() && !failure() && needs.build-arm64-1.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    timeout-minutes: 5
-    steps: &check-allocation
-      - name: Confirm arm64 never started
-        env:
-          JOBS_TOKEN: ${{ github.token }}
-          PREVIOUS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          previous=$(jq -er 'keys | select(length == 1) | first' <<< "$PREVIOUS")
-          url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-          if ! status=$(curl -sS -o "$RUNNER_TEMP/jobs.json" -w '%{http_code}' -H "Authorization: Bearer $JOBS_TOKEN" "$url"); then
-            echo "::error::Jobs API request failed for $previous. Stopping arm64 retries. Re-run all jobs after connectivity recovers."
-            exit 1
-          fi
-          case "$status" in
-            200) ;;
-            403|429) echo "::error::Jobs API HTTP $status: rate limited or access denied. Check actions: read and quota before Re-run all jobs."; exit 1 ;;
-            *) echo "::error::Jobs API HTTP $status for $previous. Stopping arm64 retries. Re-run all jobs after recovery."; exit 1 ;;
-          esac
-          jq -e --arg job "$previous" '
-            [.jobs[] | select(.name == $job)] |
-            length == 1 and .[0].head_sha == env.GITHUB_SHA and
-            .[0].conclusion == "cancelled" and .[0].steps == [] and
-            (.[0].runner_name // "") == ""
-          ' "$RUNNER_TEMP/jobs.json" || { echo "::error::Cannot confirm $previous was cancelled before runner allocation"; exit 1; }
-
-  build-arm64-2:
-    needs: check-allocation-1
-    if: ${{ !cancelled() && !failure() && needs.check-allocation-1.result == 'success' }}
-    runs-on: macos-26
-    timeout-minutes: 360
-    env: *arm-env
-    outputs: *package-outputs
-    steps: *mac-steps
-
-  check-allocation-2:
-    needs: build-arm64-2
-    if: ${{ !cancelled() && !failure() && needs.build-arm64-2.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    timeout-minutes: 5
-    steps: *check-allocation
-
-  build-arm64-3:
-    needs: check-allocation-2
-    if: ${{ !cancelled() && !failure() && needs.check-allocation-2.result == 'success' }}
-    runs-on: macos-latest
-    timeout-minutes: 360
-    env: *arm-env
-    outputs: *package-outputs
-    steps: *mac-steps
-
-  check-allocation-3:
-    needs: build-arm64-3
-    if: ${{ !cancelled() && !failure() && needs.build-arm64-3.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    timeout-minutes: 5
-    steps: *check-allocation
-
-  build-arm64-4:
-    needs: check-allocation-3
-    if: ${{ !cancelled() && !failure() && needs.check-allocation-3.result == 'success' }}
-    runs-on: macos-26
-    timeout-minutes: 360
-    env: *arm-env
-    outputs: *package-outputs
-    steps: *mac-steps
-
-  check-allocation-4:
-    needs: build-arm64-4
-    if: ${{ !cancelled() && !failure() && needs.build-arm64-4.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    timeout-minutes: 5
-    steps: *check-allocation
-
-  # Last resort when no Apple silicon runner was allocated. Intel only hosts the
-  # build; the package still targets arm64 and waits for confirm-arm64 as a draft.
-  build-arm64-cross:
-    needs: check-allocation-4
-    if: ${{ !cancelled() && !failure() && needs.check-allocation-4.result == 'success' }}
-    runs-on: macos-15-intel
-    timeout-minutes: 360
-    env: *arm-env
     outputs: *package-outputs
     steps: *mac-steps
 
@@ -637,15 +541,13 @@ jobs:
   check-packages:
     outputs:
       attempt: ${{ github.run_attempt }}
-      arm64: ${{ steps.packages.outputs.arm64 }}
-    needs: [build-arm64-1, build-arm64-2, build-arm64-3, build-arm64-4, build-arm64-cross, build-x64, build-windows]
+    needs: [build-arm64, build-x64, build-windows]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 5
     steps:
       - name: Require successful uploads from this attempt
-        id: packages
         env:
           BUILDS: ${{ toJSON(needs) }}
           PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
@@ -653,25 +555,17 @@ jobs:
           set -euo pipefail
           expected="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
           require_upload() {
-            jq -e --arg prefix "$1" --arg expected "$expected" '
-              [to_entries[] | select(.key | startswith($prefix)) | .value | select(.result == "success")] |
-              length == 1 and .[0].outputs.build == $expected
+            jq -e --arg job "$1" --arg expected "$expected" '
+              .[$job] | .result == "success" and .outputs.build == $expected
             ' <<< "$BUILDS" || { echo "::error::Missing successful $1 upload for $expected. Re-run all jobs while the release is a draft."; exit 1; }
           }
-          arm64=none
           if [[ "$PROFILE" != windows-hotfix ]]; then
-            if [[ "$(jq -r '.["build-arm64-cross"].result' <<< "$BUILDS")" == cancelled ]]; then
-              echo "::error::arm64 allocation attempts exhausted (4/4) and the Intel fallback was cancelled without a successful upload. Re-run all jobs"
-              exit 1
-            fi
-            arm64=$(jq -r 'if .["build-arm64-cross"].result == "success" then "cross" else "native" end' <<< "$BUILDS")
-            require_upload build-arm64-
+            require_upload build-arm64
             require_upload build-x64
           fi
           if [[ "$PROFILE" != macos-hotfix ]]; then
             require_upload build-windows
           fi
-          echo "arm64=$arm64" >> "$GITHUB_OUTPUT"
 
   verify-release:
     needs:
@@ -766,47 +660,89 @@ jobs:
             LC_ALL=C sort | sha256sum | cut -d' ' -f1)
           echo "assets=$fingerprint" >> "$GITHUB_OUTPUT"
 
-  # Runs for every release so a missing answer stops publication instead of skipping it.
-  confirm-arm64:
-    needs: [check-packages, verify-release]
-    if: ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      statuses: read
-    timeout-minutes: 5
-    steps:
-      - name: Require a human launch check for a cross-built arm64 package
+  # Run the exact signed DMG from the draft on Apple silicon. GitHub cancels a job that gets
+  # no runner within 15 minutes, so up to three attempts queue in turn; none of them rebuilds.
+  # Checks have their own time limits: a hang fails here and is never mistaken for a missed runner.
+  verify-arm64-1:
+    needs: verify-release
+    if: ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.release_profile != 'windows-hotfix') }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps: &verify-arm64
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # The token stays in this step; the app under test never sees it.
+      - name: Install the signed package from the draft
+        timeout-minutes: 10
+        env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          ARM64_BUILD: ${{ needs.check-packages.outputs.arm64 }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           ARM64_SHA256: ${{ needs.verify-release.outputs.arm64_sha256 }}
         run: |
           set -euo pipefail
-          case "$ARM64_BUILD" in
-            native|none) echo "arm64 package: $ARM64_BUILD. No manual launch check needed."; exit 0 ;;
-            cross) ;;
-            *) echo "::error::Unknown arm64 build type: '$ARM64_BUILD'"; exit 1 ;;
-          esac
-          [[ "$ARM64_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing SHA256 of Storyflow-arm64.dmg"; exit 1; }
-          # A new build changes the context, so an old confirmation can never match it.
-          context="arm64-launch/$ARM64_SHA256"
-          if ! statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100"); then
-            echo "::error::Cannot read commit statuses. The release stays a draft. Re-run this job after recovery."
+          cd "$RUNNER_TEMP"
+          gh release download "$RELEASE_TAG" --pattern Storyflow-arm64.dmg --dir .
+          if ! shasum -a 256 -c - <<< "$ARM64_SHA256  Storyflow-arm64.dmg"; then
+            echo "::error::Storyflow-arm64.dmg differs from verify-release. Stop and investigate before publishing."
             exit 1
           fi
-          # Newest first. Bots cannot vouch for a launch on a real Mac.
-          if ! jq -e --arg context "$context" '
-            [.[] | select(.context == $context)] | first |
-            .state == "success" and .creator.type == "User"
-          ' <<< "$statuses" >/dev/null; then
-            echo "::error::Release stays a draft: Storyflow-arm64.dmg was cross-built on Intel and has no human launch confirmation. Test it on Apple silicon, record $context on $GITHUB_SHA, then re-run this job. See docs/release.md."
-            exit 1
-          fi
-          echo "Confirmed by $(jq -r --arg context "$context" '[.[] | select(.context == $context)] | first | "\(.creator.login) at \(.created_at): \(.description)"' <<< "$statuses")" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir dmg
+          hdiutil attach -nobrowse -readonly -mountpoint dmg Storyflow-arm64.dmg
+          ditto dmg/Storyflow.app Storyflow.app
+          hdiutil detach dmg
+          codesign --verify --deep --strict --verbose=2 Storyflow.app
+          spctl --assess --type execute --verbose=4 Storyflow.app
+          xcrun stapler validate Storyflow.app
+
+      - name: Run packaged core E2E
+        timeout-minutes: 10
+        run: bun run e2e:core
+        env:
+          CRAFT_E2E_ELECTRON_BIN: ${{ runner.temp }}/Storyflow.app/Contents/MacOS/Storyflow
+
+      - name: Verify packaged Pi Extension loader
+        timeout-minutes: 10
+        run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
+        env:
+          CRAFT_E2E_PI_SERVER_BIN: ${{ runner.temp }}/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
+
+  verify-arm64-2:
+    needs: [verify-release, verify-arm64-1]
+    if: ${{ !cancelled() && !failure() && needs.verify-arm64-1.result == 'cancelled' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps: *verify-arm64
+
+  verify-arm64-3:
+    needs: [verify-release, verify-arm64-2]
+    if: ${{ !cancelled() && !failure() && needs.verify-arm64-2.result == 'cancelled' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps: *verify-arm64
 
   publish-r2:
-    needs: [verify-release, confirm-arm64]
-    if: ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' && needs.confirm-arm64.result == 'success' }}
+    needs: [verify-release, verify-arm64-1, verify-arm64-2, verify-arm64-3]
+    # Only a Windows hotfix may publish without an arm64 check; it does not touch that package.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' &&
+          (needs.verify-arm64-1.result == 'success' || needs.verify-arm64-2.result == 'success' ||
+          needs.verify-arm64-3.result == 'success' ||
+          (github.event_name == 'workflow_dispatch' && inputs.release_profile == 'windows-hotfix')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

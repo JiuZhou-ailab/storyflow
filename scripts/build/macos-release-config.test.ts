@@ -147,22 +147,23 @@ describe('macOS release configuration', () => {
     expect(workflow).not.toContain('STORYFLOW_WHATS_NEW_OPENAI_API_KEY');
   });
 
-  test('runs packaged macOS E2E on a native runner for each architecture', () => {
-    const workflow = readRepoFile('.github/workflows/release.yml');
-
-    const { jobs } = yaml.load(workflow) as { jobs: Record<string, {
+  test('builds macOS on Intel and runs packaged E2E on a native runner for each architecture', () => {
+    const { jobs } = yaml.load(readRepoFile('.github/workflows/release.yml')) as { jobs: Record<string, {
       'runs-on': string;
       env: { MAC_ARCH: string };
-      steps: unknown[];
+      steps: { name: string; if?: string }[];
     }> };
-    const arm = jobs['build-arm64-1'];
-    expect(arm['runs-on']).toBe('macos-latest');
-    expect(arm.env.MAC_ARCH).toBe('arm64');
-    expect(jobs['build-x64']['runs-on']).toBe('macos-15-intel');
-    expect(jobs['build-x64'].env.MAC_ARCH).toBe('x64');
-    expect(jobs['build-x64'].steps).toBe(arm.steps);
-    expect(jobs['build-arm64-cross'].env.MAC_ARCH).toBe('arm64');
-    expect(workflow).toContain('Run packaged core E2E');
+    const checks = ['Run packaged core E2E', 'Verify packaged Pi Extension loader'];
+    for (const arch of ['arm64', 'x64']) {
+      expect(jobs[`build-${arch}`]['runs-on']).toBe('macos-15-intel');
+      expect(jobs[`build-${arch}`].env.MAC_ARCH).toBe(arch);
+      expect(jobs[`build-${arch}`].steps).toBe(jobs['build-arm64'].steps);
+    }
+    // Only the checks that must run the app are left out of the arm64 build.
+    expect(jobs['build-arm64'].steps.filter(step => step.if && step.if !== 'always()').map(step => [step.name, step.if]))
+      .toEqual(checks.map(name => [name, "${{ env.MAC_ARCH == 'x64' }}"]));
+    expect(jobs['verify-arm64-1']['runs-on']).toBe('macos-latest');
+    expect(jobs['verify-arm64-1'].steps.slice(-2).map(step => [step.name, step.if])).toEqual(checks.map(name => [name, undefined]));
   });
 
   test('manual release profiles can publish platform hotfixes and prune old R2 releases', () => {
