@@ -182,7 +182,7 @@ describe('slash skill commands', () => {
       source.indexOf('// Hook for managing inline slash command state'),
     )
 
-    expect(source).toContain("const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[16px] border border-border/70 bg-foreground-5")
+    expect(source).toContain("const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[12px] border border-border/70 bg-background")
     expect(inlineSource).toContain('INLINE_MENU_CONTAINER_STYLE')
     expect(inlineSource).toContain('flatItems.map')
     expect(inlineSource).not.toContain('section.label')

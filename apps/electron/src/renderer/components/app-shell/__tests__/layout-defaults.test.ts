@@ -316,7 +316,7 @@ describe('app shell layout defaults', () => {
     expect(activityRailControlsSource).toContain('style={{ width: activityRailControlsWidth, height: WINDOW_TITLE_BAR_HEIGHT }}')
     expect(activityRailControlsSource).not.toContain('left-[84px]')
     expect(activityRailControlsSource.match(/titlebar-no-drag pointer-events-auto/g)).toHaveLength(2)
-    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2.5 pb-2"')
+    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2 pb-[8px]"')
     expect(appShellSource).toContain('{showActivityRail ? activityRailControls : null}')
     expect(appShellSource.indexOf('{showActivityRail ? activityRailControls : null}')).toBeGreaterThan(
       appShellSource.indexOf('data-testid="panel-stack-inset"'),
@@ -369,9 +369,9 @@ describe('app shell layout defaults', () => {
   })
 
   it('keeps the shell edge flat while preserving the composer boundary', () => {
-    expect(inputContainerSource).toContain('border border-foreground/[0.07]')
-    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.12]')
-    expect(inputContainerSource).toContain('bg-foreground/[0.025]')
+    expect(inputContainerSource).toContain('border border-foreground/[0.09]')
+    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.16]')
+    expect(inputContainerSource).toContain('bg-(--composer) shadow-modal-small')
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 

@@ -404,7 +404,7 @@ function UsageContent({
             <div key={tool.name} className="flex min-w-0 items-center justify-between gap-4 py-1.5 text-sm">
               <div className="flex min-w-0 items-center gap-2">
                 {tool.iconDataUrl?.startsWith('data:image/') ? (
-                  <img src={tool.iconDataUrl} alt="" className="h-5 w-5 shrink-0 rounded-[5px]" />
+                  <img src={tool.iconDataUrl} alt="" className="h-5 w-5 shrink-0 rounded-[4px]" />
                 ) : null}
                 <span className="truncate text-foreground">{tool.name}</span>
               </div>

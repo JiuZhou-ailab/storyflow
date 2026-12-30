@@ -19,7 +19,7 @@ const PANEL = `document.querySelector('[data-capability-panel=browser]')`
 const COMPOSER = `document.querySelector('form:has([data-tutorial="chat-input"])')`
 const STOP = `${COMPOSER}?.querySelector('button.send-btn[type=button]')`
 const SEND = `${COMPOSER}?.querySelector('[data-tutorial="send-button"]')`
-const MODEL = `${COMPOSER}?.querySelector('button.input-toolbar-btn.rounded-full[aria-haspopup=menu]')`
+const MODEL = `${COMPOSER}?.querySelector('button.input-toolbar-btn[aria-haspopup=menu]:not([data-tutorial])')`
 const PERMISSION = `${COMPOSER}?.querySelector('[data-tutorial="permission-mode-dropdown"]')`
 const ATTACH = `${COMPOSER}?.querySelector('[data-tutorial="source-selector-button"]')`
 /** The status shown for a page in its own window. */
@@ -172,6 +172,8 @@ async function openMenuWithMouse(expression: string, label: string) {
   const menu = `document.querySelector('[data-radix-popper-content-wrapper] :is([role=menu], [role=dialog])')`
   await mouseClick(expression, label)
   await until(() => evalOn<boolean>(live, `Boolean(${menu})`), 5_000, `${label} opens`)
+  // The menu starts listening for outside clicks one task after it mounts; a scripted click can arrive before that.
+  await Bun.sleep(100)
   // Escape would ask to interrupt a running turn, so close the menu by clicking the empty part of the chat.
   const { x, y } = await evalOn<{ x: number; y: number }>(live, `(() => { const box = ${COMPOSER}.getBoundingClientRect(); return { x: box.x + 20, y: box.y - 200 } })()`)
   for (const type of ['mousePressed', 'mouseReleased']) await live.cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, live.sid)

@@ -73,7 +73,7 @@ export function WorkspaceEmptyState({
                       type="button"
                       data-workspace-action={action.command}
                       onClick={() => runCommand(action.command)}
-                      className="min-h-[44px] rounded-[7px] border border-border/60 bg-background px-3 py-1.5 text-left shadow-minimal transition-[background-color,border-color,transform] hover:border-foreground/20 hover:bg-foreground/[0.03] active:translate-y-px focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      className="min-h-[44px] rounded-[8px] border border-border/60 bg-background px-3 py-1.5 text-left shadow-minimal transition-[background-color,border-color,transform] hover:border-foreground/20 hover:bg-foreground/[0.03] active:translate-y-px focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
                       <span className="block text-[13px] font-medium text-foreground/85">
                         {t(action.labelKey)}

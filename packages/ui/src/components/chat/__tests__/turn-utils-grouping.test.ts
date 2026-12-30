@@ -606,7 +606,7 @@ describe('response presentation', () => {
         }))
     )
 
-    expect(html).toContain('turn-action-btn')
+    expect(html).toContain('data-message-actions')
     expect(html).not.toContain('>Markdown<')
   })
 

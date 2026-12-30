@@ -50,7 +50,7 @@ export function InputAddMenu({ disabled, skills, sources, selectedSourceSlugs, o
           type="button" data-tutorial="source-selector-button"
           aria-label={`${t('chat.attachFiles')} / ${t('chat.chooseSkills')} / ${t('chat.chooseSources')}`}
           disabled={disabled}
-          className="input-toolbar-btn inline-flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-[6px] text-foreground outline-none transition-colors hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+          className="input-toolbar-btn inline-flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-full text-foreground outline-none transition-colors hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
           <Plus className="h-4 w-4" />
         </button>

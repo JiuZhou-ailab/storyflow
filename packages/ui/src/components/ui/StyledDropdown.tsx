@@ -18,7 +18,7 @@ import { cn } from '../../lib/utils'
 
 // Shared by dropdown and context-menu wrappers; content-rich pickers may override layout.
 export const MENU_CONTENT_STYLES = 'min-w-[180px] w-fit font-sans whitespace-nowrap text-[13px] leading-[20px] flex flex-col gap-[2px] p-[4px]'
-export const MENU_ITEM_STYLES = 'min-h-[30px] gap-[8px] rounded-[4px] px-[8px] py-[5px] pr-[16px] text-[13px] leading-[20px] hover:bg-foreground/5 focus:bg-foreground/5 data-[highlighted]:bg-foreground/5 data-[state=open]:bg-foreground/5 [&>svg]:size-[14px] [&>svg]:shrink-0'
+export const MENU_ITEM_STYLES = 'min-h-[30px] gap-[8px] rounded-[8px] px-[8px] py-[5px] pr-[16px] text-[13px] leading-[20px] hover:bg-foreground/5 focus:bg-foreground/5 data-[highlighted]:bg-foreground/5 data-[state=open]:bg-foreground/5 [&>svg]:size-[14px] [&>svg]:shrink-0'
 
 const SUPPORTED_HOVER_PREFIXES = ['bg-', 'text-', 'border-', 'ring-', 'opacity-']
 
