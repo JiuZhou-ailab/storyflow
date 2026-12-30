@@ -15,7 +15,10 @@ import { randomUUID } from 'node:crypto'
 import { validateFilePathInDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type WebContents, type Session as ElectronSession } from 'electron'
 import { GuestLifecycle, allowSidebarURL, prepareSidebarGuest } from './sidebar-browser'
-import { SIDEBAR_BROWSER_PARTITION, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent } from '../shared/sidebar-browser'
+import { attachGuestBridge, captureGuestRegion, captureWindowRegion, clipGuestPage, locateGuestRegion } from './sidebar-guest-bridge'
+import {
+  SIDEBAR_BROWSER_PARTITION, SIDEBAR_CAPTURE_WINDOW, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent,
+} from '../shared/sidebar-browser'
 import { installBrowserPermissions } from './browser-permissions'
 import { mainLog } from './logger'
 import type { WindowManager } from './window-manager'
@@ -28,7 +31,9 @@ import {
 import { DEFAULT_THEME, loadAppTheme } from '@craft-agent/shared/config'
 import { setupI18n } from '@craft-agent/shared/i18n'
 import { getBrowserLiveFxCornerRadii } from '../shared/browser-live-fx'
-import type { IBrowserPaneManager } from '@craft-agent/server-core/handlers'
+import type { BrowserActionTarget } from '@craft-agent/shared/agent'
+import type { SensitiveActionKind } from '@craft-agent/shared/browser/sensitive-action'
+import type { BrowserScreenshotRegionTarget, HumanTakeoverChangeOptions, IBrowserPaneManager } from '@craft-agent/server-core/handlers'
 
 export type { BrowserInstanceInfo }
 
@@ -51,6 +56,7 @@ const THEME_COLOR_NULL_SENTINEL = '__NULL__'
 const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
+const GUEST_PRELOAD = join(__dirname, 'sidebar-guest-preload.cjs')
 const EMPTY_STATE_PATH = join(__dirname, 'renderer', BROWSER_EMPTY_STATE_PAGE)
 const EMPTY_STATE_URL = VITE_DEV_SERVER_URL
   ? new URL(BROWSER_EMPTY_STATE_PAGE, VITE_DEV_SERVER_URL + '/').href
@@ -204,6 +210,8 @@ type BrowserInstance = BrowserSurface & {
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
   humanTakeover: boolean
+  /** The takeover began because the agent reached a step that is the user's to do. */
+  awaitingUser: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -242,18 +250,6 @@ export interface BrowserConsoleEntry {
 export interface BrowserConsoleOptions {
   level?: 'all' | BrowserConsoleEntry['level']
   limit?: number
-}
-
-export interface BrowserScreenshotRegionTarget {
-  x?: number
-  y?: number
-  width?: number
-  height?: number
-  ref?: string
-  selector?: string
-  padding?: number
-  format?: 'png' | 'jpeg'
-  jpegQuality?: number
 }
 
 export interface BrowserNetworkEntry {
@@ -379,7 +375,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private windowManager: WindowManager | null = null
   private uploadDirsForSession?: (sessionId: string) => string[]
   private sessionPathResolver: ((sessionId: string) => string | null) | null = null
-  private humanTakeoverHandler: ((sessionId: string, active: boolean, options?: { resume?: boolean }) => Promise<void> | void) | null = null
+  private humanTakeoverHandler: ((sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void) | null = null
   private pendingSidebarSessions = new Set<string>()
   private pendingAgentControls = new Map<string, AgentControlState>()
   private sidebarWaiters = new Map<string, Set<PendingSidebarWaiter>>()
@@ -396,7 +392,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.sessionPathResolver = fn
   }
 
-  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: { resume?: boolean }) => Promise<void> | void): void {
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void {
     this.humanTakeoverHandler = handler
   }
 
@@ -442,6 +438,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       lastAction: null,
       agentControl: null,
       humanTakeover: false,
+      awaitingUser: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -469,7 +466,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const host = window.webContents
     const guests = new Map<number, BrowserInstance>()
     host.on('will-attach-webview', (event, prefs, params) => {
-      if (!prepareSidebarGuest(prefs, params)) {
+      if (!prepareSidebarGuest(prefs, params, GUEST_PRELOAD)) {
         event.preventDefault()
         return
       }
@@ -494,6 +491,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }, cdp, 'session', null, false)
       guests.set(id, instance)
       this.setupPageListeners(instance)
+      this.connectGuestPage(instance)
       wc.once('destroyed', () => {
         lifecycle.dispose()
         guests.delete(id)
@@ -525,7 +523,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.resolveSidebarWaiters(command.sessionId, instance.id)
         if (instance.agentControl) this.reapplyAgentControlVisual(instance)
         this.emitStateChange(instance)
-        guest.send({ type: 'takeover', active: instance.humanTakeover })
+        guest.send({ type: 'takeover', active: instance.humanTakeover, awaitingUser: instance.awaitingUser })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
         await this.navigate(instance.id, command.url)
@@ -537,7 +535,36 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       } else if (command.type === 'takeover') {
         if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
         await this.setHumanTakeover(instance.ownerSessionId, command.active)
+      } else {
+        await this.readyInstance(instance.id)
+        const { webContents } = instance.pageView
+        if (command.type === 'clip') {
+          return clipGuestPage(webContents, (url, limit) => instance.cdp.getLoadedResource(url, limit),
+            message => mainLog.warn(`[browser-pane] ${message}`))
+        }
+        if (command.type === 'locate') return locateGuestRegion(webContents, command.rect)
+        return captureGuestRegion(webContents, command.rect, command.position,
+          target => this.screenshotRegion(instance.id, target))
       }
+    })
+    host.ipc.handle(SIDEBAR_CAPTURE_WINDOW, async (event, rect: unknown) => {
+      if (event.senderFrame !== host.mainFrame) throw new Error('Unknown window')
+      return captureWindowRegion(host, rect)
+    })
+  }
+
+  /** Let the page's preload report selections and stop user-only actions. */
+  private connectGuestPage(instance: BrowserInstance): void {
+    attachGuestBridge(instance.pageView.webContents, {
+      isAgentActing: () => Boolean(instance.agentControl?.active) && !instance.humanTakeover,
+      onUserOnlyAction: kind => {
+        const sessionId = instance.ownerSessionId ?? instance.boundSessionId
+        if (!sessionId) return
+        mainLog.info(`[browser-pane] stopped user-only action kind=${kind} instance=${instance.id}`)
+        this.setHumanTakeover(sessionId, true, { awaitingUser: true })
+          .catch(error => mainLog.error('[browser-pane] handing over to the user failed', error))
+      },
+      onSelection: selection => instance.guest?.send({ type: 'selection', selection }),
     })
   }
 
@@ -598,10 +625,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const pageView = new BrowserView({
       webPreferences: {
+        preload: GUEST_PRELOAD,
         partition: SESSION_PARTITION,
         session: ses,
         contextIsolation: true,
         nodeIntegration: false,
+        // Runs the sandboxed preload, not Node, in frames. See prepareSidebarGuest.
+        nodeIntegrationInSubFrames: true,
         sandbox: true,
       },
     })
@@ -641,6 +671,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.layoutAllViews(instance)
 
     this.setupWindowListeners(instance)
+    this.connectGuestPage(instance)
     this.instances.set(instanceId, instance)
     this.emitStateChange(instance)
     mainLog.info(`[browser-pane] toolbar version: v4-react-chromeless`)
@@ -1463,8 +1494,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       const clippedY = Math.max(0, Math.floor(box.y))
       const maxWidth = Math.max(0, Math.floor(viewport.width - clippedX))
       const maxHeight = Math.max(0, Math.floor(viewport.height - clippedY))
-      const clippedWidth = Math.min(Math.max(1, Math.floor(box.width)), maxWidth)
-      const clippedHeight = Math.min(Math.max(1, Math.floor(box.height)), maxHeight)
+      // Round outwards, so a region between two pixels does not lose its last row or column.
+      const clippedWidth = Math.min(Math.max(1, Math.ceil(box.x + box.width) - clippedX), maxWidth)
+      const clippedHeight = Math.min(Math.max(1, Math.ceil(box.y + box.height) - clippedY), maxHeight)
 
       if (maxWidth <= 0 || maxHeight <= 0 || clippedWidth <= 0 || clippedHeight <= 0) {
         throw new Error('Resolved screenshot region is outside the current viewport')
@@ -1479,7 +1511,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           width: clippedWidth,
           height: clippedHeight,
         },
-        dpr: viewport.dpr,
+        dpr: target.scale === 'device' ? 1 : viewport.dpr,
         format: target.format,
         jpegQuality: target.jpegQuality,
       })
@@ -1879,6 +1911,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance.pageView.webContents.executeJavaScript(expression)
   }
 
+  async detectSensitiveAction(id: string, target: BrowserActionTarget): Promise<SensitiveActionKind | null> {
+    const instance = await this.readyInstance(id)
+    return instance.cdp.detectSensitiveAction(target)
+  }
+
   async detectSecurityChallenge(id: string): Promise<{ detected: boolean; provider: string; signals: string[] }> {
     const instance = this.instances.get(id)
     if (!instance || instance.window.isDestroyed()) return { detected: false, provider: 'none', signals: [] }
@@ -1915,7 +1952,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           const input = element;
           if (input.disabled || input.getClientRects().length === 0) return false;
           const attrs = [input.getAttribute('type'), input.getAttribute('autocomplete'), input.getAttribute('name'), input.id, input.getAttribute('aria-label'), input.getAttribute('placeholder')].filter(Boolean).join(' ');
-          return /(^|[\\s_-])(password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|验证码|短信验证码)(?=$|[\\s_-])/i.test(attrs);
+          return /(^|[\\s_-])(password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|cvv|cvc|card[- ]?number|cc-(?:number|csc|exp[a-z-]*))(?=$|[\\s_-])|验证码|校验码|银行卡号|安全码/i.test(attrs);
         });
         if (sensitiveInput) {
           const type = sensitiveInput.getAttribute('type')?.toLowerCase();
@@ -2725,21 +2762,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
   }
 
-  async setHumanTakeover(sessionId: string, active: boolean): Promise<void> {
+  async setHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
     const affected = Array.from(this.instances.values()).filter(instance =>
       instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId,
     )
     for (const instance of affected) {
       instance.humanTakeover = active
+      instance.awaitingUser = active && Boolean(options?.awaitingUser)
       if (active && instance.agentControl?.active) {
         instance.agentControl = null
         this.applyAgentControlLock(instance, false)
         this.updateNativeOverlayState(instance)
       }
-      if (instance.guest) instance.guest.send({ type: 'takeover', active })
+      if (instance.guest) instance.guest.send({ type: 'takeover', active, awaitingUser: instance.awaitingUser })
       this.emitStateChange(instance)
     }
-    await this.humanTakeoverHandler?.(sessionId, active)
+    await this.humanTakeoverHandler?.(sessionId, active, options)
   }
 
   isHumanTakeoverActive(sessionId: string): boolean {

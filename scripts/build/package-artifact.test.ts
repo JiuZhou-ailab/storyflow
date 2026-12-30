@@ -20,7 +20,7 @@ function fixture(platform: 'darwin' | 'win32' = 'darwin') {
     recursive: true,
     filter: source => !/(?:pi-agent-server|darwin-arm64|darwin-x64|win32-x64|linux-x64|linux-arm64|icon\.icon|Assets\.car|icon\.icns|dmg-background[^/]*|__pycache__|\/tests)(?:\/|$|\.)/.test(source),
   });
-  for (const path of ['main.cjs', 'bootstrap-preload.cjs', 'browser-toolbar-preload.cjs', 'renderer/index.html',
+  for (const path of ['main.cjs', 'bootstrap-preload.cjs', 'browser-toolbar-preload.cjs', 'sidebar-guest-preload.cjs', 'renderer/index.html',
     `resources/pi-agent-server/pi-agent-server${windows ? '.exe' : ''}`,
     windows ? 'resources/bin/win32-x64/uv.exe' : 'resources/bin/darwin-arm64/uv',
     'resources/bin/markitdown', 'resources/bin/markitdown.cmd', 'resources/powershell-parser.ps1']) put(join(dist, path));

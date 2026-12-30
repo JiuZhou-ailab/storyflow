@@ -91,7 +91,9 @@ describe('key presses', () => {
     expect(kindOf('发布', { multiline: true }, 'submit-key')).toBe('publish')
   })
 
-  test('only Enter can activate something', () => {
+  test('only Enter and the space bar can activate something', () => {
+    expect(keyActionTrigger('Space')).toBe('click')
+    expect(keyActionTrigger(' ')).toBe('click')
     expect(keyActionTrigger('Enter')).toBe('enter')
     expect(keyActionTrigger('Return', ['meta'])).toBe('submit-key')
     expect(keyActionTrigger('Enter', ['control'])).toBe('submit-key')
