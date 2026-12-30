@@ -279,8 +279,8 @@ export function InputContainer({
         tabIndex={structuredInput ? -1 : undefined}
         className={cn(
           structuredInput && "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          "input-container relative rounded-[12px] overflow-hidden border border-foreground/[0.07] transition-colors focus-within:border-foreground/[0.12]",
-          "bg-foreground/[0.025]"
+          "input-container relative rounded-[20px] overflow-hidden border border-foreground/[0.09] transition-colors focus-within:border-foreground/[0.16]",
+          "bg-(--composer) shadow-modal-small"
         )}
         style={{
           height: heightMotionValue,

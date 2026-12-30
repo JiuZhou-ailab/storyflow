@@ -250,7 +250,7 @@ export function renderBadgeHTML(
 
   // Line height is increased when badges are present (see hasMentions in component)
   // Use transform for upward shift - doesn't affect layout flow (works even at start of line)
-  return `<span contenteditable="false" data-mention="true"${titleAttr} class="mention-badge inline-flex items-center gap-1 h-[22px] px-1.5 mx-1 rounded-[5px] bg-background shadow-minimal text-[12px] text-foreground select-none [&_*]:selection:bg-transparent selection:bg-transparent" style="vertical-align: middle; transform: translateY(-1px)">${iconHtml}<span class="truncate max-w-[200px]">${escapedLabel}</span></span>`
+  return `<span contenteditable="false" data-mention="true"${titleAttr} class="mention-badge inline-flex items-center gap-1 h-[22px] px-1.5 mx-1 rounded-[6px] bg-background shadow-minimal text-[12px] text-foreground select-none [&_*]:selection:bg-transparent selection:bg-transparent" style="vertical-align: middle; transform: translateY(-1px)">${iconHtml}<span class="truncate max-w-[200px]">${escapedLabel}</span></span>`
 }
 
 // ============================================================================
@@ -925,7 +925,7 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
     }, [placeholder])
 
     const placeholderClassName = cn(
-      'absolute inset-0 text-sm text-muted-foreground pointer-events-none select-none',
+      'absolute inset-0 text-[14px] leading-[22px] text-muted-foreground pointer-events-none select-none',
       className
     )
 
@@ -938,15 +938,13 @@ export const RichTextInput = React.forwardRef<RichTextInputHandle, RichTextInput
           tabIndex={disabled ? -1 : 0}
           autoCapitalize="off"
           className={cn(
-            'outline-none text-sm whitespace-pre-wrap break-words',
+            'outline-none text-[14px] leading-[22px] whitespace-pre-wrap break-words',
             'min-h-[1.5em]',
             disabled && 'opacity-50 cursor-not-allowed',
             // Make text transparent when showing placeholder (so caret is still visible)
             showPlaceholder && 'text-transparent caret-foreground',
             className
           )}
-          // Use inline style for line-height to override text-sm's built-in line-height
-          style={{ lineHeight: 1.25 }}
           onInput={handleInput}
           onKeyDown={handleKeyDownInternal}
           onFocus={handleFocus}
