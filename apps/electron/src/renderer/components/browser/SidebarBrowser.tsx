@@ -109,6 +109,7 @@ function GuestPage(props: PageProps) {
   const [controlled, setControlled] = useState(false)
   const [humanTakeover, setHumanTakeover] = useState(false)
   const [awaitingUser, setAwaitingUser] = useState(false)
+  const [returnPending, setReturnPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<{ selection: WebSelection; rect: ViewportRect } | null>(null)
   const [annotating, setAnnotating] = useState(false)
@@ -121,6 +122,9 @@ function GuestPage(props: PageProps) {
   const source = () => ({ title: guest().getTitle(), url: guest().getURL() })
   /** The bar was used. Leaving the page for it reports the same selection once more. */
   const usedSelection = useRef<string | null>(null)
+  // Bumped by every open and by stop, so an earlier command cannot report a load the user moved on from.
+  // Electron rejects a load stopped before commit with the generic ERR_FAILED (-2), not ERR_ABORTED.
+  const openAttempt = useRef(0)
 
   useEffect(() => {
     const wc = guest()
@@ -143,11 +147,14 @@ function GuestPage(props: PageProps) {
       setState({ url, loading: wc.isLoading(), canGoBack: wc.canGoBack(), canGoForward: wc.canGoForward() })
     }
     const failed = (event: Event) => {
-      const detail = event as Event & { errorCode?: number; errorDescription?: string }
-      const reason = detail.errorDescription?.trim()
-      setError(reason
-        ? `${reason}${detail.errorCode !== undefined ? ` (${detail.errorCode})` : ''}`
-        : t('browser.loadFailed', '无法加载此网页'))
+      const detail = event as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean }
+      // Embedded frames fail on their own; ERR_ABORTED (-3) means stopped or replaced by another load.
+      if (detail.isMainFrame && detail.errorCode !== -3) {
+        const reason = detail.errorDescription?.trim()
+        setError(reason
+          ? `${reason}${detail.errorCode !== undefined ? ` (${detail.errorCode})` : ''}`
+          : t('browser.loadFailed', '无法加载此网页'))
+      }
       update()
     }
     const started = () => {
@@ -177,11 +184,7 @@ function GuestPage(props: PageProps) {
 
   useEffect(() => {
     if (!id) return
-    if (initialUrl !== 'about:blank') {
-      void window.sidebarBrowser.command(id, { type: 'navigate', url: initialUrl }).catch(error => {
-        setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
-      })
-    }
+    if (initialUrl !== 'about:blank') command({ type: 'navigate', url: initialUrl })
     return window.sidebarBrowser.subscribe((target, event) => {
       if (target !== id) return
       switch (event.type) {
@@ -196,6 +199,7 @@ function GuestPage(props: PageProps) {
           setHumanTakeover(event.active)
           setAwaitingUser(event.awaitingUser)
           return
+        case 'return-pending': return setReturnPending(event.active)
         case 'selection': {
           const { selection } = event
           if (selection && selection.text === usedSelection.current) return
@@ -211,9 +215,11 @@ function GuestPage(props: PageProps) {
 
   function command(action: SidebarCommand) {
     if (!id) return
+    if (action.type === 'navigate') openAttempt.current++
+    const attempt = openAttempt.current
     setError(null)
     void window.sidebarBrowser.command(id, action).catch(error => {
-      setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
+      if (attempt === openAttempt.current) setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
     })
   }
 
@@ -238,11 +244,11 @@ function GuestPage(props: PageProps) {
   const usable = Boolean(id && state.url)
   return (
     <div className="min-h-0 flex-1 flex-col" style={{ display: shown ? 'flex' : 'contents' }}>
-      {shown && (controlled || humanTakeover) && (
+      {shown && (controlled || humanTakeover || returnPending) && (
         <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-accent/30 bg-accent/10 px-3 py-2 text-xs text-foreground">
           <span>{humanTakeover
             ? awaitingUser ? t('browser.awaitingUser') : t('browser.humanTakeoverActive', '已接管网页，AI 工具调用已暂停')
-            : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
+            : returnPending ? t('browser.returnPending') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
           <button
             type="button"
             className="shrink-0 rounded-md border border-foreground/20 px-2 py-1 font-medium hover:bg-foreground/10"
@@ -254,7 +260,10 @@ function GuestPage(props: PageProps) {
       )}
       <fieldset hidden={!shown} disabled={(controlled && !humanTakeover) || !id} className="min-w-0">
         <BrowserControls compact {...state} onNavigate={url => command({ type: 'navigate', url })}
-          onReload={() => guest().reload()} onStop={() => guest().stop()}
+          onReload={() => guest().reload()} onStop={() => {
+            openAttempt.current++
+            guest().stop()
+          }}
           onGoBack={() => guest().goBack()} onGoForward={() => guest().goForward()}
           trailingContent={<>
             <button type="button" aria-label={t('annotation.start')} title={t('annotation.start')} aria-pressed={annotating}

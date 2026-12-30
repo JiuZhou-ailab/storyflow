@@ -668,10 +668,13 @@ export class SessionManager implements ISessionManager {
   }
 
   private browserPaneManager: IBrowserPaneManager | null = null
+  /** Each take over or return stores a new object, so a waiting return can tell it was superseded. */
   private browserTakeoverTurns = new Map<string, {
     generation: number
     interrupted: boolean
     cancelled: boolean
+    /** Control was returned, but the continuation has not started yet. */
+    returning: boolean
   }>()
 
   setEventSink(sink: EventSink): void {
@@ -692,46 +695,111 @@ export class SessionManager implements ISessionManager {
   private async handleBrowserHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) return
+    const i18n = setupI18n()
+    const notify = (key: string, level: 'info' | 'warning'): void => {
+      this.sendEvent({ type: 'info', sessionId, message: i18n.t(key), level }, managed.workspace.id)
+    }
+    const takeover = this.browserTakeoverTurns.get(sessionId)
 
     if (active) {
-      if (this.browserTakeoverTurns.has(sessionId)) return
-      const interrupted = managed.isProcessing
-      this.browserTakeoverTurns.set(sessionId, {
-        generation: managed.processingGeneration,
-        interrupted,
-        cancelled: false,
-      })
-      if (interrupted) {
-        managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+      if (takeover && !takeover.returning) return
+      if (takeover?.generation === managed.processingGeneration) {
+        // Taken back before the return took effect: the same turn is still owed one continuation.
+        this.browserTakeoverTurns.set(sessionId, { ...takeover, returning: false })
+      } else {
+        // A turn the user already stopped is not interrupted by the takeover and must stay stopped.
+        const interrupted = managed.isProcessing && !managed.stopRequested && !managed.drainingStop
+        this.browserTakeoverTurns.set(sessionId, {
+          generation: managed.processingGeneration,
+          interrupted,
+          cancelled: false,
+          returning: false,
+        })
+        if (interrupted) {
+          managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+        }
       }
-      const i18n = setupI18n()
-      this.sendEvent({
-        type: 'info',
-        sessionId,
-        message: i18n.t(options?.awaitingUser ? 'browser.awaitingUser' : 'browser.humanTakeoverActive'),
-        level: 'info',
-      }, managed.workspace.id)
+      notify(options?.awaitingUser ? 'browser.awaitingUser' : 'browser.humanTakeoverActive', 'info')
       return
     }
 
+    if (!takeover) return
+    if (options?.resume === false) {
+      this.browserTakeoverTurns.delete(sessionId)
+      if (takeover.interrupted && !takeover.cancelled) notify('browser.returnPageClosed', 'warning')
+      return
+    }
+    if (takeover.returning) return
+    if (!takeover.interrupted || takeover.cancelled) {
+      this.browserTakeoverTurns.delete(sessionId)
+      return
+    }
+
+    // Keep the record until the continuation starts: a new message, Stop, another
+    // takeover or a closed page must still be able to withdraw this return.
+    const pending = { ...takeover, returning: true }
+    this.browserTakeoverTurns.set(sessionId, pending)
+    const isPending = () => this.sessions.get(sessionId) === managed
+      && this.browserTakeoverTurns.get(sessionId) === pending
+      && !pending.cancelled
+    let started = false
+    // Stays on until the continuation starts, so closing the page is reported the whole time.
+    this.browserPaneManager?.setTakeoverReturnPending(sessionId, true)
+    try {
+      if (managed.isProcessing && managed.processingGeneration === pending.generation) {
+        // Pi may need 10+ seconds to stop a running command, and the turn only ends once
+        // Host cleanup finishes after that. waitForNativeTurn() alone resolves too early.
+        this.ensureStopDrainWaiter(managed, pending.generation)
+        notify('browser.returnPending', 'info')
+        await this.waitForStopDrain(managed)
+      }
+      // A queued message, a stop or a newer turn already decides what this conversation does next.
+      const newerTurnRunning = managed.isProcessing && managed.processingGeneration !== pending.generation
+      if (!isPending() || managed.stopRequested || managed.messageQueue.length > 0 || newerTurnRunning
+        || this.shuttingDown || managed.runtimeState === 'deleting') return
+      if (managed.isProcessing || managed.processingGeneration !== pending.generation) {
+        throw new Error('The interrupted turn is no longer the latest one')
+      }
+      await this.sendMessage(
+        sessionId,
+        i18n.t('browser.continueAfterTakeover'),
+        [],
+        [],
+        {
+          hideUserMessage: true,
+          oneTimeContext: i18n.t('browser.takeoverSafetyContext'),
+        },
+        undefined,
+        () => {
+          // Runs in the same tick that starts the turn, so nothing can withdraw the return after this
+          // check. It cannot be queued behind another turn: a user send admitted first has already
+          // withdrawn it above, and nothing else sends hidden messages.
+          if (!isPending()) throw new Error('Browser return was withdrawn')
+          started = true
+          this.browserTakeoverTurns.delete(sessionId)
+          this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
+        },
+      )
+    } catch (error) {
+      if (started) throw error
+      if (!isPending()) return
+      getSessionLog().error(`Could not continue session ${sessionId} after browser takeover:`, error)
+      notify('browser.returnFailed', 'warning')
+    } finally {
+      // A newer takeover or return owns the state once it has replaced this record.
+      if (this.browserTakeoverTurns.get(sessionId) === pending) {
+        this.browserTakeoverTurns.delete(sessionId)
+        this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
+      }
+    }
+  }
+
+  /** The user chose another next step, so returning browser control must not continue the old turn. */
+  private cancelBrowserContinuation(sessionId: string): void {
     const takeover = this.browserTakeoverTurns.get(sessionId)
-    this.browserTakeoverTurns.delete(sessionId)
-    if (!takeover || options?.resume === false || !takeover.interrupted || takeover.cancelled) return
-    await managed.agent?.waitForNativeTurn?.()
-    if (!this.sessions.has(sessionId)
-      || managed.isProcessing
-      || managed.processingGeneration !== takeover.generation
-      || managed.stopRequested) return
-    await this.sendMessage(
-      sessionId,
-      setupI18n().t('browser.continueAfterTakeover'),
-      [],
-      [],
-      {
-        hideUserMessage: true,
-        oneTimeContext: setupI18n().t('browser.takeoverSafetyContext'),
-      },
-    )
+    if (!takeover) return
+    takeover.cancelled = true
+    if (takeover.returning) this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
   }
 
   /** Returns a strictly increasing timestamp (ms). When Date.now() collides with
@@ -3509,10 +3577,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
-    if (!options?.hideUserMessage) {
-      const takeover = this.browserTakeoverTurns.get(sessionId)
-      if (takeover) takeover.cancelled = true
-    }
+    if (!options?.hideUserMessage) this.cancelBrowserContinuation(sessionId)
 
     const acceptSpan = perf.span('session.sendMessage.accept', {
       sessionId,
@@ -4247,9 +4312,9 @@ export class SessionManager implements ISessionManager {
 
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    // A continuation being admitted is not processing yet, but Stop must still withdraw it.
+    if (managed?.isProcessing || this.browserTakeoverTurns.get(sessionId)?.returning) this.cancelBrowserContinuation(sessionId)
     if (!managed || (!managed.isProcessing && !this.failedQueueStops.has(managed))) return
-    const takeover = this.browserTakeoverTurns.get(sessionId)
-    if (takeover) takeover.cancelled = true
     const generation = managed.processingGeneration
     let publication: Promise<void> | undefined
     while ((publication = this.queuedMessagePublications.get(managed))) {

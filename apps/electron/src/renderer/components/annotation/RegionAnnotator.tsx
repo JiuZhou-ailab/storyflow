@@ -31,7 +31,8 @@ export function RegionAnnotator<Mark extends { rect: ViewportRect }>({ locate, o
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => { surface.current?.focus() }, [])
+  // Also when the comment box leaves after a failure: Escape must keep working.
+  useEffect(() => { if (!mark) surface.current?.focus() }, [mark])
 
   function measure(event: PointerEvent): { point: Point; size: DOMRect } {
     const size = event.currentTarget.getBoundingClientRect()

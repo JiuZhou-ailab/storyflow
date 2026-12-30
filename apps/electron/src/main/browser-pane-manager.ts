@@ -212,6 +212,8 @@ type BrowserInstance = BrowserSurface & {
   humanTakeover: boolean
   /** The takeover began because the agent reached a step that is the user's to do. */
   awaitingUser: boolean
+  /** Control was returned, but the AI has not continued yet. Closing this page withdraws the return. */
+  takeoverReturnPending: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -439,6 +441,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       agentControl: null,
       humanTakeover: false,
       awaitingUser: false,
+      takeoverReturnPending: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -500,6 +503,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.finalizeDestroyedInstance(instance, 'closed')
       })
     })
+    // ERR_ABORTED (-3) means stopped or replaced by another load. Decide here because IPC drops errno.
+    const unlessCancelled = (load: Promise<unknown>, cancelled: number[]) => load.catch((error: NodeJS.ErrnoException) => {
+      if (!cancelled.includes(error.errno ?? 0)) throw error
+    })
     host.ipc.handle(SIDEBAR_COMMAND, async (event, id: number, command: SidebarCommand) => {
       const instance = guests.get(id)
       if (event.senderFrame !== host.mainFrame || !instance?.guest) throw new Error('Unknown sidebar tab')
@@ -519,6 +526,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           this.pendingAgentControls.delete(command.sessionId)
         }
         this.instances.set(instance.id, instance)
+        this.followSelectedReturnPage(command.sessionId)
         this.pendingSidebarSessions.delete(command.sessionId)
         this.resolveSidebarWaiters(command.sessionId, instance.id)
         if (instance.agentControl) this.reapplyAgentControlVisual(instance)
@@ -526,12 +534,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         guest.send({ type: 'takeover', active: instance.humanTakeover, awaitingUser: instance.awaitingUser })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
-        await this.navigate(instance.id, command.url)
+        await unlessCancelled(this.navigate(instance.id, command.url), [-3])
       } else if (command.type === 'detach') {
         const url = instance.pageView.webContents.getURL()
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
-        await this.navigate(target, url)
+        // Stopping in the new window gives the generic ERR_FAILED (-2). Other causes are unlikely for a page already open here.
+        await unlessCancelled(this.navigate(target, url), [-3, -2])
       } else if (command.type === 'takeover') {
         if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
         await this.setHumanTakeover(instance.ownerSessionId, command.active)
@@ -2417,7 +2426,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     this.destroyingIds.delete(instance.id)
-    if (instance.humanTakeover && instance.ownerSessionId) {
+    if ((instance.humanTakeover || instance.takeoverReturnPending) && instance.ownerSessionId) {
       void this.humanTakeoverHandler?.(instance.ownerSessionId, false, { resume: false })
     }
     if (instance.ownerSessionId) {
@@ -2780,7 +2789,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (instance.guest) instance.guest.send({ type: 'takeover', active, awaitingUser: instance.awaitingUser })
       this.emitStateChange(instance)
     }
+    if (active) this.setTakeoverReturnPending(sessionId, false)
     await this.humanTakeoverHandler?.(sessionId, active, options)
+  }
+
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void {
+    // Only the page browser tools will use waits; closing another tab must not withdraw the return.
+    // A stopped turn has already unbound its pages, so boundSessionId cannot identify it.
+    const page = pending ? this.getSidebarForSession(sessionId) : undefined
+    for (const instance of this.instances.values()) {
+      const next = instance === page
+      if (instance.ownerSessionId !== sessionId || instance.takeoverReturnPending === next) continue
+      instance.takeoverReturnPending = next
+      instance.guest?.send({ type: 'return-pending', active: next })
+    }
+  }
+
+  /** Browser tools use the selected page, so a tab switch moves the wait along with it. */
+  private followSelectedReturnPage(sessionId: string): void {
+    const waiting = Array.from(this.instances.values()).find(i => i.takeoverReturnPending && i.ownerSessionId === sessionId)
+    // Closing the selected tab selects its neighbour without deselecting the closed one, and that sync
+    // can arrive before the page is destroyed. Moving the wait then would lose the withdrawal.
+    if (!waiting || waiting.guest?.selected) return
+    this.setTakeoverReturnPending(sessionId, true)
   }
 
   isHumanTakeoverActive(sessionId: string): boolean {

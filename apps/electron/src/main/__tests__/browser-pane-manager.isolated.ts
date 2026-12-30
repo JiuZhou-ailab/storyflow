@@ -11,7 +11,7 @@
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { describe, it, expect, beforeEach, mock } from 'bun:test'
+import { describe, it, expect, beforeEach, mock, spyOn } from 'bun:test'
 import { GuestLifecycle } from '../sidebar-browser'
 import { SIDEBAR_COMMAND } from '../../shared/sidebar-browser'
 
@@ -383,6 +383,30 @@ describe('BrowserPaneManager', () => {
     expect(host.hide).not.toHaveBeenCalled()
     expect(host.destroy).not.toHaveBeenCalled()
     expect(manager.listInstances()).toEqual([])
+  })
+
+  it('reports failed sidebar loads but not stopped or replaced ones, while tools still see both', async () => {
+    const { host, attach, sync, command } = setupSidebar()
+    const page = attach(11)
+    await sync(11, true)
+    const failWith = (errno: number) => Object.assign(new Error(`load (${errno})`), { errno })
+    const run = (action: object) => command({ senderFrame: host.webContents.mainFrame }, 11, action)
+
+    page.loadURL.mockRejectedValueOnce(failWith(-3))
+    await expect(manager.navigate('sidebar-11', 'https://example.com')).rejects.toThrow('load (-3)')
+
+    const navigate = spyOn(manager, 'navigate')
+    const open = { type: 'navigate', url: 'https://example.com' }
+    // A blocked redirect also ends in ERR_FAILED (-2) without did-fail-load, so opening here must report it.
+    for (const [action, errno, reported] of [
+      [open, -3, false], [open, -2, true], [open, -102, true],
+      [{ type: 'detach' }, -3, false], [{ type: 'detach' }, -2, false], [{ type: 'detach' }, -102, true],
+    ] as const) {
+      navigate.mockRejectedValueOnce(failWith(errno))
+      const result = await run(action).then(() => null, (error: Error) => error.message)
+      expect(result, `${action.type} ${errno}`).toBe(reported ? `load (${errno})` : null)
+    }
+    manager.destroyAll()
   })
 
   it('creates and lists instances', () => {
@@ -1575,6 +1599,85 @@ describe('BrowserPaneManager', () => {
     await manager.setHumanTakeover('sess-close-takeover', true)
     expect(manager.isHumanTakeoverActive('sess-close-takeover')).toBe(true)
     expect(changes.filter(change => change.active)).toHaveLength(2)
+  })
+
+  describe('return waiting for the interrupted command', () => {
+    async function returnWhileBusy(sessionId: string) {
+      const sidebar = setupSidebar()
+      const changes: Array<{ active: boolean; options?: { resume?: boolean } }> = []
+      manager.setHumanTakeoverHandler((_sessionId, active, options) => {
+        changes.push({ active, options })
+        if (!active && options?.resume !== false) manager.setTakeoverReturnPending(sessionId, true)
+      })
+      sidebar.attach(41)
+      sidebar.attach(42)
+      await sidebar.sync(41, true, sessionId)
+      await sidebar.sync(42, false, sessionId)
+      await manager.setHumanTakeover(sessionId, true)
+      await manager.setHumanTakeover(sessionId, false)
+      changes.length = 0
+      const pendingEvents = () => sidebar.host.webContents.send.mock.calls
+        .filter((call: unknown[]) => (call[2] as { type?: string })?.type === 'return-pending')
+        .map((call: unknown[]) => [call[1], (call[2] as { active: boolean }).active])
+      // Every mounted tab syncs in tab order, so the newly selected one may report first or last.
+      const switchTo = async (id: number) => {
+        for (const tab of [41, 42]) await sidebar.sync(tab, tab === id, sessionId)
+      }
+      return { changes, pendingEvents, switchTo, sync: sidebar.sync }
+    }
+
+    it('shows the wait only on the page the AI will continue on', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait')
+      expect(pendingEvents()).toEqual([[41, true]])
+      manager.setTakeoverReturnPending('sess-wait', false)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+    })
+
+    it('withdraws the return when that page closes, but not when another tab closes', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-close')
+      manager.destroyInstance('sidebar-42')
+      expect(changes).toEqual([])
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('follows a tab switch, and withdraws the return when the newly selected page closes', async () => {
+      const { changes, pendingEvents, switchTo, sync } = await returnWhileBusy('sess-wait-switch')
+      await switchTo(42)
+      expect(await manager.waitForSessionInstance('sess-wait-switch')).toBe('sidebar-42')
+      expect(pendingEvents()).toEqual([[41, true], [41, false], [42, true]])
+      // Closing a tab selects its neighbour, which can report before the closed page is destroyed.
+      await sync(41, true, 'sess-wait-switch')
+      manager.destroyInstance('sidebar-42')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('keeps the return when the page the user switched away from closes', async () => {
+      const { changes, pendingEvents, switchTo } = await returnWhileBusy('sess-wait-background')
+      await switchTo(42)
+      await switchTo(41)
+      await switchTo(42)
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([])
+      expect(pendingEvents().at(-1)).toEqual([42, true])
+      expect(await manager.waitForSessionInstance('sess-wait-background')).toBe('sidebar-42')
+    })
+
+    it('also withdraws a return made after the turn has stopped and unbound the page', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', false)
+      manager.unbindAllForSession('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', true)
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('ends the wait when the user takes over again', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait-again')
+      await manager.setHumanTakeover('sess-wait-again', true)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+      expect(manager.isHumanTakeoverActive('sess-wait-again')).toBe(true)
+    })
   })
 
   describe('failed interaction tracking', () => {
