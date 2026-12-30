@@ -628,7 +628,7 @@ describe('response presentation', () => {
     )
 
     expect(responseHtml).toContain('data-search-root="response"')
-    expect(responseHtml).not.toContain('shadow-minimal')
+    expect(responseHtml).not.toContain('rounded-[12px]')
     expect(responseHtml).not.toContain('overflow-y-auto')
     expect(responseHtml).not.toContain('max-height:540px')
 
@@ -647,7 +647,7 @@ describe('response presentation', () => {
         }))
     )
 
-    expect(planHtml).toContain('shadow-minimal')
+    expect(planHtml).toContain('border border-foreground/[0.09] rounded-[12px]')
     expect(planHtml).toContain('overflow-y-auto')
     expect(planHtml).toContain('max-height:540px')
   })

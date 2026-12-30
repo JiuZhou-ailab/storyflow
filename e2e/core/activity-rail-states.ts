@@ -85,7 +85,9 @@ try {
   const workspaces = ['open', 'gone'].map((id, i) => {
     const rootPath = join(fixture, 'workspaces', id)
     if (id === 'open') {
-      writeSession(rootPath, 'child-read')
+      // The app starts here and opens the newest conversation, which marks it read. Keep that one
+      // clearly newest: with equal timestamps a millisecond decided whether child-unread got opened.
+      writeSession(rootPath, 'child-read', { lastMessageAt: Date.now() })
       writeSession(rootPath, 'child-unread', { hasUnread: true })
       writeFileSync(join(rootPath, '.craft-agent', 'config.json'), JSON.stringify({ id: `ws_${id}`, name: '项目名称也足够长会被按钮盖住', slug: id, defaults: { permissionMode: 'safe', workingDirectory: rootPath }, createdAt: 1, updatedAt: 1 }))
     }

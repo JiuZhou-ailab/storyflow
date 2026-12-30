@@ -50,7 +50,7 @@ try {
       })()`)
       assert.equal(observed.width, 180, `${theme} ${name} width`)
       assert.equal(observed.padding, '4px')
-      assert.deepEqual(observed.item, {font:'13px',line:'20px',height:30,gap:'8px',radius:'4px',padding: name === 'session' ? '5px 8px' : '5px 16px 5px 8px',cursor:'default',icon:14})
+      assert.deepEqual(observed.item, {font:'13px',line:'20px',height:30,gap:'8px',radius:'8px',padding: name === 'session' ? '5px 8px' : '5px 16px 5px 8px',cursor:'default',icon:14})
       if (shell) assert.deepEqual(observed.shell, shell, `${theme} ${name} surface`)
       shell = observed.shell
       // Keyboard focus uses the same subtle highlight as pointer hover.
