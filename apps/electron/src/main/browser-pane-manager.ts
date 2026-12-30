@@ -21,6 +21,7 @@ import {
 } from '../shared/sidebar-browser'
 import { installBrowserPermissions } from './browser-permissions'
 import { mainLog } from './logger'
+import { loadPage } from './page-load'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
 import {
@@ -383,6 +384,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private pendingSidebarSessions = new Set<string>()
   private pendingAgentControls = new Map<string, AgentControlState>()
   private sidebarWaiters = new Map<string, Set<PendingSidebarWaiter>>()
+  /** Sessions whose separate window was closed while AI was using it this turn, and whether AI has been told. */
+  private closedWindowSessions = new Map<string, boolean>()
 
   setWindowManager(windowManager: WindowManager): void {
     this.windowManager = windowManager
@@ -696,6 +699,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         }
       })
     if (!options?.skipEmptyState) void this.loadEmptyStatePage(instance).catch((error) => {
+      // ERR_ABORTED (-3): an address was opened meanwhile. A blank page would replace it.
+      if ((error as NodeJS.ErrnoException).errno === -3) return
       mainLog.warn(`[browser-pane] empty-state load failed id=${instance.id}: ${error instanceof Error ? error.message : String(error)}`)
       void pageView.webContents.loadURL('about:blank')
     })
@@ -990,7 +995,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const stopLoading = () => this.stop(id)
 
     try {
-      const loaded = instance.pageView.webContents.loadURL(normalizedUrl)
+      const loaded = loadPage(instance.pageView.webContents, normalizedUrl)
       signal?.addEventListener('abort', stopLoading, { once: true })
       const timeout = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => reject(new Error(`Navigation to "${normalizedUrl}" timed out after ${timeoutMs / 1000}s`)), timeoutMs)
@@ -2089,6 +2094,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Unbind all instances bound to the given session (non-destructive — window stays alive and reusable). */
   unbindAllForSession(sessionId: string): void {
+    this.closedWindowSessions.delete(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId) {
         instance.boundSessionId = null
@@ -2135,7 +2141,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private requestSidebarForSession(sessionId: string): void {
-    if (this.getSidebarForSession(sessionId)) return
+    if (this.getSidebarForSession(sessionId) || this.closedWindowSessions.has(sessionId)) return
     this.pendingSidebarSessions.add(sessionId)
     this.stateChangeCallback?.({
       id: `sidebar-pending-${sessionId}`,
@@ -2171,8 +2177,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
   }
 
-  waitForSessionInstance(sessionId: string, timeoutMs = 5_000): Promise<string> {
-    const existing = this.windowForSession(sessionId) ?? this.getSidebarForSession(sessionId)
+  waitForSessionInstance(sessionId: string, { opening = false, timeoutMs = 5_000 }: { opening?: boolean; timeoutMs?: number } = {}): Promise<string> {
+    const window = this.windowForSession(sessionId)
+    const told = this.closedWindowSessions.get(sessionId)
+    // Another page would not be the one AI means, so every command says so until AI, once told, opens or focuses one.
+    if (told !== undefined && !(told && opening)) {
+      this.closedWindowSessions.set(sessionId, true)
+      return Promise.reject(new Error('The browser window you were using was closed by the user, so this command did not run and no other page was opened. If you still need a page, use "open" for the sidebar browser, or "windows" and then "focus <id>" for a page that is already open.'))
+    }
+    this.closedWindowSessions.delete(sessionId)
+    const existing = window ?? this.getSidebarForSession(sessionId)
     if (existing) return Promise.resolve(existing.id)
     this.requestSidebarForSession(sessionId)
     return new Promise<string>((resolve, reject) => {
@@ -2242,6 +2256,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.destroyInstance(id)
       }
     }
+    this.closedWindowSessions.delete(sessionId)
   }
 
   async clearVisualsForSession(sessionId: string): Promise<void> {
@@ -2507,6 +2522,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
     if (instance.ownerSessionId) {
       this.pendingAgentControls.delete(instance.ownerSessionId)
+      // Same condition as windowForSession(). AI lets go of a window before it closes one itself.
+      if (!instance.guest && instance.ownerType === 'session') this.closedWindowSessions.set(instance.ownerSessionId, false)
     }
     runCleanup('closePopupsForParent', () => this.closePopupsForParent(instance.id, 'parent_destroy'))
     runCleanup('applyAgentControlLock', () => this.applyAgentControlLock(instance, false))
@@ -2836,6 +2853,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void {
     const target = this.getBoundForSession(sessionId)
     const instance = target && this.instances.get(target)
+    if (this.closedWindowSessions.has(sessionId)) return
     if (!instance) {
       this.pendingAgentControls.set(sessionId, { active: true, sessionId, ...meta })
       this.requestSidebarForSession(sessionId)

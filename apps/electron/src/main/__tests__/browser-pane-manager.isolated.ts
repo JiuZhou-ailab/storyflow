@@ -57,6 +57,7 @@ function createMockWebContents() {
     goForward: mock(() => {}),
     reload: mock(() => {}),
     stop: mock(() => {}),
+    isLoading: mock(() => false),
     isLoadingMainFrame: mock(() => false),
     removeListener: mock((event: string, cb: Function) => { listeners[event] = (listeners[event] ?? []).filter(fn => fn !== cb) }),
     setUserAgent: mock(() => {}),
@@ -863,7 +864,7 @@ describe('BrowserPaneManager', () => {
   it('waitForSessionInstance requests the sidebar guest before waiting', async () => {
     const states: any[] = []
     manager.onStateChange(info => states.push(info))
-    const pending = manager.waitForSessionInstance('wait-session', 20)
+    const pending = manager.waitForSessionInstance('wait-session', { timeoutMs: 20 })
     expect(states).toContainEqual(expect.objectContaining({
       id: 'sidebar-pending-wait-session',
       boundSessionId: 'wait-session',
@@ -900,8 +901,8 @@ describe('BrowserPaneManager', () => {
 
     it('is withdrawn when the page never opens, and a later request sends it again', async () => {
       const { states, removed } = requestPage()
-      const first = manager.waitForSessionInstance('sess-stand-in', 10)
-      const second = manager.waitForSessionInstance('sess-stand-in', 40)
+      const first = manager.waitForSessionInstance('sess-stand-in', { timeoutMs: 10 })
+      const second = manager.waitForSessionInstance('sess-stand-in', { timeoutMs: 40 })
       await expect(first).rejects.toThrow('sidebar browser')
       expect(removed).toEqual([])
       await expect(second).rejects.toThrow('sidebar browser')
@@ -1739,6 +1740,135 @@ describe('BrowserPaneManager', () => {
       expect(manager.isHumanTakeoverActive('sess-own')).toBe(true)
       manager.unbindAllForSession('sess-own')
       expect(manager.isHumanTakeoverActive('sess-own')).toBe(false)
+    })
+  })
+
+  describe('separate window closed while AI uses it', () => {
+    const sessionId = 'sess-closed'
+    const target = (opening = false) => manager.waitForSessionInstance(sessionId, { opening, timeoutMs: 20 })
+    const pages: string[] = []
+
+    beforeEach(() => {
+      pages.length = 0
+      manager.onStateChange(info => pages.push(info.id))
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', sessionId)
+    })
+    const closeAsUser = () => {
+      (manager.getInstance('own-window')!.window as any)._emit('closed')
+      pages.length = 0
+    }
+    /** What a turn does before each command that acts on a page. */
+    const startCommand = () => {
+      manager.getOrCreateForSession(sessionId)
+      manager.setAgentControl(sessionId, {})
+    }
+
+    it('tells every command so and opens no other page', async () => {
+      closeAsUser()
+      for (let i = 0; i < 3; i++) {
+        startCommand()
+        await expect(target()).rejects.toThrow('closed by the user')
+      }
+      expect(pages).toEqual([])
+    })
+
+    it('does not move on to a sidebar page the user has open', async () => {
+      const { attach, sync } = setupSidebar()
+      attach(82)
+      await sync(82, true, sessionId)
+      closeAsUser()
+      startCommand()
+      await expect(target()).rejects.toThrow('closed by the user')
+      expect(manager.getInstance('sidebar-82')!.agentControl).toBeNull()
+      expect(await target(true)).toBe('sidebar-82')
+      expect(await target()).toBe('sidebar-82')
+    })
+
+    it('opens the sidebar page only once AI knows', async () => {
+      closeAsUser()
+      await expect(target(true)).rejects.toThrow('closed by the user')
+      expect(pages).toEqual([])
+      const opened = target(true)
+      expect(pages).toEqual([`sidebar-pending-${sessionId}`])
+      const { attach, sync } = setupSidebar()
+      attach(83)
+      await sync(83, true, sessionId)
+      expect(await opened).toBe('sidebar-83')
+    })
+
+    it('is over when AI focuses another window or the turn ends', async () => {
+      closeAsUser()
+      await expect(target()).rejects.toThrow('closed by the user')
+      manager.unbindAllForSession(sessionId)
+      manager.createInstance('other-window')
+      manager.bindSession('other-window', sessionId)
+      expect(await target()).toBe('other-window')
+      manager.unbindAllForSession(sessionId)
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+    })
+
+    it('does not count windows AI has let go of, or a deleted session', async () => {
+      manager.unbindSession('own-window')
+      manager.destroyInstance('own-window')
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', sessionId)
+      manager.destroyForSession(sessionId)
+      pages.length = 0
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+    })
+  })
+
+  it('keeps an address opened while the empty page of a new window was still loading', async () => {
+    for (const [errno, blank] of [[-3, false], [-6, true]] as const) {
+      const load = spyOn(manager as any, 'loadEmptyStatePage').mockRejectedValue(Object.assign(new Error('empty page'), { errno }))
+      const id = manager.createInstance()
+      await Bun.sleep(0)
+      load.mockRestore()
+      const { loadURL } = manager.getInstance(id)!.pageView.webContents as any
+      expect(loadURL.mock.calls.some((call: unknown[]) => call[0] === 'about:blank')).toBe(blank)
+    }
+  })
+
+  describe('navigate while another page is loading', () => {
+    async function overlap() {
+      const id = manager.createInstance(undefined, { skipEmptyState: true })
+      const page = manager.getInstance(id)!.pageView.webContents as any
+      page.isLoading.mockReturnValue(true)
+      page._emit('did-frame-navigate', 'https://old.test/', 200, 'OK', true, 1, 1)
+      let settled = false
+      const navigated = manager.navigate(id, 'https://new.test/').finally(() => { settled = true })
+      navigated.catch(() => {})
+      await Bun.sleep(0)
+      page._emit('did-start-navigation', 'https://new.test/', false, true)
+      page._emit('did-frame-finish-load', true, 1, 1)
+      await Bun.sleep(5)
+      return { page, navigated, settled: () => settled }
+    }
+
+    it('waits for the new address, not for the page that was still loading', async () => {
+      const { page, navigated, settled } = await overlap()
+      expect(settled()).toBe(false)
+      page._emit('did-frame-navigate', 'https://new.test/', 200, 'OK', true, 1, 2)
+      page._emit('did-frame-finish-load', true, 1, 2)
+      await navigated
+      expect(settled()).toBe(true)
+    })
+
+    it('still gives up after 30 seconds', async () => {
+      const real = globalThis.setTimeout
+      const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => real(fn, ms === 30_000 ? 20 : ms)) as typeof setTimeout)
+      try {
+        const { navigated } = await overlap()
+        await expect(navigated).rejects.toThrow('timed out after 30s')
+      } finally {
+        timers.mockRestore()
+      }
     })
   })
 

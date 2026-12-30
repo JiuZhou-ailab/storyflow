@@ -187,6 +187,8 @@ Manage and inspect browser window ownership and visibility.
 
 `focus <windowId>` also makes that window the target of the commands that follow, until the turn ends. Focus it again in a later turn.
 
+If the user closes that window during the turn, the commands that follow return an error saying so, and no other page is opened. Do not reopen it just to carry on: continue only if the task still needs a page, with `open` for the sidebar browser or `focus <windowId>` for another page.
+
 ### Lifecycle commands
 - `release` — dismiss agent overlay, keep window visible for user
 - `hide` — hide window but preserve session state
