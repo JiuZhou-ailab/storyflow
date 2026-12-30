@@ -29,6 +29,15 @@ const DEEPSEEK_CALLS: Record<string, Array<{ thinking: string; effort?: string }
   ],
 }
 
+/** Gemini spending its whole output budget on thoughts: HTTP 200, usage, and no answer (#701). */
+function geminiThinkingOnlyStream(finishReason: string): Response {
+  const chunk = {
+    candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'private-thought', thought: true }] }, finishReason }],
+    usageMetadata: { promptTokenCount: 5, thoughtsTokenCount: 61, totalTokenCount: 66 },
+  }
+  return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+}
+
 function opusThinkingOnlyStream(model: string): Response {
   const events = [
     { type: 'message_start', message: { id: 'thinking-only', type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: 5, output_tokens: 0 } } },
@@ -51,6 +60,7 @@ test('deployment gate calls every catalog model using the desktop native protoco
   let extraV2Model = false
   let failedModel: string | undefined
   let emptyOpusAttempts = 0
+  let emptyGeminiReason: string | undefined
   let relayIgnoresDisabledThinking = false
   let rejectedEffort: string | undefined
   const serialize = (model: ManagedModelDefinition) => ({
@@ -86,7 +96,8 @@ test('deployment gate calls every catalog model using the desktop native protoco
       expect(request.headers.get('x-api-key')).toBe('local-canary')
       if (id === opus) expect(body.thinking.type).toBe('adaptive')
     } else expect(request.headers.get('authorization')).toBe('Bearer local-canary')
-    if (id === failedModel) return new Response(null, { status: 503 })
+    if (id === failedModel) return new Response('rejected key local-canary', { status: 503 })
+    if (id === 'gemini-3.8-flash' && emptyGeminiReason) return geminiThinkingOnlyStream(emptyGeminiReason)
     if (model.thinkingFormat && rejectedEffort && body.reasoning_effort === rejectedEffort) return new Response(null, { status: 400 })
     if (model.thinkingFormat && relayIgnoresDisabledThinking) return reasoningThenText(id)
     if (id === opus && emptyOpusAttempts > 0) {
@@ -115,6 +126,28 @@ test('deployment gate calls every catalog model using the desktop native protoco
     expect(argonCall?.path).toContain('gemini-4-argon:')
     expect(argonCall?.body.generationConfig.maxOutputTokens).toBe(4096)
     expect(calls.find(call => call.id === 'gemini-4-hydrogen')?.path).toContain('gemini-4-hydrogen:')
+    // The only live Gemini positive path: the header is asserted above, the budget leaves room to think.
+    const geminiCalls = calls.filter(call => call.id === 'gemini-3.8-flash')
+    expect(geminiCalls).toHaveLength(1)
+    expect(geminiCalls[0]!.path).toBe('/v1beta/models/gemini-3.8-flash:streamGenerateContent')
+    expect(geminiCalls[0]!.body.generationConfig.maxOutputTokens).toBe(4096)
+
+    const failure = () => verify().then(() => { throw new Error('expected the canary to fail') }, (error: Error) => error.message)
+    calls.length = 0
+    emptyGeminiReason = 'MAX_TOKENS'
+    expect(await failure()).toBe('Model canary gemini-3.8-flash (google-generative-ai) did not generate text '
+      + '(length; finishReason: MAX_TOKENS, tokens: input 5, output 61, thinking 61, total 66)')
+    expect(calls.filter(call => call.id === 'gemini-3.8-flash')).toHaveLength(1)
+    emptyGeminiReason = 'STOP'
+    expect(await failure()).toContain('(stop; finishReason: STOP, tokens: input 5, output 61, thinking 61, total 66)')
+    emptyGeminiReason = 'leaked key-123'
+    expect(await failure()).toContain('(error; finishReason: unknown, ')
+    emptyGeminiReason = undefined
+    failedModel = 'gemini-3.8-flash'
+    expect(await failure()).toBe('Model canary gemini-3.8-flash (google-generative-ai) did not generate text '
+      + '(error; finishReason: none, tokens: input 0, output 0, thinking n/a, total 0)')
+    failedModel = undefined
+
     calls.length = 0
     emptyOpusAttempts = 1
     await verify()
@@ -124,23 +157,23 @@ test('deployment gate calls every catalog model using the desktop native protoco
 
     calls.length = 0
     emptyOpusAttempts = 3
-    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (stop)`)
+    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (stop; finishReason: end_turn, `)
     expect(calls.filter(call => call.id === opus)).toHaveLength(2)
 
     calls.length = 0
     failedModel = opus
-    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (error)`)
+    await expect(verify()).rejects.toThrow(`Model canary ${opus} (anthropic-messages) did not generate text (error; finishReason: none, `)
     expect(calls.filter(call => call.id === opus)).toHaveLength(1)
 
     failedModel = 'gpt-6.1-sol'
-    await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error)')
+    await expect(verify()).rejects.toThrow('Model canary gpt-6.1-sol (openai-responses) did not generate text (error; finishReason: none, ')
     failedModel = undefined
 
     relayIgnoresDisabledThinking = true
     await expect(verify()).rejects.toThrow('Model canary deepseek-v4-pro (openai-completions) kept thinking with thinkingLevel off')
     relayIgnoresDisabledThinking = false
     rejectedEffort = 'max'
-    await expect(verify()).rejects.toThrow('Model canary deepseek-v4-pro (openai-completions) did not generate text with thinkingLevel max (error)')
+    await expect(verify()).rejects.toThrow('Model canary deepseek-v4-pro (openai-completions) did not generate text with thinkingLevel max (error; finishReason: none, ')
     rejectedEffort = undefined
     failedModel = 'gpt-6.1-sol'
     // The same broken model must not be contacted during release.

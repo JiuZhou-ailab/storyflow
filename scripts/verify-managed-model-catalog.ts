@@ -89,6 +89,7 @@ if (import.meta.main) {
   if (typeof modelAccessToken !== 'string' || !modelAccessToken) throw new Error('Missing model catalog capability')
   const secret = process.env.STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET?.trim()
   if (!secret) throw new Error('STORYFLOW_CLIENT_SESSION_JWT_CURRENT_SECRET is required')
+  // The Broker refuses the proof without this hash. The one-use Gemini grant it records has had no caller since #701.
   const proof = await new SignJWT({ gemini_token_hash: await releaseModelCanaryTokenHash(modelAccessToken) })
     .setProtectedHeader({ alg: 'HS256' })
     .setAudience(RELEASE_MODEL_CANARY_AUDIENCE)

@@ -21,6 +21,15 @@ const hasText = (result: AssistantMessage) =>
   result.content.some(block => block.type === 'text' && block.text.trim())
 
 /**
+ * Why a response ended and what it spent, so an empty answer can be told apart from an exhausted
+ * budget (#701). Only enum-shaped reasons and counts: provider text may reflect credentials.
+ */
+function describeStop({ rawStopReason, usage }: AssistantMessage): string {
+  const reason = rawStopReason === undefined ? 'none' : /^[a-z_.]{1,40}$/i.test(rawStopReason) ? rawStopReason : 'unknown'
+  return `finishReason: ${reason}, tokens: input ${usage.input}, output ${usage.output}, thinking ${usage.reasoning ?? 'n/a'}, total ${usage.totalTokens}`
+}
+
+/**
  * A declared thinking dialect is only useful if the relay honours it (#682): `off` must come back
  * as text with no reasoning, and every advertised level must be accepted rather than rejected.
  */
@@ -29,7 +38,7 @@ async function verifyThinkingDialect(models: ModelsRuntime, native: NativeModel,
   const off = await models.completeSimple(native, context, { maxTokens: 4096, maxRetries: 0, signal: AbortSignal.timeout(90_000) })
   if (off.content.some(block => block.type === 'thinking')) throw new Error(`Model canary ${label} kept thinking with thinkingLevel off`)
   if (off.stopReason === 'error' || off.stopReason === 'aborted' || !hasText(off)) {
-    throw new Error(`Model canary ${label} did not generate text with thinkingLevel off (${off.stopReason})`)
+    throw new Error(`Model canary ${label} did not generate text with thinkingLevel off (${off.stopReason}; ${describeStop(off)})`)
   }
   for (const level of getSupportedThinkingLevels(native)) {
     if (level === 'off') continue
@@ -37,7 +46,7 @@ async function verifyThinkingDialect(models: ModelsRuntime, native: NativeModel,
       reasoning: level, maxTokens: 4096, maxRetries: 0, signal: AbortSignal.timeout(90_000),
     })
     if (result.stopReason === 'error' || result.stopReason === 'aborted' || !hasText(result)) {
-      throw new Error(`Model canary ${label} did not generate text with thinkingLevel ${level} (${result.stopReason})`)
+      throw new Error(`Model canary ${label} did not generate text with thinkingLevel ${level} (${result.stopReason}; ${describeStop(result)})`)
     }
   }
 }
@@ -91,10 +100,12 @@ export async function verifyManagedModelsLive(
     if (!native) throw new Error(`Native model registration failed: ${model.id}`)
     if (!verifyGeneration) continue
     const signal = AbortSignal.timeout(90_000)
+    let stopped = ''
     for (const attempt of [1, 2]) {
       const result = await models.completeSimple(native, {
         messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
       }, { reasoning: 'low', maxTokens: 4096, maxRetries: 0, signal })
+      stopped = describeStop(result)
       if (result.stopReason !== 'error' && result.stopReason !== 'aborted' && hasText(result)) break
 
       // Log only known stop reasons and block counts. Provider bodies may reflect credentials.
@@ -105,10 +116,10 @@ export async function verifyManagedModelsLive(
         console.warn(`Model canary ${model.id} (${model.api}) stopped without text (${reason}, thinking blocks: ${thinkingBlocks}). Retrying once.`)
         continue
       }
-      throw new Error(`Model canary ${model.id} (${model.api}) did not generate text (${result.stopReason})${attempt === 2 ? ' after 2 attempts' : ''}`)
+      throw new Error(`Model canary ${model.id} (${model.api}) did not generate text (${result.stopReason}; ${stopped})${attempt === 2 ? ' after 2 attempts' : ''}`)
     }
     if (definition.thinkingFormat) await verifyThinkingDialect(models, native, `${model.id} (${model.api})`)
-    console.log(`Model canary OK: ${model.id} (${model.api})`)
+    console.log(`Model canary OK: ${model.id} (${model.api}; ${stopped})`)
   }
   console.log(`Verified native ${verifyGeneration ? 'generation' : 'registration'} for ${catalog.data.length} models and compatible v1–v3 catalogs`)
 }
