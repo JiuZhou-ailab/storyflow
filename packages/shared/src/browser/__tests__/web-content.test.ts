@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { parseMentions, resolveFileMentions } from '../../mentions'
 import {
   WEB_QUOTE_MAX_CHARS, cleanWebText, escapeWebMarkdown, formatWebQuoteForChat, formatWebQuoteForDocument,
-  formatWebSourceLink, safeWebUrl,
+  formatWebQuoteForPlainText, formatWebSourceLink, safeWebUrl,
 } from '../web-quote'
 import { inspectWebImage, webClipFileStem } from '../web-image'
 
@@ -49,7 +49,7 @@ describe('chat quotes', () => {
     expect(escapeWebMarkdown('```\n![x](y)')).toBe('\\`\\`\\`\n!\\[x\\](y)')
     expect(escapeWebMarkdown('&lt;b&gt; & snake_case _em_')).toBe('\\&lt;b\\&gt; & snake_case \\_em\\_')
     expect(escapeWebMarkdown('1. a\n- b\n---\n2) c')).toBe('1\\. a\n\\- b\n\\---\n2\\) c')
-    expect(formatWebQuoteForChat('x', { title: "$& $1 $'", url: source.url }, INTRO)).toContain("[\\$& \\$1 \\$'](")
+    expect(formatWebQuoteForChat('x', { title: "$& $1 $'", url: source.url }, INTRO)).toContain("[\\$& $1 \\$'](")
   })
 
   test('very long selections are cut', () => {
@@ -64,6 +64,11 @@ test('manuscript quotes keep paragraphs and end with the source', () => {
     .toBe('> 第一段\n>\n> 第二段\n>\n> —— [春天的信](https://example.com/a?b=1)')
 })
 
+test('plain-text quotes carry the same source without Markdown escapes', () => {
+  expect(formatWebQuoteForPlainText('# 一\u200b*段*\n\n第二段', { title: '春天\n的信', url: source.url }))
+    .toBe('# 一*段*\n第二段\n—— 春天 的信 https://example.com/a?b=1')
+})
+
 describe('source links', () => {
   test('only web addresses become links and none can break out', () => {
     expect(safeWebUrl('javascript:alert(1)')).toBe('')
@@ -71,7 +76,7 @@ describe('source links', () => {
     expect(safeWebUrl('https://user:secret@example.com/')).toBe('https://example.com/')
     expect(safeWebUrl('https://example.com/a) [x](https://evil.test')).not.toMatch(/[)( \[\]]/)
     expect(formatWebSourceLink({ title: 'x](https://evil.test) [y', url: source.url }))
-      .toBe('[x\\](https://evil.test) \\[y](https://example.com/a?b=1)')
+      .toBe('[x］(https://evil.test) ［y](https://example.com/a?b=1)')
     expect(formatWebSourceLink({ title: '', url: source.url })).toBe('[example.com](https://example.com/a?b=1)')
     expect(formatWebSourceLink({ title: '标题', url: 'javascript:1' })).toBe('标题')
   })

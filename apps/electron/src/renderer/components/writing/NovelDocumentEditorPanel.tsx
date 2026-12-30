@@ -13,6 +13,7 @@ import {
 } from '@craft-agent/shared/writing/selection-context'
 import { requiresSourceView, splitFrontmatter, TiptapMarkdownEditor, type TiptapMarkdownEditorHandle, type TiptapMarkdownEditorProps } from '@/components/markdown'
 import { searchNotice, useSourceSearch, type DocumentSearchRequest } from '@/components/files/TextSource'
+import { manuscriptImageSrc } from '@/lib/manuscript-image'
 import { cn } from '@/lib/utils'
 import type { NovelWorkspaceFile } from '@/lib/writing-workspace'
 import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from '../files/DocumentStatus'
@@ -106,6 +107,8 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
       emittedSnapshot.current = editorRef.current?.getMarkdownSnapshot() ?? null
       return emittedSnapshot.current
     },
+    insertMarkdown: markdown => editorRef.current?.insertMarkdown(markdown) ?? false,
+    revealCaret: () => editorRef.current?.revealCaret(),
   }), [])
   const editable = canEdit && !sourceRequired
   const { header, body } = React.useMemo(() => splitFrontmatter(content), [content])
@@ -210,6 +213,7 @@ export const NovelDocumentEditorPanel = React.forwardRef<NovelDocumentEditorPane
             bottomRightAccessory={<DocumentStatus status={documentStatus} count={loading ? undefined : characterCount} />}
             onAskAiForSelection={onSendSelectionToChat || onAskAiForSelection ? handleAskAiForSelection : undefined}
             onAddSelectionToChat={onAddSelectionToChat ? handleAddSelectionToChat : undefined}
+            resolveImageSrc={src => manuscriptImageSrc(file.path, src)}
             className="min-h-0 flex-1"
           />
         </div>

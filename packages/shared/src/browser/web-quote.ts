@@ -28,7 +28,8 @@ export function cleanWebText(text: string): string {
 /** Escape text so that neither Markdown nor chat mentions can come out of it. */
 export function escapeWebMarkdown(text: string): string {
   return cleanWebText(text)
-    .replace(/[\\`*[\]<>|~$]/g, '\\$&')
+    // Amounts such as $5 stay as they are: the manuscript editor reads them as text, and an escape would show.
+    .replace(/[\\`*[\]<>|~]|\$(?!\d)/g, '\\$&')
     .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
     .replace(/&(?=#?\w+;)/g, '\\&')
     // Mentions are matched as raw `[file:…]` text, so a bracket escape alone does not stop them.
@@ -47,17 +48,28 @@ export function safeWebUrl(url: string): string {
   return target.replace(/[[\]()<>\\`|*_~\s]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
 }
 
+/**
+ * Make escaped text safe as a link label. The manuscript parser drops bracket
+ * escapes inside a label, so `\[x\](javascript:…)` would become a link of its own.
+ */
+export function webLinkLabel(markdown: string): string {
+  return markdown.replace(/\\([[\]])/g, (_, bracket) => (bracket === '[' ? '［' : '］'))
+}
+
 export function formatWebSourceLink({ title, url }: WebSource): string {
   const target = safeWebUrl(url)
-  const name = escapeWebMarkdown(title.replace(/\s+/g, ' ')).trim().slice(0, 200).replace(/\\+$/, '')
+  const name = webLinkLabel(escapeWebMarkdown(title.replace(/\s+/g, ' '))).trim().slice(0, 200).replace(/\\+$/, '')
     || escapeWebMarkdown(URL.parse(target)?.hostname ?? '')
   return target ? `[${name}](${target})` : name
 }
 
+function clipQuote(text: string): string {
+  const cleaned = cleanWebText(text).trim()
+  return cleaned.length > WEB_QUOTE_MAX_CHARS ? `${cleaned.slice(0, WEB_QUOTE_MAX_CHARS)}…` : cleaned
+}
+
 function quoteLines(text: string): string[] {
-  const clipped = cleanWebText(text).trim()
-  const kept = clipped.length > WEB_QUOTE_MAX_CHARS ? `${clipped.slice(0, WEB_QUOTE_MAX_CHARS)}…` : clipped
-  return escapeWebMarkdown(kept).split('\n').map(line => line.trim())
+  return escapeWebMarkdown(clipQuote(text)).split('\n').map(line => line.trim())
 }
 
 /**
@@ -73,4 +85,11 @@ export function formatWebQuoteForChat(text: string, source: WebSource, intro: st
 export function formatWebQuoteForDocument(text: string, source: WebSource): string {
   const paragraphs = quoteLines(text).filter(Boolean)
   return [...paragraphs, `—— ${formatWebSourceLink(source)}`].map(line => `> ${line}`).join('\n>\n')
+}
+
+/** The same for a plain-text manuscript, where Markdown escapes would show up as stray characters. */
+export function formatWebQuoteForPlainText(text: string, source: WebSource): string {
+  const title = cleanWebText(source.title).replace(/\s+/g, ' ').trim().slice(0, 200)
+  const lines = clipQuote(text).split('\n').map(line => line.trim()).filter(Boolean)
+  return [...lines, `—— ${[title, safeWebUrl(source.url)].filter(Boolean).join(' ')}`].join('\n')
 }

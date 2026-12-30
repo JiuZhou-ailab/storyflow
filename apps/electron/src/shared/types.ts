@@ -471,6 +471,8 @@ export interface ElectronAPI {
   readFile(path: string): Promise<string>
   writeFile(path: string, content: string): Promise<void>
   createFile(path: string, content: string): Promise<'created' | 'exists'>
+  /** Create a raster image. Refused unless the bytes are the format the extension names. */
+  createImage(path: string, data: Uint8Array): Promise<'created' | 'exists'>
   readTextDocument(target: TextDocumentTarget): Promise<TextDocumentSnapshot>
   saveTextDocument(request: TextDocumentSave): Promise<TextDocumentSaveResult>
   deleteFile(path: string): Promise<void>

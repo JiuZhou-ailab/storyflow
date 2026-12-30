@@ -99,6 +99,7 @@ export const RPC_CHANNELS = {
     READ: 'file:read',
     WRITE: 'file:write',
     CREATE: 'file:create',
+    CREATE_IMAGE: 'file:createImage',
     DELETE: 'file:delete',
     DELETE_ENTRY: 'file:deleteEntry',
     MOVE_ENTRY: 'file:moveEntry',

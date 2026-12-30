@@ -3,7 +3,7 @@
 // pos: Runs inside the guest page's isolated world; main and the file RPC re-check everything it returns
 
 import TurndownService from 'turndown'
-import { cleanWebText, escapeWebMarkdown, safeWebUrl } from '@craft-agent/shared/browser/web-quote'
+import { cleanWebText, escapeWebMarkdown, safeWebUrl, webLinkLabel } from '@craft-agent/shared/browser/web-quote'
 import type { GuestClip } from '../shared/sidebar-guest'
 
 const MAX_MARKDOWN = 2_000_000
@@ -81,7 +81,7 @@ function createConverter(placeholders: string[]): TurndownService {
     filter: 'a',
     replacement: (content, node) => {
       const target = safeWebUrl(URL.parse((node as Element).getAttribute('href') ?? '', document.baseURI)?.href ?? '')
-      const label = content.replace(/\s*\n\s*/g, ' ').trim()
+      const label = webLinkLabel(content.replace(/\s*\n\s*/g, ' ').trim())
       return target && label ? `[${label}](${target})` : content
     },
   })

@@ -1,26 +1,34 @@
 // Keep this component mounted above session-specific routes. The shell controls
 // visibility and can respond to browser_open / browser_hide via onVisibilityChange.
 import { useEffect, useRef, useState } from 'react'
-import { ExternalLink, Globe, Plus, X } from 'lucide-react'
+import { ExternalLink, FolderDown, Globe, LoaderCircle, MessageSquareDashed, Plus, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { BrowserControls } from '@craft-agent/ui'
-import { SIDEBAR_BROWSER_PARTITION, type SidebarCommand } from '../../../shared/sidebar-browser'
+import { formatWebSourceLink } from '@craft-agent/shared/browser/web-quote'
+import { PAGE_MOVED, PAGE_SENSITIVE, SIDEBAR_BROWSER_PARTITION, type SidebarCommand } from '../../../shared/sidebar-browser'
+import type { GuestRegion, ViewportRect } from '../../../shared/sidebar-guest'
+import { RegionAnnotator } from '../annotation/RegionAnnotator'
+import { documentErrorMessage } from '../files/TextDocument'
 import { getHostname } from './utils'
+import type { WebPageActions, WebSelection } from './web-page-actions'
+import { WebSelectionBar } from './WebSelectionBar'
 
 export interface SidebarBrowserProps {
   sessionId: string | null
   visible: boolean
   onVisibilityChange?: (sessionId: string, visible: boolean) => void
+  actions: WebPageActions
 }
 
-export function SidebarBrowser({ sessionId, visible, onVisibilityChange }: SidebarBrowserProps) {
+export function SidebarBrowser({ sessionId, visible, onVisibilityChange, actions }: SidebarBrowserProps) {
   const sessionsRef = useRef<string[]>([])
   if (visible && sessionId && !sessionsRef.current.includes(sessionId)) {
     sessionsRef.current = [...sessionsRef.current, sessionId]
   }
 
   return sessionsRef.current.map(id => (
-    <SessionTabs key={id} sessionId={id} visible={visible && sessionId === id} onVisibilityChange={onVisibilityChange} />
+    <SessionTabs key={id} sessionId={id} visible={visible && sessionId === id} onVisibilityChange={onVisibilityChange} actions={actions} />
   ))
 }
 
@@ -31,7 +39,7 @@ function newTab(url = 'about:blank') {
 type Tab = ReturnType<typeof newTab>
 type SessionProps = SidebarBrowserProps & { sessionId: string }
 
-function SessionTabs({ sessionId, visible, onVisibilityChange }: SessionProps) {
+function SessionTabs({ sessionId, visible, onVisibilityChange, actions }: SessionProps) {
   const { t } = useTranslation()
   const [tabs, setTabs] = useState(() => [newTab()])
   const [current, select] = useState(tabs[0]!.key)
@@ -64,7 +72,7 @@ function SessionTabs({ sessionId, visible, onVisibilityChange }: SessionProps) {
         <button type="button" title={t('browser.newTab')} className="m-1 rounded p-1 hover:bg-foreground/10" onClick={() => open()}><Plus size={15} /></button>
       </div>
       {tabs.map(tab => (
-        <GuestPage key={tab.key} sessionId={sessionId} visible={visible} selected={current === tab.key}
+        <GuestPage key={tab.key} sessionId={sessionId} visible={visible} selected={current === tab.key} actions={actions}
           initialUrl={tab.url} onTitle={title => setTabs(items => items.map(item => item.key === tab.key ? { ...item, title } : item))}
           onPopup={open} onClose={() => close(tab)} onVisibility={show => {
             if (show) select(tab.key)
@@ -84,6 +92,7 @@ interface PageProps {
   visible: boolean
   selected: boolean
   initialUrl: string
+  actions: WebPageActions
   onTitle: (title: string) => void
   onPopup: (url: string) => void
   onClose: () => void
@@ -101,11 +110,17 @@ function GuestPage(props: PageProps) {
   const [humanTakeover, setHumanTakeover] = useState(false)
   const [awaitingUser, setAwaitingUser] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { sessionId, selected, visible, initialUrl } = props
+  const [picked, setPicked] = useState<{ selection: WebSelection; rect: ViewportRect } | null>(null)
+  const [annotating, setAnnotating] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const { sessionId, selected, visible, initialUrl, actions } = props
   const shown = selected && visible
   const latest = useRef(props)
   latest.current = props
   const guest = () => view.current as Electron.WebviewTag
+  const source = () => ({ title: guest().getTitle(), url: guest().getURL() })
+  /** The bar was used. Leaving the page for it reports the same selection once more. */
+  const usedSelection = useRef<string | null>(null)
 
   useEffect(() => {
     const wc = guest()
@@ -173,12 +188,21 @@ function GuestPage(props: PageProps) {
         case 'popup': return latest.current.onPopup(event.url)
         case 'close': return latest.current.onClose()
         case 'capture': return setCapturing(event.active)
-        case 'control': return setControlled(event.active)
+        case 'control':
+          setControlled(event.active)
+          if (event.active) setAnnotating(false)
+          return
         case 'takeover':
           setHumanTakeover(event.active)
           setAwaitingUser(event.awaitingUser)
           return
-        case 'selection': return
+        case 'selection': {
+          const { selection } = event
+          if (selection && selection.text === usedSelection.current) return
+          usedSelection.current = null
+          setPicked(selection && { selection: { text: selection.text, source: source() }, rect: selection.rect })
+          return
+        }
         case 'focus': return latest.current.onVisibility(true)
         case 'hide': return latest.current.onVisibility(false)
       }
@@ -193,6 +217,25 @@ function GuestPage(props: PageProps) {
     })
   }
 
+  async function savePage() {
+    if (!id || !actions.savePage) return
+    setSaving(true)
+    try {
+      await actions.savePage(await window.sidebarBrowser.command(id, { type: 'clip' }))
+    } catch (error) {
+      toast.error(t('browser.pageNotSaved'), { description: documentErrorMessage(t, error instanceof Error ? error.message : String(error)) })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function addNote({ rect, position, text }: GuestRegion, comment: string) {
+    const page = source()
+    const { data, region } = await window.sidebarBrowser.command(id!, { type: 'capture', rect, position })
+    actions.annotate({ comment, image: data, region, unit: 'page', text, source: formatWebSourceLink(page) })
+  }
+
+  const usable = Boolean(id && state.url)
   return (
     <div className="min-h-0 flex-1 flex-col" style={{ display: shown ? 'flex' : 'contents' }}>
       {shown && (controlled || humanTakeover) && (
@@ -213,10 +256,19 @@ function GuestPage(props: PageProps) {
         <BrowserControls compact {...state} onNavigate={url => command({ type: 'navigate', url })}
           onReload={() => guest().reload()} onStop={() => guest().stop()}
           onGoBack={() => guest().goBack()} onGoForward={() => guest().goForward()}
-          trailingContent={
+          trailingContent={<>
+            <button type="button" aria-label={t('annotation.start')} title={t('annotation.start')} aria-pressed={annotating}
+              disabled={!usable} onClick={() => setAnnotating(active => !active)}
+              className="ml-1 rounded p-1.5 hover:bg-foreground/10 disabled:opacity-40 aria-pressed:bg-foreground/10"><MessageSquareDashed size={15} /></button>
+            <button type="button" aria-label={t('browser.savePage')} aria-busy={saving}
+              title={t(!actions.savePage ? 'browser.savePageUnavailable' : saving ? 'browser.savingPage' : 'browser.savePage')}
+              disabled={!usable || saving || !actions.savePage} onClick={() => { void savePage() }}
+              className="rounded p-1.5 hover:bg-foreground/10 disabled:opacity-40">
+              {saving ? <LoaderCircle size={15} className="animate-spin" /> : <FolderDown size={15} />}
+            </button>
             <button type="button" title={t('sessionMenu.openInNewWindow')} onClick={() => command({ type: 'detach' })}
-              className="ml-1 rounded p-1.5 hover:bg-foreground/10"><ExternalLink size={15} /></button>
-          } />
+              className="rounded p-1.5 hover:bg-foreground/10"><ExternalLink size={15} /></button>
+          </>} />
       </fieldset>
       {shown && error && (
         <div role="alert" className="flex items-center gap-2 px-3 py-2 text-xs text-destructive">
@@ -235,6 +287,28 @@ function GuestPage(props: PageProps) {
           ? { ...size, position: 'fixed', visibility: 'visible', top: 0, left: 0, opacity: 0.001, pointerEvents: 'none' }
           : { display: 'none' }}>
         <webview ref={view} {...guestAttributes} partition={SIDEBAR_BROWSER_PARTITION} src="about:blank" style={{ width: '100%', height: '100%' }} />
+        {shown && !controlled && !annotating && picked && (
+          <WebSelectionBar {...picked} surfaceHeight={size.height} actions={actions} onDone={() => {
+            usedSelection.current = picked.selection.text
+            setPicked(null)
+          }} />
+        )}
+        {shown && !controlled && annotating && (
+          <RegionAnnotator<GuestRegion>
+            locate={async rect => {
+              const region = await window.sidebarBrowser.command(id!, { type: 'locate', rect })
+              if (region?.credentials) throw new Error(PAGE_SENSITIVE)
+              return region
+            }}
+            onSubmit={addNote}
+            explain={reason => {
+              const message = String(reason)
+              return t(message.includes(PAGE_MOVED) ? 'annotation.moved'
+                : message.includes(PAGE_SENSITIVE) ? 'annotation.sensitive' : 'annotation.failed')
+            }}
+            onClose={() => setAnnotating(false)}
+          />
+        )}
         {controlled && <div className="absolute inset-0 border-2 border-accent" />}
       </div>
     </div>
