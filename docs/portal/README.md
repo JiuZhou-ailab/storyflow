@@ -140,7 +140,7 @@ storyflow/
 
 ## 环境要求
 
-- [Bun](https://bun.sh/) 1.2 或更高版本。
+- [Bun](https://bun.sh/) 1.3.14 或更高版本。
 - Node.js 22 或更高版本，用于 Miniflare 原生 Worker/D1 验收。
 - Git。
 - Electron 相关包所需的 Node 兼容原生工具链。
