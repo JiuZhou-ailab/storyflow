@@ -130,6 +130,9 @@ export function ResizableColumn({
             const delta = (event.key === 'ArrowLeft' ? -10 : 10) * (sashSide === 'left' ? -1 : 1)
             keyboardResize.onChange(Math.max(keyboardResize.min, Math.min(keyboardResize.max, width + delta)))
           }}
+          // A <webview> beside the sash is another frame: without capture it takes the
+          // moves and the release once the pointer is over it, and the drag never ends.
+          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
           onMouseDown={(e) => {
             handlers.onMouseDown()
             onResizeStart(mode, e)

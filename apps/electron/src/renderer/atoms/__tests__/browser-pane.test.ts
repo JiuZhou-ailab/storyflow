@@ -4,8 +4,10 @@ import type { BrowserInstanceInfo } from '../../../shared/types'
 import {
   browserWindowForSessionAtomFamily,
   browserInstancesMapAtom,
+  markBrowserPageUnseenAtom,
   removeBrowserInstanceAtom,
   setBrowserInstancesAtom,
+  unseenBrowserPageAtomFamily,
   updateBrowserInstanceAtom,
 } from '../browser-pane'
 
@@ -54,6 +56,26 @@ describe('browser pane atoms', () => {
     store.set(setBrowserInstancesAtom, [makeInstance('browser-2')])
 
     expect([...store.get(browserInstancesMapAtom).keys()]).toEqual(['browser-2'])
+  })
+
+  it('points at a page the user has not seen only while there is a real one', () => {
+    const store = createStore()
+    const page = unseenBrowserPageAtomFamily('session-1')
+    const sidebar = { surface: 'sidebar', ownerSessionId: 'session-1', isVisible: false } as const
+    store.set(setBrowserInstancesAtom, [
+      makeInstance('sidebar-1', { ...sidebar, url: 'about:blank' }),
+      makeInstance('sidebar-9', { ...sidebar, ownerSessionId: 'session-2' }),
+      makeInstance('browser-1', { surface: 'window', ownerSessionId: 'session-1' }),
+    ])
+    store.set(markBrowserPageUnseenAtom, 'session-1', true)
+    expect(store.get(page)).toBeNull()
+
+    store.set(updateBrowserInstanceAtom, makeInstance('sidebar-1', sidebar))
+    expect(store.get(page)?.id).toBe('sidebar-1')
+    expect(store.get(unseenBrowserPageAtomFamily('session-2'))).toBeNull()
+
+    store.set(markBrowserPageUnseenAtom, 'session-1', false)
+    expect(store.get(page)).toBeNull()
   })
 
   it('exposes a visible active browser instance per session without notifying on unrelated instances', () => {

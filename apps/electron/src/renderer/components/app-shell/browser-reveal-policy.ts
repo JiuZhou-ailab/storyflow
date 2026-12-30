@@ -5,6 +5,7 @@
 export interface BrowserRevealEvent {
   boundSessionId: string | null
   agentControlActive: boolean
+  surface?: 'sidebar' | 'window'
 }
 
 export interface BrowserRevealListenerOptions {
@@ -12,7 +13,9 @@ export interface BrowserRevealListenerOptions {
   scopeKey: string
   revealedSessions: Set<string>
   setBrowserCapability: (scopeKey: string) => void
-  revealRightWorkspace: () => void
+  /** False when there is no room beside the conversation. */
+  revealRightWorkspace: () => boolean
+  onNoRoom: (sessionId: string) => void
 }
 
 function claimBrowserReveal(sessionId: string, revealedSessions: Set<string>): boolean {
@@ -23,10 +26,12 @@ function claimBrowserReveal(sessionId: string, revealedSessions: Set<string>): b
 
 export function createBrowserRevealListener(options: BrowserRevealListenerOptions) {
   return (event: BrowserRevealEvent): boolean => {
+    // A separate window is already on screen by itself.
+    if (event.surface === 'window') return false
     if (event.boundSessionId !== options.sessionId || !event.agentControlActive) return false
     if (!claimBrowserReveal(options.sessionId, options.revealedSessions)) return false
-    options.setBrowserCapability(options.scopeKey)
-    options.revealRightWorkspace()
+    if (options.revealRightWorkspace()) options.setBrowserCapability(options.scopeKey)
+    else options.onNoRoom(options.sessionId)
     return true
   }
 }

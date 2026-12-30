@@ -156,6 +156,7 @@
   "browser.loadFailed": "Nie udało się wczytać strony",
   "browser.newTab": "Nowa karta",
   "browser.newWindow": "Nowe okno przeglądarki",
+  "browser.openedHint": "AI otworzyło stronę internetową. Kliknij, aby ją zobaczyć.",
   "browser.pageImage": "Obraz",
   "browser.pageImagesMissing": "Niezapisane obrazy: {{number}}. W tekście zastąpiono je linkami do oryginałów.",
   "browser.pageNotSaved": "Strona nie została zapisana",

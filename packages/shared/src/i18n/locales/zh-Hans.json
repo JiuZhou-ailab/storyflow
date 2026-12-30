@@ -156,6 +156,7 @@
   "browser.loadFailed": "网页加载失败",
   "browser.newTab": "新标签页",
   "browser.newWindow": "新建浏览器窗口",
+  "browser.openedHint": "AI 打开了网页，点击查看",
   "browser.pageImage": "配图",
   "browser.pageImagesMissing": "未能保存的配图：{{number}}。正文里已换成原图链接。",
   "browser.pageNotSaved": "网页没有保存",

@@ -156,6 +156,7 @@
   "browser.loadFailed": "Page failed to load",
   "browser.newTab": "New Tab",
   "browser.newWindow": "New Browser Window",
+  "browser.openedHint": "AI opened a web page. Click to view it.",
   "browser.pageImage": "Image",
   "browser.pageImagesMissing": "Images not saved: {{number}}. The text links to the originals instead.",
   "browser.pageNotSaved": "The page was not saved",

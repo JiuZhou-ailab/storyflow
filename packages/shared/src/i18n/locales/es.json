@@ -156,6 +156,7 @@
   "browser.loadFailed": "No se pudo cargar la página",
   "browser.newTab": "Nueva pestaña",
   "browser.newWindow": "Nueva ventana del navegador",
+  "browser.openedHint": "La IA abrió una página web. Haz clic para verla.",
   "browser.pageImage": "Imagen",
   "browser.pageImagesMissing": "Imágenes no guardadas: {{number}}. En su lugar, el texto enlaza a los originales.",
   "browser.pageNotSaved": "La página no se ha guardado",

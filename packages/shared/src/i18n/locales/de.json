@@ -156,6 +156,7 @@
   "browser.loadFailed": "Die Seite konnte nicht geladen werden",
   "browser.newTab": "Neuer Tab",
   "browser.newWindow": "Neues Browserfenster",
+  "browser.openedHint": "KI hat eine Webseite geöffnet. Zum Ansehen klicken.",
   "browser.pageImage": "Bild",
   "browser.pageImagesMissing": "Nicht gespeicherte Bilder: {{number}}. Im Text steht stattdessen ein Link zum Original.",
   "browser.pageNotSaved": "Die Seite wurde nicht gespeichert",
