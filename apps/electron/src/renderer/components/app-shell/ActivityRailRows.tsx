@@ -1,5 +1,5 @@
 // input: Ordered session/workspace metadata, project disclosure state, runtime indicators, and row callbacks
-// output: Session/project rows, retryable list errors, shared context actions, and conversation creation/deletion feedback
+// output: Session/project rows with a fixed status slot, retryable list errors, shared context actions, and conversation creation/deletion feedback
 // pos: Visual primitives for ActivityRail; owns row grouping, interaction affordances, and context actions
 
 import * as React from 'react'
@@ -53,6 +53,24 @@ import type { Workspace } from '../../../shared/types'
 import { partitionSessionMetas } from './activity-rail-session-order'
 
 const PROJECT_SESSION_LIMIT = 5
+
+// Row layout: a 16px status slot stays at the far right in every state. Actions overlay the
+// space to its left on hover or keyboard focus, and the label fades there instead of being
+// re-truncated, so neither text nor status moves. Focus uses :focus-visible because a mouse
+// click also leaves focus in the row and would keep the actions on screen.
+const ROW_ACTIONS_CLASS = cn(
+  'pointer-events-none absolute inset-y-0 flex items-center gap-0.5 opacity-0',
+  'group-hover/rail-row:pointer-events-auto group-hover/rail-row:opacity-100',
+  'group-has-[:focus-visible]/rail-row:pointer-events-auto group-has-[:focus-visible]/rail-row:opacity-100',
+  'has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100',
+)
+const ROW_ACTION_BUTTON_CLASS = 'flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50'
+const ROW_LABEL_FADE_CLASS = cn(
+  'group-hover/rail-row:[mask-image:linear-gradient(to_left,transparent_46px,black_70px)]',
+  'group-has-[:focus-visible]/rail-row:[mask-image:linear-gradient(to_left,transparent_46px,black_70px)]',
+  'group-has-[[data-state=open]]/rail-row:[mask-image:linear-gradient(to_left,transparent_46px,black_70px)]',
+)
+const rowActionsOffset = (hasStatus: boolean) => hasStatus ? 'right-[26px]' : 'right-1'
 
 export async function createConversationWithFeedback(create: () => Promise<void>, t: TFunction): Promise<void> {
   try {
@@ -144,23 +162,28 @@ export function RecentConversationRow({
         : meta.hasUnread
           ? t('rail.unread')
           : null
+  const title = getSessionTitle(meta)
+  const updatedAt = formatRelativeTimestamp(meta.lastMessageAt, '', i18n.language)
   // Titles stay left-aligned: only real status occupies the trailing marker slot.
   const row = (
     <div
+      data-rail-row
       data-workspace-id={meta.workspaceId}
       data-session-id={meta.id}
       data-session-fixed={meta.isPinned ? 'true' : 'false'}
       onDragOver={dragHandlers ? event => event.preventDefault() : undefined}
       onDrop={dragHandlers ? event => dragHandlers.onDropOnSession(event, meta) : undefined}
       className={cn(
-        'group/session-row flex w-full min-w-0 items-center rounded-[6px] hover:bg-foreground/[0.045]',
+        'group/rail-row relative flex w-full min-w-0 items-center rounded-[6px] hover:bg-foreground/[0.045]',
         dragHandlers?.draggingSessionId === meta.id && 'opacity-45',
         active && 'bg-foreground/[0.07] text-foreground',
       )}
     >
       <button
         type="button"
-        aria-label={workspaceName ? `${getSessionTitle(meta)} · ${workspaceName}` : getSessionTitle(meta)}
+        data-rail-primary
+        aria-label={workspaceName ? `${title} · ${workspaceName}` : title}
+        title={[title, updatedAt].filter(Boolean).join('\n')}
         aria-current={active ? 'page' : undefined}
         disabled={disabled}
         draggable={!disabled && Boolean(dragHandlers)}
@@ -174,22 +197,21 @@ export function RecentConversationRow({
         )}
         onClick={onSelect}
       >
-        <span className="min-w-0 flex-1 truncate text-left text-[13px] leading-4 text-foreground/85">
-          {getSessionTitle(meta)}
+        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', sessionActions && ROW_LABEL_FADE_CLASS)}>
+          <span className="min-w-0 flex-1 truncate text-left text-[13px] leading-4 text-foreground/85">
+            {title}
+          </span>
+          {workspaceName && (
+            <span className="max-w-[35%] truncate text-[11px] text-muted-foreground" title={workspaceName}>{workspaceName}</span>
+          )}
         </span>
-        {workspaceName && (
-          <span className="max-w-[35%] truncate text-[11px] text-muted-foreground" title={workspaceName}>{workspaceName}</span>
-        )}
         {statusLabel ? <span className="sr-only">{statusLabel}</span> : null}
         {showStatus ? (
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">{statusIndicator}</span>
-        ) : null}
-        {!nested ? (
-          <span className={cn('shrink-0 text-[11px] leading-4 text-muted-foreground/70', sessionActions && 'group-hover/session-row:hidden group-focus-within/session-row:hidden')}>{formatRelativeTimestamp(meta.lastMessageAt, '', i18n.language)}</span>
+          <span data-rail-status className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">{statusIndicator}</span>
         ) : null}
       </button>
       {sessionActions ? (
-        <div className="hidden shrink-0 items-center gap-0.5 pr-1 group-hover/session-row:flex group-focus-within/session-row:flex">
+        <div className={cn(ROW_ACTIONS_CLASS, rowActionsOffset(!!showStatus))}>
           {(meta.isPinned ? sessionActions.onUnpin : sessionActions.onPin) ? (
             <button
               type="button"
@@ -197,7 +219,7 @@ export function RecentConversationRow({
               title={meta.isPinned ? t('rail.unpin') : t('rail.pin')}
               aria-label={meta.isPinned ? t('rail.unpin') : t('rail.pin')}
               disabled={disabled}
-              className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+              className={ROW_ACTION_BUTTON_CLASS}
               onClick={() => { void (meta.isPinned ? sessionActions.onUnpin : sessionActions.onPin)?.(meta.id, meta.workspaceId) }}
             >
               {meta.isPinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
@@ -209,7 +231,7 @@ export function RecentConversationRow({
             title={t('sessionMenu.archive')}
             aria-label={t('sessionMenu.archive')}
             disabled={disabled}
-            className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+            className={ROW_ACTION_BUTTON_CLASS}
             onClick={() => sessionActions.onArchive(meta.id, meta.workspaceId)}
           >
             <Archive className="size-3.5" />
@@ -301,7 +323,7 @@ export function ActivityRailSessionList({
   regularLimit?: number
   showAll?: boolean
   onShowAllChange?: (showAll: boolean) => void
-  emptyLabel?: string
+  emptyLabel?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const [internalShowAll, setInternalShowAll] = React.useState(false)
@@ -468,10 +490,28 @@ export function ProjectFolderRow({
     onRestore && { key: 'restore', icon: ArchiveRestore, label: t('rail.restore'), onSelect: onRestore },
   ].filter(action => !!action)
   const hasMenu = actions.length > 0 || !!onRemove
+  const statusIndicator = workspace.rootAvailable === false ? (
+    <ShieldAlert
+      className="h-3.5 w-3.5 text-info"
+      aria-label={t('workspace.reconnect', { name: workspace.name })}
+    />
+  ) : loadingSessions || hasActiveSession ? (
+    <Loader2
+      className="h-3.5 w-3.5 animate-spin text-muted-foreground/75"
+      aria-label={loadingSessions ? t('common.loading') : t('rail.activeChats')}
+    />
+  ) : sessionsFailed ? (
+    <ShieldAlert
+      className="h-3.5 w-3.5 text-destructive"
+      aria-label={t('sessions.load.failed')}
+    />
+  ) : hasUnread ? (
+    <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-label={t('rail.unreadChats')} />
+  ) : null
 
   const rowContent = (
-      <div className={cn(
-        'group flex min-w-0 items-center rounded-[6px] hover:bg-foreground/[0.045]',
+      <div data-rail-row className={cn(
+        'group/rail-row relative flex min-w-0 items-center rounded-[6px] hover:bg-foreground/[0.045]',
         active && 'bg-foreground/[0.07] text-foreground',
       )}>
         {expandable && onOpenProject && (
@@ -489,6 +529,7 @@ export function ProjectFolderRow({
         <button
           type="button"
           data-project-action="open"
+          data-rail-primary
           aria-label={t('rail.project', { name: workspace.name })}
           title={getProjectRowTitle(workspace, !!onRelink, t)}
           aria-current={active ? 'page' : undefined}
@@ -506,70 +547,54 @@ export function ProjectFolderRow({
           {expanded
             ? <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
             : <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />}
-          <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/85">{workspace.name}</span>
-          {workspace.rootAvailable === false ? (
-            <ShieldAlert
-              className="h-3.5 w-3.5 shrink-0 text-info"
-              aria-label={t('workspace.reconnect', { name: workspace.name })}
-            />
-          ) : loadingSessions || hasActiveSession ? (
-            <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground/75"
-              aria-label={loadingSessions ? t('common.loading') : t('rail.activeChats')}
-            />
-          ) : sessionsFailed ? (
-            <ShieldAlert
-              className="h-3.5 w-3.5 shrink-0 text-destructive"
-              aria-label={t('sessions.load.failed')}
-            />
-          ) : hasUnread ? (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label={t('rail.unreadChats')} />
+          <span className={cn('min-w-0 flex-1 truncate text-[13px] text-foreground/85', (hasMenu || onCreateConversation) && ROW_LABEL_FADE_CLASS)}>{workspace.name}</span>
+          {statusIndicator ? (
+            <span data-rail-status className="flex size-4 shrink-0 items-center justify-center">{statusIndicator}</span>
           ) : null}
         </button>
-        {hasMenu ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                data-project-action="manage"
-                aria-label={t('rail.manage', { name: workspace.name })}
-                className={cn(
-                  'flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100 data-[state=open]:opacity-100',
-                  !onCreateConversation && 'mr-1',
-                )}
-              >
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <StyledDropdownMenuContent align="end" sideOffset={4}>
-              {actions.map(({ key, icon: Icon, label, onSelect }) => (
-                <StyledDropdownMenuItem key={key} onClick={onSelect}>
-                  <Icon className="size-3.5" />
-                  <span>{label}</span>
-                </StyledDropdownMenuItem>
-              ))}
-              {onRemove ? <StyledDropdownMenuSeparator /> : null}
-              {onRemove ? (
-                <StyledDropdownMenuItem onClick={onRemove}>
-                  <MinusCircle className="size-3.5" />
-                  <span>{t('workspace.removeFromList')}</span>
-                </StyledDropdownMenuItem>
-              ) : null}
-            </StyledDropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-        {onCreateConversation ? (
-          <button
-            type="button"
-            data-project-action="create"
-            aria-label={t('rail.createIn', { name: workspace.name })}
-            title={t('rail.newTask')}
-            className="mr-1 flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
-            onClick={onCreateConversation}
-          >
-            <SquarePen className="size-3.5" />
-          </button>
-        ) : null}
+        <div className={cn(ROW_ACTIONS_CLASS, rowActionsOffset(!!statusIndicator))}>
+          {hasMenu ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-project-action="manage"
+                  aria-label={t('rail.manage', { name: workspace.name })}
+                  className={ROW_ACTION_BUTTON_CLASS}
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <StyledDropdownMenuContent align="end" sideOffset={4}>
+                {actions.map(({ key, icon: Icon, label, onSelect }) => (
+                  <StyledDropdownMenuItem key={key} onClick={onSelect}>
+                    <Icon className="size-3.5" />
+                    <span>{label}</span>
+                  </StyledDropdownMenuItem>
+                ))}
+                {onRemove ? <StyledDropdownMenuSeparator /> : null}
+                {onRemove ? (
+                  <StyledDropdownMenuItem onClick={onRemove}>
+                    <MinusCircle className="size-3.5" />
+                    <span>{t('workspace.removeFromList')}</span>
+                  </StyledDropdownMenuItem>
+                ) : null}
+              </StyledDropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          {onCreateConversation ? (
+            <button
+              type="button"
+              data-project-action="create"
+              aria-label={t('rail.createIn', { name: workspace.name })}
+              title={t('rail.createIn', { name: workspace.name })}
+              className={ROW_ACTION_BUTTON_CLASS}
+              onClick={onCreateConversation}
+            >
+              <SquarePen className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
       </div>
   )
 

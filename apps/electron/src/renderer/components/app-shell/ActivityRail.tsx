@@ -1,5 +1,5 @@
 // input: Workspace catalog, scoped session metadata, session actions, new-task shortcut label, update status, profile, and window chrome inset
-// output: Peer pinned/free/project sections, scoped conversation actions, resize lifecycle, runtime status, and homepage-link sharing
+// output: Peer pinned/free/project sections with scope hints, scoped conversation actions, resize lifecycle, runtime status, and homepage-link sharing
 // pos: Global navigation surface; every project subtree is fetched and selected through its own runtime domain (ADR 0006)
 
 import * as React from 'react'
@@ -12,6 +12,7 @@ import {
   Clock3,
   DatabaseZap,
   Download,
+  FolderPlus,
   Gift,
   Gauge,
   HelpCircle,
@@ -42,6 +43,7 @@ import {
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import { CrossfadeAvatar } from '@/components/ui/avatar'
 import { Kbd } from '@/components/ui/kbd'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@craft-agent/ui/tooltip'
 import { FeedbackDialog } from './FeedbackDialog'
 import {
   ProjectFolderRow,
@@ -49,6 +51,7 @@ import {
   ActivityRailSessionList,
   type ActivityRailSessionActions,
 } from './ActivityRailRows'
+import { handleRailArrowKey } from './activity-rail-arrow-keys'
 import { useActivityRailSessionOrder } from './use-activity-rail-session-order'
 import { setSessionPinnedInMetas } from './activity-rail-session-order'
 import {
@@ -733,21 +736,23 @@ export function ActivityRail({
       disabled={isAddingLocalProject}
       onClick={() => { void onAddLocalProject?.() }}
       data-tutorial="activity-project-hub"
-      className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 disabled:cursor-wait disabled:opacity-100 focus-visible:ring-1 focus-visible:ring-ring"
+      className={cn(SECTION_ACTION_CLASS, 'disabled:cursor-wait disabled:opacity-100')}
     >
       {isAddingLocalProject ? (
         <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
       ) : (
-        <SquarePen className="h-3.5 w-3.5" />
+        <FolderPlus className="h-3.5 w-3.5" />
       )}
     </button>
   )
+  const taskProjectName = workspaces.find(workspace => workspace.id === activeWorkspaceId)?.name
 
   return (
     <aside
       ref={navigatorRef}
       tabIndex={-1}
       onFocus={handleNavigatorFocus}
+      onKeyDown={handleRailArrowKey}
       data-testid="activity-rail"
       aria-label={t('rail.workspaceNav')}
       className="titlebar-no-drag relative flex h-full shrink-0 flex-col bg-foreground-1.5 font-medium"
@@ -761,7 +766,8 @@ export function ActivityRail({
       />
       <div className="flex min-h-0 flex-1 flex-col px-2 pt-1">
         <div className="flex items-center gap-2 px-2.5 pb-2">
-          <img src={storyflowLogo} alt="" aria-hidden="true" className="size-4 shrink-0 rounded-[25%] object-cover" />
+          {/* 22px mark in the 16px icon column: the wordmark still starts where nav labels do. */}
+          <img src={storyflowLogo} alt="" aria-hidden="true" className="-mx-[3px] size-[22px] shrink-0 rounded-[25%] object-cover" />
           <span className="min-w-0 flex-1 truncate text-[16px] font-medium text-foreground/85">
             Storyflow
             <span className="ml-1 text-[11px] font-normal text-muted-foreground/65">v{appPackage.version}</span>
@@ -772,9 +778,10 @@ export function ActivityRail({
           type="button"
           aria-label={t('rail.newTask')}
           aria-describedby={visibleNewTaskShortcut ? newTaskShortcutId : undefined}
+          title={taskProjectName ? t('rail.createIn', { name: taskProjectName }) : t('rail.newFree')}
           disabled={!canCreateTask}
           className={cn(
-            'mb-0.5 flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium text-foreground/90 outline-none transition-colors',
+            'group/new-task mb-0.5 flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium text-foreground/90 outline-none transition-colors',
             'hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring',
             'disabled:cursor-default disabled:opacity-45',
           )}
@@ -783,7 +790,7 @@ export function ActivityRail({
           <SquarePen className="h-4 w-4" />
           <span>{t('rail.newTask')}</span>
           {visibleNewTaskShortcut && (
-            <Kbd id={newTaskShortcutId} className="ml-auto shrink-0">
+            <Kbd id={newTaskShortcutId} className="ml-auto shrink-0 opacity-0 group-hover/new-task:opacity-100 group-focus-visible/new-task:opacity-100">
               {visibleNewTaskShortcut}
             </Kbd>
           )}
@@ -855,6 +862,7 @@ export function ActivityRail({
           <section aria-label={t('rail.free')}>
             <SidebarSectionHeader
               label={t('rail.free')}
+              description={t('rail.freeScope')}
               count={freeSessionsFailed && !hasLoadedFreeSessions ? undefined : regularFreeSessions.length}
               expanded={recentExpanded}
               needsAttention={recentNeedsAttention}
@@ -867,7 +875,7 @@ export function ActivityRail({
                   data-testid="activity-new-free"
                   aria-label={t('rail.newFree')}
                   title={t('rail.newFree')}
-                  className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:ring-1 focus-visible:ring-ring"
+                  className={SECTION_ACTION_CLASS}
                   onClick={() => { void onOpenFreeConversations({ createNew: true }) }}
                 >
                   <SquarePen className="h-3.5 w-3.5" />
@@ -919,7 +927,7 @@ export function ActivityRail({
                     regularLimit={RECENT_SESSION_LIMIT}
                     showAll={showAllRecent}
                     onShowAllChange={setShowAllRecent}
-                    emptyLabel={t('rail.emptyFree')}
+                    emptyLabel={<>{t('rail.emptyFree')}<span className="mt-0.5 block">{t('rail.freeScope')}</span></>}
                   />
                 )}
               </div>
@@ -929,6 +937,7 @@ export function ActivityRail({
           <section aria-label={t('rail.projects')}>
             <SidebarSectionHeader
               label={t('rail.projects')}
+              description={t('rail.projectsScope')}
               count={projectWorkspaces.length}
               expanded={projectsExpanded}
               onToggle={() => updateProjectsExpanded(!projectsExpanded)}
@@ -1024,7 +1033,22 @@ export function ActivityRail({
                   ) : null}
                 </>
               ) : (
-                <div className="px-3 py-3 text-xs text-muted-foreground/60">{t('rail.noProjects')}</div>
+                <div className="px-3 py-3 text-xs text-muted-foreground/60">
+                  {t('rail.noProjects')}
+                  <span className="mt-0.5 block">{t('rail.projectsScope')}</span>
+                  {canCreateProjects ? (
+                    <button
+                      type="button"
+                      data-testid="activity-empty-add-project"
+                      disabled={isAddingLocalProject}
+                      onClick={() => { void onAddLocalProject?.() }}
+                      className="-ml-1.5 mt-1.5 flex h-7 items-center gap-1.5 rounded-[6px] px-1.5 text-foreground/75 outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t('rail.add')}
+                    </button>
+                  ) : null}
+                </div>
               )
             ) : null}
             {archivedWorkspaces.length > 0 ? (
@@ -1326,8 +1350,12 @@ function SidebarNavItem({
   )
 }
 
+// Right edge matches the row actions below, so header and row controls share one column.
+const SECTION_ACTION_CLASS = 'mr-1 flex size-6 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground opacity-0 outline-none transition-[color,background-color,opacity] hover:bg-foreground/[0.06] hover:text-foreground group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 focus-visible:ring-1 focus-visible:ring-ring'
+
 function SidebarSectionHeader({
   label,
+  description,
   count,
   expanded,
   onToggle,
@@ -1337,6 +1365,8 @@ function SidebarSectionHeader({
   errorLabel,
 }: {
   label: string
+  /** What the group holds, shown on hover and keyboard focus. */
+  description?: string
   count?: number
   expanded: boolean
   onToggle: () => void
@@ -1347,29 +1377,36 @@ function SidebarSectionHeader({
   errorLabel?: string
 }) {
   const { t } = useTranslation()
+  const Chevron = expanded ? ChevronDown : ChevronRight
+  const toggle = (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      className="flex min-w-0 flex-1 items-center gap-1 rounded-[7px] px-2 py-1.5 text-left text-[13px] font-medium text-muted-foreground/70 outline-none transition-colors group-hover:text-foreground group-has-[:focus-visible]:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+      onClick={onToggle}
+    >
+      <span className="min-w-0 truncate">
+        {label}
+        {count !== undefined ? <span className="ml-1 font-normal">({count})</span> : null}
+      </span>
+      {hasError && !expanded ? (
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={errorLabel ?? t('sessions.load.failed')} />
+      ) : needsAttention && !expanded ? (
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-info" aria-label={t('rail.pending')} />
+      ) : null}
+      <Chevron className="h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100" />
+    </button>
+  )
   return (
-    <div className="group flex items-center justify-between rounded-[7px] transition-colors hover:bg-foreground/[0.045] focus-within:bg-foreground/[0.045]">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-[7px] px-2 py-1.5 text-left text-[12px] font-medium text-muted-foreground/80 outline-none transition-colors group-hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-        onClick={onToggle}
-      >
-        <span className="min-w-0 truncate">
-          {label}
-          {count !== undefined ? <span className="ml-1 font-normal">({count})</span> : null}
-        </span>
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-55 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-55 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" />
-        )}
-        {hasError && !expanded ? (
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={errorLabel ?? t('sessions.load.failed')} />
-        ) : needsAttention && !expanded ? (
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-info" aria-label={t('rail.pending')} />
-        ) : null}
-      </button>
+    <div data-rail-row className="group flex items-center justify-between rounded-[7px] transition-colors hover:bg-foreground/[0.045] has-[:focus-visible]:bg-foreground/[0.045]">
+      {description ? (
+        <TooltipProvider delayDuration={500}>
+          <Tooltip>
+            <TooltipTrigger asChild>{toggle}</TooltipTrigger>
+            <TooltipContent side="right" sideOffset={36} className="max-w-60">{description}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : toggle}
       {action}
     </div>
   )
