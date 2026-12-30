@@ -1,5 +1,5 @@
 // input: Release job graph and simulated Actions job records
-// output: Regression checks for arm64 allocation retries and release gating
+// output: Regression checks for arm64 allocation retries, the Intel fallback and release gating
 // pos: Exercise the actual workflow scripts without triggering a release
 
 import { afterAll, expect, test } from 'bun:test';
@@ -13,7 +13,7 @@ type Job = {
   needs: string | string[];
   if: string;
   'runs-on': string;
-  steps: { name: string; env: Record<string, string>; run: string; id?: string }[];
+  steps: { name: string; if?: string; env: Record<string, string>; run: string; id?: string }[];
   outputs: { build: string };
   permissions: object;
 };
@@ -27,6 +27,9 @@ const stamp = '123/2/abc';
 const success = { result: 'success', outputs: { build: stamp } };
 const skipped = { result: 'skipped' };
 const cancelled = { result: 'cancelled' };
+// Four native allocations, then the Intel cross-build.
+const CROSS = 5;
+const arm64Order = (name: string) => name === 'build-arm64-cross' ? CROSS : Number(name.slice(-1));
 
 function run(script: string, env: Record<string, string>) {
   return spawnSync('bash', ['-ec', script], {
@@ -44,10 +47,15 @@ function run(script: string, env: Record<string, string>) {
   });
 }
 
+// Last value a step script wrote to GITHUB_OUTPUT.
+function output(name: string) {
+  return readFileSync(join(tmp, 'output'), 'utf8').trim().split('\n').filter(line => line.startsWith(name + '=')).pop()?.slice(name.length + 1);
+}
+
 function packages(attempt: number, overrides = {}, profile = 'full') {
   const builds = Object.fromEntries((gate.needs as string[]).map(name => {
     if (!name.startsWith('build-arm64-')) return [name, success];
-    const n = Number(name.slice(-1));
+    const n = arm64Order(name);
     return [name, n < attempt ? cancelled : n === attempt ? success : skipped];
   }));
   return run(gate.steps[0].run, { BUILDS: JSON.stringify({ ...builds, ...overrides }), PROFILE: profile });
@@ -68,11 +76,27 @@ test('only allocation checks read Actions and all retries share the same build s
   }
   expect(jobs['build-arm64-5']).toBeUndefined();
   expect(gate.permissions).toEqual({});
-  expect(gate.outputs).toEqual({ attempt: '${{ github.run_attempt }}' });
+  expect(gate.outputs).toEqual({ attempt: '${{ github.run_attempt }}', arm64: '${{ steps.packages.outputs.arm64 }}' });
   expect(jobs['verify-release'].needs).toContain('check-packages');
   expect(jobs['verify-release'].if).toContain("needs.check-packages.result == 'success'");
   expect(jobs['verify-release'].steps[0].env.PACKAGE_ATTEMPT).toBe('${{ needs.check-packages.outputs.attempt }}');
   expect(jobs['publish-r2'].if).toContain("needs.verify-release.result == 'success'");
+});
+
+test('Intel fallback follows the fourth missed allocation and skips only checks that must run arm64 code', () => {
+  const cross = jobs['build-arm64-cross'];
+  const check = jobs['check-allocation-4'];
+  expect(check.needs).toBe('build-arm64-4');
+  expect(check.if).toBe(jobs['check-allocation-3'].if.replaceAll('build-arm64-3', 'build-arm64-4'));
+  expect(check.permissions).toEqual({ actions: 'read' });
+  expect(check.steps).toBe(jobs['check-allocation-1'].steps);
+  expect(cross.needs).toBe('check-allocation-4');
+  expect(cross['runs-on']).toBe('macos-15-intel');
+  expect(cross.steps).toBe(jobs['build-arm64-1'].steps);
+  expect(cross.steps.filter(step => step.if && step.if !== 'always()').map(step => [step.name, step.if])).toEqual([
+    ['Run packaged core E2E', "${{ github.job != 'build-arm64-cross' }}"],
+    ['Verify packaged Pi Extension loader', "${{ github.job != 'build-arm64-cross' }}"],
+  ]);
 });
 
 test('only a unique zero-step cancellation without a runner qualifies for another allocation', () => {
@@ -104,33 +128,44 @@ test('only a unique zero-step cancellation without a runner qualifies for anothe
   }
 });
 
-test('first through fourth success can proceed with exactly one current upload per platform', () => {
-  for (let n = 1; n <= 4; n++) expect(packages(n).status).toBe(0);
+test('each native attempt or the fallback can proceed with exactly one current upload per platform', () => {
+  for (let n = 1; n <= CROSS; n++) {
+    expect(packages(n).status).toBe(0);
+    expect(output('arm64')).toBe(n === CROSS ? 'cross' : 'native');
+  }
   expect(packages(2, { 'build-arm64-1': success }).status).toBe(1);
+  expect(packages(CROSS, { 'build-arm64-4': success }).status).toBe(1);
   for (const name of gate.needs as string[]) {
     expect(jobs[name].outputs.build).toBe('${{ steps.upload.outputs.build }}');
     expect(jobs[name].steps.find(step => step.id === 'upload')?.run)
       .toMatch(/gh release upload.*\n\s*echo "build=\$GITHUB_RUN_ID\/\$GITHUB_RUN_ATTEMPT\/\$GITHUB_SHA"/);
   }
-  for (const name of ['build-arm64-1', 'build-x64', 'build-windows']) {
+  for (const name of ['build-arm64-1', 'build-arm64-cross', 'build-x64', 'build-windows']) {
+    const n = name === 'build-arm64-cross' ? CROSS : 1;
     for (const build of ['122/2/abc', '123/1/abc', '123/2/old']) {
-      expect(packages(1, { [name]: { result: 'success', outputs: { build } } }).status).toBe(1);
+      expect(packages(n, { [name]: { result: 'success', outputs: { build } } }).status).toBe(1);
     }
-    expect(packages(1, { [name]: { result: 'failure' } }).status).toBe(1);
+    expect(packages(n, { [name]: { result: 'failure' } }).status).toBe(1);
   }
 });
 
 test('exhaustion fails explicitly and hotfixes only require their own platform', () => {
-  const exhausted = packages(5);
+  const exhausted = packages(CROSS + 1);
   expect(exhausted.status).toBe(1);
-  expect(exhausted.stdout).toContain('allocation attempts exhausted (4/4)');
+  expect(exhausted.stdout).toContain('allocation attempts exhausted (4/4) and the Intel fallback was cancelled');
   expect(packages(1, { 'build-windows': skipped }, 'macos-hotfix').status).toBe(0);
   expect(packages(0, { 'build-x64': skipped }, 'windows-hotfix').status).toBe(0);
+  expect(output('arm64')).toBe('none');
   expect(packages(0, { 'build-x64': skipped }).status).toBe(1);
 });
 
 // Run the actual write steps with a local gh substitute. Any attempted write is observable.
 writeFileSync(join(tmp, 'gh'), `#!/bin/bash
+if [[ "$1" == api ]]; then
+  [[ "$2" == "repos/owner/repo/commits/abc/statuses?per_page=100" && "$STATUSES" != unavailable ]] || exit 1
+  echo "$STATUSES"
+  exit
+fi
 case "$2" in
   view)
     if [[ "$5" == assets ]]; then echo "$ASSETS"
@@ -156,7 +191,7 @@ function writeStep(script: string, draft: string, profile = 'full') {
 }
 
 test('every metadata edit and clobber checks the live draft state, including after creation', () => {
-  expect(writers).toHaveLength(9);
+  expect(writers).toHaveLength(10);
   for (const { step } of writers) {
     expect(step.env.RELEASE_PROFILE).toContain('inputs.release_profile');
     for (const draft of ['false', 'unavailable']) {
@@ -202,7 +237,10 @@ test('publication rechecks the exact verified files before either channel, inclu
   expect(publish.steps.indexOf(download)).toBeLessThan(publish.steps.findIndex(s => s.name === 'Publish GitHub Release'));
   expect(download.env.VERIFIED).toBe('${{ needs.verify-release.outputs.verified }}');
   expect(download.env.VERIFIED_ASSETS).toBe('${{ needs.verify-release.outputs.assets }}');
-  expect(verify.outputs).toEqual({ verified: '${{ github.run_id }}/${{ github.sha }}', assets: '${{ steps.verify.outputs.assets }}' });
+  expect(verify.outputs).toEqual({
+    verified: '${{ github.run_id }}/${{ github.sha }}', assets: '${{ steps.verify.outputs.assets }}',
+    arm64_sha256: '${{ steps.verify.outputs.arm64_sha256 }}',
+  });
   const fingerprint = snapshot();
   expect(redownload(fingerprint).status).toBe(0);
   for (const source of ['122/abc', '123/old', '']) expect(redownload(fingerprint, source).status).toBe(1);
@@ -214,7 +252,47 @@ test('publication rechecks the exact verified files before either channel, inclu
   expect(alreadyPublic.stdout).not.toContain('WRITE');
 });
 
-type Outcome = { result: string; outputs?: { build?: string; attempt?: string; verified?: string; assets?: string } };
+type Status = { context: string; state: string; description?: string; created_at?: string; creator: { login: string; type: string } };
+const confirm = jobs['confirm-arm64'];
+const person = { login: 'tester', type: 'User' };
+const packageSha = Bun.SHA256.hash('original', 'hex');
+const launched: Status = { context: 'arm64-launch/' + packageSha, state: 'success', description: 'M2 / 15.2', creator: person };
+
+function confirmation(statuses: Status[] | 'unavailable', arm64 = 'cross', sha = packageSha) {
+  return run(confirm.steps[0].run, {
+    ARM64_BUILD: arm64, ARM64_SHA256: sha, GITHUB_STEP_SUMMARY: join(tmp, 'summary'),
+    STATUSES: typeof statuses === 'string' ? statuses : JSON.stringify(statuses),
+  });
+}
+
+test('a cross-built package needs a person to confirm the exact DMG, and every unclear answer blocks', () => {
+  expect(confirm.permissions).toEqual({ statuses: 'read' });
+  expect(confirm.steps[0].env.ARM64_BUILD).toBe('${{ needs.check-packages.outputs.arm64 }}');
+  expect(confirm.steps[0].env.ARM64_SHA256).toBe('${{ needs.verify-release.outputs.arm64_sha256 }}');
+  snapshot();
+  expect(output('arm64_sha256')).toBe(packageSha);
+
+  const accepted = confirmation([{ ...launched, context: 'other' }, launched]);
+  expect(accepted.status).toBe(0);
+  expect(accepted.stdout).toContain('Confirmed by tester');
+  for (const statuses of [
+    [],
+    [{ ...launched, creator: { login: 'release[bot]', type: 'Bot' } }],
+    [{ ...launched, state: 'pending' }],
+    [{ ...launched, context: 'arm64-launch/' + '0'.repeat(64) }],
+    [{ ...launched, state: 'failure' }, launched], // newest first: a later rejection wins
+    'unavailable' as const,
+  ]) {
+    const blocked = confirmation(statuses);
+    expect(blocked.status).toBe(1);
+    expect(blocked.stdout).toContain('stays a draft');
+  }
+  expect(confirmation([launched], 'cross', '').status).toBe(1);
+  expect(confirmation([launched], '').status).toBe(1);
+  for (const arm64 of ['native', 'none']) expect(confirmation('unavailable', arm64).status).toBe(0);
+});
+
+type Outcome = { result: string; outputs?: { build?: string; attempt?: string; arm64?: string; verified?: string; assets?: string; arm64_sha256?: string } };
 type Results = Record<string, Outcome>;
 
 // Job conditions here use only comparisons, booleans and the two status functions.
@@ -230,10 +308,10 @@ function enabled(job: Job, needs: Results, failed: boolean, stopped: boolean, pr
 }
 
 function attempt({
-  previous, only, fault, missed = 0, published = false, profile = 'full', stopped = false,
+  previous, only, fault, missed = 0, published = false, profile = 'full', stopped = false, statuses = [],
 }: {
-  previous?: Results; only?: 'failed' | 'publish-r2'; fault?: string; missed?: number;
-  published?: boolean; profile?: string; stopped?: boolean;
+  previous?: Results; only?: 'failed' | 'publish-r2' | 'confirm-arm64'; fault?: string; missed?: number;
+  published?: boolean; profile?: string; stopped?: boolean; statuses?: Status[];
 }) {
   const round = previous ? '2' : '1';
   const results: Results = {};
@@ -247,12 +325,13 @@ function attempt({
     const inheritedFailure = parents.some(id => failed.has(id));
     if (inheritedFailure) failed.add(name);
     // A selective rerun carries forward unaffected jobs and their original outputs.
-    const selected = only === 'publish-r2' ? name === only :
+    // Re-running one job also re-runs the jobs that depend on it.
+    const selected = only && only !== 'failed' ? name === only || parents.some(id => scheduled.has(id)) :
       !only || ['failure', 'cancelled'].includes(previous![name].result) || parents.some(id => scheduled.has(id));
     if (!selected) return results[name] = previous![name];
     scheduled.add(name);
     if (!enabled(job, needs, inheritedFailure, stopped, profile)) return results[name] = skipped;
-    if (name.startsWith('build-arm64-') && Number(name.slice(-1)) <= missed) return results[name] = cancelled;
+    if (name.startsWith('build-arm64-') && arm64Order(name) <= missed) return results[name] = cancelled;
     function fail() {
       failed.add(name);
       return results[name] = { result: 'failure' };
@@ -273,6 +352,7 @@ function attempt({
       });
       if (result.status !== 0) return fail();
       outputs.attempt = round;
+      outputs.arm64 = output('arm64');
     }
     if (name === 'verify-release') {
       const result = run(verify.steps[0].run, {
@@ -284,6 +364,11 @@ function attempt({
       }
       outputs.verified = '123/abc';
       outputs.assets = snapshot();
+      outputs.arm64_sha256 = output('arm64_sha256');
+    }
+    if (name === 'confirm-arm64') {
+      const result = confirmation(statuses, needs['check-packages'].outputs!.arm64, needs['verify-release'].outputs!.arm64_sha256);
+      if (result.status !== 0) return fail();
     }
     if (name === 'publish-r2') {
       const receipt = needs['verify-release'].outputs!;
@@ -298,7 +383,7 @@ function attempt({
 for (const fault of Object.keys(jobs)) {
   test('rerun failed jobs and all jobs after failure of ' + fault, () => {
     const missed = fault.startsWith('check-allocation-') ? Number(fault.slice(-1)) :
-      fault.startsWith('build-arm64-') ? Number(fault.slice(-1)) - 1 : 0;
+      fault.startsWith('build-arm64-') ? arm64Order(fault) - 1 : 0;
     const first = attempt({ fault, missed });
     if (fault !== 'publish-r2') expect(first['publish-r2'].result).toBe('skipped');
     expect(first[fault].result).toBe('failure');
@@ -345,8 +430,44 @@ test('workflow cancellation stops retries and both hotfix profiles keep their pl
   expect(attempt({ profile: 'macos-hotfix', missed: 1 })['check-allocation-1'].result).toBe('skipped');
 });
 
+test('fallback package stops as a draft until confirmed, then publishes without rebuilding', () => {
+  const waiting = attempt({ missed: 4 });
+  expect(waiting['build-arm64-cross'].result).toBe('success');
+  expect(waiting['verify-release'].result).toBe('success');
+  expect(waiting['confirm-arm64'].result).toBe('failure');
+  expect(waiting['publish-r2'].result).toBe('skipped');
+  for (const only of ['confirm-arm64', 'publish-r2'] as const) {
+    expect(attempt({ previous: waiting, only })['publish-r2'].result).toBe('skipped');
+  }
+
+  const confirmed = attempt({ previous: waiting, only: 'confirm-arm64', statuses: [launched] });
+  expect(confirmed['publish-r2'].result).toBe('success');
+  expect(confirmed['verify-release']).toBe(waiting['verify-release']);
+  expect(confirmed['build-arm64-cross']).toBe(waiting['build-arm64-cross']);
+
+  const partial = attempt({ previous: waiting, only: 'confirm-arm64', statuses: [launched], fault: 'publish-r2' });
+  expect(attempt({ previous: partial, only: 'publish-r2', published: true })['publish-r2'].result).toBe('success');
+});
+
+test('a real arm64 failure or a workflow cancellation never reaches the fallback', () => {
+  for (let n = 1; n <= 4; n++) {
+    for (const fault of [`build-arm64-${n}`, `check-allocation-${n}`]) {
+      const result = attempt({ fault, missed: fault.startsWith('build') ? n - 1 : n });
+      expect(result[fault].result).toBe('failure');
+      expect(result['build-arm64-cross'].result).toBe('skipped');
+      expect(result['publish-r2'].result).toBe('skipped');
+    }
+  }
+  expect(attempt({ missed: 4, stopped: true })['build-arm64-cross'].result).toBe('skipped');
+  expect(attempt({ missed: 4, profile: 'macos-hotfix' })['build-arm64-cross'].result).toBe('skipped');
+  expect(attempt({})['build-arm64-cross'].result).toBe('skipped');
+  const failed = attempt({ missed: 4, fault: 'build-arm64-cross', statuses: [launched] });
+  expect(failed['check-packages'].result).toBe('skipped');
+  expect(failed['publish-r2'].result).toBe('skipped');
+});
+
 test('exhaustion needs fresh sibling builds, a pre-publication failure can reuse verification', () => {
-  const exhausted = attempt({ missed: 4 });
+  const exhausted = attempt({ missed: CROSS });
   expect(exhausted['check-packages'].result).toBe('failure');
   expect(attempt({ previous: exhausted, only: 'failed' })['check-packages'].result).toBe('failure');
   expect(attempt({ previous: exhausted })['publish-r2'].result).toBe('success');

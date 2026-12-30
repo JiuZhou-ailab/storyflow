@@ -271,12 +271,16 @@ jobs:
           CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
           CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
 
+      # Intel cannot run arm64 programs. confirm-arm64 blocks publication until a
+      # person has covered these two checks on Apple silicon.
       - name: Run packaged core E2E
+        if: ${{ github.job != 'build-arm64-cross' }}
         run: bun run e2e:core
         env:
           CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/MacOS/Storyflow
 
       - name: Verify packaged Pi Extension loader
+        if: ${{ github.job != 'build-arm64-cross' }}
         run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
         env:
           CRAFT_E2E_PI_SERVER_BIN: ${{ github.workspace }}/apps/electron/release/${{ env.MAC_ARCH == 'arm64' && 'mac-arm64' || 'mac' }}/Storyflow.app/Contents/Resources/app/dist/resources/pi-agent-server/pi-agent-server
@@ -416,6 +420,26 @@ jobs:
     needs: check-allocation-3
     if: ${{ !cancelled() && !failure() && needs.check-allocation-3.result == 'success' }}
     runs-on: macos-26
+    timeout-minutes: 360
+    env: *arm-env
+    outputs: *package-outputs
+    steps: *mac-steps
+
+  check-allocation-4:
+    needs: build-arm64-4
+    if: ${{ !cancelled() && !failure() && needs.build-arm64-4.result == 'cancelled' && (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 5
+    steps: *check-allocation
+
+  # Last resort when no Apple silicon runner was allocated. Intel only hosts the
+  # build; the package still targets arm64 and waits for confirm-arm64 as a draft.
+  build-arm64-cross:
+    needs: check-allocation-4
+    if: ${{ !cancelled() && !failure() && needs.check-allocation-4.result == 'success' }}
+    runs-on: macos-15-intel
     timeout-minutes: 360
     env: *arm-env
     outputs: *package-outputs
@@ -613,13 +637,15 @@ jobs:
   check-packages:
     outputs:
       attempt: ${{ github.run_attempt }}
-    needs: [build-arm64-1, build-arm64-2, build-arm64-3, build-arm64-4, build-x64, build-windows]
+      arm64: ${{ steps.packages.outputs.arm64 }}
+    needs: [build-arm64-1, build-arm64-2, build-arm64-3, build-arm64-4, build-arm64-cross, build-x64, build-windows]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 5
     steps:
       - name: Require successful uploads from this attempt
+        id: packages
         env:
           BUILDS: ${{ toJSON(needs) }}
           PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
@@ -632,17 +658,20 @@ jobs:
               length == 1 and .[0].outputs.build == $expected
             ' <<< "$BUILDS" || { echo "::error::Missing successful $1 upload for $expected. Re-run all jobs while the release is a draft."; exit 1; }
           }
+          arm64=none
           if [[ "$PROFILE" != windows-hotfix ]]; then
-            if [[ "$(jq -r '.["build-arm64-4"].result' <<< "$BUILDS")" == cancelled ]]; then
-              echo "::error::arm64 allocation attempts exhausted (4/4), last job cancelled without a successful upload. Re-run all jobs"
+            if [[ "$(jq -r '.["build-arm64-cross"].result' <<< "$BUILDS")" == cancelled ]]; then
+              echo "::error::arm64 allocation attempts exhausted (4/4) and the Intel fallback was cancelled without a successful upload. Re-run all jobs"
               exit 1
             fi
+            arm64=$(jq -r 'if .["build-arm64-cross"].result == "success" then "cross" else "native" end' <<< "$BUILDS")
             require_upload build-arm64-
             require_upload build-x64
           fi
           if [[ "$PROFILE" != macos-hotfix ]]; then
             require_upload build-windows
           fi
+          echo "arm64=$arm64" >> "$GITHUB_OUTPUT"
 
   verify-release:
     needs:
@@ -659,6 +688,7 @@ jobs:
     outputs:
       verified: ${{ github.run_id }}/${{ github.sha }}
       assets: ${{ steps.verify.outputs.assets }}
+      arm64_sha256: ${{ steps.verify.outputs.arm64_sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -729,14 +759,54 @@ jobs:
           echo "$asset_names" | grep -E '^install-app\.sh$'
           echo "$asset_names" | grep -E '^install-app\.ps1$'
           echo "$asset_names" | grep -Fx 'whats-new.json'
+          arm64_sha256=$(jq -r '.assets[] | select(.name == "Storyflow-arm64.dmg") | .digest | sub("^sha256:"; "")' <<< "$assets")
+          echo "arm64_sha256=$arm64_sha256" >> "$GITHUB_OUTPUT"
           # Bind the exact file set and bytes to this verification, including blockmaps.
           fingerprint=$(jq -er '.assets[] | "\(.digest | sub("^sha256:"; ""))  \(.name)"' <<< "$assets" |
             LC_ALL=C sort | sha256sum | cut -d' ' -f1)
           echo "assets=$fingerprint" >> "$GITHUB_OUTPUT"
 
-  publish-r2:
-    needs: verify-release
+  # Runs for every release so a missing answer stops publication instead of skipping it.
+  confirm-arm64:
+    needs: [check-packages, verify-release]
     if: ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    timeout-minutes: 5
+    steps:
+      - name: Require a human launch check for a cross-built arm64 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARM64_BUILD: ${{ needs.check-packages.outputs.arm64 }}
+          ARM64_SHA256: ${{ needs.verify-release.outputs.arm64_sha256 }}
+        run: |
+          set -euo pipefail
+          case "$ARM64_BUILD" in
+            native|none) echo "arm64 package: $ARM64_BUILD. No manual launch check needed."; exit 0 ;;
+            cross) ;;
+            *) echo "::error::Unknown arm64 build type: '$ARM64_BUILD'"; exit 1 ;;
+          esac
+          [[ "$ARM64_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing SHA256 of Storyflow-arm64.dmg"; exit 1; }
+          # A new build changes the context, so an old confirmation can never match it.
+          context="arm64-launch/$ARM64_SHA256"
+          if ! statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100"); then
+            echo "::error::Cannot read commit statuses. The release stays a draft. Re-run this job after recovery."
+            exit 1
+          fi
+          # Newest first. Bots cannot vouch for a launch on a real Mac.
+          if ! jq -e --arg context "$context" '
+            [.[] | select(.context == $context)] | first |
+            .state == "success" and .creator.type == "User"
+          ' <<< "$statuses" >/dev/null; then
+            echo "::error::Release stays a draft: Storyflow-arm64.dmg was cross-built on Intel and has no human launch confirmation. Test it on Apple silicon, record $context on $GITHUB_SHA, then re-run this job. See docs/release.md."
+            exit 1
+          fi
+          echo "Confirmed by $(jq -r --arg context "$context" '[.[] | select(.context == $context)] | first | "\(.creator.login) at \(.created_at): \(.description)"' <<< "$statuses")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish-r2:
+    needs: [verify-release, confirm-arm64]
+    if: ${{ !cancelled() && !failure() && needs.verify-release.result == 'success' && needs.confirm-arm64.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

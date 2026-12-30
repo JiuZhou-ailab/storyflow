@@ -161,6 +161,7 @@ describe('macOS release configuration', () => {
     expect(jobs['build-x64']['runs-on']).toBe('macos-15-intel');
     expect(jobs['build-x64'].env.MAC_ARCH).toBe('x64');
     expect(jobs['build-x64'].steps).toBe(arm.steps);
+    expect(jobs['build-arm64-cross'].env.MAC_ARCH).toBe('arm64');
     expect(workflow).toContain('Run packaged core E2E');
   });
 
