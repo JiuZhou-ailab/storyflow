@@ -33,6 +33,26 @@ export const browserWindowForSessionAtomFamily = atomFamily(
   (a, b) => a === b,
 )
 
+/** Sessions with a page AI opened while there was no room to show it beside the conversation. */
+export const unseenBrowserPageSessionsAtom = atom<ReadonlySet<string>>(new Set<string>())
+
+export const markBrowserPageUnseenAtom = atom(null, (get, set, sessionId: string, unseen: boolean) => {
+  const current = get(unseenBrowserPageSessionsAtom)
+  if (current.has(sessionId) === unseen) return
+  const next = new Set(current)
+  if (unseen) next.add(sessionId)
+  else next.delete(sessionId)
+  set(unseenBrowserPageSessionsAtom, next)
+})
+
+/** The sidebar page to point the user at, while they have not seen it yet. */
+export const unseenBrowserPageAtomFamily = atomFamily((sessionId: string | undefined) => atom(get => {
+  if (!sessionId || !get(unseenBrowserPageSessionsAtom).has(sessionId)) return null
+  const pages = Array.from(get(browserInstancesMapAtom).values()).filter(page =>
+    page.surface === 'sidebar' && page.ownerSessionId === sessionId && page.url !== 'about:blank')
+  return pages.find(page => page.agentControlActive) ?? pages.at(-1) ?? null
+}))
+
 /** Tombstones for instances removed from renderer state (guards against late out-of-order updates) */
 export const removedBrowserInstanceIdsAtom = atom<Set<string>>(new Set<string>())
 

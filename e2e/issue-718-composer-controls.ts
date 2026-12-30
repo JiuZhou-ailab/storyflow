@@ -172,6 +172,8 @@ async function openMenuWithMouse(expression: string, label: string) {
   const menu = `document.querySelector('[data-radix-popper-content-wrapper] :is([role=menu], [role=dialog])')`
   await mouseClick(expression, label)
   await until(() => evalOn<boolean>(live, `Boolean(${menu})`), 5_000, `${label} opens`)
+  // A menu listens for outside clicks only from the task after it opened.
+  await Bun.sleep(100)
   // Escape would ask to interrupt a running turn, so close the menu by clicking the empty part of the chat.
   const { x, y } = await evalOn<{ x: number; y: number }>(live, `(() => { const box = ${COMPOSER}.getBoundingClientRect(); return { x: box.x + 20, y: box.y - 200 } })()`)
   for (const type of ['mousePressed', 'mouseReleased']) await live.cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, live.sid)

@@ -45,7 +45,9 @@ export type SidebarCommandResult<C extends SidebarCommand> =
 export type SidebarEvent =
   | { type: 'popup'; url: string }
   | { type: 'focus' | 'hide' | 'close' }
-  | { type: 'control' | 'capture' | 'return-pending'; active: boolean }
+  | { type: 'capture' | 'return-pending'; active: boolean }
+  /** `stopping`: the turn was stopped, but its last browser step has not ended yet. */
+  | { type: 'control'; active: boolean; stopping?: boolean }
   /** `awaitingUser`: the agent stopped at a step that is the user's to confirm or complete. */
   | { type: 'takeover'; active: boolean; awaitingUser: boolean }
   | { type: 'selection'; selection: GuestSelection | null }

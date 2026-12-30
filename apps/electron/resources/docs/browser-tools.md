@@ -185,6 +185,8 @@ Debug runtime issues, requests, synchronization points, and download progress.
 ### `focus [windowId]` / `windows`
 Manage and inspect browser window ownership and visibility.
 
+`focus <windowId>` also makes that window the target of the commands that follow, until the turn ends. Focus it again in a later turn.
+
 ### Lifecycle commands
 - `release` — dismiss agent overlay, keep window visible for user
 - `hide` — hide window but preserve session state

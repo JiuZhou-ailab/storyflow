@@ -117,6 +117,7 @@ import { getPiTurnAnchor, loadPiTurnAnchors, requireSdkForkBranchAnchor, savePiT
 import { resolveToolDisplayMeta } from './tool-display'
 export { consumePendingSdkFork } from './managed-session'
 import { SESSION_TURN_HARD_TIMEOUT_MS, TurnWatchdog, type TurnWatchdogTimeout } from './turn-watchdog'
+import { wireBrowserPaneTools } from './browser-pane-bridge'
 import { WorkspaceFreshness } from './workspace-freshness'
 import { isManagedAccessRefreshError } from '@craft-agent/shared/auth/managed-access'
 import {
@@ -636,6 +637,7 @@ export class SessionManager implements ISessionManager {
     managed.turnInterruptReason = AbortReason.Timeout
     this.turnActivity.apply(managed, { type: 'stop_requested' })
     managed.agent?.forceAbort(AbortReason.Timeout)
+    this.stopBrowserSteps(managed)
     managed.drainingStop = true
     this.ensureStopDrainWaiter(managed, generation)
     this.sendEvent({
@@ -702,8 +704,10 @@ export class SessionManager implements ISessionManager {
     const takeover = this.browserTakeoverTurns.get(sessionId)
 
     if (active) {
-      if (takeover && !takeover.returning) return
-      if (takeover?.generation === managed.processingGeneration) {
+      const sameTurn = takeover?.generation === managed.processingGeneration
+      // A record left by an earlier turn does not cover this one: separate windows cannot give control back.
+      if (sameTurn && !takeover.returning) return
+      if (sameTurn) {
         // Taken back before the return took effect: the same turn is still owed one continuation.
         this.browserTakeoverTurns.set(sessionId, { ...takeover, returning: false })
       } else {
@@ -3864,6 +3868,8 @@ export class SessionManager implements ISessionManager {
     // This prevents the finally block from clobbering state when a follow-up message arrives.
     managed.awaitingPlanDecision = false
     managed.drainingStop = false
+    managed.turnStop = new AbortController()
+    wireBrowserPaneTools(this.browserPaneManager, managed)
     const myGeneration = managed.processingGeneration
     this.queuedReplays.delete(managed)
     const previousTurn = this.turnDrains.get(managed)
@@ -4430,6 +4436,7 @@ export class SessionManager implements ISessionManager {
     this.ensureStopDrainWaiter(managed, generation)
     this.turnActivity.apply(managed, { type: 'stop_requested' })
     managed.agent?.forceAbort(reason)
+    this.stopBrowserSteps(managed)
     this.cancelPendingUserQuestionsForSession(sessionId)
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
@@ -4448,6 +4455,16 @@ export class SessionManager implements ISessionManager {
 
     // NOTE: We don't clear isProcessing or send complete event here anymore.
     // The event loop will drain remaining events and call onProcessingStopped when done.
+  }
+
+  /**
+   * Pi settles only after its running tool returns, so end the browser step as well. Call this after the
+   * abort is sent: the step's result must not reach Pi first and start another model call.
+   * A step that cannot be taken back still holds the turn, and the page says that it is stopping.
+   */
+  private stopBrowserSteps(managed: ManagedSession): void {
+    managed.turnStop?.abort()
+    this.browserPaneManager?.markAgentControlStopping(managed.id)
   }
 
   async sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void> {
@@ -4490,6 +4507,7 @@ export class SessionManager implements ISessionManager {
       if (managed.agent) {
         managed.agent.forceAbort(AbortReason.Redirect)
       }
+      this.stopBrowserSteps(managed)
 
       this.sendEvent({
         type: 'interrupted',
@@ -5332,7 +5350,8 @@ export class SessionManager implements ISessionManager {
           formattedToolInput,
         )
 
-        if (this.browserPaneManager && shouldActivateOverlay) {
+        // A tool start that arrives after Stop must not claim that AI is operating the page again.
+        if (this.browserPaneManager && shouldActivateOverlay && !managed.turnStop?.signal.aborted) {
           // Ensure first browser action in a turn gets an instance before overlay activation.
           this.browserPaneManager.getOrCreateForSession(sessionId)
 

@@ -23,7 +23,12 @@ export function wireBrowserPaneTools(
   const sid = managed.id
   const i18n = setupI18n()
 
+  // Wired again for every turn. A step that outlives its stopped turn keeps the old signal, so the rest of
+  // its batch cannot act on the page while the next turn uses it.
+  const turnStop = managed.turnStop?.signal
+
   const assertBrowserControlAvailable = (): void => {
+    turnStop?.throwIfAborted()
     if (bpm.isHumanTakeoverActive(sid)) {
       throw new Error(i18n.t('browser.takeoverPaused'))
     }
@@ -32,6 +37,7 @@ export function wireBrowserPaneTools(
   const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean }): Promise<string> => {
     assertBrowserControlAvailable()
     const instanceId = await bpm.waitForSessionInstance(sid)
+    assertBrowserControlAvailable()
     if (options?.show) bpm.focus(instanceId)
     const info = bpm.getInstance(instanceId)
     getSessionLog().info(`[browser-pane] tool target resolved: ${toolName} session=${sid} instance=${instanceId} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
@@ -88,10 +94,7 @@ export function wireBrowserPaneTools(
   mergeSessionScopedToolCallbacks(sid, {
     browserPaneFns: {
       openPanel: async (options) => {
-        if (bpm.isHumanTakeoverActive(sid)) {
-          throw new Error(i18n.t('browser.takeoverPaused'))
-        }
-        const instanceId = await bpm.waitForSessionInstance(sid)
+        const instanceId = await resolveSessionBrowserInstance('browser_open')
         if (!options?.background) bpm.focus(instanceId)
         const info = bpm.getInstance(instanceId)
         getSessionLog().info(`[browser-pane] route decision: browser_open session=${sid} instance=${instanceId} background=${options?.background ?? false} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
@@ -99,7 +102,7 @@ export function wireBrowserPaneTools(
       },
       navigate: async (url) => {
         const instanceId = await resolveSessionBrowserInstance('browser_navigate')
-        return bpm.navigate(instanceId, url)
+        return bpm.navigate(instanceId, url, turnStop)
       },
       snapshot: async () => {
         const instanceId = await resolveSessionBrowserInstance('browser_snapshot')
@@ -107,7 +110,7 @@ export function wireBrowserPaneTools(
       },
       click: async (ref, options) => {
         const instanceId = await resolveSessionBrowserInstance('browser_click')
-        return bpm.clickElement(instanceId, ref, options)
+        return bpm.clickElement(instanceId, ref, options, turnStop)
       },
       clickAt: async (x, y) => {
         const instanceId = await resolveSessionBrowserInstance('browser_click_at')
@@ -165,7 +168,7 @@ export function wireBrowserPaneTools(
       },
       waitFor: async (options) => {
         const instanceId = await resolveSessionBrowserInstance('browser_wait')
-        return bpm.waitFor(instanceId, options)
+        return bpm.waitFor(instanceId, options, turnStop)
       },
       sendKey: async (options) => {
         const instanceId = await resolveSessionBrowserInstance('browser_key')
@@ -173,7 +176,7 @@ export function wireBrowserPaneTools(
       },
       getDownloads: async (options) => {
         const instanceId = await resolveSessionBrowserInstance('browser_downloads')
-        return bpm.getDownloads(instanceId, options)
+        return bpm.getDownloads(instanceId, options, turnStop)
       },
       upload: async (ref, filePaths) => {
         const instanceId = await resolveSessionBrowserInstance('browser_upload')
@@ -218,10 +221,11 @@ export function wireBrowserPaneTools(
           throw new Error(`Browser window "${target.id}" is locked to session ${target.boundSessionId}.`)
         }
 
-        if (!target.boundSessionId) {
-          bpm.bindSession(target.id, sid)
-        }
-
+        // The browser tools follow the page focused last, so let go of the pages used before it.
+        bpm.clearAgentControl(sid)
+        bpm.unbindAllForSession(sid)
+        bpm.bindSession(target.id, sid)
+        bpm.setAgentControl(sid, {})
         bpm.focus(target.id)
         const focused = bpm.getInstance(target.id)
         return {

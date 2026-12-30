@@ -121,6 +121,51 @@ it('surfaces a provider error containing aborted as an error', async () => {
   expect(managed.isProcessing).toBe(false)
 })
 
+it('ends browser steps on Stop, after the abort is sent, and starts the next turn fresh', async () => {
+  const started = gate(), release = gate()
+  const order: string[] = []
+  const signals: AbortSignal[] = []
+  installChat(async function* (message: string) {
+    signals.push(managed.turnStop!.signal)
+    if (message === 'first') {
+      started.resolve(); await release.promise
+      yield { type: 'tool_start', toolName: 'browser_tool', toolUseId: 'late', input: { command: 'snapshot' } }
+    }
+    yield { type: 'complete' }
+  })
+  ;(managed.agent as any).forceAbort = () => order.push(`abort sent, step stopped: ${managed.turnStop!.signal.aborted}`)
+  internal.browserPaneManager = {
+    async clearVisualsForSession() {},
+    unbindAllForSession() {},
+    getOrCreateForSession: () => order.push('page requested'),
+    setAgentControl: () => order.push('control claimed'),
+    markAgentControlStopping: () => order.push(`marked, step stopped: ${managed.turnStop!.signal.aborted}`),
+  }
+  const first = manager.sendMessage(managed.id, 'first')
+  await started.promise
+  const stopping = manager.cancelProcessing(managed.id)
+  await Bun.sleep(0)
+  release.resolve()
+  await Promise.all([first, stopping])
+  // The late tool start does not claim the page again.
+  expect(order).toEqual(['abort sent, step stopped: false', 'marked, step stopped: true'])
+
+  await manager.sendMessage(managed.id, 'second')
+  expect(signals.map(signal => signal.aborted)).toEqual([true, false])
+})
+
+it('stops for the user again in a later turn, although control of a window was never given back', async () => {
+  let interrupted = 0
+  installChat(async function* () {
+    await internal.handleBrowserHumanTakeover(managed.id, true, { awaitingUser: true })
+    yield { type: 'complete' }
+  }, { interruptForHandoff: () => { interrupted += 1 } })
+  await manager.sendMessage(managed.id, 'first')
+  await manager.sendMessage(managed.id, 'second')
+  expect(interrupted).toBe(2)
+  expect(events.filter(event => event.type === 'info')).toHaveLength(2)
+})
+
 it('does not start a continuation when takeover did not interrupt an active turn', async () => {
   let continuations = 0
   internal.sendMessage = async () => { continuations += 1 }
