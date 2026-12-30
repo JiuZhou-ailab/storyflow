@@ -568,7 +568,7 @@ describe('ActivityRail reduced distraction', () => {
       </Provider>
     )
 
-    expect(html).toContain('-mx-[3.5px] size-[22px] shrink-0 rounded-[25%] object-cover')
+    expect(html).toContain('-mx-[1.5px] size-[18px] shrink-0 rounded-[25%] object-cover')
     expect(html).toContain('Storyflow')
   })
 })

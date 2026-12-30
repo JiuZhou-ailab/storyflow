@@ -656,7 +656,7 @@ export function ProjectFolderRow({
               type="button"
               data-project-action="create"
               aria-label={t('rail.createIn', { name: workspace.name })}
-              title={t('rail.createIn', { name: workspace.name })}
+              title={t('rail.newTask')}
               className={ROW_ACTION_BUTTON_CLASS}
               onClick={onCreateConversation}
             >

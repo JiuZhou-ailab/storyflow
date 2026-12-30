@@ -750,7 +750,6 @@ export function ActivityRail({
       )}
     </button>
   )
-  const taskProjectName = workspaces.find(workspace => workspace.id === activeWorkspaceId)?.name
 
   return (
     <aside
@@ -772,8 +771,9 @@ export function ActivityRail({
       {/* Whole-pixel vertical steps keep the 6px status dots round further down the list. */}
       <div className="flex min-h-0 flex-1 flex-col px-2 pt-[4px]">
         <div className="flex items-center gap-2 px-2 pb-[8px]">
-          {/* 22px mark centred on the 15px icon column: the wordmark still starts where nav labels do. */}
-          <img src={storyflowLogo} alt="" aria-hidden="true" className="-mx-[3.5px] size-[22px] shrink-0 rounded-[25%] object-cover" />
+          {/* 18px mark centred on the 15px icon column: the wordmark still starts where nav labels do.
+              Both alignments leave half the mark plus the gap 15px, so a larger mark crowds the wordmark. */}
+          <img src={storyflowLogo} alt="" aria-hidden="true" className="-mx-[1.5px] size-[18px] shrink-0 rounded-[25%] object-cover" />
           <span className="min-w-0 flex-1 truncate text-[16px] font-medium text-foreground/85">
             Storyflow
             <span className="ml-1 text-[11px] font-normal text-muted-foreground/65">v{appPackage.version}</span>
@@ -784,7 +784,6 @@ export function ActivityRail({
           type="button"
           aria-label={t('rail.newTask')}
           aria-describedby={visibleNewTaskShortcut ? newTaskShortcutId : undefined}
-          title={taskProjectName ? t('rail.createIn', { name: taskProjectName }) : t('rail.newFree')}
           disabled={!canCreateTask}
           className={cn(
             'group/new-task mb-[2px] flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[13px] font-medium text-foreground/90 transition-colors',

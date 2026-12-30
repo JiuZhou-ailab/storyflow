@@ -1,5 +1,5 @@
 // input: Isolated Electron fixture with sessions and folders in every rail status
-// output: Computed geometry and opacity checks for group headers, row actions and status marks
+// output: Computed geometry and opacity checks for the brand line, group headers, row actions and status marks
 // pos: Offline regression for the #728 rail rules at rest, on hover and on keyboard focus
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -114,6 +114,19 @@ try {
     await waitFor(app!, `!!document.querySelector('[data-session-id="child-unread"]') === ${expanded}`)
     await rest()
   }
+
+  // 0. The logo shares the nav icons' centre line, the wordmark their label edge, and the two keep apart.
+  const brand = await evalOn<{ centre: number[]; text: number[]; gap: number }>(app, `(() => {
+    const rail = document.querySelector('[data-testid="activity-rail"]'), box = element => element.getBoundingClientRect()
+    const logo = box(rail.querySelector('img')), newTask = rail.querySelector('button > svg').parentElement
+    const icon = box(newTask.querySelector('svg')), left = node => { const r = document.createRange(); r.selectNodeContents(node); return r.getBoundingClientRect().left }
+    const word = left(rail.querySelector('img').nextElementSibling)
+    return { centre: [logo.left + logo.width / 2, icon.left + icon.width / 2], text: [word, left(newTask.querySelector('span'))], gap: word - logo.right }
+  })()`)
+  assert.equal(brand.centre[0], brand.centre[1], 'The logo must be centred on the nav icons')
+  assert.equal(brand.text[0], brand.text[1], 'The wordmark must start where nav labels do')
+  assert.ok(brand.gap >= 6, `The logo crowds the wordmark: ${brand.gap}px apart`)
+  console.log('PASS: logo and wordmark line up with the navigation and keep their distance')
 
   // 1. Both group headers look the same and sit at the same distance, also below a collapsed group.
   await setExpanded(true)
