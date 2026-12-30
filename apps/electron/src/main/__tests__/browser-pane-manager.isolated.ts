@@ -27,7 +27,7 @@ function createMockWebContents() {
   const listeners: Record<string, Function[]> = {}
   let currentUrl = 'about:blank'
   return {
-    mainFrame: {},
+    mainFrame: { get url() { return currentUrl }, executeJavaScript: mock(async (_code: string) => {}) },
     userAgent: 'Mock Chrome Electron/99.0.0',
     session: {},
     isDestroyed: mock(() => false),
@@ -1285,6 +1285,37 @@ describe('BrowserPaneManager', () => {
     try {
       await i18n.changeLanguage('zh-Hans')
       expect(send).toHaveBeenLastCalledWith('browser-toolbar:state-update', expect.objectContaining({ language: 'zh-Hans' }))
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
+  it('sends the language to an open blank page, but not to a website', async () => {
+    const i18n = setupI18n()
+    manager.registerToolbarIpc()
+    manager.createInstance('blank-language')
+    const page = (manager as any).instances.get('blank-language').pageView.webContents
+    const empty = page.loadFile.mock.calls.length
+      ? pathToFileURL(page.loadFile.mock.calls[0][0]).href
+      : page.loadURL.mock.calls[0][0]
+    const { executeJavaScript } = page.mainFrame
+
+    try {
+      await page.loadURL(empty)
+      page._emit('dom-ready')
+      expect(executeJavaScript).toHaveBeenLastCalledWith('window.setAppLanguage?.("en")')
+      await i18n.changeLanguage('zh-Hans')
+      expect(executeJavaScript).toHaveBeenLastCalledWith('window.setAppLanguage?.("zh-Hans")')
+
+      executeJavaScript.mockClear()
+      await page.loadURL('https://example.com/browser-empty-state.html')
+      page._emit('dom-ready')
+      await i18n.changeLanguage('de')
+      expect(executeJavaScript).not.toHaveBeenCalled()
+
+      // Electron throws when the page has crashed. The app must still change its language.
+      page.mainFrame = { get url() { throw new Error('Render frame was disposed before WebFrameMain could be accessed') } }
+      await i18n.changeLanguage('ja')
     } finally {
       await i18n.changeLanguage('en')
     }

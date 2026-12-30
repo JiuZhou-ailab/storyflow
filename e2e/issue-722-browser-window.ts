@@ -1,5 +1,6 @@
 // input: Built Electron app, a temporary fixture, and loopback pages served over plain HTTP only
-// output: Pass/fail for the address bar, toolbar button names and sign-in placeholder (#722)
+// output: Pass/fail for the address bar, toolbar button names and sign-in placeholder (#722), and for the
+//         blank page and window menu in every language (#746)
 // pos: Real Electron flow; prerequisite `bun run electron:build`. Set EVIDENCE_DIR to keep screenshots.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -55,6 +56,19 @@ async function buttonNames(sid: string): Promise<string[]> {
   const { nodes } = await live.cdp.send('Accessibility.getFullAXTree', {}, sid)
   return nodes.filter((node: any) => node.role?.value === 'button').map((node: any) => node.name?.value ?? '').slice(0, 3)
 }
+
+/** Title, description and safety hint of the blank page. */
+const blankText = (sid: string) => evaluate<string[]>(live.cdp, sid, `[...document.querySelectorAll('h3, p')].map(node => node.textContent.trim())`)
+const expectedBlank = (messages: Record<string, string>) => [messages['browser.readyTitle'], messages['browser.readyDescription'], messages['browser.safetyHint']]
+
+/** The menu button's name, then the entries of the open menu. */
+const menuText = (sid: string) => evaluate<string[]>(live.cdp, sid, `[
+  document.querySelector('[aria-haspopup="menu"]').getAttribute('aria-label'),
+  ...[...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim()),
+]`)
+const expectedMenu = (messages: Record<string, string>) => [messages['browser.windowOptions'], messages['browser.hideWindow'], messages['browser.closeWindowEntirely']]
+
+const same = (expected: string[]) => (value: string[]) => JSON.stringify(value) === JSON.stringify(expected)
 
 const currentUrl = () => callOn<string | undefined>(live, `async id =>
   (await window.electronAPI.browserPane.list()).find(item => item.id === id)?.url`, [windowId])
@@ -158,6 +172,33 @@ try {
     await shot(live.sid, 'sign-in')
     assert.equal(placeholder, 'username 或 email@example.com')
   })
+
+  // Its own window: this one opens with the language already chosen and never leaves the blank page.
+  await callOn(live, `async () => { await window.electronAPI.browserPane.create({ id: 'issue-746', show: true }) }`, [])
+  const blank = await attach('browser-empty-state.html')
+  const menuToolbar = await attach('browser-toolbar.html?instanceId=issue-746')
+  await check('the blank page follows the saved language when the window opens', async () => {
+    await until(() => blankText(blank), same(expectedBlank(LOCALE_REGISTRY['zh-Hans'].messages)), 'zh-Hans blank page', 3_000)
+  })
+  const button = await until(() => evaluate<{ x: number; y: number } | null>(live.cdp, menuToolbar, `(() => {
+    const rect = document.querySelector('[aria-haspopup="menu"]')?.getBoundingClientRect()
+    return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null
+  })()`), Boolean, 'the menu button renders')
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await live.cdp.send('Input.dispatchMouseEvent', { type, ...button, button: 'left', clickCount: 1 }, menuToolbar)
+  }
+  await until(() => menuText(menuToolbar), value => value.length === 3, 'the window menu opens')
+  for (const [code, messages] of languages) {
+    await setLanguage(code)
+    await check(`the open blank page switches to ${code}`, async () => {
+      await until(() => blankText(blank), same(expectedBlank(messages)), `${code} blank page`, 3_000)
+    })
+    await check(`the open window menu switches to ${code}`, async () => {
+      await until(() => menuText(menuToolbar), same(expectedMenu(messages)), `${code} menu`, 3_000)
+    })
+    await shot(blank, `blank-${code}`)
+    await shot(menuToolbar, `menu-${code}`)
+  }
 } finally {
   await app?.close()
   await Promise.all([server4.stop(true), server6.stop(true)])
