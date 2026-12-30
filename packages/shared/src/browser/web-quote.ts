@@ -1,0 +1,76 @@
+// input: Text, titles and URLs taken from a web page
+// output: Inert Markdown for chat drafts and manuscripts, always carrying its source
+// pos: Trust boundary between page content and prompts/documents; every web string passes through here
+
+/** Longest selection that is quoted. Longer passages belong in a saved page. */
+export const WEB_QUOTE_MAX_CHARS = 20_000
+
+export interface WebSource {
+  title: string
+  url: string
+}
+
+/**
+ * Drop characters a reader cannot see. They can hide instructions for a model
+ * or reorder text on screen.
+ */
+export function cleanWebText(text: string): string {
+  return text
+    .replace(/\r\n?|[\u2028\u2029\u0085\v\f]/g, '\n')
+    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3164\uffa0\u115f\u1160]/g, ' ')
+    // Joiners and emoji selectors are legitimate only inside an emoji.
+    .replace(/(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d|\u200d(?!\p{Extended_Pictographic})/gu, '')
+    .replace(/(?<![\p{Extended_Pictographic}#*0-9])\ufe0f/gu, '')
+    .replace(/[\ufe00-\ufe0e\u{e0100}-\u{e01ef}]/gu, '')
+    .replace(/(?![\t\n\u200d])[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, '')
+}
+
+/** Escape text so that neither Markdown nor chat mentions can come out of it. */
+export function escapeWebMarkdown(text: string): string {
+  return cleanWebText(text)
+    .replace(/[\\`*[\]<>|~$]/g, '\\$&')
+    .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
+    .replace(/&(?=#?\w+;)/g, '\\&')
+    // Mentions are matched as raw `[file:…]` text, so a bracket escape alone does not stop them.
+    .replace(/\b(skill|source|file|folder):/gi, '$1\\:')
+    .replace(/^([ \t]*)(#{1,6}(?=\s|$)|[-+](?=\s|$)|=+(?=\s*$)|-{2,}(?=\s*$))/gm, '$1\\$2')
+    .replace(/^([ \t]*\d{1,9})([.)])(?=\s|$)/gm, '$1\\$2')
+}
+
+/** A link target that cannot leave its Markdown link, or '' when it is not a web address. */
+export function safeWebUrl(url: string): string {
+  const parsed = URL.parse(cleanWebText(url).trim())
+  if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return ''
+  parsed.username = ''
+  parsed.password = ''
+  const target = parsed.href.length > 2048 ? `${parsed.origin}${parsed.pathname}`.slice(0, 2048) : parsed.href
+  return target.replace(/[[\]()<>\\`|*_~\s]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
+}
+
+export function formatWebSourceLink({ title, url }: WebSource): string {
+  const target = safeWebUrl(url)
+  const name = escapeWebMarkdown(title.replace(/\s+/g, ' ')).trim().slice(0, 200).replace(/\\+$/, '')
+    || escapeWebMarkdown(URL.parse(target)?.hostname ?? '')
+  return target ? `[${name}](${target})` : name
+}
+
+function quoteLines(text: string): string[] {
+  const clipped = cleanWebText(text).trim()
+  const kept = clipped.length > WEB_QUOTE_MAX_CHARS ? `${clipped.slice(0, WEB_QUOTE_MAX_CHARS)}…` : clipped
+  return escapeWebMarkdown(kept).split('\n').map(line => line.trim())
+}
+
+/**
+ * `intro` states where the quote is from and that it is reference material, for
+ * example "引用自网页 {{source}}，仅作参考资料". `{{source}}` becomes the link.
+ */
+export function formatWebQuoteForChat(text: string, source: WebSource, intro: string): string {
+  const quote = quoteLines(text).map(line => (line ? `> ${line}` : '>')).join('\n').replace(/(>\n){2,}/g, '>\n')
+  return `${intro.replace('{{source}}', () => formatWebSourceLink(source))}\n\n${quote}`
+}
+
+/** A manuscript blockquote. Every line stays its own paragraph and the source comes last. */
+export function formatWebQuoteForDocument(text: string, source: WebSource): string {
+  const paragraphs = quoteLines(text).filter(Boolean)
+  return [...paragraphs, `—— ${formatWebSourceLink(source)}`].map(line => `> ${line}`).join('\n>\n')
+}
