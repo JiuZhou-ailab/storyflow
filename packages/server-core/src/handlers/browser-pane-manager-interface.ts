@@ -167,6 +167,8 @@ export interface IBrowserPaneManager {
   setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void
   /** Pause or resume browser automation for a session after a user takeover. */
   setHumanTakeover(sessionId: string, active: boolean): Promise<void>
+  /** Mark that control was returned but the AI has not continued yet. Closing the page then reports `resume: false`. */
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void
   /** Whether browser automation is currently paused for user takeover. */
   isHumanTakeoverActive(sessionId: string): boolean
   /** Wait for the renderer to mount a sidebar guest for this session. */

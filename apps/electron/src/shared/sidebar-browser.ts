@@ -10,7 +10,7 @@ export type SidebarCommand =
 export type SidebarEvent =
   | { type: 'popup'; url: string }
   | { type: 'focus' | 'hide' | 'close' }
-  | { type: 'control' | 'capture' | 'takeover'; active: boolean }
+  | { type: 'control' | 'capture' | 'takeover' | 'return-pending'; active: boolean }
 
 export interface SidebarBridge {
   command(id: number, command: SidebarCommand): Promise<void>

@@ -801,6 +801,8 @@ export interface BrowserInstanceInfo {
   boundSessionId: string | null
   ownerType: 'session' | 'manual'
   ownerSessionId: string | null
+  /** Where the page is shown. `ownerType` cannot tell: AI can also claim a separate window. */
+  surface?: 'sidebar' | 'window'
   isVisible: boolean
   agentControlActive: boolean
   humanTakeoverActive?: boolean

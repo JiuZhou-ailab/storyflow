@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { createStore } from 'jotai'
 import type { BrowserInstanceInfo } from '../../../shared/types'
 import {
-  browserInstanceForSessionAtomFamily,
+  browserWindowForSessionAtomFamily,
   browserInstancesMapAtom,
   removeBrowserInstanceAtom,
   setBrowserInstancesAtom,
@@ -58,7 +58,7 @@ describe('browser pane atoms', () => {
 
   it('exposes a visible active browser instance per session without notifying on unrelated instances', () => {
     const store = createStore()
-    const currentBrowserAtom = browserInstanceForSessionAtomFamily('session-1')
+    const currentBrowserAtom = browserWindowForSessionAtomFamily('session-1')
     let notifications = 0
 
     store.set(setBrowserInstancesAtom, [
@@ -99,6 +99,18 @@ describe('browser pane atoms', () => {
     expect(notifications).toBe(1)
 
     unsubscribe()
+  })
+
+  it('leaves sidebar pages out, so they cannot hide the window AI is using', () => {
+    const store = createStore()
+    const active = { boundSessionId: 'session-1', agentControlActive: true }
+    store.set(updateBrowserInstanceAtom, makeInstance('sidebar-pending-session-1', { ...active, surface: 'sidebar' }))
+    store.set(updateBrowserInstanceAtom, makeInstance('sidebar-1', { ...active, surface: 'sidebar' }))
+    expect(store.get(browserWindowForSessionAtomFamily('session-1'))).toBeNull()
+
+    store.set(updateBrowserInstanceAtom, makeInstance('browser-1', { ...active, surface: 'window' }))
+    store.set(updateBrowserInstanceAtom, makeInstance('sidebar-2', { ...active, surface: 'sidebar' }))
+    expect(store.get(browserWindowForSessionAtomFamily('session-1'))?.id).toBe('browser-1')
   })
 
   it('does not notify browser instance subscribers for duplicate single-instance updates', () => {

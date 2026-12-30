@@ -19,6 +19,7 @@ import type { ReactNode } from 'react'
 import { Markdown } from '../markdown'
 import type { AnnotationV1 } from '@craft-agent/core'
 import type { ExternalOpenAnnotationRequest } from '../annotations/use-annotation-interaction-controller'
+import type { AddAnnotationHandler, UpdateAnnotationHandler } from '../annotations/use-annotation-save'
 import { OVERLAY_LAYOUT, useOverlayMode } from '../../lib/layout'
 import { FullscreenOverlayBase } from './FullscreenOverlayBase'
 import type { OverlayTypeBadge } from './FullscreenOverlayBaseHeader'
@@ -53,11 +54,11 @@ export interface DocumentFormattedMarkdownOverlayProps {
   /** Persisted annotations for the message */
   annotations?: AnnotationV1[]
   /** Callback to add annotation */
-  onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
+  onAddAnnotation?: AddAnnotationHandler
   /** Callback to remove annotation */
   onRemoveAnnotation?: (messageId: string, annotationId: string) => void
   /** Callback to update annotation */
-  onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
+  onUpdateAnnotation?: UpdateAnnotationHandler
   /** Input send key behavior used by follow-up editor */
   sendMessageKey?: 'enter' | 'cmd-enter'
   /** Whether source content is currently streaming (affects annotation eligibility parity) */

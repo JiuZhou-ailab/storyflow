@@ -9,7 +9,6 @@ import {
   clamp,
   hasExistingTextRangeAnnotation,
   createSelectionPreviewAnnotation,
-  createTextSelectionAnnotation,
   getCanonicalText,
   resolveNodeOffset,
   type AnnotationOverlayRect,
@@ -40,6 +39,11 @@ import { useAnnotationInteractionController, type ExternalOpenAnnotationRequest 
 import { useAnnotationIslandPresentation } from '../annotations/use-annotation-island-presentation'
 import { useAnnotationIslandEvents } from '../annotations/use-annotation-island-events'
 import { useAnnotationCancelRestore } from '../annotations/use-annotation-cancel-restore'
+import {
+  useAnnotationSave,
+  type AddAnnotationHandler,
+  type UpdateAnnotationHandler,
+} from '../annotations/use-annotation-save'
 import { canAnnotateMessage, shouldRenderAnnotationIslandInPortal } from '../annotations/annotation-host-config'
 import { clearDomSelection } from '../annotations/selection-restore'
 import { applyBlockAnnotationMarker, clearBlockAnnotationMarkers } from '../annotations/block-markers'
@@ -49,9 +53,9 @@ export interface AnnotatableMarkdownDocumentProps {
   messageId: string
   sessionId?: string
   annotations?: AnnotationV1[]
-  onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
+  onAddAnnotation?: AddAnnotationHandler
   onRemoveAnnotation?: (messageId: string, annotationId: string) => void
-  onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
+  onUpdateAnnotation?: UpdateAnnotationHandler
   onOpenUrl?: (url: string) => void
   onOpenFile?: (path: string) => void
   sendMessageKey?: 'enter' | 'cmd-enter'
@@ -90,10 +94,17 @@ export function AnnotatableMarkdownDocument({
     requestEdit,
     cancelFollowUp,
     closeAll,
-    markSubmitSuccess,
     markDeleteSuccess,
     consumeExternalOpenRequest,
   } = interaction
+  const { addAnnotation, saveFollowUp, isSaving } = useAnnotationSave({
+    messageId,
+    sessionId,
+    annotations,
+    interaction,
+    onAddAnnotation,
+    onUpdateAnnotation,
+  })
 
   const pendingSelection = interactionState.pendingSelection
   const selectionMenuView = interactionState.selectionMenuView
@@ -159,11 +170,6 @@ export function AnnotatableMarkdownDocument({
     ]
   }, [annotations, pendingSelection, selectionMenuView, messageId, sessionId])
 
-  const activeAnnotation = React.useMemo(() => {
-    if (!activeAnnotationDetail) return null
-    return (annotations ?? []).find(annotation => annotation.id === activeAnnotationDetail.annotationId) ?? null
-  }, [annotations, activeAnnotationDetail])
-
   React.useEffect(() => {
     const root = contentLayerRef.current
     if (!root) {
@@ -217,53 +223,8 @@ export function AnnotatableMarkdownDocument({
   }, [requestEdit])
 
   const handleSubmitFollowUp = React.useCallback((note: string) => {
-    const normalizedNote = note.trim()
-
-    if (activeAnnotationDetail) {
-      if (!onUpdateAnnotation || !activeAnnotation) {
-        closeSelectionMenu()
-        return
-      }
-
-      const existingOtherBodies = activeAnnotation.body.filter(body => body.type !== 'highlight' && body.type !== 'note')
-      const nextBody: AnnotationV1['body'] = [
-        { type: 'highlight' },
-        ...(normalizedNote.length > 0 ? [{ type: 'note', text: normalizedNote, format: 'plain' } as const] : []),
-        ...existingOtherBodies,
-      ]
-
-      const nextMeta = { ...(activeAnnotation.meta ?? {}) }
-      delete nextMeta.followUp
-
-      onUpdateAnnotation(messageId, activeAnnotationDetail.annotationId, {
-        body: nextBody,
-        intent: normalizedNote.length > 0 ? 'comment' : 'highlight',
-        updatedAt: Date.now(),
-        meta: normalizedNote.length > 0
-          ? {
-              ...nextMeta,
-              followUp: {
-                text: normalizedNote,
-                updatedAt: Date.now(),
-              },
-            }
-          : (Object.keys(nextMeta).length > 0 ? nextMeta : undefined),
-      })
-
-      markSubmitSuccess()
-      return
-    }
-
-    if (!pendingSelection || !canAnnotate || !onAddAnnotation) {
-      closeSelectionMenu()
-      return
-    }
-
-    const annotation = createTextSelectionAnnotation(messageId, pendingSelection, normalizedNote, sessionId ?? '')
-    onAddAnnotation(messageId, annotation)
-    markSubmitSuccess()
-    clearDomSelection()
-  }, [activeAnnotationDetail, onUpdateAnnotation, activeAnnotation, closeSelectionMenu, pendingSelection, canAnnotate, onAddAnnotation, messageId, sessionId, markSubmitSuccess])
+    void saveFollowUp(note)
+  }, [saveFollowUp])
 
   const handleCancelFollowUp = useAnnotationCancelRestore({
     contentRootRef: contentLayerRef,
@@ -491,7 +452,7 @@ export function AnnotatableMarkdownDocument({
               },
               style: { color: 'yellow' },
             }
-            onAddAnnotation(messageId, annotation)
+            void addAnnotation(annotation)
           }
         }
       }
@@ -501,7 +462,7 @@ export function AnnotatableMarkdownDocument({
 
     selectionStartedInContentRef.current = false
     showSelectionMenuFromCurrentSelection()
-  }, [annotations, canAnnotate, messageId, onAddAnnotation, sessionId, showSelectionMenuFromCurrentSelection])
+  }, [addAnnotation, annotations, canAnnotate, messageId, onAddAnnotation, sessionId, showSelectionMenuFromCurrentSelection])
 
   React.useEffect(() => {
     if (!canAnnotate) return
@@ -600,6 +561,7 @@ export function AnnotatableMarkdownDocument({
       activeView={selectionMenuView}
       mode={followUpMode}
       draft={followUpDraft}
+      isSaving={isSaving}
       onDraftChange={setFollowUpDraft}
       onOpenFollowUp={handleOpenFollowUpView}
       onCancel={handleCancelFollowUp}

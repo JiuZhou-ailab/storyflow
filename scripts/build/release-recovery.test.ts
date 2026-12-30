@@ -26,5 +26,4 @@ test('release disables generation while standalone canary enables it', () => {
   const script = jobs('deploy-managed-auth').deploy!.steps!
     .find(step => step.name === 'Verify managed auth integration')!.run!
   expect(script).toContain('VERIFY_MODEL_GENERATION="${{ inputs.verify_model_generation }}"')
-  expect(script).toContain('if [[ "${{ inputs.verify_model_generation }}" == true ]]')
 })

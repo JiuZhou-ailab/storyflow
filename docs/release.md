@@ -44,7 +44,7 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 
 ## 打标签前模型检查
 
-在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册、逐模型生成和 Gemini 直连接口的正向鉴权。Gemini 的 `x-goog-api-key` 正向路径只由这个检查覆盖，Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
+在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册和逐模型生成。Gemini 的 `x-goog-api-key` 正向鉴权由其中的 Gemini 逐模型生成覆盖，Release 不跑这一项。每个模型的日志都带 `finishReason` 和 token 用量，没有文本时先看这两项。Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
 
 ```bash
 gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"
