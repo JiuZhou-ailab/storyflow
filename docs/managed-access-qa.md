@@ -58,7 +58,7 @@ The gateway records NewAPI model calls. The Model Gateway cron fetches the final
 
 `deepseek-v4-flash` still requires hosted authentication but not a Jumeng binding or balance. Storyflow covers its recorded NewAPI cost; it does not create a wallet charge or debit. Other hosted models go through wallet admission and settlement. The rule does not depend on desktop version or User-Agent.
 
-Deploy managed auth with `deploy=true` before using the updated verification script in verify-only mode. The Broker uses the existing CI signing key and a valid canary session to issue a short-lived chat capability. Live generation goes through the Model Gateway and records its NewAPI cost under `release-canary` as uncharged usage. The ordinary model capability verifies the deployed catalog and receives a one-use authorization for the workflow's fixed non-streaming Gemini probe.
+Deploy managed auth with `deploy=true` before using the updated verification script in verify-only mode. The Broker uses the existing CI signing key and a valid canary session to issue a short-lived chat capability. Live generation goes through the Model Gateway and records its NewAPI cost under `release-canary` as uncharged usage. The ordinary model capability verifies the deployed catalog. The Broker still records a one-use authorization for a fixed non-streaming Gemini probe, but the workflow no longer sends that probe (#701).
 
 Before rolling out billing changes:
 
