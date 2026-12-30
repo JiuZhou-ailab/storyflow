@@ -304,9 +304,15 @@ html[data-theme-override]::before {
 }
 
 /* Scenic mode paints the wallpaper below and keeps translucent panels above,
-   so the base layer must stay clear instead of covering it. */
+   so the base layer must stay clear instead of covering it. Only the fill is
+   cleared: the `background` shorthand would reset background-image to none and
+   erase the wallpaper (#729), so every wallpaper property is restated here. */
 html[data-scenic][data-theme-override]::before {
-  background: transparent;
+  background-color: transparent;
+  background-image: var(--background-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 /* Theme Mismatch - Solid background when theme doesn't support current mode
