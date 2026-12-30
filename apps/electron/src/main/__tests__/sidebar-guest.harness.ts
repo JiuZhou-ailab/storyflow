@@ -50,6 +50,8 @@ const pages: Record<string, string> = {
       <img src="/fake.png" alt="伪装图" width="64" height="64">
       <img src="/pixel.png" width="1" height="1">
       <input value="输入框里的内容">
+      <div style="height:20000px"></div>
+      <img id="later" loading="lazy" src="/ok.png?later" alt="后文图">
     </article>
     <footer>页脚内容</footer>`,
   '/region': `
@@ -188,7 +190,8 @@ async function run() {
   await wait(400)
   const fieldSelection = (await events()).filter(event => event.type === 'selection' && event.selection)
 
-  // ---- clip
+  // ---- clip, with a picture the reader has not scrolled to
+  const laterLoaded = await page('later.naturalWidth')
   const clip = await host(`sidebarBrowser.command(${guest.id}, { type: 'clip' }).then(clip => ({
     ...clip, images: clip.images.map(image => ({ ...image, file: image.file && { extension: image.file.extension, bytes: image.file.data.byteLength } })),
   }))`)
@@ -229,7 +232,7 @@ async function run() {
 
   return {
     exposed, byRef, byPoint, byKey, spaceOnButton, guarded, takeoverEvents, userHits,
-    selected, cleared, fieldSelection, clip, regions, sensitive, moved, invalid, windowCapture,
+    selected, cleared, fieldSelection, laterLoaded, clip, regions, sensitive, moved, invalid, windowCapture,
     dpr: await host('devicePixelRatio'), origin,
   }
 }

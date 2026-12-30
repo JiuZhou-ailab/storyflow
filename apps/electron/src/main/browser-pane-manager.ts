@@ -1490,13 +1490,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
       const viewport = await instance.cdp.getViewportMetrics()
 
-      const clippedX = Math.max(0, Math.floor(box.x))
-      const clippedY = Math.max(0, Math.floor(box.y))
+      // In CSS pixels, round outwards, so a region between two pixels does not lose its last row or column.
+      // In device pixels, round to the nearest one, which is where the page paints its boxes.
+      const nearest = (value: number) => Math.round(value * viewport.dpr) / viewport.dpr
+      const [start, end] = target.scale === 'device' ? [nearest, nearest] : [Math.floor, Math.ceil]
+      const clippedX = Math.max(0, start(box.x))
+      const clippedY = Math.max(0, start(box.y))
       const maxWidth = Math.max(0, Math.floor(viewport.width - clippedX))
       const maxHeight = Math.max(0, Math.floor(viewport.height - clippedY))
-      // Round outwards, so a region between two pixels does not lose its last row or column.
-      const clippedWidth = Math.min(Math.max(1, Math.ceil(box.x + box.width) - clippedX), maxWidth)
-      const clippedHeight = Math.min(Math.max(1, Math.ceil(box.y + box.height) - clippedY), maxHeight)
+      const clippedWidth = Math.min(Math.max(1, end(box.x + box.width) - clippedX), maxWidth)
+      const clippedHeight = Math.min(Math.max(1, end(box.y + box.height) - clippedY), maxHeight)
 
       if (maxWidth <= 0 || maxHeight <= 0 || clippedWidth <= 0 || clippedHeight <= 0) {
         throw new Error('Resolved screenshot region is outside the current viewport')

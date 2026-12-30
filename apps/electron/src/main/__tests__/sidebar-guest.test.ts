@@ -116,8 +116,9 @@ describe('page clip', () => {
 
   test('keeps only real raster images, whatever the address or content type says', () => {
     expect(seen.clip.images.map((image: any) => [image.alt, image.file?.extension])).toEqual([
-      ['示意 [图]', 'png'], ['脚本图', undefined], ['伪装图', undefined],
+      ['示意 [图]', 'png'], ['脚本图', undefined], ['伪装图', undefined], ['后文图', 'png'],
     ])
+    expect(seen.laterLoaded).toBe(0)
     for (const { placeholder } of seen.clip.images) expect(seen.clip.markdown.split(placeholder)).toHaveLength(2)
   })
 })
@@ -126,14 +127,14 @@ describe('marked regions', () => {
   test('line up on a high-resolution display at any app zoom and scroll offset', () => {
     expect(seen.dpr).toBe(2)
     for (const region of seen.regions) {
-      // The mark starts half a pixel in, so it touches one more pixel each way.
-      const edge = Math.round(121 * region.zoom * 2)
       expect(region).toMatchObject({
         text: '目标区域', credentials: false, position: { url: '/region', scrollX: 40, scrollY: 1000 },
         capture: { red: true, region: { x: 121, y: 1101, width: 120, height: 80 } },
       })
-      expect(Math.abs(region.capture.width - edge)).toBeLessThanOrEqual(1)
+      expect(Math.abs(region.capture.width - 120 * region.dpr)).toBeLessThanOrEqual(1)
+      expect(Math.abs(region.capture.height - 80 * region.dpr)).toBeLessThanOrEqual(1)
       expect(region.tool.red).toBe(true)
+      // The mark starts half a pixel in, so in CSS pixels it touches one more each way.
       expect(Math.abs(region.tool.width - 121)).toBeLessThanOrEqual(1)
     }
     expect(seen.regions.map((region: any) => region.dpr)).toEqual([2, 2.5])

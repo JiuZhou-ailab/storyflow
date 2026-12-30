@@ -10,6 +10,11 @@ const MAX_MARKDOWN = 2_000_000
 const DROPPED = 'script, style, noscript, template, iframe, frame, object, embed, svg, canvas, audio, video, button, input, select, textarea, dialog, nav, [role="navigation"], [role="dialog"], [aria-modal="true"]'
 const PAGE_CHROME = 'header, footer, aside, [role="banner"], [role="contentinfo"], [role="complementary"], [role="search"]'
 
+/** A picture further down that has not loaded yet. It has no size so far, and is fetched when the page is saved. */
+function isWaiting(element: Element): boolean {
+  return element instanceof HTMLImageElement && element.loading === 'lazy' && !element.naturalWidth && Boolean(element.src)
+}
+
 /** Text a reader cannot see is a common carrier for hidden instructions. */
 function isHidden(element: Element): boolean {
   const style = getComputedStyle(element)
@@ -18,7 +23,7 @@ function isHidden(element: Element): boolean {
   if (style.visibility !== 'visible' || Number(style.opacity) === 0 || parseFloat(style.fontSize) === 0) return true
   const rect = element.getBoundingClientRect()
   const clipped = style.overflow !== 'visible' || style.position === 'absolute' || style.position === 'fixed'
-  if (clipped && (rect.width <= 1 || rect.height <= 1)) return true
+  if (clipped && !isWaiting(element) && (rect.width <= 1 || rect.height <= 1)) return true
   // Moved out of the page to the left or above it, where no scrolling reaches.
   return rect.width > 0 && (rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0)
 }
@@ -46,7 +51,7 @@ function copyVisible(source: Element, wholePage: boolean, images: HTMLImageEleme
     if (node.matches(DROPPED) || (wholePage && node.matches(PAGE_CHROME)) || isHidden(node)) return null
     if (node instanceof HTMLImageElement) {
       // Tracking pixels and icons are not illustrations.
-      if (!node.complete || node.naturalWidth < 32 || node.naturalHeight < 32) return null
+      if (!isWaiting(node) && (!node.complete || node.naturalWidth < 32 || node.naturalHeight < 32)) return null
       images.push(node)
       const slot = document.createElement('img')
       slot.setAttribute('data-clip-image', String(images.length - 1))
