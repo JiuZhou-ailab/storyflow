@@ -156,6 +156,7 @@
   "browser.loadFailed": "ページを読み込めませんでした",
   "browser.newTab": "新しいタブ",
   "browser.newWindow": "新しいブラウザウィンドウ",
+  "browser.openedHint": "AI がウェブページを開きました。クリックして表示",
   "browser.pageImage": "画像",
   "browser.pageImagesMissing": "保存できなかった画像：{{number}}。本文では元画像へのリンクに置き換えました。",
   "browser.pageNotSaved": "ページを保存できませんでした",

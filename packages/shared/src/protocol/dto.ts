@@ -805,6 +805,8 @@ export interface BrowserInstanceInfo {
   surface?: 'sidebar' | 'window'
   isVisible: boolean
   agentControlActive: boolean
+  /** The turn was stopped, but its last browser step has not ended yet. */
+  agentControlStopping?: boolean
   humanTakeoverActive?: boolean
   themeColor: string | null
 }

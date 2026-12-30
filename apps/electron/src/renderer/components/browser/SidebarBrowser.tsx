@@ -2,6 +2,7 @@
 // visibility and can respond to browser_open / browser_hide via onVisibilityChange.
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, FolderDown, Globe, LoaderCircle, MessageSquareDashed, Plus, X } from 'lucide-react'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { BrowserControls } from '@craft-agent/ui'
@@ -10,6 +11,7 @@ import { PAGE_MOVED, PAGE_SENSITIVE, SIDEBAR_BROWSER_PARTITION, type SidebarComm
 import type { GuestRegion, ViewportRect } from '../../../shared/sidebar-guest'
 import { RegionAnnotator } from '../annotation/RegionAnnotator'
 import { documentErrorMessage } from '../files/TextDocument'
+import { markBrowserPageUnseenAtom, unseenBrowserPageSessionsAtom } from '@/atoms/browser-pane'
 import { getHostname } from './utils'
 import type { WebPageActions, WebSelection } from './web-page-actions'
 import { WebSelectionBar } from './WebSelectionBar'
@@ -23,9 +25,15 @@ export interface SidebarBrowserProps {
 
 export function SidebarBrowser({ sessionId, visible, onVisibilityChange, actions }: SidebarBrowserProps) {
   const sessionsRef = useRef<string[]>([])
-  if (visible && sessionId && !sessionsRef.current.includes(sessionId)) {
+  const unseen = useAtomValue(unseenBrowserPageSessionsAtom)
+  const markUnseen = useSetAtom(markBrowserPageUnseenAtom)
+  // AI also needs the page when there is no room to show it.
+  if (sessionId && (visible || unseen.has(sessionId)) && !sessionsRef.current.includes(sessionId)) {
     sessionsRef.current = [...sessionsRef.current, sessionId]
   }
+  useEffect(() => {
+    if (visible && sessionId) markUnseen(sessionId, false)
+  }, [visible, sessionId, unseen, markUnseen])
 
   return sessionsRef.current.map(id => (
     <SessionTabs key={id} sessionId={id} visible={visible && sessionId === id} onVisibilityChange={onVisibilityChange} actions={actions} />
@@ -107,6 +115,7 @@ function GuestPage(props: PageProps) {
   const [capturing, setCapturing] = useState(false)
   const [size, setSize] = useState({ width: 640, height: 480 })
   const [controlled, setControlled] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [humanTakeover, setHumanTakeover] = useState(false)
   const [awaitingUser, setAwaitingUser] = useState(false)
   const [returnPending, setReturnPending] = useState(false)
@@ -193,6 +202,7 @@ function GuestPage(props: PageProps) {
         case 'capture': return setCapturing(event.active)
         case 'control':
           setControlled(event.active)
+          setStopping(Boolean(event.stopping))
           if (event.active) setAnnotating(false)
           return
         case 'takeover':
@@ -248,7 +258,8 @@ function GuestPage(props: PageProps) {
         <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-accent/30 bg-accent/10 px-3 py-2 text-xs text-foreground">
           <span>{humanTakeover
             ? awaitingUser ? t('browser.awaitingUser') : t('browser.humanTakeoverActive', '已接管网页，AI 工具调用已暂停')
-            : returnPending ? t('browser.returnPending') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
+            : returnPending ? t('browser.returnPending')
+              : stopping ? t('chat.stopping') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
           <button
             type="button"
             className="shrink-0 rounded-md border border-foreground/20 px-2 py-1 font-medium hover:bg-foreground/10"
@@ -290,9 +301,9 @@ function GuestPage(props: PageProps) {
           </button>
         </div>
       )}
-      {/* Chromium needs a composited surface for Page.captureScreenshot. */}
+      {/* Chromium needs a composited surface for Page.captureScreenshot, and ignores clicks and keys in a page it never drew. */}
       <div className="relative min-h-0 flex-1" ref={element => { if (element) element.inert = !shown || controlled }}
-        style={shown ? undefined : capturing
+        style={shown ? undefined : capturing || (controlled && selected)
           ? { ...size, position: 'fixed', visibility: 'visible', top: 0, left: 0, opacity: 0.001, pointerEvents: 'none' }
           : { display: 'none' }}>
         <webview ref={view} {...guestAttributes} partition={SIDEBAR_BROWSER_PARTITION} src="about:blank" style={{ width: '100%', height: '100%' }} />

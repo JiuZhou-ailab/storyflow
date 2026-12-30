@@ -108,6 +108,8 @@ export interface ManagedSession {
   stopRequested?: boolean;
   /** The UI received Stop or timeout feedback. Pi still owns the turn. */
   drainingStop?: boolean;
+  /** Aborted by Stop, send-now and the turn timeout, so browser steps of this turn end instead of being waited for. */
+  turnStop?: AbortController;
   /** A published plan holds older queued messages until the user responds. */
   awaitingPlanDecision?: boolean;
   lastMessageAt: number;

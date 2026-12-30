@@ -49,6 +49,7 @@ beforeEach(async () => {
   internal.browserPaneManager = {
     async clearVisualsForSession() { await Bun.sleep(5) },
     unbindAllForSession() {},
+    markAgentControlStopping() {},
     setTakeoverReturnPending(_id: string, pending: boolean) { if (waiting() !== pending) pendingStates.push(pending) },
   }
 

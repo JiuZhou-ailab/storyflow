@@ -156,6 +156,7 @@ import { useSessionSearchTarget } from "@/hooks/useSessionSearchTarget"
 import { sessionListSearchActiveAtom, sessionListSearchQueryAtom } from "@/atoms/session-list-search"
 import { sourcesAtom } from "@/atoms/sources"
 import { skillsAtom } from "@/atoms/skills"
+import { markBrowserPageUnseenAtom } from "@/atoms/browser-pane"
 import { panelStackAtom, panelCountAtom, focusedPanelIdAtom, focusedSessionIdAtom, focusNextPanelAtom, focusPrevPanelAtom, parseSessionIdFromRoute } from "@/atoms/panel-stack"
 import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuses } from "@/config/session-status-config"
 import { useStatuses } from "@/hooks/useStatuses"
@@ -727,6 +728,7 @@ function AppShellContent({
   isAddingLocalProject = false,
 }: AppShellProps) {
   const browserRevealSessionsRef = React.useRef(new Set<string>())
+  const markBrowserPageUnseen = useSetAtom(markBrowserPageUnseenAtom)
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - shell leaves metadata list subscriptions to leaf views.
   // to prevent closures from retaining the full messages array
@@ -2505,12 +2507,13 @@ function AppShellContent({
   }, [saveSelectedNovelDocument, selectedNovelDocumentModel, t])
   ensureNovelDocumentSavedRef.current = ensureNovelDocumentSaved
 
-  const revealRightWorkspace = React.useCallback((options?: { preserveMaximized?: boolean }) => {
+  /** Returns false when `automatic` is set and opening would cover the conversation; nothing changes then. */
+  const revealRightWorkspace = React.useCallback((options?: { preserveMaximized?: boolean; automatic?: boolean }): boolean => {
     // Read live DOM geometry first so an immediate open right after a window resize
     // never relies on an older ResizeObserver-driven React state snapshot.
     const liveShellWidth = syncShellWidth()
     const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
-    if (liveCompact) return
+    if (liveCompact) return true
     if (activeWritingWorkspaceRoot && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
       void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
     }
@@ -2529,8 +2532,10 @@ function AppShellContent({
     const availableRightBudget = liveMainAreaWidth
       - WRITING_ASSISTANT_MIN_WIDTH
       - livePanelGap
+    const coversConversation = availableRightBudget < RIGHT_WORKSPACE_MIN_WIDTH
+    if (options?.automatic && coversConversation && !latestRightWorkspaceVisibleRef.current) return false
     setUserRightWorkspaceVisible(true)
-    if (availableRightBudget < RIGHT_WORKSPACE_MIN_WIDTH) {
+    if (coversConversation) {
       pendingRightWorkspaceRevealRef.current = false
       setRightWorkspaceMaximized(true)
     } else if (!options?.preserveMaximized || !latestRightWorkspaceVisibleRef.current) {
@@ -2539,6 +2544,7 @@ function AppShellContent({
     } else {
       pendingRightWorkspaceRevealRef.current = false
     }
+    return true
   }, [activeWritingWorkspaceRoot, loadNovelWorkspaceFiles, showActivityRail, syncShellWidth])
 
   const handleSelectNovelFile = React.useCallback(async (
@@ -3089,11 +3095,12 @@ function AppShellContent({
           ? previous
           : { ...previous, [scopeKey]: 'browser' }
       )),
-      revealRightWorkspace: () => revealRightWorkspace({ preserveMaximized: true }),
+      revealRightWorkspace: () => revealRightWorkspace({ preserveMaximized: true, automatic: true }),
+      onNoRoom: sessionId => markBrowserPageUnseen(sessionId, true),
     })
     return browserPane.onStateChanged(handleBrowserReveal)
 
-  }, [activeRightWorkspaceScopeKey, effectiveSessionId, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
+  }, [activeRightWorkspaceScopeKey, effectiveSessionId, markBrowserPageUnseen, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
   const fallbackReviewableChanges = React.useMemo(
     () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
     [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
@@ -3121,6 +3128,16 @@ function AppShellContent({
         : { ...previous, [activeRightWorkspaceScopeKey]: nextCapability }
     ))
   }, [activeRightCapability, activeRightWorkspaceScopeKey, flushSelectedNovelDocument, setRightWorkspaceCapabilityByScope])
+
+  React.useEffect(() => {
+    const showBrowserPage = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId !== effectiveSessionId) return
+      handleSelectRightCapability('browser')
+      revealRightWorkspace({ preserveMaximized: true })
+    }
+    window.addEventListener('craft:show-browser-page', showBrowserPage)
+    return () => window.removeEventListener('craft:show-browser-page', showBrowserPage)
+  }, [effectiveSessionId, handleSelectRightCapability, revealRightWorkspace])
 
   const handleOpenConversationFileChanges = React.useCallback<NonNullable<AppShellContextType['onOpenFileChanges']>>(
     (sessionId, changes, options) => {
@@ -3887,8 +3904,9 @@ function AppShellContent({
           onVisibilityChange={(sessionId, visible) => {
             if (sessionId !== effectiveSessionId || !canMountRightWorkspace || !isWorkspaceContentRoute) return
             if (visible) {
-              handleSelectRightCapability('browser')
-              revealRightWorkspace({ preserveMaximized: true })
+              // Asked for by AI, not by the user.
+              if (revealRightWorkspace({ preserveMaximized: true, automatic: true })) handleSelectRightCapability('browser')
+              else markBrowserPageUnseen(sessionId, true)
             } else if (showWritingDocumentColumn && activeRightCapability === 'browser') {
               handleToggleRightWorkspace()
             }
