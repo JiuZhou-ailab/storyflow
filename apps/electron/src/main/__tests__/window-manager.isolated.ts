@@ -71,6 +71,7 @@ mock.module('electron', () => ({
     loadURL = mock(async () => { if (loadError) throw loadError })
     show = mock(() => {})
     isDestroyed = mock(() => false)
+    setBackgroundColor = mock(() => {})
     destroy = mock(() => {})
     getBounds = mock(() => ({ x: 10, y: 20, width: 1200, height: 800 }))
   },
@@ -143,7 +144,7 @@ describe('WindowManager', () => {
         new WindowManager().createWindow({ workspaceId: '' })
         expect(createdWindowOptions[0].backgroundMaterial).toBe(expected)
         expect(createdWindowOptions[0].transparent).not.toBe(true)
-        expect(createdWindowOptions[0].backgroundColor).toBe('#fafafb')
+        expect(createdWindowOptions[0].backgroundColor).toBe('#f7f6f2')
       } finally {
         Object.defineProperty(process, 'platform', platform)
         windowsMaterialEnabled = false
@@ -156,7 +157,28 @@ describe('WindowManager', () => {
 
     manager.createWindow({ workspaceId: 'workspace-1' })
 
-    expect(createdWindowOptions[0]?.backgroundColor).toBe('#fafafb')
+    expect(createdWindowOptions[0]?.backgroundColor).toBe('#f7f6f2')
+  })
+
+  it('moves the native window background with the system appearance', () => {
+    const manager = new WindowManager()
+    const win = manager.createWindow({ workspaceId: 'workspace-1' }) as any
+    const nativeTheme = require('electron').nativeTheme
+    const updates = nativeTheme.on.mock.calls.filter((call: any[]) => call[0] === 'updated')
+    const updated = updates.at(-1)?.[1]
+    expect(typeof updated).toBe('function')
+
+    nativeTheme.shouldUseDarkColors = true
+    try {
+      updated()
+      expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#14121a')
+      nativeTheme.shouldUseDarkColors = false
+      updated()
+      expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#f7f6f2')
+      expect(win.setBackgroundColor).toHaveBeenCalledTimes(2)
+    } finally {
+      nativeTheme.shouldUseDarkColors = false
+    }
   })
 
   it.skipIf(process.platform !== 'darwin')('reuses the packaged bundle icon for macOS windows', () => {
