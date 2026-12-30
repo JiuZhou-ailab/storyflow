@@ -369,9 +369,9 @@ describe('app shell layout defaults', () => {
   })
 
   it('keeps the shell edge flat while preserving the composer boundary', () => {
-    expect(inputContainerSource).toContain('border border-foreground/[0.07]')
-    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.12]')
-    expect(inputContainerSource).toContain('bg-foreground/[0.025]')
+    expect(inputContainerSource).toContain('border border-foreground/[0.09]')
+    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.16]')
+    expect(inputContainerSource).toContain('bg-(--composer) shadow-modal-small')
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 
