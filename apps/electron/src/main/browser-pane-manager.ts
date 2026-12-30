@@ -505,6 +505,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.finalizeDestroyedInstance(instance, 'closed')
       })
     })
+    // ERR_ABORTED (-3) means stopped or replaced by another load. Decide here because IPC drops errno.
+    const unlessCancelled = (load: Promise<unknown>, cancelled: number[]) => load.catch((error: NodeJS.ErrnoException) => {
+      if (!cancelled.includes(error.errno ?? 0)) throw error
+    })
     host.ipc.handle(SIDEBAR_COMMAND, async (event, id: number, command: SidebarCommand) => {
       const instance = guests.get(id)
       if (event.senderFrame !== host.mainFrame || !instance?.guest) throw new Error('Unknown sidebar tab')
@@ -532,12 +536,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         guest.send({ type: 'takeover', active: instance.humanTakeover })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
-        await this.navigate(instance.id, command.url)
+        await unlessCancelled(this.navigate(instance.id, command.url), [-3])
       } else if (command.type === 'detach') {
         const url = instance.pageView.webContents.getURL()
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
-        await this.navigate(target, url)
+        // Stopping in the new window gives the generic ERR_FAILED (-2). Other causes are unlikely for a page already open here.
+        await unlessCancelled(this.navigate(target, url), [-3, -2])
       } else if (command.type === 'takeover') {
         if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
         await this.setHumanTakeover(instance.ownerSessionId, command.active)

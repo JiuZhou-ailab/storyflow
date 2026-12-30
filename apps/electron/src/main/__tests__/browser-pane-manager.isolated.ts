@@ -11,7 +11,7 @@
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { describe, it, expect, beforeEach, mock } from 'bun:test'
+import { describe, it, expect, beforeEach, mock, spyOn } from 'bun:test'
 import { GuestLifecycle } from '../sidebar-browser'
 
 const createdWindows: any[] = []
@@ -381,6 +381,30 @@ describe('BrowserPaneManager', () => {
     expect(host.hide).not.toHaveBeenCalled()
     expect(host.destroy).not.toHaveBeenCalled()
     expect(manager.listInstances()).toEqual([])
+  })
+
+  it('reports failed sidebar loads but not stopped or replaced ones, while tools still see both', async () => {
+    const { host, attach, sync, command } = setupSidebar()
+    const page = attach(11)
+    await sync(11, true)
+    const failWith = (errno: number) => Object.assign(new Error(`load (${errno})`), { errno })
+    const run = (action: object) => command({ senderFrame: host.webContents.mainFrame }, 11, action)
+
+    page.loadURL.mockRejectedValueOnce(failWith(-3))
+    await expect(manager.navigate('sidebar-11', 'https://example.com')).rejects.toThrow('load (-3)')
+
+    const navigate = spyOn(manager, 'navigate')
+    const open = { type: 'navigate', url: 'https://example.com' }
+    // A blocked redirect also ends in ERR_FAILED (-2) without did-fail-load, so opening here must report it.
+    for (const [action, errno, reported] of [
+      [open, -3, false], [open, -2, true], [open, -102, true],
+      [{ type: 'detach' }, -3, false], [{ type: 'detach' }, -2, false], [{ type: 'detach' }, -102, true],
+    ] as const) {
+      navigate.mockRejectedValueOnce(failWith(errno))
+      const result = await run(action).then(() => null, (error: Error) => error.message)
+      expect(result, `${action.type} ${errno}`).toBe(reported ? `load (${errno})` : null)
+    }
+    manager.destroyAll()
   })
 
   it('creates and lists instances', () => {
