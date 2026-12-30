@@ -1,4 +1,5 @@
 import type {
+  BrowserActionTarget,
   BrowserConsoleArgs,
   BrowserDownloadsArgs,
   BrowserLifecycleActionResult,
@@ -8,6 +9,7 @@ import type {
   BrowserWaitArgs,
 } from './browser-tools.ts';
 import { setupI18n } from '../i18n';
+import { scriptWritesToSite } from '../browser/sensitive-action.ts';
 
 export interface BrowserCommandImage {
   data: string;
@@ -79,7 +81,11 @@ export function getBrowserToolHelp(): string {
     '  hide [windowId]                                hide the window (keeps state, "open" re-shows)',
     '',
     'Batching (string mode, semicolon-separated, stops after navigation commands):',
-    '  fill @e1 user@example.com; fill @e2 password123; click @e3',
+    '  fill @e1 Alice; fill @e2 Spring notes; click @e3',
+    '',
+    'Left to the user (the command stops and the user is asked to do the step):',
+    '  publishing or sending, paying, changing account settings, signing in, codes and human checks',
+    '  Prepare everything up to that step. Never ask for passwords or codes.',
     '',
     'Array mode (JSON array input, no batch splitting/tokenization):',
     '  ["evaluate", "var x = 1; var y = 2; x + y"]',
@@ -363,6 +369,17 @@ async function ensureSafeAutomation(fns: BrowserPaneFns): Promise<void> {
   throw new Error(`${setupI18n().t('browser.securityChallengeDetected', { provider: challenge.provider })} ${setupI18n().t('browser.securityChallengePaused')}`);
 }
 
+/**
+ * Publishing, paying, changing an account and signing in are the user's to do.
+ * Checked right before dispatch, against the control that would be activated.
+ */
+async function ensureNotUserOnly(fns: BrowserPaneFns, target: BrowserActionTarget): Promise<void> {
+  const kind = await fns.detectSensitiveAction?.(target);
+  if (!kind) return;
+  await handoffForHuman(fns);
+  throw new Error(setupI18n().t('browser.sensitiveActionStopped', { action: setupI18n().t(`browser.sensitiveAction.${kind}`) }));
+}
+
 const NAVIGATION_COMMANDS = new Set([
   'navigate',
   'click',
@@ -370,10 +387,10 @@ const NAVIGATION_COMMANDS = new Set([
   'forward',
 ]);
 
-// Commands that can inject input, trigger page code, or expose page pixels are
-// all stopped by the same challenge gate before they reach a browser primitive.
+// Commands that can inject input, trigger page code, or expose page pixels or
+// field values are all stopped by the same challenge gate before they reach a browser primitive.
 const SENSITIVE_PAGE_COMMANDS = new Set([
-  'click', 'click-at', 'drag', 'fill', 'type', 'select', 'upload',
+  'click', 'click-at', 'drag', 'fill', 'type', 'select', 'upload', 'find',
   'set-clipboard', 'get-clipboard', 'paste', 'screenshot', 'screenshot-region',
   'key', 'evaluate',
 ]);
@@ -965,6 +982,7 @@ async function executeSingleCommand(args: {
       throw new Error(`Invalid click timeout "${timeoutRaw}". Expected a number.`);
     }
 
+    await ensureNotUserOnly(fns, { ref });
     const before = await getPageMetrics(fns);
     const started = Date.now();
     await fns.click(ref, { waitFor, timeoutMs });
@@ -1013,6 +1031,7 @@ async function executeSingleCommand(args: {
       throw new Error('click-at coordinates must be numbers. Example: click-at 350 200');
     }
 
+    await ensureNotUserOnly(fns, { x, y });
     const before = await getPageMetrics(fns);
     const started = Date.now();
     await fns.clickAt(x, y);
@@ -1048,6 +1067,7 @@ async function executeSingleCommand(args: {
       throw new Error('drag coordinates must be numbers. Example: drag 100 200 300 400');
     }
 
+    await ensureNotUserOnly(fns, { x: x1, y: y1, drag: true });
     const before = await getPageMetrics(fns);
     const started = Date.now();
     await fns.drag(x1, y1, x2, y2);
@@ -1504,6 +1524,7 @@ async function executeSingleCommand(args: {
       }
     }
 
+    await ensureNotUserOnly(fns, { key, modifiers });
     const before = await getPageMetrics(fns);
     await fns.sendKey({ key, modifiers });
     const after = await getPageMetrics(fns);
@@ -1619,6 +1640,9 @@ async function executeSingleCommand(args: {
   if (cmd === 'evaluate') {
     const expression = parts.slice(1).join(' ').trim();
     if (!expression) throw new Error('evaluate requires an expression. Example: evaluate document.title');
+    if (scriptWritesToSite(expression)) {
+      throw new Error('evaluate is for reading the page. It cannot submit a form or send data to the site. Use "click @ref" on the page\'s own button instead, so the user can confirm sensitive steps.');
+    }
     const result = await fns.evaluate(expression);
     const type = Array.isArray(result) ? 'array' : (result === null ? 'null' : typeof result);
 

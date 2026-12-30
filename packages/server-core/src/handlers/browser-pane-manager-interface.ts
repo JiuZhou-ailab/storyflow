@@ -8,6 +8,8 @@
  * so releaseBrowserOwnershipOnForcedStop() accepts IBrowserPaneManager.
  */
 
+import type { BrowserActionTarget } from '@craft-agent/shared/agent'
+import type { SensitiveActionKind } from '@craft-agent/shared/browser/sensitive-action'
 import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 
 // ---------------------------------------------------------------------------
@@ -49,6 +51,8 @@ export interface BrowserScreenshotRegionTarget {
   padding?: number
   format?: 'png' | 'jpeg'
   jpegQuality?: number
+  /** `css` (default) yields one image pixel per CSS pixel. `device` keeps the display's resolution. */
+  scale?: 'css' | 'device'
 }
 
 export interface BrowserConsoleOptions {
@@ -94,6 +98,8 @@ export interface BrowserWaitResult {
 }
 
 export interface HumanTakeoverChangeOptions {
+  /** The agent stopped at a step that only the user may confirm or complete. */
+  awaitingUser?: boolean
   /** False when the browser was closed or the session was deleted. */
   resume?: boolean
 }
@@ -166,7 +172,7 @@ export interface IBrowserPaneManager {
   /** Wire user browser takeover to the active session runtime. */
   setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void
   /** Pause or resume browser automation for a session after a user takeover. */
-  setHumanTakeover(sessionId: string, active: boolean): Promise<void>
+  setHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void>
   /** Mark that control was returned but the AI has not continued yet. Closing the page then reports `resume: false`. */
   setTakeoverReturnPending(sessionId: string, pending: boolean): void
   /** Whether browser automation is currently paused for user takeover. */
@@ -227,6 +233,8 @@ export interface IBrowserPaneManager {
   sendKey(id: string, args: BrowserKeyArgs): Promise<void>
   uploadFile(id: string, ref: string, filePaths: string[]): Promise<unknown>
   evaluate(id: string, expression: string): Promise<unknown>
+  /** What the interaction would activate, when that is the user's to do. Checked before dispatch. */
+  detectSensitiveAction(id: string, target: BrowserActionTarget): Promise<SensitiveActionKind | null>
 
   // -- Screenshot ----------------------------------------------------------
 

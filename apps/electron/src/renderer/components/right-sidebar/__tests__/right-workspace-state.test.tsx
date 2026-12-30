@@ -380,6 +380,7 @@ function makeCapabilities() {
           <SidebarBrowser
             sessionId="sess-keepalive"
             visible={context?.visible ?? false}
+            actions={{ quoteToChat() {}, quoteToDocument() {}, distill() {}, annotate() {} }}
           />
         </div>
       ),
@@ -472,7 +473,7 @@ window.__runKeepAliveChecks = async () => {
       const currentCount = document.querySelector('[data-testid="probe-inc"]')?.textContent
       const currentInput = document.querySelector('[data-testid="probe-input"]')?.value
       const currentWebviews = Array.from(document.querySelectorAll('[data-capability-panel="browser"] webview'))
-      const currentBrowserTabs = document.querySelectorAll('[data-capability-panel="browser"] button[aria-pressed]')
+      const currentBrowserTabs = document.querySelectorAll('[data-capability-panel="browser"] button[aria-pressed]:not(fieldset *)')
       results.push({
         step: s.step,
         mounts: window.__probeMetrics.mounts,

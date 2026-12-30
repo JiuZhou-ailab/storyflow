@@ -41,6 +41,7 @@ function createMockWebContents(sendCommandImpl?: (method: string, params?: any) 
     },
     getURL: mock(() => 'https://example.com'),
     getTitle: mock(() => 'Example Page'),
+    getZoomFactor: mock(() => 1),
     _debuggerListeners: listeners,
     _triggerDetach: () => {
       for (const cb of listeners['detach'] || []) cb()

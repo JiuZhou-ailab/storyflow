@@ -260,6 +260,7 @@ export const CHANNEL_ROUTING = {
   'file:read': 'REMOTE_ELIGIBLE',
   'file:write': 'REMOTE_ELIGIBLE',
   'file:create': 'REMOTE_ELIGIBLE',
+  'file:createImage': 'REMOTE_ELIGIBLE',
   'file:delete': 'REMOTE_ELIGIBLE',
   'file:createDirectory': 'REMOTE_ELIGIBLE',
   'file:readDataUrl': 'REMOTE_ELIGIBLE',

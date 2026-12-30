@@ -132,6 +132,17 @@ it('does not start a continuation when takeover did not interrupt an active turn
   expect(internal.browserTakeoverTurns.has(managed.id)).toBe(false)
 })
 
+it('says that a step waits for the user when the agent stopped at one', async () => {
+  await internal.handleBrowserHumanTakeover(managed.id, true, { awaitingUser: true })
+  const waiting = events.filter(event => event.type === 'info').at(-1)
+  await internal.handleBrowserHumanTakeover(managed.id, false)
+  await internal.handleBrowserHumanTakeover(managed.id, true)
+  const taken = events.filter(event => event.type === 'info').at(-1)
+
+  expect(waiting).toMatchObject({ message: 'Waiting for you to confirm this step or complete it yourself.' })
+  expect(taken).toMatchObject({ message: 'You have control. AI tool calls are paused.' })
+})
+
 it('continues once after returning control only when takeover interrupted the same turn', async () => {
   const started = gate(), release = gate()
   const chats: string[] = []

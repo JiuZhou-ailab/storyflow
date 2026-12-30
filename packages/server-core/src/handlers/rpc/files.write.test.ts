@@ -66,12 +66,13 @@ function createFileHarness() {
   const readTextFile = handlers.get(RPC_CHANNELS.file.READ)
   const writeFile = handlers.get(RPC_CHANNELS.file.WRITE)
   const createFile = handlers.get(RPC_CHANNELS.file.CREATE)
+  const createImage = handlers.get(RPC_CHANNELS.file.CREATE_IMAGE)
   const deleteFile = handlers.get(RPC_CHANNELS.file.DELETE)
   const createDirectory = handlers.get(RPC_CHANNELS.file.CREATE_DIRECTORY)
   const searchFiles = handlers.get(RPC_CHANNELS.fs.SEARCH)
   const searchFilesBatch = handlers.get(RPC_CHANNELS.fs.SEARCH_BATCH)
   const listWorkspaceFiles = handlers.get(RPC_CHANNELS.fs.LIST_FILES)
-  if (!readTextFile || !writeFile || !createFile || !deleteFile || !createDirectory || !searchFiles || !searchFilesBatch || !listWorkspaceFiles) {
+  if (!readTextFile || !writeFile || !createFile || !createImage || !deleteFile || !createDirectory || !searchFiles || !searchFilesBatch || !listWorkspaceFiles) {
     throw new Error('file handlers not registered')
   }
 
@@ -81,7 +82,7 @@ function createFileHarness() {
     webContentsId: 1,
   }
 
-  return { readTextFile, writeFile, createFile, deleteFile, createDirectory, searchFiles, searchFilesBatch, listWorkspaceFiles, ctx }
+  return { readTextFile, writeFile, createFile, createImage, deleteFile, createDirectory, searchFiles, searchFilesBatch, listWorkspaceFiles, ctx }
 }
 
 function capturePerfMetrics(): CapturedPerfMetric[] {
@@ -104,6 +105,32 @@ describe('file write RPC registration', () => {
   it('registers the workspace-scoped text write channel', () => {
     expect(HANDLED_CHANNELS).toContain('file:write')
     expect(HANDLED_CHANNELS).toContain('file:create')
+    expect(HANDLED_CHANNELS).toContain('file:createImage')
+  })
+
+  it('creates an image only when its bytes are the format the name claims', async () => {
+    const { createImage, ctx } = createFileHarness()
+    const root = await mkdtemp(join(tmpdir(), 'craft-image-create-'))
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>')
+    const path = join(root, '资料', 'assets', '图.gif')
+
+    try {
+      expect(await createImage(ctx, path, gif)).toBe('created')
+      expect(await readFile(path)).toEqual(gif)
+      expect(await createImage(ctx, path, gif)).toBe('exists')
+
+      const refused: Array<[string, unknown]> = [
+        ['图.svg', svg], ['图.png', svg], ['图.png', gif], ['图.exe', gif], ['图.gif.html', gif], ['图', gif],
+        ['大.gif', Buffer.concat([gif, Buffer.alloc(10 * 1024 * 1024)])], ['字.gif', 'GIF89a'],
+      ]
+      for (const [name, data] of refused) {
+        await expect(createImage(ctx, join(root, name), data)).rejects.toThrow('Not a supported image')
+        expect(existsSync(join(root, name))).toBe(false)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('keeps the on-disk draft when an external file is missing from the client catalog', async () => {

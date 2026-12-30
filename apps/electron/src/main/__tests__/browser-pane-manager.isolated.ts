@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { describe, it, expect, beforeEach, mock, spyOn } from 'bun:test'
 import { GuestLifecycle } from '../sidebar-browser'
+import { SIDEBAR_COMMAND } from '../../shared/sidebar-browser'
 
 const createdWindows: any[] = []
 const promptPermission = mock(async () => ({ response: 0 }))
@@ -57,6 +58,7 @@ function createMockWebContents() {
     stop: mock(() => {}),
     setUserAgent: mock(() => {}),
     setBackgroundColor: mock(() => {}),
+    ipc: { on: mock(() => {}) },
     capturePage: mock(async () => {
       const img = {
         isEmpty: () => false,
@@ -270,7 +272,7 @@ describe('BrowserPaneManager', () => {
     const frame = {}
     Object.assign(host.webContents, {
       mainFrame: frame,
-      ipc: { handle: (_channel: string, fn: typeof command) => { command = fn } },
+      ipc: { handle: (channel: string, fn: typeof command) => { if (channel === SIDEBAR_COMMAND) command = fn } },
     })
     manager.installSidebarBrowser(host as unknown as Electron.BrowserWindow)
     const attach = (id: number) => {
