@@ -240,6 +240,9 @@ async function run() {
   const invalid = await fail({ type: 'capture', rect: { x: -1, y: 0, width: 9, height: 1 }, position: before.position })
 
   // ---- the app window itself, used for previews of local files
+  // CI screens are narrower than the window, so keep the sample at the origin and clear the guest.
+  await host('(() => { document.querySelector("webview").style.display = "none" })(); 0')
+  await wait(200)
   const box = await host<{ x: number; y: number; width: number; height: number }>('(() => { const r = document.getElementById("local").getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()')
   const windowCapture = solidRed(await host(`sidebarBrowser.captureWindow(${JSON.stringify(box)})`))
 

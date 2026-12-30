@@ -10,19 +10,42 @@ export interface WebSource {
   url: string
 }
 
+const JOINER_PREVIOUS = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u
+const JOINER_NEXT = /^\p{Extended_Pictographic}$/u
+const SELECTOR_PREVIOUS = /^[\p{Extended_Pictographic}#*0-9]$/u
+const VARIATION_SELECTOR = /^[\ufe00-\ufe0e\u{e0100}-\u{e01ef}]$/u
+const INVISIBLE = /^[\p{Cc}\p{Cf}\p{Co}\p{Cs}]$/u
+
 /**
  * Drop characters a reader cannot see. They can hide instructions for a model
  * or reorder text on screen.
  */
 export function cleanWebText(text: string): string {
-  return text
+  const normalized = text
     .replace(/\r\n?|[\u2028\u2029\u0085\v\f]/g, '\n')
     .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3164\uffa0\u115f\u1160]/g, ' ')
+  // Walk code points instead of using lookbehind: older engines test lookbehind
+  // against UTF-16 code units, so emoji before a joiner looked like a non-emoji.
+  const chars = Array.from(normalized)
+  let cleaned = ''
+  let previous = ''
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!
+    const next = chars[index + 1] ?? ''
     // Joiners and emoji selectors are legitimate only inside an emoji.
-    .replace(/(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d|\u200d(?!\p{Extended_Pictographic})/gu, '')
-    .replace(/(?<![\p{Extended_Pictographic}#*0-9])\ufe0f/gu, '')
-    .replace(/[\ufe00-\ufe0e\u{e0100}-\u{e01ef}]/gu, '')
-    .replace(/(?![\t\n\u200d])[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, '')
+    if (char === '\u200d') {
+      if (!JOINER_PREVIOUS.test(previous) || !JOINER_NEXT.test(next)) continue
+    } else if (char === '\ufe0f') {
+      if (!SELECTOR_PREVIOUS.test(previous)) continue
+    } else if (VARIATION_SELECTOR.test(char)) {
+      continue
+    } else if (char !== '\t' && char !== '\n' && INVISIBLE.test(char)) {
+      continue
+    }
+    cleaned += char
+    previous = char
+  }
+  return cleaned
 }
 
 /** Escape text so that neither Markdown nor chat mentions can come out of it. */

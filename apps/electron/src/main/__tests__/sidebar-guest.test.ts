@@ -29,7 +29,7 @@ async function runHarness() {
     }
     await writeFile(join(dir, 'host.html'), `<!doctype html><body style="margin:0">
       <webview allowpopups partition="persist:browser-pane" src="about:blank" style="position:absolute;left:30px;top:20px;width:500px;height:560px"></webview>
-      <div id="local" style="position:absolute;left:600px;top:40px;width:101px;height:71px;background:#f00"></div>`)
+      <div id="local" style="position:absolute;left:0;top:0;width:101px;height:71px;background:#f00"></div>`)
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
     // Other suites mock electron globally; resolve its binary in a fresh Bun process.
