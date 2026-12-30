@@ -15,10 +15,11 @@ import {
   DatabaseZap,
   ChevronDown,
   AlertCircle,
+  Brain,
   Image as ImageIcon,
+  Info,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
-import type { ModelPricing } from '@craft-agent/shared/billing'
 import type { DraftFile } from '@/lib/drafts'
 import type { SessionSendResult } from '@/contexts/session-creation-transaction'
 import type { DraftClaim, SendReceipt, SessionDrafts } from '@/lib/session-drafts'
@@ -50,14 +51,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
-  DropdownMenuSub,
 } from '@/components/ui/dropdown-menu'
 import {
   StyledDropdownMenuContent,
   StyledDropdownMenuItem,
   StyledDropdownMenuSeparator,
-  StyledDropdownMenuSubTrigger,
-  StyledDropdownMenuSubContent,
 } from '@/components/ui/styled-dropdown'
 import { cn } from '@/lib/utils'
 import { coerceInputText } from '@/lib/input-text'
@@ -104,7 +102,7 @@ import {
 import { CompactPermissionModeSelector } from './CompactPermissionModeSelector'
 import { DesktopPermissionModeSelector } from './DesktopPermissionModeSelector'
 import { WorkingDirectoryBadge } from './WorkingDirectoryBadge'
-import { resolveContextUsage } from './context-usage'
+import { formatTokenCount, resolveContextUsage } from './context-usage'
 import { formatManagedModelPrice } from './model-pricing'
 import {
   MAX_ATTACHMENT_BYTES,
@@ -116,6 +114,7 @@ import {
   getAttachmentBatchLimitError,
   groupModelMenuOptions,
   isCompositionInput,
+  splitModelName,
   collectDroppedFiles,
   readAttachmentBatch,
   resolveAutoCapitalisedInput,
@@ -145,6 +144,10 @@ function toModelMenuOption(model: ModelDefinition | string): ModelMenuOption {
     description: model.description,
     descriptionKey: model.descriptionKey,
     pricing: model.pricing,
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.fallbackCapabilities?.maxOutputTokens,
+    supportsImages: model.supportsImages,
+    supportsThinking: model.supportsThinking,
   }
 }
 
@@ -464,6 +467,14 @@ export function FreeFormInput({
     return model.name ?? stripPiPrefixForDisplay(model.id)
   }, [availableModels, currentModel, connectionDefaultModel, isManagedEffectiveConnection])
 
+  const currentModelNameParts = React.useMemo(() => {
+    const model = availableModels.find(m =>
+      typeof m === 'string' ? m === currentModel : m.id === currentModel
+    )
+    const series = model ? toModelMenuOption(model).series : ''
+    return splitModelName(series, currentModelDisplayName)
+  }, [availableModels, currentModel, currentModelDisplayName])
+
   const contextUsage = React.useMemo(() => resolveContextUsage({
     contextTokens: contextStatus?.contextTokens,
     contextWindow: contextStatus?.contextWindow || getModelContextWindow(currentModel),
@@ -703,6 +714,8 @@ export function FreeFormInput({
   const [, setIsFocused] = React.useState(false)
   const [inputMaxHeight, setInputMaxHeight] = React.useState(540)
   const [modelDropdownOpen, setModelDropdownOpen] = React.useState(false)
+  const [thinkingDropdownOpen, setThinkingDropdownOpen] = React.useState(false)
+  const [expandedModelKey, setExpandedModelKey] = React.useState<string | null>(null)
 
   // Input settings (loaded from config)
   const [autoCapitalisation, setAutoCapitalisation] = React.useState(false)
@@ -1815,32 +1828,81 @@ export function FreeFormInput({
     && isCompatProvider(effectiveConnectionDetails.providerType)
     && !modelSupportsImages(effectiveConnectionDetails, currentModel)
 
-  const renderModelMenuItem = ({
-    modelId,
-    modelName,
-    description,
-    pricing,
+  const renderModelDetails = (option: ModelMenuOption, connection?: LlmConnection) => {
+    const description = option.descriptionKey ? t(option.descriptionKey) : option.description
+    const priceDisplay = connection && isManagedLlmConnectionSlug(connection.slug)
+      ? formatManagedModelPrice({ modelId: option.id, pricing: option.pricing, t, locale: i18n.language })
+      : undefined
+    const supportsImages = connection
+      ? modelSupportsImages(connection, option.id)
+      : option.supportsImages
+    const supportsThinking = connection
+      ? modelSupportsThinking(connection, option.id)
+      : option.supportsThinking
+    const rows: Array<{ label: string; value: string }> = [
+      { label: t('chat.modelPicker.detailModelId'), value: stripPiPrefixForDisplay(option.id) },
+    ]
+    if (option.contextWindow) {
+      rows.push({ label: t('chat.modelPicker.detailContextWindow'), value: formatTokenCount(option.contextWindow) })
+    }
+    if (option.maxOutputTokens) {
+      rows.push({ label: t('chat.modelPicker.detailMaxOutput'), value: formatTokenCount(option.maxOutputTokens) })
+    }
+    if (supportsImages !== undefined) {
+      rows.push({
+        label: t('chat.modelPicker.detailImageInput'),
+        value: supportsImages ? t('chat.modelPicker.supported') : t('chat.modelPicker.unsupported'),
+      })
+    }
+    if (supportsThinking !== undefined) {
+      rows.push({
+        label: t('chat.modelPicker.detailThinking'),
+        value: supportsThinking ? t('chat.modelPicker.supported') : t('chat.modelPicker.unsupported'),
+      })
+    }
+    if (priceDisplay) {
+      rows.push({ label: t('chat.modelPicker.detailPrice'), value: priceDisplay.badge })
+    }
+
+    return (
+      <div className="mx-1 mb-1 rounded-[6px] bg-foreground/[0.04] px-2.5 py-2 text-left text-[11px] leading-4 text-muted-foreground">
+        {description && <p className="mb-1.5 text-foreground/80">{description}</p>}
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+          {rows.map(row => (
+            <React.Fragment key={row.label}>
+              <dt className="whitespace-nowrap">{row.label}</dt>
+              <dd className="truncate text-right tabular-nums text-foreground/80">{row.value}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+      </div>
+    )
+  }
+
+  const renderModelRow = ({
+    option,
     connection,
-    selected,
-    locked = false,
-    switchLocked = false,
+    selected = false,
+    disabled = false,
+    disabledReason,
+    showFamily = true,
     selectModel,
   }: {
-    modelId: string
-    modelName: string
-    description?: string
-    pricing?: ModelPricing
+    option: ModelMenuOption
     connection?: LlmConnection
-    selected: boolean
-    locked?: boolean
-    switchLocked?: boolean
+    selected?: boolean
+    disabled?: boolean
+    disabledReason?: string
+    /** Family is already shown by the series header or trigger, so only the version is needed. */
+    showFamily?: boolean
     selectModel?: () => void
   }) => {
-    const disabled = locked || switchLocked
-    const showVisionToggle = !switchLocked && !!connection && isCompatProvider(connection.providerType)
-    const visionOn = !!connection && showVisionToggle && modelSupportsImages(connection, modelId)
+    const detailKey = `${connection?.slug ?? 'default'}:${option.id}`
+    const detailsOpen = expandedModelKey === detailKey
+    const showVisionToggle = !disabled && !!connection && isCompatProvider(connection.providerType)
+    const visionOn = !!connection && showVisionToggle && modelSupportsImages(connection, option.id)
     const priceDisplay = connection && isManagedLlmConnectionSlug(connection.slug)
-      ? formatManagedModelPrice({ modelId, pricing, t, locale: i18n.language })
+      ? formatManagedModelPrice({ modelId: option.id, pricing: option.pricing, t, locale: i18n.language })
       : undefined
     const priceBadge = priceDisplay ? (
       <Badge
@@ -1851,94 +1913,140 @@ export function FreeFormInput({
         {priceDisplay.badge}
       </Badge>
     ) : null
+    const nameParts = splitModelName(option.series, option.name)
+    const showVersion = nameParts.version !== nameParts.family
 
-    const item = (
-      <StyledDropdownMenuItem
-        key={modelId}
-        disabled={disabled}
-        onSelect={disabled ? undefined : selectModel}
-        className={cn(
-          "flex items-center justify-between rounded-[6px] px-2 py-1.5",
-          switchLocked
-            ? "data-[disabled]:pointer-events-auto data-[disabled]:hover:bg-transparent"
-            : "hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]",
-          !disabled && "cursor-pointer",
-        )}
-      >
-        <div className="min-w-0 flex-1 text-left">
-          <div className="truncate text-[13px] leading-5">{modelName}</div>
-          {description && (
-            <div className="truncate text-[11px] leading-4 text-muted-foreground">{description}</div>
+    return (
+      <React.Fragment key={detailKey}>
+        <StyledDropdownMenuItem
+          aria-disabled={disabled || undefined}
+          aria-expanded={detailsOpen}
+          onSelect={(event) => {
+            if (disabled || !selectModel) {
+              event.preventDefault()
+              return
+            }
+            selectModel()
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowRight') {
+              event.preventDefault()
+              setExpandedModelKey(previous => previous === detailKey ? null : detailKey)
+            }
+          }}
+          className={cn(
+            "group flex items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]",
+            disabled ? "cursor-default" : "cursor-pointer",
+            selected && "bg-foreground/[0.05]",
           )}
-        </div>
-        <div className="ml-3 flex shrink-0 items-center gap-1">
-          {priceBadge && (!switchLocked && priceDisplay?.tooltipLines?.length ? (
+        >
+          <div className="min-w-0 flex-1 text-left">
+            <div className="flex min-w-0 items-baseline gap-1.5 text-[13px] leading-5">
+              {showFamily && (
+                <span className={cn("shrink-0 font-medium", disabled && "text-muted-foreground")}>
+                  {nameParts.family}
+                </span>
+              )}
+              {showVersion ? (
+                <span className={cn("min-w-0 truncate", showFamily ? (disabled ? "text-muted-foreground" : "text-foreground/80") : "font-medium text-foreground", disabled && "!text-muted-foreground")}>
+                  {nameParts.version}
+                </span>
+              ) : !showFamily && (
+                <span className={cn("min-w-0 truncate font-medium", disabled && "text-muted-foreground")}>
+                  {nameParts.family}
+                </span>
+              )}
+            </div>
+            {disabledReason && (
+              <div className="truncate text-[11px] leading-4 text-muted-foreground">{disabledReason}</div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {priceBadge && (!disabled && priceDisplay?.tooltipLines?.length ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">{priceBadge}</span>
+                </TooltipTrigger>
+                <TooltipContent
+                  side="top"
+                  align="center"
+                  className="max-w-xs space-y-0.5 text-left"
+                  style={{ zIndex: 'calc(var(--z-floating-menu, 400) + 10)' }}
+                >
+                  {priceDisplay.tooltipLines.map((line, index) => (
+                    <div key={index}>{line}</div>
+                  ))}
+                </TooltipContent>
+              </Tooltip>
+            ) : priceBadge)}
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="inline-flex">{priceBadge}</span>
-              </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="center"
-                className="max-w-xs space-y-0.5 text-left"
-                style={{ zIndex: 'calc(var(--z-floating-menu, 400) + 10)' }}
-              >
-                {priceDisplay.tooltipLines.map((line, index) => (
-                  <div key={index}>{line}</div>
-                ))}
-              </TooltipContent>
-            </Tooltip>
-          ) : priceBadge)}
-          {showVisionToggle && connection && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-label={visionOn
-                    ? t('chat.modelPicker.supportsImagesOn')
-                    : t('chat.modelPicker.supportsImagesOff')}
-                  className="inline-flex items-center justify-center p-1 rounded hover:bg-foreground/5 cursor-pointer"
+                <button
+                  type="button"
+                  aria-label={t('chat.modelPicker.detailsFor', { model: option.name })}
+                  aria-expanded={detailsOpen}
+                  className={cn(
+                    "inline-flex h-5 w-5 items-center justify-center rounded transition-opacity focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    detailsOpen
+                      ? "bg-foreground/10 text-foreground opacity-100"
+                      : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100",
+                  )}
                   onClick={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    handleToggleModelVision(connection.slug, modelId, !visionOn)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      handleToggleModelVision(connection.slug, modelId, !visionOn)
-                    }
+                    setExpandedModelKey(previous => previous === detailKey ? null : detailKey)
                   }}
                 >
-                  <ImageIcon className={cn(
-                    "h-3.5 w-3.5",
-                    visionOn ? "text-foreground/70" : "text-foreground/30"
-                  )} />
-                </span>
+                  <Info className="h-3.5 w-3.5" />
+                </button>
               </TooltipTrigger>
-              <TooltipContent>
-                {visionOn
-                  ? t('chat.modelPicker.supportsImagesOn')
-                  : t('chat.modelPicker.supportsImagesOff')}
-              </TooltipContent>
+              <TooltipContent side="top">{t('chat.modelPicker.details')}</TooltipContent>
             </Tooltip>
-          )}
-          {selected && <Check className="h-3.5 w-3.5 text-foreground" />}
-        </div>
-      </StyledDropdownMenuItem>
+            {showVisionToggle && connection && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={visionOn
+                      ? t('chat.modelPicker.supportsImagesOn')
+                      : t('chat.modelPicker.supportsImagesOff')}
+                    className="inline-flex items-center justify-center p-1 rounded hover:bg-foreground/5 cursor-pointer"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      handleToggleModelVision(connection.slug, option.id, !visionOn)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        handleToggleModelVision(connection.slug, option.id, !visionOn)
+                      }
+                    }}
+                  >
+                    <ImageIcon className={cn(
+                      "h-3.5 w-3.5",
+                      visionOn ? "text-foreground/70" : "text-foreground/30"
+                    )} />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {visionOn
+                    ? t('chat.modelPicker.supportsImagesOn')
+                    : t('chat.modelPicker.supportsImagesOff')}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {selected && <Check className="h-3.5 w-3.5 text-foreground" />}
+          </div>
+        </StyledDropdownMenuItem>
+        {detailsOpen && renderModelDetails(option, connection)}
+      </React.Fragment>
     )
-
-    return switchLocked ? (
-      <Tooltip key={modelId}>
-        <TooltipTrigger asChild>{item}</TooltipTrigger>
-        <TooltipContent side="left">{t('chat.modelPicker.switchLocked')}</TooltipContent>
-      </Tooltip>
-    ) : item
   }
 
-  const renderModelSeries = ({
+  const renderModelSeriesGroup = ({
     series,
     connection,
     selectedModelId,
@@ -1949,62 +2057,82 @@ export function FreeFormInput({
     selectedModelId?: string
     selectModel: (modelId: string) => void
   }) => (
-    <DropdownMenuSub key={`${connection?.slug ?? 'models'}:${series.name}`}>
-      <StyledDropdownMenuSubTrigger className="rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07] data-[state=open]:bg-foreground/[0.07]">
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-5">{series.name}</span>
-        {series.models.some(model => model.id === selectedModelId) && (
-          <Check className="h-3.5 w-3.5 text-foreground" />
-        )}
-      </StyledDropdownMenuSubTrigger>
-      <StyledDropdownMenuSubContent minWidth="min-w-0" className={
-        connection && isManagedLlmConnectionSlug(connection.slug) ? 'min-w-80 w-max max-w-[440px]' : 'w-52'
-      }>
-        {series.models.map(model => renderModelMenuItem({
-          modelId: model.id,
-          modelName: model.name,
-          description: model.descriptionKey ? t(model.descriptionKey) : model.description,
-          pricing: model.pricing,
-          connection,
-          selected: model.id === selectedModelId,
-          selectModel: () => selectModel(model.id),
-        }))}
-      </StyledDropdownMenuSubContent>
-    </DropdownMenuSub>
+    <React.Fragment key={`${connection?.slug ?? 'models'}:${series.name}`}>
+      <div className="select-none px-2 pb-0.5 pt-1.5 text-[11px] font-medium text-muted-foreground">
+        {series.name}
+      </div>
+      {series.models.map(model => renderModelRow({
+        option: model,
+        connection,
+        selected: model.id === selectedModelId,
+        showFamily: false,
+        selectModel: () => selectModel(model.id),
+      }))}
+    </React.Fragment>
   )
 
-  const renderThinkingMenuItem = () => {
-    if (!onThinkingLevelChange || connectionUnavailable) return null
+  const renderConnectionHeader = (connection: LlmConnection, label: string, current = false) => (
+    <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[11px] font-medium text-muted-foreground select-none">
+      <ConnectionIcon connection={connection} size={12} />
+      <span className="min-w-0 truncate">{label}</span>
+      {current && <Check className="h-3 w-3 shrink-0 text-foreground" />}
+    </div>
+  )
 
-    return (
-      <DropdownMenuSub>
-        <StyledDropdownMenuSubTrigger
-          disabled={!currentModelSupportsThinking}
-          className="rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07] data-[state=open]:bg-foreground/[0.07]"
-        >
-          <span className="flex-1 text-[13px] leading-5">{t('settings.ai.thinking')}</span>
-          <span className="text-[12px] text-muted-foreground">
-            {currentModelSupportsThinking && selectedThinkingLevel
-              ? t(selectedThinkingLevel.nameKey)
-              : t('thinking.notSupported')}
-          </span>
-        </StyledDropdownMenuSubTrigger>
-        <StyledDropdownMenuSubContent minWidth="min-w-32">
-          {availableThinkingLevels.map(({ id, nameKey }) => (
-            <StyledDropdownMenuItem
-              key={id}
-              onSelect={() => onThinkingLevelChange(id)}
-              className="flex cursor-pointer items-center justify-between rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]"
-            >
-              <span className="text-[13px] leading-5">{t(nameKey)}</span>
-              {effectiveThinkingLevel === id && (
-                <Check className="ml-3 h-3.5 w-3.5 shrink-0 text-foreground" />
+  const renderThinkingMenu = () => (
+    <DropdownMenu
+      open={thinkingDropdownOpen}
+      onOpenChange={(open) => {
+        setThinkingDropdownOpen(open)
+        if (open) setModelDropdownOpen(false)
+      }}
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              disabled={!currentModelSupportsThinking}
+              aria-label={currentModelSupportsThinking
+                ? `${t('settings.ai.thinking')} · ${currentThinkingLabel}`
+                : t('thinking.notSupported')}
+              className={cn(
+                "input-toolbar-btn inline-flex !h-7 shrink-0 select-none items-center gap-1 rounded-full px-2 text-[12px] transition-colors hover:bg-foreground/[0.07] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent",
+                thinkingDropdownOpen && "bg-foreground/[0.07]",
               )}
-            </StyledDropdownMenuItem>
-          ))}
-        </StyledDropdownMenuSubContent>
-      </DropdownMenuSub>
-    )
-  }
+            >
+              <Brain className="h-3.5 w-3.5 shrink-0" />
+              <span className="shrink-0">{currentModelSupportsThinking ? currentThinkingLabel : t('thinking.notSupported')}</span>
+              {currentModelSupportsThinking && <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />}
+            </button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          {currentModelSupportsThinking
+            ? `${t('settings.ai.thinking')} · ${currentThinkingLabel}`
+            : t('thinking.notSupported')}
+        </TooltipContent>
+      </Tooltip>
+      <StyledDropdownMenuContent side="top" align="end" sideOffset={6} className="min-w-[220px] max-w-[300px]">
+        <div className="select-none px-2 pb-0.5 pt-1 text-[11px] font-medium text-muted-foreground">
+          {t('settings.ai.thinking')}
+        </div>
+        {availableThinkingLevels.map(({ id, nameKey, descriptionKey }) => (
+          <StyledDropdownMenuItem
+            key={id}
+            onSelect={() => onThinkingLevelChange?.(id)}
+            className="flex cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07]"
+          >
+            <div className="min-w-0 text-left">
+              <div className="text-[13px] leading-5">{t(nameKey)}</div>
+              <div className="text-[11px] leading-4 text-muted-foreground">{t(descriptionKey)}</div>
+            </div>
+            {effectiveThinkingLevel === id && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+          </StyledDropdownMenuItem>
+        ))}
+      </StyledDropdownMenuContent>
+    </DropdownMenu>
+  )
 
   const renderAttachmentPicker = (isExpanded: boolean) => (
     <FreeFormInputContextBadge
@@ -2409,9 +2537,16 @@ export function FreeFormInput({
 
           {/* Right side: keep primary actions visible while truncating long model names. */}
           <div className="flex min-w-0 max-w-[52%] items-center justify-end shrink-0">
-          {/* 5. Model/Connection Selector - Hidden in compact mode (EditPopover embedding) */}
+          {/* 5. Model Selector - Hidden in compact mode (EditPopover embedding) */}
           {!compactMode && (
-          <DropdownMenu open={modelDropdownOpen} onOpenChange={setModelDropdownOpen}>
+          <DropdownMenu
+            open={modelDropdownOpen}
+            onOpenChange={(open) => {
+              setModelDropdownOpen(open)
+              if (open) setThinkingDropdownOpen(false)
+              if (!open) setExpandedModelKey(null)
+            }}
+          >
             <Tooltip>
               <TooltipTrigger asChild>
                 <DropdownMenuTrigger asChild>
@@ -2419,8 +2554,9 @@ export function FreeFormInput({
                     type="button"
                     disabled={modelChange.pending}
                     aria-busy={modelChange.pending}
+                    aria-label={t('chat.modelPicker.chooseModel')}
                     className={cn(
-                      "input-toolbar-btn inline-flex !h-7 min-w-0 max-w-[240px] select-none items-center gap-1 rounded-full px-2 text-[12px] transition-colors hover:bg-foreground/[0.07]",
+                      "input-toolbar-btn inline-flex !h-7 min-w-0 max-w-[240px] select-none items-center gap-1 rounded-full px-2 text-[12px] transition-colors hover:bg-foreground/[0.07] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                       modelDropdownOpen && "bg-foreground/[0.07]",
                       connectionUnavailable && "text-destructive",
                     )}
@@ -2435,9 +2571,11 @@ export function FreeFormInput({
                     ) : (
                       <>
                         {effectiveConnectionDetails && llmConnections.length > 1 && storage.get(storage.KEYS.showConnectionIcons, true) && <ConnectionIcon connection={effectiveConnectionDetails} size={14} showTooltip />}
-                        <span className="min-w-0 truncate">{currentModelDisplayName}</span>
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
-                          · {currentThinkingLabel}
+                        <span className="min-w-0 truncate">
+                          <span className="font-medium">{currentModelNameParts.family}</span>
+                          {currentModelNameParts.version !== currentModelNameParts.family && (
+                            <span className="ml-1 text-muted-foreground">{currentModelNameParts.version}</span>
+                          )}
                         </span>
                         {!connectionDefaultModel && <ChevronDown className="h-3 w-3 opacity-50 shrink-0" />}
                       </>
@@ -2446,10 +2584,10 @@ export function FreeFormInput({
                 </DropdownMenuTrigger>
               </TooltipTrigger>
               <TooltipContent side="top">
-                {`${currentModelDisplayName} · ${currentThinkingLabel}`}
+                {currentModelDisplayName}
               </TooltipContent>
             </Tooltip>
-            <StyledDropdownMenuContent side="top" align="end" sideOffset={6} className="min-w-60">
+            <StyledDropdownMenuContent side="top" align="end" sideOffset={6} className="min-w-[260px] max-w-[360px]">
               {/* Connection unavailable message */}
               {connectionUnavailable ? (
                 <div className="flex flex-col items-center justify-center py-6 px-4 text-center">
@@ -2460,17 +2598,19 @@ export function FreeFormInput({
                   </div>
                 </div>
               ) : connectionDefaultModel ? (
-                renderModelMenuItem({
-                  modelId: connectionDefaultModel,
-                  modelName: stripPiPrefixForDisplay(connectionDefaultModel),
-                  description: t('chat.connectionDefault'),
+                renderModelRow({
+                  option: availableModels
+                    .filter(m => (typeof m === 'string' ? m : m.id) === connectionDefaultModel)
+                    .map(toModelMenuOption)[0]
+                    ?? { id: connectionDefaultModel, name: stripPiPrefixForDisplay(connectionDefaultModel), series: '' },
                   connection: effectiveConnectionDetails ?? undefined,
                   selected: true,
-                  locked: true,
+                  disabled: true,
+                  disabledReason: t('chat.connectionDefault'),
                 })
               ) : isEmptySession && llmConnections.length > 1 ? (
                 <>
-                  {managedModelSeries.map(({ connection, series }) => renderModelSeries({
+                  {managedModelSeries.map(({ connection, series }) => renderModelSeriesGroup({
                     series,
                     connection,
                     selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
@@ -2479,10 +2619,9 @@ export function FreeFormInput({
                   {managedModelSeries.length > 0 && customConnectionsByProvider.length > 0 && (
                     <StyledDropdownMenuSeparator className="my-1" />
                   )}
-                  {/* Hierarchical view for user-configured connections. */}
+                  {/* Flat view for user-configured connections. */}
                   {customConnectionsByProvider.map(([providerName, connections], index) => (
                     <React.Fragment key={providerName}>
-                      {/* Provider group label */}
                       <div className="select-none px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                         {providerName}
                       </div>
@@ -2490,46 +2629,30 @@ export function FreeFormInput({
                         const isCurrentConnection = effectiveConnection === conn.slug
                         const isAuthenticated = conn.isAuthenticated
                         return (
-                          <DropdownMenuSub key={conn.slug}>
-                            <StyledDropdownMenuSubTrigger
-                              disabled={!isAuthenticated}
-                              className={cn(
-                                "flex items-center justify-between rounded-[6px] px-2 py-1.5 hover:bg-foreground/[0.07] focus:bg-foreground/[0.07] data-[state=open]:bg-foreground/[0.07]",
-                                isCurrentConnection && "bg-foreground/5"
-                              )}
-                            >
-                              <div className="text-left flex-1">
-                                <div className="flex items-center gap-1.5 text-[13px] leading-5">
-                                  <ConnectionIcon connection={conn} size={14} />
-                                  {conn.name}
-                                  {isCurrentConnection && <Check className="h-3 w-3 text-foreground" />}
-                                </div>
-                                {!isAuthenticated && (
-                                  <div className="text-xs text-muted-foreground">{t('settings.ai.notAuthenticated')}</div>
-                                )}
-                              </div>
-                            </StyledDropdownMenuSubTrigger>
-                            {isAuthenticated && (
-                              <StyledDropdownMenuSubContent className="min-w-[220px]">
-                                {/* Show models for this connection - use provider-specific models as fallback */}
-                                {groupModelMenuOptions(
-                                  (conn.models || ANTHROPIC_MODELS).map(toModelMenuOption)
-                                ).map(series => renderModelSeries({
-                                  series,
+                          <React.Fragment key={conn.slug}>
+                            {renderConnectionHeader(conn, conn.name, isCurrentConnection)}
+                            {isAuthenticated ? (
+                              (conn.models || ANTHROPIC_MODELS).map(toModelMenuOption).map((model) => (
+                                renderModelRow({
+                                  option: model,
                                   connection: conn,
-                                  selectedModelId: isCurrentConnection ? currentModel : undefined,
-                                  selectModel: (modelId) => {
+                                  selected: isCurrentConnection && model.id === currentModel,
+                                  selectModel: () => {
                                     // If selecting a different connection, update both connection and model
                                     if (!isCurrentConnection && onConnectionChange) {
                                       onConnectionChange(conn.slug)
                                     }
                                     // Always pass connection with model for proper persistence
-                                    modelChange.run(modelId, conn.slug)
+                                    modelChange.run(model.id, conn.slug)
                                   },
-                                }))}
-                              </StyledDropdownMenuSubContent>
+                                })
+                              ))
+                            ) : (
+                              <div className="px-2 pb-1 text-[11px] leading-4 text-muted-foreground">
+                                {t('settings.ai.notAuthenticated')}
+                              </div>
                             )}
-                          </DropdownMenuSub>
+                          </React.Fragment>
                         )
                       })}
                       {index < customConnectionsByProvider.length - 1 && (
@@ -2539,7 +2662,7 @@ export function FreeFormInput({
                   ))}
                 </>
               ) : isEmptySession && isManagedEffectiveConnection ? (
-                managedModelSeries.map(({ connection, series }) => renderModelSeries({
+                managedModelSeries.map(({ connection, series }) => renderModelSeriesGroup({
                   series,
                   connection,
                   selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
@@ -2558,7 +2681,7 @@ export function FreeFormInput({
                     </>
                   )}
                   {/* Model options based on effective connection's provider type */}
-                  {availableModelSeries.map(series => renderModelSeries({
+                  {availableModelSeries.map(series => renderModelSeriesGroup({
                     series,
                     connection: effectiveConnectionDetails ?? undefined,
                     selectedModelId: currentModel,
@@ -2567,24 +2690,26 @@ export function FreeFormInput({
                 </>
               )}
 
-              {renderThinkingMenuItem()}
               {lockedModelConnections.length > 0 && <StyledDropdownMenuSeparator className="my-1" />}
               {lockedModelConnections.map(connection => (
                 <React.Fragment key={connection.slug}>
-                  {(connection.models || ANTHROPIC_MODELS).map(toModelMenuOption).map(model => renderModelMenuItem({
-                    modelId: model.id,
-                    modelName: model.name,
-                    description: connection.name,
-                    pricing: model.pricing,
+                  {renderConnectionHeader(connection, connection.name)}
+                  <div className="px-2 pb-0.5 text-[11px] leading-4 text-muted-foreground select-none">
+                    {t('chat.modelPicker.switchLocked')}
+                  </div>
+                  {(connection.models || ANTHROPIC_MODELS).map(toModelMenuOption).map(model => renderModelRow({
+                    option: model,
                     connection,
-                    selected: false,
-                    switchLocked: true,
+                    disabled: true,
                   }))}
                 </React.Fragment>
               ))}
             </StyledDropdownMenuContent>
           </DropdownMenu>
           )}
+
+          {/* 5.2 Thinking Level Selector */}
+          {!compactMode && onThinkingLevelChange && !connectionUnavailable && renderThinkingMenu()}
 
           {/* 5.5 Context Usage */}
           {contextUsage && !compactMode && (

@@ -14,6 +14,7 @@ import {
   getPrimaryInputAction,
   groupModelMenuOptions,
   isCompositionInput,
+  splitModelName,
   readAttachmentBatch,
   resolveAutoCapitalisedInput,
   shouldShowTextInput,
@@ -335,19 +336,48 @@ describe('FreeFormInput model menu', () => {
     ])
   })
 
-  it('puts thinking strength beside model series instead of inside each model', () => {
+  it('splits a model name into family and version for quick scanning', () => {
+    expect(splitModelName('GPT', 'GPT-5.6 Sol')).toEqual({ family: 'GPT', version: '5.6 Sol' })
+    expect(splitModelName('Claude', 'Claude Opus 5.5')).toEqual({ family: 'Claude', version: 'Opus 5.5' })
+    expect(splitModelName('Gemini', 'Gemini 3.8 Flash')).toEqual({ family: 'Gemini', version: '3.8 Flash' })
+    expect(splitModelName('GPT', 'Custom model')).toEqual({ family: 'GPT', version: 'Custom model' })
+    expect(splitModelName('', 'Standalone')).toEqual({ family: 'Standalone', version: 'Standalone' })
+    expect(splitModelName('GPT', 'GPT')).toEqual({ family: 'GPT', version: 'GPT' })
+  })
+
+  it('keeps thinking strength in its own menu separate from model selection', () => {
     const source = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
 
     expect(source).toContain('modelSupportsThinking(effectiveConnectionDetails, currentModel)')
     expect(source).toContain('modelSupportsThinkingLevel(effectiveConnectionDetails, currentModel, id)')
     expect(source).toContain('resolveModelThinkingLevel(effectiveConnectionDetails, currentModel, thinkingLevel)')
-    expect(source).toContain('<StyledDropdownMenuSubTrigger')
+    expect(source).toContain('renderThinkingMenu()')
+    expect(source).toContain('const renderThinkingMenu = () => (')
     expect(source).toContain("{t('settings.ai.thinking')}")
-    expect(source).toContain('renderThinkingMenuItem()')
+    expect(source).not.toContain('<StyledDropdownMenuSubTrigger')
+    expect(source).not.toContain('renderThinkingMenuItem')
     expect(THINKING_LEVELS.find(({ id }) => id === 'xhigh')?.descriptionKey)
       .toBe('thinking.extendedDesc')
     expect(source).not.toContain('thinkingDisabled')
     expect(source).not.toContain('getThinkingLevelNameKey')
+  })
+
+  it('shows model details on demand and explains unavailable options', () => {
+    const source = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
+
+    expect(source).toContain('const renderModelDetails = (')
+    expect(source).toContain("t('chat.modelPicker.detailsFor', { model: option.name })")
+    expect(source).toContain('aria-expanded={detailsOpen}')
+    expect(source).toContain('event.key === \'ArrowRight\'')
+    expect(source).toContain('chat.modelPicker.detailContextWindow')
+    expect(source).toContain('chat.modelPicker.detailMaxOutput')
+    expect(source).toContain('chat.modelPicker.detailImageInput')
+    expect(source).toContain('chat.modelPicker.detailThinking')
+    expect(source).toContain('chat.modelPicker.detailPrice')
+    expect(source).toContain("t('chat.modelPicker.switchLocked')")
+    expect(source).toContain("t('settings.ai.notAuthenticated')")
+    expect(source).toContain("t('chat.connectionDefault')")
+    expect(source).toContain('showFamily: false')
   })
 
   it('projects every managed model family only before the session starts', () => {
@@ -364,15 +394,19 @@ describe('FreeFormInput model menu', () => {
     expect(source).toContain(') : isEmptySession && isManagedEffectiveConnection ? (')
   })
 
-  it('keeps the full model name and thinking strength visible in the bottom toolbar', () => {
+  it('separates the model and thinking strength controls in the bottom toolbar', () => {
     const source = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
 
     expect(source).toContain('const currentThinkingLabel =')
     expect(source).toContain(": t('thinking.off')")
     expect(source).toContain('max-w-[240px]')
-    expect(source).toContain('· {currentThinkingLabel}')
-    expect(source).toContain('`${currentModelDisplayName} · ${currentThinkingLabel}`')
-    expect(source).not.toContain("{t('settings.ai.thinking')}: {currentThinkingLabel}")
+    expect(source).toContain('const currentModelNameParts = React.useMemo')
+    expect(source).toContain('splitModelName(series, currentModelDisplayName)')
+    expect(source).toContain('{currentModelNameParts.family}')
+    expect(source).toContain('{currentModelNameParts.version !== currentModelNameParts.family')
+    expect(source).toContain('`${t(\'settings.ai.thinking\')} · ${currentThinkingLabel}`')
+    expect(source).not.toContain('· {currentThinkingLabel}')
+    expect(source).not.toContain('`${currentModelDisplayName} · ${currentThinkingLabel}`')
   })
 
   it('projects a successful model switch into the current window', () => {
