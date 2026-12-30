@@ -28,6 +28,11 @@ function runCheck(releaseVersion: string) {
 }
 
 describe('check-version release guard', () => {
+  it('keeps the v0.26.14 release candidate aligned with package manifests', () => {
+    expect(packageVersion).toBe('0.26.14')
+    expect(runCheck('v0.26.14').status).toBe(0)
+  })
+
   it('accepts a matching v-prefixed release version', () => {
     expect(runCheck(`v${packageVersion}`).status).toBe(0)
   })
