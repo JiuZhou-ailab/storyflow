@@ -1,0 +1,3 @@
+# Bun does not look for bunfig.toml in parent directories, so the root test preload is repeated here.
+[test]
+preload = ["../../scripts/test-home.ts"]

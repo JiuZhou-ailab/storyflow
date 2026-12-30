@@ -6,3 +6,7 @@
 # `bun install --linker=hoisted` for the same reason.
 [install]
 linker = "hoisted"
+
+# Gives tests a throwaway home directory so they cannot rewrite the real ~/.craft-agent.
+[test]
+preload = ["./scripts/test-home.ts"]

@@ -22,7 +22,7 @@ try {
     else writeFileSync(configPath, original)
     if (scenario === 'ownerUnknown') writeFileSync(join(config, '.server.lock'), String(process.pid))
     const proc = Bun.spawn([electron, ...(packaged ? [] : [resolve(import.meta.dir, '../../apps/electron')]), `--user-data-dir=${profile}`], {
-      env: { ...process.env, CRAFT_CONFIG_DIR: config, CRAFT_HEADLESS: '1', CRAFT_CLIENT_AUTH_REQUIRED: 'false', HOME: dir },
+      env: { ...process.env, CRAFT_CONFIG_DIR: config, CRAFT_HEADLESS: '1', CRAFT_CLIENT_AUTH_REQUIRED: 'false', HOME: dir, USERPROFILE: dir },
       stdout: 'pipe', stderr: 'pipe',
     })
     const timeout = setTimeout(() => proc.kill(), 20_000)
