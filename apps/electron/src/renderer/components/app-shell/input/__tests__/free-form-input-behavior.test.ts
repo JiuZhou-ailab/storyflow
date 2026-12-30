@@ -371,13 +371,27 @@ describe('FreeFormInput model menu', () => {
     expect(source).toContain('event.key === \'ArrowRight\'')
     expect(source).toContain('chat.modelPicker.detailContextWindow')
     expect(source).toContain('chat.modelPicker.detailMaxOutput')
-    expect(source).toContain('chat.modelPicker.detailImageInput')
     expect(source).toContain('chat.modelPicker.detailThinking')
     expect(source).toContain('chat.modelPicker.detailPrice')
+    // Details list the selectable levels and the full ID instead of repeating the row.
+    expect(source).toContain('modelSupportsThinkingLevel(connection, option.id, id)')
+    expect(source).toContain('<span className="break-all">{modelId}</span>')
+    expect(source).toContain('if (modelId !== option.name) {')
+    expect(source).not.toContain('chat.modelPicker.detailImageInput')
     expect(source).toContain("t('chat.modelPicker.switchLocked')")
     expect(source).toContain("t('settings.ai.notAuthenticated')")
     expect(source).toContain("t('chat.connectionDefault')")
     expect(source).toContain('showFamily: false')
+  })
+
+  it('marks the current option without borrowing the highlight or shifting columns', () => {
+    const source = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
+
+    expect(source).toContain("const MENU_ROW_HIGHLIGHT = 'hover:bg-transparent data-[highlighted]:bg-foreground/5'")
+    expect(source).toContain("const MODEL_MENU_GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(4,auto)] gap-y-[2px]'")
+    expect(source).toContain('aria-checked={selected}')
+    expect(source).toContain('<div className="ml-[8px] flex h-3.5 w-3.5 items-center">')
+    expect(source).not.toMatch(/selected && "[^"]*bg-/)
   })
 
   it('projects every managed model family only before the session starts', () => {
@@ -404,7 +418,9 @@ describe('FreeFormInput model menu', () => {
     expect(source).toContain('splitModelName(series, currentModelDisplayName)')
     expect(source).toContain('{currentModelNameParts.family}')
     expect(source).toContain('{currentModelNameParts.version !== currentModelNameParts.family')
-    expect(source).toContain('`${t(\'settings.ai.thinking\')} · ${currentThinkingLabel}`')
+    expect(source).toContain('`${t(\'settings.ai.thinking\')} · ${thinkingStatus}`')
+    expect(source).toContain("currentModelSupportsThinking ? currentThinkingLabel : t('thinking.notSupported')")
+    expect(source).toContain('aria-disabled={!currentModelSupportsThinking || undefined}')
     expect(source).not.toContain('· {currentThinkingLabel}')
     expect(source).not.toContain('`${currentModelDisplayName} · ${currentThinkingLabel}`')
   })

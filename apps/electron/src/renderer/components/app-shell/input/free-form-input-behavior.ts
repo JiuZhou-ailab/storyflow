@@ -49,8 +49,6 @@ export interface ModelMenuOption {
   pricing?: ModelPricing
   contextWindow?: number
   maxOutputTokens?: number
-  supportsImages?: boolean
-  supportsThinking?: boolean
 }
 
 export interface ModelNameParts {
