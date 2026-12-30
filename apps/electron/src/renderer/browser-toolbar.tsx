@@ -9,6 +9,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 import ReactDOM from 'react-dom/client'
 import { EyeOff, X, XCircle } from 'lucide-react'
+import { initReactI18next } from 'react-i18next'
+import { setupI18n } from '@craft-agent/shared/i18n'
 import { BrowserControls } from '@craft-agent/ui'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import {
@@ -18,6 +20,10 @@ import {
   StyledDropdownMenuItem,
 } from '@/components/ui/styled-dropdown'
 import './index.css'
+
+// This page cannot read the language saved by the main window: its storage is a separate partition.
+// The main process sends the language with the toolbar state instead.
+const i18n = setupI18n([initReactI18next])
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -30,6 +36,7 @@ interface ToolbarState {
   canGoBack: boolean
   canGoForward: boolean
   themeColor?: string | null
+  language?: string
 }
 
 declare global {
@@ -73,6 +80,7 @@ function BrowserToolbarApp() {
     if (!api) return
     return api.onStateUpdate((s) => {
       setState(s)
+      if (s.language && s.language !== i18n.language) void i18n.changeLanguage(s.language)
       // Sync theme color from full state push (initial load / reconnection)
       if ('themeColor' in s) {
         setThemeColor((s as ToolbarState).themeColor ?? null)

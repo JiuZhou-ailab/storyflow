@@ -308,6 +308,10 @@ const entry = `
       await until(() => all('form').length, 'sign in')
       all('form')[0].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
       await until(() => text().includes(i18n.t('settings.invalidLogin')), 'closed registration')
+      const placeholder = () => all('input[autocomplete=username]')[0]?.placeholder
+      check(placeholder() === 'email@example.com', 'email example: ' + placeholder())
+      root.render(<ClientSignInForm emailPasswordEnabled usernameLoginEnabled emailSignUpEnabled={false} presentation="settings" />)
+      await until(() => placeholder() === 'username 或 email@example.com', 'generic username example')
     }
     if (scenario === 'install') {
       root.render(<UpdateCheckerProvider><Install /><Toaster /></UpdateCheckerProvider>)
