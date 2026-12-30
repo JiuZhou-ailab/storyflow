@@ -56,6 +56,7 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><scr
 
 const FIRST = '长安外郭城东西约九千七百米，南北约八千六百米，由二十五条大街划成一百零八坊。'
 const SECOND = '坊门晨启昏闭。鼓声六百下之后，街上不许再有行人，违者称为“犯夜”。'
+const SIDE_QUESTION = '先不管评论，坊墙有多高？'
 const GREETING = '好。你可以在右侧查资料，看到合适的直接引用过来。'
 const article = `<!doctype html><html lang="zh"><meta charset="utf-8"><title>长安城的坊市制度</title>
 <style>body{margin:0;padding:24px;font:16px/1.8 system-ui;color:#222;background:#fff}h1{font-size:24px}img{max-width:100%;display:block}
@@ -96,6 +97,10 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) 
   // Side requests of the app, such as suggesting the next message, carry no tools.
   if (!body.tools?.length) return say('接着写下一段。')
   requests.push(body.messages)
+  // Still answering: the turn runs until the user stops it.
+  if (textOf(body.messages.findLast(message => message.role === 'user')).includes(SIDE_QUESTION)) {
+    return new Response(new ReadableStream({ start: stream => stream.enqueue(new TextEncoder().encode(sse({ role: 'assistant', content: '我想想' }, null))) }), { headers: { 'content-type': 'text/event-stream' } })
+  }
   const start = body.messages.findLastIndex(message => message.role === 'user' && textOf(message).includes('帮我发布这条评论'))
   if (start < 0) return say(textOf(body.messages.at(-1)).includes(FIRST) ? '要点：一百零八坊、晨启昏闭、鼓声六百下。“犯夜”可以直接写进冲突。' : GREETING)
   const results = body.messages.slice(start).filter(message => message.role === 'tool').map(textOf)
@@ -426,6 +431,47 @@ async function main() {
   await scrollChatDown()
   await shoot('4-returned')
   note('4 publish: agent click stopped with 0 posts, the user published once, the turn continued after control was returned')
+
+  // The notice leaves the composer alone: attach, send and stop take real clicks while it shows
+  await callOn(app, `async function(id) { await window.electronAPI.sendMessage(id, '帮我发布这条评论') }`, [session.id])
+  await until('waiting banner again', () => host<Box | null>(boxOf(banner)), 40_000)
+  await until('paused turn again', async () => !await processing())
+  const composer = css('[data-focus-zone=chat]')
+  await click(css('[data-tutorial=source-selector-button]'), 'add menu')
+  await until('add menu open', () => host(`document.querySelector('[role=menu]') !== null`))
+  await press('Escape', 27)
+  await until('add menu closed', () => host(`document.querySelector('[role=menu]') === null`))
+  await fill(css('[data-focus-zone=chat] [role=textbox]'), SIDE_QUESTION)
+  await click(css('[data-tutorial=send-button]'), 'send button')
+  await until('question sent', () => requests.some(messages => textOf(messages.findLast(message => message.role === 'user')).includes(SIDE_QUESTION)))
+  await until('answer running', () => processing())
+  assert.ok(await host(boxOf(banner)), 'the notice still shows')
+  await scrollChatDown()
+  await shoot('4-composer-stays-usable')
+  await click(button(labels['chat.stopResponse'], composer), 'stop button')
+  await until('stopped by the user', async () => !await processing())
+  assert.equal(await page('window.posts'), 1, 'still published exactly once')
+  note('4 composer: with the notice showing, clicks on add, send and stop all reached their buttons')
+
+  // A narrow window: the project files open in a dialog, with a tab strip of normal height
+  for (let step = 0; step < 10; step++) await callOn(app, 'async function() { await window.electronAPI.menuZoomIn() }', [])
+  await until('compact layout', () => host(`innerWidth < 768 && ${boxOf(button('打开项目文件'))} !== null`))
+  await click(button('打开项目文件'), 'project files')
+  const dialog = css('[role=dialog]')
+  const dialogImage = `[...(${dialog}?.querySelectorAll('img') ?? [])].find(item => item.naturalWidth === 640)`
+  await until('picture in the dialog', () => host<Box | null>(boxOf(dialogImage)))
+  const strip = (await host<Box | null>(boxOf(`${dialog}.querySelector('[data-panel-role=writing-file-tabs]')`)))!
+  assert.equal(Math.round(strip.height), 38)
+  await click(button(labels['annotation.start'], dialog), 'annotate in the dialog')
+  await until('annotation layer', () => host<Box | null>(boxOf(css('[data-testid=region-annotator]'))))
+  const inDialog = centre((await host<Box | null>(boxOf(dialogImage)))!)
+  await drag(app.sid, { x: inDialog.x - 20, y: inDialog.y - 15 }, { x: inDialog.x + 20, y: inDialog.y + 15 })
+  await fill(css('[data-testid=region-annotator] textarea'), '窄窗口里的批注。')
+  await shoot('3-annotate-compact')
+  await press('Enter', 13, 4)
+  const compactPixels = await pixels(await until('compact annotation attached', () => annotations()[0]))
+  assertQuadrants('compact', compactPixels)
+  note(`3 compact dialog at window zoom ${(await host<number>('devicePixelRatio') / SCALE).toFixed(1)}: tab strip ${strip.height}px high, ${compactPixels.width}x${compactPixels.height} pixels for 40x30 CSS pixels; all four quadrants match`)
   note('clipboard: not read or written')
   writeFileSync(join(evidence, 'web-writing.log'), log.join('\n') + '\n')
 }

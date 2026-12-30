@@ -285,9 +285,10 @@ export function WorkspaceTabStrip({
       ref={stripRef}
       data-panel-role={panelRole}
       className={cn(
-        'relative flex min-w-0 flex-1 items-stretch',
+        'relative flex min-w-0 items-stretch',
+        // Growing is for the row it is embedded in. On its own it heads a column, where growing would stretch its height.
         embedded
-          ? 'h-full bg-transparent'
+          ? 'h-full flex-1 bg-transparent'
           : 'titlebar-drag-region z-panel h-[38px] shrink-0 border-b border-foreground/[0.10] bg-background',
         className,
       )}

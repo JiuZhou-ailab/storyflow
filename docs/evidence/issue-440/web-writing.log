@@ -15,4 +15,8 @@ screenshot: 3-notes-in-draft.png
 screenshot: 4-waiting-for-user.png
 screenshot: 4-returned.png
 4 publish: agent click stopped with 0 posts, the user published once, the turn continued after control was returned
+screenshot: 4-composer-stays-usable.png
+4 composer: with the notice showing, clicks on add, send and stop all reached their buttons
+screenshot: 3-annotate-compact.png
+3 compact dialog at window zoom 2.0: tab strip 38px high, 162x122 pixels for 40x30 CSS pixels; all four quadrants match
 clipboard: not read or written

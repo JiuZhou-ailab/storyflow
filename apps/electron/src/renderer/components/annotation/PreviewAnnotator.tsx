@@ -101,10 +101,13 @@ export function PreviewAnnotator({ path, onAnnotate, children }: {
     <div ref={surface} className="relative h-full min-h-0 min-w-0">
       <div ref={content} className="h-full min-h-0 min-w-0">{children}</div>
       {onAnnotate && !active && (
-        <button type="button" title={t('annotation.start')} aria-label={t('annotation.start')} onClick={() => setActive(true)}
-          className="absolute bottom-3 left-3 z-10 rounded-md border border-foreground/10 bg-background p-1.5 text-muted-foreground shadow-middle hover:text-foreground">
-          <MessageSquareDashed size={15} />
-        </button>
+        // In a preview this short the button would sit on the preview's own toolbar.
+        <div className="pointer-events-none absolute inset-0 z-10 [container-type:size]">
+          <button type="button" title={t('annotation.start')} aria-label={t('annotation.start')} onClick={() => setActive(true)}
+            className="pointer-events-auto absolute bottom-3 left-3 rounded-md border border-foreground/10 bg-background p-1.5 text-muted-foreground shadow-middle hover:text-foreground [@container(max-height:100px)]:hidden">
+            <MessageSquareDashed size={15} />
+          </button>
+        </div>
       )}
       {active && (
         <RegionAnnotator<PreviewMark>

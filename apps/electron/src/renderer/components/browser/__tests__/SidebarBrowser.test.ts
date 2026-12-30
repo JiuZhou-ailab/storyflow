@@ -47,9 +47,12 @@ window.__open = url => {
   setTimeout(() => input.form.requestSubmit())
 }
 
+const unused = () => { throw new Error('No page action is used here') }
+const actions = { quoteToChat: unused, quoteToDocument: unused, distill: unused, annotate: unused }
+
 createRoot(document.getElementById('root')).render(
   <I18nextProvider i18n={i18nInstance}>
-    <TooltipProvider><SidebarBrowser sessionId="session" visible /></TooltipProvider>
+    <TooltipProvider><SidebarBrowser sessionId="session" visible actions={actions} /></TooltipProvider>
   </I18nextProvider>
 )
 `
