@@ -24,9 +24,9 @@ const REPLY = 'Follow-up received.'
 
 type Plan = 'wait' | 'slow' | 'think' | 'sign-in'
 /** What the model was asked for, per case. A continuation is a model turn started by the hidden prompt. */
-const seen = new Map<string, { busy: boolean; continuations: number; followUps: number }>()
+const seen = new Map<string, { busy: boolean; continuations: number; followUps: number; continuedOn: string }>()
 const caseState = (name: string) => {
-  const state = seen.get(name) ?? { busy: false, continuations: 0, followUps: 0 }
+  const state = seen.get(name) ?? { busy: false, continuations: 0, followUps: 0, continuedOn: '' }
   seen.set(name, state)
   return state
 }
@@ -39,6 +39,7 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async
   const { pathname } = new URL(request.url)
   const origin = `http://127.0.0.1:${server.port}`
   if (pathname === '/page') return html('<h1>Fixture page</h1><a href="/page">Link</a>')
+  if (pathname === '/second') return html('<h1>Second page</h1><a href="/second">Second link</a>')
   if (pathname === '/sign-in') return html('<form><input name="u" aria-label="Account"><input type="password" name="p" aria-label="Password"><button>Sign in</button></form>')
   if (pathname === '/slow') { await Bun.sleep(15_000); return html('<h1>Slow page</h1>') }
   if (!pathname.endsWith('/chat/completions')) return new Response('not found', { status: 404 })
@@ -59,6 +60,7 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async
   const state = caseState(name)
   if (/从当前页面继续浏览器任务|Continue the browser task from the current page/.test(prompt)) {
     if (step === 0) state.continuations += 1
+    else state.continuedOn = contentText(body.messages.at(-1)?.content)
     return step === 0 ? browse('snapshot') : say(DONE)
   }
   if (prompt.includes('FOLLOW-UP')) {
@@ -143,6 +145,30 @@ async function expectNoContinuation(id: string, name: string) {
   assert.doesNotMatch(await panelText(), WAITING, `${name}: waiting notice is gone`)
 }
 
+const tabs = `Array.from(${PANEL}?.querySelectorAll('button[aria-pressed]') ?? [])`
+const selectTab = (index: number) => evalOn(live, `${tabs}[${index}].click()`)
+const closeTab = (index: number) => evalOn(live, `${tabs}[${index}].nextElementSibling.click()`)
+/** Return control on the first tab, then switch to a second one before the command has stopped. */
+async function giveBackThenSwitch(name: string): Promise<string> {
+  const id = await open(name, 'wait')
+  const list = () => callOn<Array<{ id: string; ownerSessionId: string | null }>>(live, `async () => window.electronAPI.browserPane.list()`, [])
+  const known = new Set((await list()).map(page => page.id))
+  await evalOn(live, `${tabs}.at(-1).closest('div').parentElement.nextElementSibling.click()`)
+  let second: string | undefined
+  await until(async () => Boolean(second = (await list()).find(page => page.ownerSessionId === id && !known.has(page.id))?.id), 10_000, `${name}: second tab`)
+  await callOn(live, `async (id, url) => { await window.sidebarBrowser.command(id, { type: 'navigate', url }) }`,
+    [Number(second!.replace('sidebar-', '')), `http://127.0.0.1:${server.port}/second`])
+  await selectTab(0)
+  await click(TAKE_OVER)
+  await Bun.sleep(1_000)
+  await giveBackWhileBusy(id, name)
+  await selectTab(1)
+  await until(async () => WAITING.test(await panelText()), 3_000, `${name}: waiting notice follows to the second tab`)
+  await shot(`${name}-switched`)
+  assert.equal(await isProcessing(id), true, `${name}: still waiting after the switch`)
+  return id
+}
+
 const cases: Array<[string, () => Promise<void>]> = [
   ...([['wait-1s', 'wait', 1_000], ['wait-3s', 'wait', 3_000], ['wait-8s', 'wait', 8_000], ['slow-page-3s', 'slow', 3_000]] as const)
     .map(([name, plan, delay]): [string, () => Promise<void>] => [name, async () => {
@@ -195,6 +221,21 @@ const cases: Array<[string, () => Promise<void>]> = [
     await until(async () => PAGE_CLOSED.test(await chatText()), 5_000, `${name}: says that AI will not continue`)
     await shot(`${name}-notice`)
     await expectNoContinuation(id, name)
+  }],
+  ['switch-close-selected', async () => {
+    const name = 'switch-close-selected'
+    const id = await giveBackThenSwitch(name)
+    await closeTab(1)
+    await until(async () => PAGE_CLOSED.test(await chatText()), 5_000, `${name}: says that AI will not continue`)
+    await expectNoContinuation(id, name)
+  }],
+  ['switch-close-background', async () => {
+    const name = 'switch-close-background'
+    const id = await giveBackThenSwitch(name)
+    await closeTab(0)
+    await expectOneContinuation(id, name)
+    assert.doesNotMatch(await chatText(), PAGE_CLOSED, `${name}: the page AI continues on is still open`)
+    assert.match(caseState(name).continuedOn, /Second/, `${name}: AI continues on the selected page`)
   }],
   ['thinking', async () => {
     const id = await open('thinking', 'think')
