@@ -357,6 +357,20 @@ async function main() {
   assert.match(noted, new RegExp(`y=${scrolledTop}、宽 200、高 120|y=${scrolledTop}，宽 200、高 120`))
   note(`3 page annotation: ${webPixels.width}x${webPixels.height} pixels for 200x120 CSS pixels at page y=${scrolledTop}, scrolled ${await page('scrollY')}; all four quadrants match`)
 
+  // A page that moved under the layer is not captured, and Escape still leaves the layer.
+  await click(button(labels['annotation.start'], css('[data-capability-panel=browser]')), 'annotate the page again')
+  await until('annotation layer', () => host<Box | null>(boxOf(css('[data-testid=region-annotator]'))))
+  await drag(app.sid, centre(await inWindow(await page<Box>(boxOf(css('#marker'))))))
+  await fill(css('[data-testid=region-annotator] textarea'), '这条不该进对话。')
+  await page('scrollBy(0, -120)')
+  await press('Enter', 13, 4)
+  await until('refused capture', () => host(`document.querySelector('[data-testid=region-annotator] [role=alert]')?.innerText === ${JSON.stringify(labels['annotation.moved'])}`))
+  await press('Escape', 27)
+  await until('layer closed', () => host(`document.querySelector('[data-testid=region-annotator]') === null`))
+  assert.equal(annotations().length, 1)
+  assert.ok(!(await draft()).includes('这条不该进对话'))
+  note('3 moved page: the capture is refused, nothing reaches the draft, Escape closes the layer')
+
   await tab('files')
   await openFile('图', '封面')
   const files = css('[data-capability-panel=files]')

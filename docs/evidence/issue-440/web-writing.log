@@ -1,0 +1,18 @@
+command: bun run e2e/issue-440-web-writing.ts
+device scale factor: 2
+screenshot: 1-selection-bar.png
+screenshot: 1-quote-in-manuscript.png
+1 selection: draft, manuscript and model request each carry the quote, its title and address
+screenshot: 2-saved-page.png
+2 saved page: 284 characters, 1 picture on disk byte for byte, scripted SVG left as a link
+screenshot: 3-annotate-page.png
+3 page annotation: 400x240 pixels for 200x120 CSS pixels at page y=576, scrolled 416; all four quadrants match
+3 moved page: the capture is refused, nothing reaches the draft, Escape closes the layer
+screenshot: 3-annotate-preview.png
+screenshot: 3-notes-in-draft.png
+3 preview annotation: 200x162 pixels for 100x80 CSS pixels; all four quadrants match
+3 both notes reached the model with 2 pictures
+screenshot: 4-waiting-for-user.png
+screenshot: 4-returned.png
+4 publish: agent click stopped with 0 posts, the user published once, the turn continued after control was returned
+clipboard: not read or written
