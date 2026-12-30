@@ -16,7 +16,7 @@ try {
     if (scenario !== 'missing') writeFileSync(join(root, 'renderer/index.html'), '<!doctype html><title>Startup fixture</title>')
     writeFileSync(join(root, 'bootstrap-preload.cjs'), scenario === 'preload' ? 'throw new Error("secret-fixture-content")' : '')
     const proc = Bun.spawn([electron, join(root, 'main.cjs')], {
-      env: { ...process.env, VITE_DEV_SERVER_URL: '', CRAFT_CONFIG_DIR: join(root, 'config'), STARTUP_FIXTURE_ROOT: root, STARTUP_FIXTURE_CASE: scenario, HOME: root, CRAFT_DISABLE_FILE_LOG: '1' },
+      env: { ...process.env, VITE_DEV_SERVER_URL: '', CRAFT_CONFIG_DIR: join(root, 'config'), STARTUP_FIXTURE_ROOT: root, STARTUP_FIXTURE_CASE: scenario, HOME: root, USERPROFILE: root, CRAFT_DISABLE_FILE_LOG: '1' },
       stdout: 'pipe', stderr: 'pipe',
     })
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
@@ -28,7 +28,7 @@ try {
     console.log(`PASS ${scenario}: one visible recovery, no unhandled rejection, redacted receipt`)
   }
   const relaunch = Bun.spawn([electron, join(root, 'main.cjs'), '--restore-config-backup=once.json'], {
-    env: { ...process.env, STARTUP_FIXTURE_ROOT: root, STARTUP_FIXTURE_CASE: 'relaunch', HOME: root },
+    env: { ...process.env, STARTUP_FIXTURE_ROOT: root, STARTUP_FIXTURE_CASE: 'relaunch', HOME: root, USERPROFILE: root },
     stdout: 'ignore', stderr: 'ignore',
   })
   const relaunchDeadline = setTimeout(() => relaunch.kill(), 10_000)
@@ -47,7 +47,7 @@ try {
     } }],
   })
   const missingModule = Bun.spawn([electron, join(root, 'module.cjs'), `--user-data-dir=${root}`], {
-    env: { ...process.env, CRAFT_HEADLESS: '1', HOME: root }, stdout: 'ignore', stderr: 'pipe',
+    env: { ...process.env, CRAFT_HEADLESS: '1', HOME: root, USERPROFILE: root }, stdout: 'ignore', stderr: 'pipe',
   })
   const moduleTimeout = setTimeout(() => missingModule.kill(), 20_000)
   const [moduleCode, moduleError] = await Promise.all([missingModule.exited, new Response(missingModule.stderr).text()])
