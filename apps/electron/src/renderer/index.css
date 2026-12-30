@@ -617,8 +617,9 @@ html[data-font="inter"] {
   }
 
   /* Dark mode: outline only, no blur glow
-     Uses uniform lightness (0.5) for consistent border visibility across all colors */
-  .dark .shadow-tinted {
+     Uses uniform lightness (0.5) for consistent border visibility across all colors
+     :where() keeps the specificity of the light rule, so a focus ring can still replace the shadow. */
+  :where(.dark) .shadow-tinted {
     box-shadow:
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,

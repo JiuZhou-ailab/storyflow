@@ -375,6 +375,15 @@ describe('app shell layout defaults', () => {
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 
+  it('lets a focus ring replace the tinted shadow in dark mode', () => {
+    // Both are box-shadows: a `.dark .shadow-tinted` selector would outrank the ring and hide it.
+    const sharedCssSource = readFileSync(new URL('../../../../../../../packages/ui/src/styles/index.css', import.meta.url), 'utf8')
+    for (const source of [rendererCssSource, sharedCssSource]) {
+      expect(source).toContain(':where(.dark) .shadow-tinted {')
+      expect(source).not.toMatch(/^\s*\.dark \.shadow-tinted/m)
+    }
+  })
+
   it('raises the composer above the page and menus above the composer in both themes', () => {
     // The share of background left in the mix with white: less means brighter, so higher.
     const share = (token: string) => [...rendererCssSource.matchAll(

@@ -410,8 +410,9 @@ html[data-font="inter"] {
       rgba(var(--shadow-color), calc(var(--shadow-blur-opacity) * 0.67)) 0px 6px 6px -3px;
   }
 
-  /* Dark mode: outline only, no blur glow, stronger border */
-  .dark .shadow-tinted {
+  /* Dark mode: outline only, no blur glow, stronger border
+     :where() keeps the specificity of the light rule, so a focus ring can still replace the shadow. */
+  :where(.dark) .shadow-tinted {
     box-shadow:
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,

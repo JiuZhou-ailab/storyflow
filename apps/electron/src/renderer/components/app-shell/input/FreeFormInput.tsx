@@ -124,9 +124,6 @@ import {
   type ModelMenuSeries,
 } from './free-form-input-behavior'
 
-/** Compact mode keeps only the bottom toolbar visible while a turn runs. */
-const COMPACT_COLLAPSED_HEIGHT = 44
-
 function stripPiPrefixForDisplay(value: string): string {
   return value.startsWith('pi/') ? value.slice(3) : value
 }
@@ -1273,13 +1270,16 @@ export function FreeFormInput({
   // height does not change when a turn ends, so the observer alone would leave
   // the collapsed height in place (#720).
   const contentHeightRef = React.useRef(0)
+  // Only the toolbar stays visible while collapsed. Its buttons are larger in narrow
+  // windows, so a fixed height would clip the Stop button there.
+  const toolbarRef = React.useRef<HTMLDivElement>(null)
   const reportHeight = React.useCallback(() => {
     if (!onHeightChange) return
     onHeightChange(resolveReportedHeight({
       compactMode,
       isProcessing,
       contentHeight: contentHeightRef.current,
-      collapsedHeight: COMPACT_COLLAPSED_HEIGHT,
+      collapsedHeight: toolbarRef.current?.offsetHeight ?? 0,
     }))
   }, [compactMode, isProcessing, onHeightChange])
 
@@ -2478,7 +2478,7 @@ export function FreeFormInput({
             sessionId={sessionId}
           />
 
-          <div className="flex min-w-0 items-center gap-1 px-2 py-2">
+          <div ref={toolbarRef} className="flex min-w-0 items-center gap-1 px-2 py-2">
           {/* Hidden file input for attach button (shared by compact and desktop) */}
           <input
             ref={fileInputRef}
@@ -2616,7 +2616,7 @@ export function FreeFormInput({
           )}
 
           {/* Right side: keep primary actions visible while truncating long model names. */}
-          <div className="flex min-w-0 max-w-[52%] items-center justify-end shrink-0">
+          <div className="ml-auto flex min-w-0 max-w-[52%] items-center justify-end shrink-0">
           {/* 5. Model Selector - Hidden in compact mode (EditPopover embedding) */}
           {!compactMode && (
           <DropdownMenu
