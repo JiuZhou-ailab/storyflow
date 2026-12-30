@@ -1195,7 +1195,7 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Manually notify the ConfigWatcher of a file change.
-   * Workaround for Bun's fs.watch on Linux not detecting atomic renames.
+   * Workaround for Bun's fs.watch not detecting atomic renames (Linux; macOS on Bun 1.3.14).
    */
   notifyConfigFileChange(workspaceRootPath: string, relativePath: string): void {
     const watcher = this.configWatchers.get(workspaceRootPath)

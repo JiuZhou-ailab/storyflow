@@ -2264,7 +2264,7 @@ export function FreeFormInput({
 
         {/* Bottom Row: Controls - wrapped in relative container for status slot overlay */}
         <div className="relative">
-          {/* Status slot overlay - escape interrupt (highest priority), browser status, etc. */}
+          {/* Status slot - escape interrupt overlay (highest priority), or a browser window status row */}
           <ToolbarStatusSlot
             showEscapeOverlay={isProcessing && showEscapeOverlay}
             sessionId={sessionId}

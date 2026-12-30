@@ -14,6 +14,8 @@ export type IslandFollowUpMode = 'edit' | 'view'
 export interface IslandFollowUpContentViewProps {
   id: string
   value: string
+  /** Makes the text read-only while the host saves it; Cancel stays available */
+  isSaving?: boolean
   onValueChange: (next: string) => void
   onCancel: () => void
   onSubmit: (value: string) => void
@@ -44,6 +46,7 @@ export interface IslandFollowUpContentViewProps {
 export function IslandFollowUpContentView({
   id,
   value,
+  isSaving = false,
   onValueChange,
   onCancel,
   onSubmit,
@@ -154,7 +157,8 @@ export function IslandFollowUpContentView({
           <textarea
             ref={textareaRef}
             value={value}
-            readOnly={isViewMode}
+            readOnly={isViewMode || isSaving}
+            aria-busy={isSaving || undefined}
             tabIndex={isViewMode ? -1 : 0}
             onChange={(event) => {
               if (isViewMode) return

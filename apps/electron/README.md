@@ -17,26 +17,22 @@ apps/electron/
 ├── src/
 │   ├── main/              # Electron main process
 │   │   ├── index.ts       # Window creation, app lifecycle
-│   │   ├── ipc.ts         # IPC handler registration
+│   │   ├── handlers/      # GUI RPC handlers and ipcMain registrars
 │   │   ├── menu.ts        # Application menu (File, Edit, View, Help)
-│   │   ├── sessions.ts    # Session management, CraftAgent integration
-│   │   ├── deep-link.ts   # Deep link URL parsing and handling
-│   │   ├── agent-service.ts # Agent listing, caching, auth checking
-│   │   └── sources-service.ts # Source and authentication service
+│   │   └── deep-link.ts   # Deep link URL parsing and handling
 │   ├── preload/           # Context bridge (main ↔ renderer)
-│   │   └── index.ts       # Exposes electronAPI to renderer
+│   │   └── bootstrap.ts   # Exposes electronAPI to renderer
 │   ├── renderer/          # React UI
 │   │   ├── App.tsx        # Main app, event handling
 │   │   ├── components/
-│   │   │   ├── chat/      # Chat UI (ChatInput, ChatDisplay)
+│   │   │   ├── app-shell/ # Chat, session list, and input UI
 │   │   │   ├── markdown/  # Markdown renderer with Shiki
 │   │   │   └── ui/        # shadcn/ui components (incl. source-avatar.tsx)
 │   │   ├── contexts/
 │   │   │   └── NavigationContext.tsx  # Type-safe routing and navigation
 │   │   ├── lib/
 │   │   │   └── navigate.ts  # Global navigate() function
-│   │   ├── hooks/
-│   │   │   └── useAgentState.ts  # Agent activation state machine
+│   │   ├── hooks/         # React hooks (theme, statuses, etc.)
 │   │   └── playground/    # Component development playground
 │   └── shared/
 │       ├── types.ts       # Shared TypeScript interfaces
@@ -148,7 +144,6 @@ DevTools opens automatically (configured in `index.ts`). Remove `mainWindow.webC
 - **Multi-file diff** - VS Code-style window for viewing all file changes in a turn
 - **Dynamic statuses** - Workspace-customizable session workflow states
 - **Theme system** - Cascading themes (app → workspace → agent)
-- **Agent state machine** - useAgentState hook manages activation flow
 - **Application menu** - Standard macOS/Windows menus with keyboard shortcuts
 - **Component playground** - Development tool for testing UI components in isolation
 - **Type-safe navigation** - Unified routing system for tabs, actions, and deep links
@@ -194,31 +189,28 @@ craftagents://action/new-chat
 craftagents://workspace/{id}/allSessions/session/abc123
 ```
 
-See `CLAUDE.md` for complete route reference.
+See [`src/shared/routes.ts`](src/shared/routes.ts) for the complete route reference.
 
 ## File Overview
+
+Entry points are listed below, relative to `src/`. For per-file details, see the README in each directory:
+
+- [`src/main/`](src/main/README.md) and [`src/main/handlers/`](src/main/handlers/README.md) - Main process and IPC/RPC registration
+- [`src/renderer/components/app-shell/input/`](src/renderer/components/app-shell/input/README.md) - Chat input
+- [`packages/server-core/`](../../packages/server-core/README.md) and its [`sessions/`](../../packages/server-core/src/sessions/README.md) - Host runtime and session management
 
 | File | Purpose |
 |------|---------|
 | `main/index.ts` | App entry, window creation |
-| `main/sessions.ts` | CraftAgent wrapper, event processing, source integration |
-| `main/ipc.ts` | IPC channel handlers (sessions, files, shell) |
 | `main/menu.ts` | Application menu (File, Edit, View, Help) |
 | `main/deep-link.ts` | Deep link URL parsing and handling |
-| `main/sources-service.ts` | Source loading and authentication service |
-| `preload/index.ts` | Context bridge API |
+| `preload/bootstrap.ts` | Context bridge API |
 | `renderer/App.tsx` | React root, state management |
 | `renderer/contexts/NavigationContext.tsx` | Type-safe routing and navigation handler |
 | `renderer/lib/navigate.ts` | Global navigate() function |
-| `renderer/hooks/useAgentState.ts` | Agent activation state machine (IPC-based) |
 | `renderer/hooks/useStatuses.ts` | Workspace status configuration |
 | `renderer/hooks/useTheme.ts` | Cascading theme resolution |
-| `renderer/components/chat/Chat.tsx` | Main chat layout with resizable panels |
-| `renderer/components/chat/ChatInput.tsx` | Message input with file attachments |
-| `renderer/components/chat/ChatDisplay.tsx` | Message list with markdown rendering |
 | `renderer/components/app-shell/input/structured/PermissionRequest.tsx` | Bash command approval UI |
-| `renderer/components/chat/SessionList.tsx` | Session sidebar with rename support |
-| `renderer/components/chat/AttachmentPreview.tsx` | File attachment bubbles |
 | `renderer/components/ui/source-avatar.tsx` | Unified source icon component |
 | `renderer/playground/` | Component development playground |
 | `shared/types.ts` | IPC channels, Message/Session/FileAttachment types |

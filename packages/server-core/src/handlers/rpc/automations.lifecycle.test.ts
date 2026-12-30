@@ -168,27 +168,33 @@ describe('Project Automation execution lifecycle', () => {
         manager.setupConfigWatcher(root, 'project-1');
         const restartedPrompt = matcher(manager)?.actions[0]?.prompt;
         const rawMatchers = () => JSON.parse(fs.readFileSync(configPath, 'utf-8')).automations.LabelAdd;
+        // Every saved mutation must reach the rules the Host is running, not only the file.
+        const hostRuns = async expected => {
+          const live = () => manager.automationSystems.get(root)?.getConfig()?.automations.LabelAdd ?? [];
+          for (let attempt = 0; attempt < 100 && !expected(live()); attempt += 1) await Bun.sleep(20);
+          return expected(live());
+        };
         const backfilledId = restartedPrompt ? rawMatchers()?.[0]?.id : undefined;
         let normal;
         try {
           if (backfilledId) {
             await invoke('SET_ENABLED', false);
-            const disabled = rawMatchers()[0].enabled === false;
+            const disabled = rawMatchers()[0].enabled === false
+              && await hostRuns(live => live[0]?.enabled === false);
             await invoke('SET_ENABLED', true);
-            const enabled = !Object.hasOwn(rawMatchers()[0], 'enabled');
+            const enabled = !Object.hasOwn(rawMatchers()[0], 'enabled')
+              && await hostRuns(live => live.length === 1 && live[0].enabled !== false);
             await invoke('DUPLICATE');
             const [first, copy] = rawMatchers();
+            const hostDuplicated = await hostRuns(live => live.length === 2 && live[1].id === copy.id);
             await invoke('DELETE');
-            // The Host must observe the final rename through its workspace watcher.
-            for (let attempt = 0; attempt < 100 && matcher(manager)?.id !== copy.id; attempt += 1) {
-              await Bun.sleep(20);
-            }
             normal = {
               disabled, enabled,
               copyName: copy.name,
               distinctId: first.id === backfilledId && first.id !== copy.id,
               keptCopy: rawMatchers().length === 1 && rawMatchers()[0].id === copy.id,
-              hostReloaded: matcher(manager)?.id === copy.id,
+              hostDuplicated,
+              hostDeleted: await hostRuns(live => live.length === 1 && live[0].id === copy.id),
             };
           }
         } finally {
@@ -214,7 +220,8 @@ describe('Project Automation execution lifecycle', () => {
           copyName: 'Original Copy',
           distinctId: true,
           keptCopy: true,
-          hostReloaded: true,
+          hostDuplicated: true,
+          hostDeleted: true,
         },
         modePreserved: true,
       })

@@ -30,13 +30,11 @@
     "@craft-agent/shared": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "jose": "^6.0.0",
-    "proper-lockfile": "4.1.2",
     "ws": "^8.23.1",
     "sharp": "0.35.5",
     "@earendil-works/pi-ai": "1.7.0"
   },
   "devDependencies": {
-    "@types/proper-lockfile": "4.1.4",
     "typescript": "^5.8.2",
     "@types/node": "^22.0.0"
   }

@@ -527,7 +527,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         }
         this.instances.set(instance.id, instance)
         this.followSelectedReturnPage(command.sessionId)
-        this.pendingSidebarSessions.delete(command.sessionId)
+        this.clearPendingSidebar(command.sessionId)
         this.resolveSidebarWaiters(command.sessionId, instance.id)
         if (instance.agentControl) this.reapplyAgentControlVisual(instance)
         this.emitStateChange(instance)
@@ -2106,11 +2106,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       boundSessionId: sessionId,
       ownerType: 'session',
       ownerSessionId: sessionId,
+      surface: 'sidebar',
       isVisible: true,
       agentControlActive: true,
       humanTakeoverActive: false,
       themeColor: null,
     })
+  }
+
+  /** Withdraw the stand-in page once it is replaced or given up; no later event would correct its AI control. */
+  private clearPendingSidebar(sessionId: string): void {
+    if (this.pendingSidebarSessions.delete(sessionId)) this.removedCallback?.(`sidebar-pending-${sessionId}`)
   }
 
   private resolveSidebarWaiters(sessionId: string, instanceId: string): void {
@@ -2134,7 +2140,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         timer: setTimeout(() => {
           const waiters = this.sidebarWaiters.get(sessionId)
           waiters?.delete(waiter)
-          if (waiters?.size === 0) this.sidebarWaiters.delete(sessionId)
+          if (waiters?.size === 0) {
+            this.sidebarWaiters.delete(sessionId)
+            this.clearPendingSidebar(sessionId)
+          }
           reject(new Error(setupI18n().t('browser.sidebarNotReady')))
         }, timeoutMs),
       }
@@ -2184,6 +2193,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   destroyForSession(sessionId: string): void {
+    this.pendingAgentControls.delete(sessionId)
+    this.clearPendingSidebar(sessionId)
     for (const [id, instance] of this.instances) {
       if (instance.boundSessionId === sessionId || (instance.guest && instance.ownerSessionId === sessionId)) {
         this.destroyInstance(id)
@@ -2193,6 +2204,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   async clearVisualsForSession(sessionId: string): Promise<void> {
     this.pendingAgentControls.delete(sessionId)
+    this.clearPendingSidebar(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId || instance.agentControl?.sessionId === sessionId) {
         instance.agentControl = null
@@ -3607,6 +3619,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       boundSessionId: instance.boundSessionId,
       ownerType: instance.ownerType,
       ownerSessionId: instance.ownerSessionId,
+      surface: instance.guest ? 'sidebar' : 'window',
       isVisible: instance.isVisible,
       agentControlActive: !!instance.agentControl?.active,
       humanTakeoverActive: instance.humanTakeover,
