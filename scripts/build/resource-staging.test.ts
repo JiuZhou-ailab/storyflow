@@ -3,7 +3,7 @@
 // pos: Guards the packaging contract consumed by backend runtime path resolution
 
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -11,6 +11,7 @@ import {
   getPiAgentServerBinaryName,
   getPiAgentServerCompileArgs,
 } from './pi-agent-server.ts';
+import { getLockedIntegrity } from './common.ts';
 import { resolveBuildTargetFromEnv, stageSubprocessResources } from './resource-staging.ts';
 
 const tempRoots: string[] = [];
@@ -34,6 +35,16 @@ afterEach(() => {
 });
 
 describe('Electron subprocess resource staging', () => {
+  test('cross-architecture ripgrep downloads are pinned by the real lockfile', () => {
+    const root = join(import.meta.dir, '../..');
+    const lock = readFileSync(join(root, 'bun.lock'), 'utf8');
+    const { version } = JSON.parse(readFileSync(join(root, 'node_modules/@vscode/ripgrep/package.json'), 'utf8'));
+    const hashes = ['arm64', 'x64'].map(arch => getLockedIntegrity(lock, `@vscode/ripgrep-darwin-${arch}`, version));
+    for (const hash of hashes) expect(hash).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+    expect(hashes[0]).not.toBe(hashes[1]);
+    expect(() => getLockedIntegrity(lock, '@vscode/ripgrep-darwin-arm64', '0.0.0')).toThrow('bun.lock has no sha512');
+  });
+
   test('resolves explicit release target from environment', () => {
     expect(resolveBuildTargetFromEnv({
       CRAFT_BUILD_PLATFORM: 'darwin',

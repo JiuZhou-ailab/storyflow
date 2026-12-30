@@ -19,7 +19,9 @@ Do not compare builds with different source, dependencies, architecture, signing
 public build settings. Keep the baseline output before the next build cleans `release/`.
 
 The inspector checks nonempty runtime assets, Bun/Pi multiplicity, product language
-mapping, forbidden files and target-specific binaries. It mounts DMGs read-only,
+mapping, forbidden files and target-specific binaries. On macOS it also reads every Mach-O
+header and rejects any binary that is not exactly the target architecture, so an arm64
+package built on Intel cannot carry host binaries. It mounts DMGs read-only,
 extracts ZIP/NSIS payloads into temporary directories, and compares every file's bytes, macOS executable bits
 and symlink target against the validated app. Temporary mounts/directories are removed.
 A malformed, empty, missing or different archive fails even in measurement mode.

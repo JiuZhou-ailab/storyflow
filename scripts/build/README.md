@@ -13,7 +13,7 @@ TypeScript build/dev entrypoints.
 - `desktop-trust-boundaries.test.ts` - guards desktop auth, telemetry, TLS, and production packaging boundaries.
 - `environment-contract.test.ts` - regression tests for env-var lifecycle boundaries.
 - `electron-package-size-config.test.ts` - tests real builder file selection and product locale coverage.
-- `package-artifact.ts` / `.test.ts` - checks final app/archive contents, hashes, component sizes and reviewed budgets before publication.
+- `package-artifact.ts` / `.test.ts` - checks final app/archive contents, Mach-O architectures, hashes, component sizes and reviewed budgets before publication.
 - `package-size-budgets.json` - per-target byte ceilings; unapproved entries fail release verification.
 - `attachment-package.isolated.ts` - bundled Office and PDF conversion, original bytes, and failure handling.
 
