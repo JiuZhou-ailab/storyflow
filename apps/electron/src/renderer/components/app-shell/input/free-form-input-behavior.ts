@@ -47,6 +47,25 @@ export interface ModelMenuOption {
   description?: string
   descriptionKey?: string
   pricing?: ModelPricing
+  contextWindow?: number
+  maxOutputTokens?: number
+}
+
+export interface ModelNameParts {
+  family: string
+  version: string
+}
+
+/** Split a display name into family and version when the series is its prefix. */
+export function splitModelName(series: string, name: string): ModelNameParts {
+  const family = series.trim()
+  const full = name.trim()
+  if (!family || !full) return { family: family || full, version: full }
+  const head = full.slice(0, family.length)
+  if (head.toLowerCase() !== family.toLowerCase()) return { family: family || full, version: full }
+  const version = full.slice(family.length).replace(/^[-\s·]+/, '')
+  if (!version) return { family: full, version: full }
+  return { family: head, version }
 }
 
 export interface ModelMenuSeries {

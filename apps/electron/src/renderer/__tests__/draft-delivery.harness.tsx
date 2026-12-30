@@ -482,9 +482,7 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     }
     const trigger = all<HTMLButtonElement>('form button').find(item => item.textContent?.includes('本地演示'))!
     trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    const group = await until('model group', () => all('[role=menuitem][aria-haspopup=menu]').find(el => el.textContent === 'alternative'))
-    group.click()
-    const item = await until('alternative', () => all('[role=menuitem]:not([data-disabled]):not([aria-haspopup])').find(el => el.textContent?.includes('alternative')))
+    const item = await until('alternative', () => all('[role=menuitemradio]:not([aria-disabled])').find(el => el.textContent?.includes('alternative')))
     item.click()
     await settle()
     const busy = trigger.disabled

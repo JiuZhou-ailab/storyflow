@@ -46,6 +46,21 @@ export const providerIcons = {
 
 export type ProviderIconKey = keyof typeof providerIcons
 
+const COLORED_PROVIDER_ICONS: ReadonlySet<ProviderIconKey> = new Set(['anthropic'])
+const monochromeIconUrls: ReadonlySet<string> = new Set(
+  (Object.keys(providerIcons) as ProviderIconKey[])
+    .filter(key => !COLORED_PROVIDER_ICONS.has(key))
+    .map(key => providerIcons[key]),
+)
+
+/**
+ * Whether an icon is plain black artwork. Icons render through <img>, where `currentColor`
+ * resolves to black, so these need inverting to stay visible on dark surfaces.
+ */
+export function isMonochromeProviderIcon(icon: string): boolean {
+  return monochromeIconUrls.has(icon)
+}
+
 /** Human-readable provider names */
 const providerDisplayNames: Record<string, string> = {
   anthropic: 'Anthropic',
