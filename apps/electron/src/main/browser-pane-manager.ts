@@ -537,7 +537,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         const url = instance.pageView.webContents.getURL()
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
-        // The page already opened here, so the generic ERR_FAILED (-2) means it was stopped in the new window.
+        // Stopping in the new window gives the generic ERR_FAILED (-2). Other causes are unlikely for a page already open here.
         await unlessCancelled(this.navigate(target, url), [-3, -2])
       } else if (command.type === 'takeover') {
         if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
