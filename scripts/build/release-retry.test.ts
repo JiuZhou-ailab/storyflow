@@ -2,7 +2,7 @@
 // output: Regression checks for arm64 allocation retries, the Intel fallback and release gating
 // pos: Exercise the actual workflow scripts without triggering a release
 
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,8 @@ type Job = {
 const { jobs } = yaml.load(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8')) as {
   jobs: Record<string, Job>;
 };
+// Each simulated run spawns the real step scripts; a loaded machine exceeds the 5s default.
+setDefaultTimeout(30_000);
 const tmp = mkdtempSync(join(tmpdir(), 'release-retry-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 const gate = jobs['check-packages'];
