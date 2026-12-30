@@ -375,6 +375,19 @@ describe('app shell layout defaults', () => {
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
   })
 
+  it('raises the composer above the page and menus above the composer in both themes', () => {
+    // The share of background left in the mix with white: less means brighter, so higher.
+    const share = (token: string) => [...rendererCssSource.matchAll(
+      new RegExp(`--${token}: color-mix\\(in oklab, var\\(--background\\) (\\d+)%, white\\)`, 'g'),
+    )].map(match => Number(match[1]))
+    const composer = share('composer')
+    const popover = share('popover')
+    expect(composer).toHaveLength(2)
+    expect(popover).toHaveLength(2)
+    popover.forEach((value, index) => expect(value).toBeLessThan(composer[index]!))
+    expect(rendererCssSource).toMatch(/\.popover-styled \{\s*background: var\(--popover\);/)
+  })
+
   it('hosts project files and right-edge directory inside the unified RightWorkspaceHost', () => {
     const hostStart = appShellSource.indexOf('<RightWorkspaceHost')
     const directoryColumnStart = workspaceDockSource.indexOf('<ResizableColumn')

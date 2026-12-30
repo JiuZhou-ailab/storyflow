@@ -163,7 +163,7 @@ export function FilterableSelectPopover<T>({
       />
 
       <div
-        className="fixed z-floating-menu overflow-hidden rounded-[12px] bg-background text-foreground shadow-modal-small"
+        className="fixed z-floating-menu overflow-hidden rounded-[12px] bg-popover text-foreground shadow-modal-small"
         style={{
           top: position.top - 8,
           left: position.left,

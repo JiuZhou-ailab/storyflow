@@ -2142,7 +2142,7 @@ export function ResponseCard({
       <>
         <div className={cn(
           "relative group/message",
-          isPlan && "bg-background shadow-minimal rounded-[12px] overflow-hidden"
+          isPlan && "mb-2 bg-background border border-foreground/[0.09] rounded-[12px] overflow-hidden"
         )}>
           {/* Plan header - only shown for plan variant */}
           {isPlan && (

@@ -318,7 +318,7 @@ export function SimpleDropdown({
             ref={menuRef}
             className={cn(
               'fixed z-50 min-w-[140px] p-1',
-              'bg-background rounded-[12px] shadow-strong border border-border/50',
+              'bg-popover rounded-[12px] shadow-strong border border-border/50',
               'animate-in fade-in-0 zoom-in-95 duration-100',
               className
             )}

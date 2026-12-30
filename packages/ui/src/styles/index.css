@@ -117,7 +117,7 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
+  --popover: color-mix(in oklab, var(--background) 20%, white);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.05);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -194,7 +194,7 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
+  --popover: color-mix(in oklab, var(--background) 91%, white);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.05);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -458,7 +458,7 @@ html[data-font="inter"] {
 
   /* Unified popover styling */
   .popover-styled {
-    background: var(--background);
+    background: var(--popover);
     color: var(--foreground);
     border-radius: 12px;
     border: none;

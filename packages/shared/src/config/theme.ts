@@ -211,10 +211,11 @@ export function themeToCSS(theme: ThemeOverrides, isDark: boolean = false): stri
   vars.push(`--paper: ${colors.paper || bg};`);
   vars.push(`--navigator: ${colors.navigator || bg};`);
   vars.push(`--input: ${colors.input || bg};`);
-  vars.push(`--popover: ${colors.popover || bg};`);
+  // Left unset, the stylesheet raises popovers above the theme's own background.
+  if (colors.popover) vars.push(`--popover: ${colors.popover};`);
   // popoverSolid: guaranteed 100% opaque for scenic mode popovers
-  // Falls back to popover, then background (should always be solid in scenic themes)
-  vars.push(`--popover-solid: ${colors.popoverSolid || colors.popover || bg};`);
+  const popoverSolid = colors.popoverSolid || colors.popover;
+  if (popoverSolid) vars.push(`--popover-solid: ${popoverSolid};`);
 
   // Theme mode (background image is set directly on document.documentElement.style
   // to avoid style sheet size limits with large data URLs)

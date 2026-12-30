@@ -68,7 +68,7 @@ export function UserQuestionRequest({
                   <TabsTrigger
                     key={`${index}:${question.question}`}
                     value={String(index)}
-                    className="h-8 max-w-[220px] gap-1.5 rounded-t-[6px] rounded-b-none border-b-2 border-transparent px-3 text-xs shadow-none data-[state=active]:border-info data-[state=active]:bg-background data-[state=active]:shadow-none"
+                    className="h-8 max-w-[220px] gap-1.5 rounded-t-[6px] rounded-b-none border-b-2 border-transparent px-3 text-xs shadow-none data-[state=active]:border-info data-[state=active]:bg-foreground/[0.05] data-[state=active]:shadow-none"
                   >
                     <span className="shrink-0 text-muted-foreground">{index + 1}</span>
                     <span className="truncate">{question.header || question.question}</span>
@@ -98,13 +98,14 @@ export function UserQuestionRequest({
                       key={option.label}
                       className={cn(
                         'flex cursor-pointer gap-2 rounded-md border px-3 py-2 text-xs transition-colors',
-                        checked ? 'border-info/50 bg-info/10' : 'border-border/50 bg-background hover:bg-muted/40',
+                        checked ? 'border-info/50 bg-info/10' : 'border-border/50 bg-foreground/[0.03] hover:bg-foreground/[0.06]',
                       )}
                     >
                       <input
                         type={question.multiSelect ? 'checkbox' : 'radio'}
                         name={question.question}
                         checked={checked}
+                        className="accent-info [.dark_&]:[color-scheme:dark]"
                         onChange={() => {
                           setCustom(current => ({ ...current, [question.question]: '' }))
                           setSelected(current => {
@@ -147,7 +148,7 @@ export function UserQuestionRequest({
                     })
                   }}
                   placeholder={t('chat.questionOther', '其他答案…')}
-                  className="h-8 rounded-md border border-border/50 bg-background px-3 text-xs outline-none focus:border-info/60"
+                  className="h-8 rounded-md border border-border/50 bg-foreground/[0.03] px-3 text-xs outline-none focus:border-info/60"
                 />
               </div>
             </fieldset>

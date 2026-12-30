@@ -95,8 +95,10 @@
   --foreground-rgb: 38, 36, 42;             /* RGB for shadow borders */
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
-  /* Composer: one step above the page in both themes. Opaque, so the page never shows through. */
+  /* Elevation: page < composer < popover, brighter as it rises, in both themes.
+     Opaque, so the page never shows through. */
   --composer: color-mix(in oklab, var(--background) 40%, white);
+  --popover: color-mix(in oklab, var(--background) 20%, white);
   --accent: oklch(0.62 0.13 293);           /* purple - brand, Auto mode */
   --accent-rgb: 104, 78, 133;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.75 0.16 70);              /* amber - warnings, Ask mode */
@@ -152,7 +154,6 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.06);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -240,6 +241,7 @@
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
   --composer: color-mix(in oklab, var(--background) 94%, white);
+  --popover: color-mix(in oklab, var(--background) 91%, white);
   --accent: oklch(0.65 0.22 293);            /* brighter purple in dark */
   --accent-rgb: 130, 75, 185;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.78 0.14 70);               /* amber */
@@ -282,7 +284,6 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.04);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -317,17 +318,6 @@ html[data-scenic][data-theme-override]::before {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
-}
-
-/* Theme Mismatch - Solid background when theme doesn't support current mode
-   e.g. dark-only theme in light mode. Uses foreground-10 for subtle contrast. */
-html[data-theme-mismatch]::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background: var(--foreground-10);
-  z-index: -1;
-  pointer-events: none;
 }
 
 /* Complement the native macOS shadow with one quiet inside edge so the
@@ -384,6 +374,13 @@ html.dark[data-scenic]::after {
    Panels with bg-background will become translucent glass */
 html[data-scenic] {
   --background: oklch(0.2 0.005 270 / 0.55);
+  /* Menus carry small text, so they stay opaque instead of showing the wallpaper through. */
+  --popover: var(--popover-solid, oklch(0.27 0.005 270));
+}
+
+/* Reversed text sits on a solid light fill; the translucent background color would grey it out. */
+html[data-scenic] :is(.text-background, .user-message-bubble) {
+  color: oklch(from var(--background) l c h / 1);
 }
 
 /* Inter Font - Opt-in via data-font="inter" attribute
@@ -660,11 +657,16 @@ html[data-font="inter"] {
      - Subtle theme-aware border
   ============================================================================= */
   .popover-styled {
-    background: var(--background);
+    background: var(--popover);
     color: var(--foreground);
     border-radius: 12px;
     border: 1px solid var(--border);
     box-shadow: var(--shadow-modal-small);
+  }
+
+  /* The raised dark surface costs secondary text about 0.8 of contrast; one step up restores it. */
+  .dark :is(.popover-styled, .bg-popover):not([data-slot="dialog-content"]) {
+    --muted-foreground: var(--foreground-60);
   }
 
   /* User text reverses the theme; embedded badges and code retain their own surfaces. */
@@ -737,12 +739,6 @@ html[data-scenic] .shadow-strong {
    Uses a much lighter overlay to let the blurred background image show through */
 html[data-scenic] .input-container {
   background: rgba(0, 0, 0, 0.15);
-}
-
-/* Scenic mode: Popovers get glass effect too */
-html[data-scenic] .popover-styled {
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
 }
 
 /* Scenic mode: Fullscreen overlay background gets glass effect

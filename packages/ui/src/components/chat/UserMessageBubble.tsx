@@ -503,7 +503,7 @@ export function UserMessageBubble({
           separate pill below — keeps the chat to one bubble per message
           while the chip and pulsing icon make the waiting state obvious
           (#616 follow-up). */}
-      <div className="flex w-full flex-col items-end gap-1">
+      <div className="flex w-full flex-col items-end">
         <div
           className={cn(
             "user-message-bubble max-w-[80%] bg-user-message-bubble rounded-[16px] break-words min-w-0 select-text [&_p]:m-0 [&_p]:leading-[22px]",
@@ -537,23 +537,15 @@ export function UserMessageBubble({
         <MessageActions className="justify-end">
           <CopyButton content={displayContent} />
           {onEdit && !showQueued && (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={onEdit}
-                    aria-label={t('chat.editAndRegenerate', 'Edit and regenerate')}
-                    className={MESSAGE_ACTION_BUTTON}
-                  >
-                    <PencilLine className="h-3.5 w-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {t('chat.editAndRegenerate', 'Edit and regenerate')}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={t('chat.editAndRegenerate', 'Edit and regenerate')}
+              title={t('chat.editAndRegenerate', 'Edit and regenerate')}
+              className={MESSAGE_ACTION_BUTTON}
+            >
+              <PencilLine className="h-3.5 w-3.5" />
+            </button>
           )}
         </MessageActions>
       </div>

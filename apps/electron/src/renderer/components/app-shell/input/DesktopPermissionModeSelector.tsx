@@ -77,7 +77,7 @@ export function DesktopPermissionModeSelector({
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-auto p-0 rounded-[12px] bg-background text-foreground shadow-modal-small"
+        className="w-auto p-0 rounded-[12px] bg-popover text-foreground shadow-modal-small"
         side="top"
         align="start"
         sideOffset={4}

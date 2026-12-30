@@ -50,6 +50,9 @@ test('collapses user message and reply actions without removing them', () => {
     expect(collapsed).toContain('opacity-0')
     expect(collapsed).toContain('group-hover/message:opacity-100')
     expect(collapsed).toContain('group-has-[:focus-visible]/message:opacity-100')
+    // Hidden buttons must not take clicks, and must take them again whenever they show.
+    expect(collapsed).toContain('pointer-events-none')
+    for (const [, reveal] of collapsed.matchAll(/(\S+):opacity-100/g)) expect(collapsed).toContain(`${reveal}:pointer-events-auto`)
     expect(collapsed).toContain('<button')
   }
 })

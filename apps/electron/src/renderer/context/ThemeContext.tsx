@@ -318,20 +318,6 @@ export function ThemeProvider({
     root.classList.remove('light', 'dark')
     root.classList.add(effectiveMode)
 
-    // Handle themeMismatch - set solid background when:
-    // 1. Theme doesn't support current mode (e.g., dark-only Dracula in light mode), OR
-    // 2. Resolved mode differs from system preference (vibrancy mismatch)
-    const supportedModes = presetTheme?.supportedModes
-    const currentMode = isDarkFromMode ? 'dark' : 'light'
-    const themeModeUnsupported = supportedModes && supportedModes.length > 0 && !supportedModes.includes(currentMode)
-    const vibrancyMismatch = resolvedMode !== systemPreference
-
-    if (themeModeUnsupported || vibrancyMismatch) {
-      root.dataset.themeMismatch = 'true'
-    } else {
-      delete root.dataset.themeMismatch
-    }
-
     // Set scenic mode data attribute for CSS targeting
     if (isScenic) {
       root.dataset.scenic = 'true'
@@ -343,7 +329,7 @@ export function ThemeProvider({
       root.style.removeProperty('--background-image')
     }
 
-  }, [presetTheme, resolvedMode, systemPreference, isScenic, resolvedTheme, isDarkFromMode])
+  }, [presetTheme, resolvedMode, isScenic, resolvedTheme])
 
   // Inject CSS variables
   useEffect(() => {

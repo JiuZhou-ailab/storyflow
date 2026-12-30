@@ -50,7 +50,7 @@ export const CHAT_LAYOUT = {
   messageSpacing: 'space-y-2.5',
 
   /** Space above user messages only: a prompt sits closer to its reply than to the previous turn */
-  userMessagePadding: 'pt-6',
+  userMessagePadding: 'pt-4',
 
   /** Bottom branding area padding */
   brandingPadding: 'pt-16 pb-24',
