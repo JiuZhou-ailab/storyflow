@@ -835,6 +835,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance
   }
 
+  /** For native clicks, drags and keys, which only reach a page once it has been drawn. */
+  private async readyForInput(id: string): Promise<BrowserInstance> {
+    const { humanTakeover, agentControl } = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
+    await instance.cdp.waitForFirstPaint()
+    // The page's guard only stops the agent. Input sent after the user took over or stopped
+    // the agent would pass as the user's own, so drop it here.
+    const takenOver = instance.humanTakeover && !humanTakeover
+    const stopped = agentControl?.active && !instance.agentControl?.active
+    if (takenOver || stopped) throw new Error(setupI18n().t('browser.takeoverPaused'))
+    return instance
+  }
+
   async handleEmptyStateLaunchFromRenderer(
     senderWebContentsId: number,
     payload: BrowserEmptyStateLaunchPayload,
@@ -1096,7 +1109,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async clickAtCoordinates(id: string, x: number, y: number): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       await instance.cdp.clickAtCoordinates(x, y)
@@ -1116,7 +1129,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async drag(id: string, x1: number, y1: number, x2: number, y2: number): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       await instance.cdp.drag(x1, y1, x2, y2)
@@ -1170,7 +1183,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     ref: string,
     options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }
   ): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       const geometry = await instance.cdp.clickElement(ref)
@@ -1838,7 +1851,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async sendKey(id: string, args: BrowserKeyArgs): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     const key = args.key?.trim()
     if (!key) throw new Error('browser_key requires key')

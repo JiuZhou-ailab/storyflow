@@ -95,6 +95,8 @@ function summarizeTopCounts(map: Map<string, number>, maxEntries = 8): string {
 }
 
 const CDP_IDLE_DETACH_MS = 5_000
+/** Covers a slow first frame. A page that draws nothing itself waits this long once. */
+const FIRST_PAINT_TIMEOUT_MS = 5_000
 
 export class BrowserCDP {
   private webContents: WebContents
@@ -108,6 +110,8 @@ export class BrowserCDP {
   // Stable mapping for backend DOM nodes across snapshots.
   private backendNodeRefMap: Map<number, string> = new Map()
   private nextRefCounter = 0
+  /** Start time of a visible page that never reported a paint, so only its first input waits. */
+  private unpaintedPage: number | null = null
 
   constructor(webContents: WebContents) {
     this.webContents = webContents
@@ -670,6 +674,39 @@ export class BrowserCDP {
   // ---------------------------------------------------------------------------
   // Native Mouse Input (uses webContents.sendInputEvent for trusted events)
   // ---------------------------------------------------------------------------
+
+  /**
+   * Wait until the page can receive native input. Until a page is first drawn, Chromium drops
+   * clicks and keys without an error, so that nobody presses what they cannot see yet.
+   * `--allow-pre-commit-input` would lift that for the user as well, so wait instead.
+   */
+  async waitForFirstPaint(timeoutMs = FIRST_PAINT_TIMEOUT_MS): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
+        expression: `({
+          painted: performance.getEntriesByType('paint').length > 0,
+          visible: document.visibilityState === 'visible',
+          startedAt: performance.timeOrigin,
+        })`,
+        returnByValue: true,
+      })
+      // A page that replaced these globals cannot be asked, so do not hold its input back.
+      if (exceptionDetails) return
+      const { painted, visible, startedAt } = result.value
+      if (painted || startedAt === this.unpaintedPage) return
+      if (Date.now() >= deadline) {
+        if (!visible) {
+          throw new Error('This page has not been drawn yet, so it would ignore the input. Use "open" to show the browser, then retry.')
+        }
+        // A page that is blank or only holds a frame reports no paint, yet does receive input.
+        mainLog.warn(`[browser-cdp] no first paint after ${timeoutMs}ms, sending input anyway`)
+        this.unpaintedPage = startedAt
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
 
   /**
    * Generate a series of intermediate points between two coordinates.
