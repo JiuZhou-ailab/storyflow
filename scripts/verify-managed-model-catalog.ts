@@ -106,6 +106,28 @@ if (import.meta.main) {
   if (typeof modelCanaryAccessToken !== 'string' || !modelCanaryAccessToken) {
     throw new Error('Missing release model canary capability. Deploy the updated managed auth services before verification.')
   }
+  // TEMPORARY (#701): sample the fixed non-streaming Gemini probe at two budgets. Removed before review.
+  // Prints finish reasons and token counts only; never the body, text or credentials.
+  for (const [maxOutputTokens, samples] of [[64, 15], [4096, 5]] as const) {
+    for (let sample = 1; sample <= samples; sample++) {
+      const probe = await fetch('https://storyflow-model.zjding.com/v1beta/models/gemini-3.8-flash:generateContent', {
+        method: 'POST',
+        headers: { 'x-goog-api-key': modelCanaryAccessToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+          generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: 'low' } },
+        }),
+        signal: AbortSignal.timeout(60_000),
+      }).catch(() => undefined)
+      const body = probe?.ok ? await probe.json().catch(() => undefined) as any : undefined
+      const candidate = body?.candidates?.[0]
+      const reason = /^[A-Z_]{1,40}$/.test(candidate?.finishReason ?? '') ? candidate.finishReason : 'unknown'
+      const count = (key: string) => Number.isSafeInteger(body?.usageMetadata?.[key]) ? body.usageMetadata[key] : 'n/a'
+      const text = Boolean(candidate?.content?.parts?.some((part: any) => typeof part?.text === 'string' && !part.thought && part.text.trim()))
+      console.log(`[#701 probe] budget=${maxOutputTokens} #${sample} http=${probe?.status ?? 'network'} finishReason=${reason} text=${text}`
+        + ` thoughts=${count('thoughtsTokenCount')} candidates=${count('candidatesTokenCount')} prompt=${count('promptTokenCount')} total=${count('totalTokenCount')}`)
+    }
+  }
   const { verifyManagedModelsLive } = await import('./verify-managed-models-live')
   await verifyManagedModelsLive({
     catalogToken: modelAccessToken,
