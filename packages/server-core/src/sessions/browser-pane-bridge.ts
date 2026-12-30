@@ -34,9 +34,9 @@ export function wireBrowserPaneTools(
     }
   }
 
-  const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean }): Promise<string> => {
+  const resolveSessionBrowserInstance = async (toolName: string, options?: { show?: boolean; opening?: boolean }): Promise<string> => {
     assertBrowserControlAvailable()
-    const instanceId = await bpm.waitForSessionInstance(sid)
+    const instanceId = await bpm.waitForSessionInstance(sid, { opening: options?.opening })
     assertBrowserControlAvailable()
     if (options?.show) bpm.focus(instanceId)
     const info = bpm.getInstance(instanceId)
@@ -94,7 +94,7 @@ export function wireBrowserPaneTools(
   mergeSessionScopedToolCallbacks(sid, {
     browserPaneFns: {
       openPanel: async (options) => {
-        const instanceId = await resolveSessionBrowserInstance('browser_open')
+        const instanceId = await resolveSessionBrowserInstance('browser_open', { opening: true })
         if (!options?.background) bpm.focus(instanceId)
         const info = bpm.getInstance(instanceId)
         getSessionLog().info(`[browser-pane] route decision: browser_open session=${sid} instance=${instanceId} background=${options?.background ?? false} ownerType=${info?.ownerType ?? 'unknown'} ownerSessionId=${info?.ownerSessionId ?? 'none'} visible=${info?.isVisible ?? false}`)
@@ -295,6 +295,8 @@ export function wireBrowserPaneTools(
           }
         }
 
+        // Let go first: a window that closes while AI holds it counts as closed by the user.
+        bpm.unbindSession(resolution.target.id)
         bpm.destroyInstance(resolution.target.id)
         getSessionLog().info(`[browser-pane] lifecycle close session=${sid} requested=${requestedInstanceId ?? 'auto'} resolved=${resolution.target.id} result=closed`)
 

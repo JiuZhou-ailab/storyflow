@@ -138,7 +138,7 @@ try {
     })
   }
   await check('other hosts still default to https', async () => {
-    // Read the address the page requests: navigate() can settle early while the previous page is still loading.
+    // Read the address the page requests: this host never answers, so the page does not get there.
     const web = await attach(`[::1]:${port}/preview`)
     const requested: string[] = []
     live.cdp.on('Network.requestWillBeSent', (event, sid) => {

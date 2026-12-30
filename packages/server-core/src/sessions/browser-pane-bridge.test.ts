@@ -65,6 +65,35 @@ describe('browser pane turn and window rules', () => {
     await fns().focusWindow('browser-2')
     expect(calls).toEqual(['clear', 'unbind', 'bind browser-2', 'control', 'focus browser-2'])
   })
+
+  it('lets go of a window before closing it, so that it does not count as closed by the user', async () => {
+    const calls: string[] = []
+    const bpm: any = {
+      isHumanTakeoverActive: () => false,
+      listInstances: () => [{ id: 'browser-1', boundSessionId: sessionId }],
+      unbindSession: (id: string) => calls.push(`unbind ${id}`),
+      destroyInstance: (id: string) => calls.push(`destroy ${id}`),
+    }
+    wireBrowserPaneTools(bpm, { id: sessionId } as any)
+    expect((await fns().closeWindow()).action).toBe('closed')
+    expect(calls).toEqual(['unbind browser-1', 'destroy browser-1'])
+  })
+
+  it('moves on from a window the user closed only when AI opens a page', async () => {
+    const opening: unknown[] = []
+    const bpm: any = {
+      isHumanTakeoverActive: () => false,
+      waitForSessionInstance: async (_id: string, options?: { opening?: boolean }) => { opening.push(options?.opening ?? false); return 'sidebar-1' },
+      getInstance: () => undefined,
+      getAccessibilitySnapshot: async () => ({ url: '', title: '', nodes: [] }),
+      navigate: async (_id: string, url: string) => ({ url, title: '' }),
+    }
+    wireBrowserPaneTools(bpm, { id: sessionId } as any)
+    await fns().snapshot()
+    await fns().navigate('https://example.com')
+    await fns().openPanel({ background: true })
+    expect(opening).toEqual([false, false, true])
+  })
 })
 
 describe('browser pane diagnostics policy', () => {

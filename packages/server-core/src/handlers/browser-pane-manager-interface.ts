@@ -179,8 +179,11 @@ export interface IBrowserPaneManager {
   setTakeoverReturnPending(sessionId: string, pending: boolean): void
   /** Whether browser automation is currently paused for user takeover. */
   isHumanTakeoverActive(sessionId: string): boolean
-  /** The page browser tools act on: the separate window AI switched to, or the sidebar page once it is mounted. */
-  waitForSessionInstance(sessionId: string, timeoutMs?: number): Promise<string>
+  /**
+   * The page browser tools act on: the separate window AI switched to, or the sidebar page once it is mounted.
+   * Rejects when that window was closed under AI. Once AI has seen that, a call with `opening` moves on to the sidebar.
+   */
+  waitForSessionInstance(sessionId: string, options?: { opening?: boolean; timeoutMs?: number }): Promise<string>
 
   // -- Instance management -------------------------------------------------
 
@@ -198,6 +201,9 @@ export interface IBrowserPaneManager {
 
   /** Bind a browser instance to a session */
   bindSession(id: string, sessionId: string): void
+
+  /** Let go of a browser instance; it stays open */
+  unbindSession(id: string): void
 
   /** Focus a browser instance window */
   focus(id: string): void
