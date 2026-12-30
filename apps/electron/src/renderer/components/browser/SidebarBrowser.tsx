@@ -105,6 +105,9 @@ function GuestPage(props: PageProps) {
   const latest = useRef(props)
   latest.current = props
   const guest = () => view.current as Electron.WebviewTag
+  // Bumped by every open and by stop, so an earlier command cannot report a load the user moved on from.
+  // Electron rejects a load stopped before commit with the generic ERR_FAILED (-2), not ERR_ABORTED.
+  const openAttempt = useRef(0)
 
   useEffect(() => {
     const wc = guest()
@@ -127,11 +130,14 @@ function GuestPage(props: PageProps) {
       setState({ url, loading: wc.isLoading(), canGoBack: wc.canGoBack(), canGoForward: wc.canGoForward() })
     }
     const failed = (event: Event) => {
-      const detail = event as Event & { errorCode?: number; errorDescription?: string }
-      const reason = detail.errorDescription?.trim()
-      setError(reason
-        ? `${reason}${detail.errorCode !== undefined ? ` (${detail.errorCode})` : ''}`
-        : t('browser.loadFailed', '无法加载此网页'))
+      const detail = event as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean }
+      // Embedded frames fail on their own; ERR_ABORTED (-3) means stopped or replaced by another load.
+      if (detail.isMainFrame && detail.errorCode !== -3) {
+        const reason = detail.errorDescription?.trim()
+        setError(reason
+          ? `${reason}${detail.errorCode !== undefined ? ` (${detail.errorCode})` : ''}`
+          : t('browser.loadFailed', '无法加载此网页'))
+      }
       update()
     }
     const started = () => {
@@ -161,11 +167,7 @@ function GuestPage(props: PageProps) {
 
   useEffect(() => {
     if (!id) return
-    if (initialUrl !== 'about:blank') {
-      void window.sidebarBrowser.command(id, { type: 'navigate', url: initialUrl }).catch(error => {
-        setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
-      })
-    }
+    if (initialUrl !== 'about:blank') command({ type: 'navigate', url: initialUrl })
     return window.sidebarBrowser.subscribe((target, event) => {
       if (target !== id) return
       switch (event.type) {
@@ -181,9 +183,11 @@ function GuestPage(props: PageProps) {
 
   function command(action: SidebarCommand) {
     if (!id) return
+    if (action.type === 'navigate') openAttempt.current++
+    const attempt = openAttempt.current
     setError(null)
     void window.sidebarBrowser.command(id, action).catch(error => {
-      setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
+      if (attempt === openAttempt.current) setError(error instanceof Error ? error.message : t('browser.loadFailed', '无法加载此网页'))
     })
   }
 
@@ -203,7 +207,10 @@ function GuestPage(props: PageProps) {
       )}
       <fieldset hidden={!shown} disabled={(controlled && !humanTakeover) || !id} className="min-w-0">
         <BrowserControls compact {...state} onNavigate={url => command({ type: 'navigate', url })}
-          onReload={() => guest().reload()} onStop={() => guest().stop()}
+          onReload={() => guest().reload()} onStop={() => {
+            openAttempt.current++
+            guest().stop()
+          }}
           onGoBack={() => guest().goBack()} onGoForward={() => guest().goForward()}
           trailingContent={
             <button type="button" title={t('sessionMenu.openInNewWindow')} onClick={() => command({ type: 'detach' })}
