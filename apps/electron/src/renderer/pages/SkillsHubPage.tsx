@@ -406,10 +406,10 @@ function SkillsList({ position, onOpenInstalled }: {
           className="mt-6"
         >
           <TabsList className="h-9 rounded-md bg-foreground/[0.04] p-0.5">
-            <TabsTrigger value="discover" className="h-8 rounded-[5px] px-4 text-sm">
+            <TabsTrigger value="discover" className="h-8 rounded-[6px] px-4 text-sm">
               {t('skillsHub.discover', '发现')}
             </TabsTrigger>
-            <TabsTrigger value="installed" className="h-8 rounded-[5px] px-4 text-sm">
+            <TabsTrigger value="installed" className="h-8 rounded-[6px] px-4 text-sm">
               {t('skillsHub.installed', '已安装')}
               <span className="ml-1.5 text-xs tabular-nums text-muted-foreground">{skills.length}</span>
             </TabsTrigger>
@@ -561,7 +561,7 @@ function SkillsList({ position, onOpenInstalled }: {
                   aria-pressed={catalogView === view}
                   onClick={() => setCatalogView(view)}
                   className={cn(
-                    'rounded-[5px] px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'rounded-[6px] px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     catalogView === view
                       ? 'bg-background text-foreground shadow-minimal'
                       : 'text-muted-foreground hover:text-foreground',

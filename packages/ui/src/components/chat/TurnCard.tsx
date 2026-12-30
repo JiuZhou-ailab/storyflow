@@ -22,8 +22,6 @@ import {
   Circle,
   MessageCircleDashed,
   ArrowUpRight,
-  Copy,
-  Check,
   Maximize2,
   ListTodo,
   Pencil,
@@ -88,7 +86,9 @@ import {
   type UpdateAnnotationHandler,
 } from '../annotations/use-annotation-save'
 import { DocumentFormattedMarkdownOverlay } from '../overlay'
+import { CopyButton } from '../overlay/CopyButton'
 import { AcceptPlanDropdown } from './AcceptPlanDropdown'
+import { MESSAGE_ACTION_BUTTON, MessageActions } from './MessageActions'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -853,7 +853,7 @@ function ActivityRow({ activity, isTurnActive, onOpenDetails, isLastChild, sessi
                 }
               }}
               className={cn(
-                "p-0.5 rounded-[3px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
+                "p-0.5 rounded-[4px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
                 "hover:bg-muted/80 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               )}
             >
@@ -1107,7 +1107,7 @@ function ActivityRow({ activity, isTurnActive, onOpenDetails, isLastChild, sessi
               }
             }}
             className={cn(
-              "p-0.5 rounded-[3px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
+              "p-0.5 rounded-[4px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
               "hover:bg-muted/80 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             )}
           >
@@ -1247,7 +1247,7 @@ function ActivityGroupRow({ group, isTurnActive, expandedGroups: externalExpande
               }
             }}
             className={cn(
-              "p-0.5 rounded-[3px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
+              "p-0.5 rounded-[4px] opacity-0 group-hover/row:opacity-100 transition-opacity shrink-0",
               "hover:bg-muted/80 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             )}
           >
@@ -1367,16 +1367,12 @@ function TurnUsageTooltip({ metrics }: { metrics: TurnMetrics }) {
           type="button"
           aria-label={t('chat.turnUsage.title')}
           data-search-exclude="true"
-          className={cn(
-            "p-1 rounded-[4px] transition-colors select-none",
-            "text-muted-foreground hover:text-foreground hover:bg-foreground/5",
-            "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          )}
+          className={MESSAGE_ACTION_BUTTON}
         >
-          <Gauge className={SIZE_CONFIG.iconSize} />
+          <Gauge className="h-3.5 w-3.5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" align="end" sideOffset={6} className="min-w-52 px-3 py-2">
+      <TooltipContent side="top" align="start" sideOffset={6} className="min-w-52 px-3 py-2">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[11px] leading-4 tabular-nums">
           <dt className="text-muted-foreground">{t('chat.turnUsage.elapsed')}</dt>
           <dd className="text-right text-foreground">{formatDuration(metrics.durationMs)}</dd>
@@ -1425,18 +1421,13 @@ function BranchDropdown({ onBranch }: BranchDropdownProps) {
           type="button"
           aria-label={t('chat.branchOptions')}
           title={t('chat.branch')}
-          className={cn(
-            "p-1 rounded-[4px] transition-colors select-none",
-            "text-muted-foreground hover:text-foreground hover:bg-foreground/5",
-            "data-[state=open]:text-foreground data-[state=open]:bg-foreground/5",
-            "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          )}
+          className={MESSAGE_ACTION_BUTTON}
         >
-          <GitBranch className={SIZE_CONFIG.iconSize} />
+          <GitBranch className="h-3.5 w-3.5" />
         </button>
       </DropdownMenuTrigger>
 
-      <StyledDropdownMenuContent align="end" minWidth="min-w-64" sideOffset={6}>
+      <StyledDropdownMenuContent align="start" minWidth="min-w-64" sideOffset={6}>
         <StyledDropdownMenuItem onClick={handleBranchClick} className="items-start py-2">
           <div className="flex flex-col gap-0.5">
             <span className="text-[13px] leading-tight">{t('chat.branchFromThisMessage')}</span>
@@ -1507,8 +1498,6 @@ export function ResponseCard({
   // Throttled content for display - updates every CONTENT_THROTTLE_MS during streaming
   const [displayedText, setDisplayedText] = useState(text)
   const lastUpdateRef = useRef(Date.now())
-  // Copy to clipboard state
-  const [copied, setCopied] = useState(false)
   // Fullscreen state
   const [isFullscreen, setIsFullscreen] = useState(false)
   // Dark mode detection - plan scroll fade only shown in dark mode
@@ -1610,16 +1599,6 @@ export function ResponseCard({
     anchor: activeMenuAnchor,
     sourceKey: selectionMenuSourceKey,
   })
-
-  const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
-      console.error('Failed to copy:', err)
-    }
-  }, [text])
 
   const renderedAnnotations = useMemo(() => {
     const persisted = annotations ?? []
@@ -2157,30 +2136,14 @@ export function ResponseCard({
   // Completed responses render inline; plans remain framed, bounded artifacts.
   if (isCompleted || variant === 'plan') {
     const isPlan = variant === 'plan'
+    const canAcceptPlan = isPlan && showAcceptPlan && isLastResponse && onAccept && onAcceptWithCompact
 
     return (
       <>
         <div className={cn(
-          "relative group",
-          isPlan && "bg-background shadow-minimal rounded-[8px] overflow-hidden"
+          "relative group/message",
+          isPlan && "bg-background shadow-minimal rounded-[12px] overflow-hidden"
         )}>
-          {/* Fullscreen button - desktop only; compact mode keeps message chrome minimal */}
-          {!compactMode && (
-          <button
-            onClick={() => setIsFullscreen(true)}
-            className={cn(
-              "absolute top-2 right-2 p-1 rounded-[6px] transition-all z-10 select-none",
-              "opacity-0 group-hover:opacity-100",
-              "bg-background shadow-minimal",
-              "text-muted-foreground/50 hover:text-foreground",
-              "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:opacity-100"
-            )}
-            title={t('common.viewFullscreen')}
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-          )}
-
           {/* Plan header - only shown for plan variant */}
           {isPlan && (
             <div
@@ -2201,8 +2164,8 @@ export function ResponseCard({
             onMouseDown={handleSelectionPointerDown}
             onMouseUp={handleTextSelection}
             className={cn(
-              "pl-[22px] pr-[16px] py-3 text-sm",
-              isPlan && "overflow-y-auto scrollbar-hover"
+              "pl-[22px] pr-4 text-[14px] leading-[22px]",
+              isPlan ? "py-3 overflow-y-auto scrollbar-hover" : "pt-2 pb-1"
             )}
             style={isPlan ? {
               maxHeight: PLAN_MAX_HEIGHT,
@@ -2229,62 +2192,31 @@ export function ResponseCard({
           )}
           {/* Footer with actions - hidden in compact mode */}
           {!compactMode && (
-            <div className={cn(
-              "flex items-center justify-between",
-              isPlan
-                ? "pl-4 pr-2.5 py-2 border-t border-border/30 bg-muted/20"
-                : "pl-[22px] pr-2.5 pt-1 pb-2",
-              SIZE_CONFIG.fontSize
-            )}>
-              {/* Left side - Copy and annotation hint */}
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={handleCopy}
-                  className={cn(
-                    "turn-action-btn flex items-center gap-1.5 transition-colors select-none",
-                    copied ? "text-success" : "text-muted-foreground hover:text-foreground",
-                    "focus:outline-none focus-visible:underline"
-                  )}
-                >
-                  {copied ? (
-                    <>
-                      <Check className={SIZE_CONFIG.iconSize} />
-                      <span>{t("common.copied")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className={SIZE_CONFIG.iconSize} />
-                      <span>{t("common.copy")}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {/* Right side */}
-              <div className="flex items-center gap-3">
-                {/* Accept Plan dropdown (plan variant only, last response) */}
-                {isPlan && showAcceptPlan && onAccept && onAcceptWithCompact && (
-                  <div
-                    className={cn(
-                      "flex items-center gap-3 transition-all duration-200",
-                      isLastResponse
-                        ? "opacity-100 translate-x-0"
-                        : "opacity-0 translate-x-2 pointer-events-none"
-                    )}
-                  >
-                    <AcceptPlanDropdown
-                      onAccept={onAccept}
-                      onAcceptWithCompact={onAcceptWithCompact}
-                      acceptLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.acceptPlan')}
-                      acceptOptionLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.accept')}
-                    />
-                  </div>
-                )}
-                {model && <span className="text-xs text-muted-foreground">{model}</span>}
-                {metrics && <TurnUsageTooltip metrics={metrics} />}
-                {onBranch && <BranchDropdown onBranch={onBranch} />}
-              </div>
-            </div>
+            // pl puts the first icon, not its hit area, on the text edge
+            <MessageActions
+              className={cn("pl-[15px] pr-4 pb-1", canAcceptPlan && "py-2 pr-2.5 border-t border-border/30 bg-muted/20")}
+              pinned={canAcceptPlan && (
+                <AcceptPlanDropdown
+                  onAccept={onAccept}
+                  onAcceptWithCompact={onAcceptWithCompact}
+                  acceptLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.acceptPlan')}
+                  acceptOptionLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.accept')}
+                />
+              )}
+            >
+              <CopyButton content={text} />
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(true)}
+                title={t('common.viewFullscreen')}
+                className={MESSAGE_ACTION_BUTTON}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+              {onBranch && <BranchDropdown onBranch={onBranch} />}
+              {metrics && <TurnUsageTooltip metrics={metrics} />}
+              {model && <span className="ml-1.5 truncate text-xs text-muted-foreground">{model}</span>}
+            </MessageActions>
           )}
         </div>
 
@@ -2314,14 +2246,14 @@ export function ResponseCard({
   // Streaming responses use the same inline surface as their completed state.
   return (
     <>
-      <div className="relative group">
+      <div className="relative">
         {/* Content area - uses displayedText (throttled) for performance */}
         <div
           ref={contentRef}
           data-search-root="response"
           onMouseDown={handleSelectionPointerDown}
           onMouseUp={handleTextSelection}
-          className="pl-[22px] pr-4 py-3 text-sm"
+          className="pl-[22px] pr-4 pt-2 pb-1 text-[14px] leading-[22px]"
         >
           <div ref={contentLayerRef} className="relative">
             <Markdown
@@ -2337,8 +2269,8 @@ export function ResponseCard({
 
         {/* Footer - hidden in compact mode */}
         {!compactMode && (
-          <div className={cn("pl-[22px] pr-4 pt-1 pb-2 flex items-center", SIZE_CONFIG.fontSize)}>
-            <div className="flex items-center gap-2 text-muted-foreground">
+          <div className={cn("pl-[22px] pr-4 pb-1 flex items-center", SIZE_CONFIG.fontSize)}>
+            <div className="flex h-7 items-center gap-2 text-muted-foreground">
               <Spinner className={SIZE_CONFIG.spinnerSize} />
               <span>Streaming...</span>
             </div>

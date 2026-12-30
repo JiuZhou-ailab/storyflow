@@ -184,7 +184,7 @@ export function PromptTableOfContents({
                 data-toc-item-index={index}
                 data-toc-active={active ? '' : undefined}
                 className={cn(
-                  'group/toc-tick flex h-[9px] w-6 shrink-0 items-center justify-center rounded-[3px] outline-none',
+                  'group/toc-tick flex h-[9px] w-6 shrink-0 items-center justify-center rounded-[4px] outline-none',
                   'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
                 )}
                 onClick={() => select(index)}

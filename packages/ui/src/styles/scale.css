@@ -1,0 +1,40 @@
+/* =============================================================================
+   INTERFACE SCALE (#730) — imported by every app stylesheet
+
+   Radius, by control height; a container's radius = its items' radius + padding:
+     4 badges · 6 small icon buttons · 8 buttons, fields, menu items
+     12 menus, cards · 16 bubbles, dialogs · 20 composer · full circles, pills
+   Text: 14/22 messages and composer · 13/20 interface · 12/16 supporting text
+   Weight: regular by default · medium for titles and the current item · semibold for page titles
+   Icons: 1.25px lines at every size; muted by default, foreground on hover
+
+   Radii and the two interface sizes are in px because the root font size is 15px,
+   where the rem defaults land on fractions (5.6, 7.5, 11.25, 13.1).
+============================================================================= */
+
+@theme inline {
+  --radius: 4px;
+  --radius-xs: 4px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+}
+
+@layer base {
+  /* Lucide and hand-drawn line icons share these root attributes. A constant on-screen line keeps
+     small and large icons at one weight; app zoom still scales it. Filled glyphs are not matched. */
+  svg[fill="none"][stroke="currentColor"] {
+    stroke-width: 1.25px;
+  }
+
+  svg[fill="none"][stroke="currentColor"] * {
+    vector-effect: non-scaling-stroke;
+  }
+}

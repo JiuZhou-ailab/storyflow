@@ -24,6 +24,7 @@
  */
 
 @import "tailwindcss";
+@import "./scale.css";
 @plugin "@tailwindcss/typography";
 
 /* =============================================================================
@@ -459,7 +460,7 @@ html[data-font="inter"] {
   .popover-styled {
     background: var(--background);
     color: var(--foreground);
-    border-radius: 8px;
+    border-radius: 12px;
     border: none;
     box-shadow:
       rgba(0, 0, 0, 0) 0px 0px 0px 0px,

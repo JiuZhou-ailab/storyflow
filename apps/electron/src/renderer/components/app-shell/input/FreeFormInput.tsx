@@ -2250,7 +2250,8 @@ export function FreeFormInput({
           sources={sources}
           mentionFiles={mentionFiles}
           workspaceId={workspaceId}
-          className="pl-5 pr-4 pt-4 pb-3 overflow-y-auto min-h-[88px]"
+          // Long text fades out above the toolbar; the bottom and scroll padding keep the caret line out of the fade.
+          className="pl-5 pr-4 pt-4 pb-3 scroll-pb-3 overflow-y-auto min-h-[88px] [mask-image:linear-gradient(to_bottom,black_calc(100%-12px),transparent)]"
           style={{ maxHeight: inputMaxHeight }}
           data-tutorial="chat-input"
           aria-haspopup="listbox"
@@ -2270,7 +2271,7 @@ export function FreeFormInput({
             sessionId={sessionId}
           />
 
-          <div className={cn("flex min-w-0 items-center gap-1 px-2 py-2", !compactMode && "border-t border-border/50")}>
+          <div className="flex min-w-0 items-center gap-1 px-2 py-2">
           {/* Hidden file input for attach button (shared by compact and desktop) */}
           <input
             ref={fileInputRef}

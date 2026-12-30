@@ -4,6 +4,7 @@
  */
 
 @import "tailwindcss" source(none);
+@import "../../../../packages/ui/src/styles/scale.css";
 @plugin "@tailwindcss/typography";
 
 /* Tell Tailwind where to scan for utility classes */
@@ -94,6 +95,8 @@
   --foreground-rgb: 38, 36, 42;             /* RGB for shadow borders */
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
+  /* Composer: one step above the page in both themes. Opaque, so the page never shows through. */
+  --composer: color-mix(in oklab, var(--background) 40%, white);
   --accent: oklch(0.62 0.13 293);           /* purple - brand, Auto mode */
   --accent-rgb: 104, 78, 133;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.75 0.16 70);              /* amber - warnings, Ask mode */
@@ -236,6 +239,7 @@
   --foreground-rgb: 237, 236, 240;           /* RGB for shadow borders */
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
+  --composer: color-mix(in oklab, var(--background) 94%, white);
   --accent: oklch(0.65 0.22 293);            /* brighter purple in dark */
   --accent-rgb: 130, 75, 185;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.78 0.14 70);               /* amber */
@@ -651,14 +655,14 @@ html[data-font="inter"] {
      Use this class for all dropdowns, popovers, dialogs, and floating menus
      to ensure consistent appearance across the app:
      - Theme-aware background and foreground
-     - 8px corner radius
+     - 12px corner radius (8px items + 4px padding)
      - Short contact shadow plus soft elevation (shadow-modal-small)
      - Subtle theme-aware border
   ============================================================================= */
   .popover-styled {
     background: var(--background);
     color: var(--foreground);
-    border-radius: 8px;
+    border-radius: 12px;
     border: 1px solid var(--border);
     box-shadow: var(--shadow-modal-small);
   }
@@ -1332,13 +1336,6 @@ html.dark[data-scenic] .fullscreen-overlay-background {
     width: 36px;
     height: 36px;
   }
-}
-
-/* TurnCard action buttons — outside @container/shell,
-   scaled via data-compact attribute passed from the renderer */
-[data-compact] .turn-action-btn {
-  min-height: 31px;
-  padding: 6px 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

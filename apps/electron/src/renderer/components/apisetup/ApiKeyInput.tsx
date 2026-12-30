@@ -730,7 +730,7 @@ export function ApiKeyInput({
                     onClick={() => { setOpenTier(null); setTierFilter('') }}
                   />
                   <div
-                    className="fixed z-floating-menu min-w-[200px] overflow-hidden rounded-[8px] bg-background text-foreground shadow-modal-small"
+                    className="fixed z-floating-menu min-w-[200px] overflow-hidden rounded-[12px] bg-background text-foreground shadow-modal-small"
                     style={{
                       top: tierDropdownPosition.top,
                       left: tierDropdownPosition.left,
@@ -762,7 +762,7 @@ export function ApiKeyInput({
                                 setTierFilter('')
                               }}
                               className={cn(
-                                "flex cursor-pointer select-none items-center justify-between gap-3 rounded-[6px] px-3 py-2 text-[13px]",
+                                "flex cursor-pointer select-none items-center justify-between gap-3 rounded-[8px] px-3 py-2 text-[13px]",
                                 "outline-none data-[selected=true]:bg-foreground/5"
                               )}
                             >
