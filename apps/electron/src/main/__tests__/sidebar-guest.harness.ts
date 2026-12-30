@@ -12,6 +12,7 @@ import { GUEST_API_NAME } from '../../shared/sidebar-guest'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQMAAACQp+OdAAAAA1BMVEX/AAAZ4gk3AAAAD0lEQVR42mNgGAWjYGgCAAKgAAHoXV0iAAAAAElFTkSuQmCC', 'base64')
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>1</script><rect width="64" height="64"/></svg>'
 const ARTICLE = '这是一段足够长的正文，用来确认正文区域会被选中而不是把整页都存下来。'.repeat(8)
+const WRAPPED = '有的网站把整篇文章包在一个表单里，这样的表单必须连同里面的正文一起保留下来。'.repeat(4)
 
 const pages: Record<string, string> = {
   '/actions': `
@@ -52,8 +53,16 @@ const pages: Record<string, string> = {
       <input value="输入框里的内容">
       <div style="height:20000px"></div>
       <img id="later" loading="lazy" src="/ok.png?later" alt="后文图">
+      <form id="comment" onsubmit="return false"><label>评论 <input name="comment"></label> <button>发布</button> <span id="state">尚未发布</span></form>
     </article>
     <footer>页脚内容</footer>`,
+  '/wrapped': `
+    <title>表单里的正文</title>
+    <form id="wrap" onsubmit="return false">
+      <h1>表单包住的正文</h1>
+      <p id="wrapped">${WRAPPED}</p>
+      <input name="note"><button>提交</button>
+    </form>`,
   '/region': `
     <body style="margin:0;width:2000px;height:4000px;background:#fff">
     <div id="mark" style="position:absolute;left:120.5px;top:1100.5px;width:120px;height:80px;background:#f00">目标区域</div>
@@ -196,6 +205,10 @@ async function run() {
     ...clip, images: clip.images.map(image => ({ ...image, file: image.file && { extension: image.file.extension, bytes: image.file.data.byteLength } })),
   }))`)
 
+  // A form that wraps the article is content, not a comment box.
+  await open('/wrapped')
+  const wrapped = await host<string>(`sidebarBrowser.command(${guest.id}, { type: 'clip' }).then(clip => clip.markdown)`)
+
   // ---- regions, at every combination of app zoom and scroll offset
   await open('/region')
   const regions: unknown[] = []
@@ -232,7 +245,7 @@ async function run() {
 
   return {
     exposed, byRef, byPoint, byKey, spaceOnButton, guarded, takeoverEvents, userHits,
-    selected, cleared, fieldSelection, laterLoaded, clip, regions, sensitive, moved, invalid, windowCapture,
+    selected, cleared, fieldSelection, laterLoaded, clip, wrapped, regions, sensitive, moved, invalid, windowCapture,
     dpr: await host('devicePixelRatio'), origin,
   }
 }

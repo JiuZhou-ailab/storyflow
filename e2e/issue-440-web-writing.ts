@@ -332,11 +332,13 @@ async function main() {
   const clip = readFileSync(markdownFile, 'utf8')
   assert.ok(clip.includes('![坊市示意图](assets/长安城的坊市制度-1.png)') && clip.includes(articleUrl), clip)
   assert.match(clip, /[^!]\[脚本图标\]\(http/)
+  // The comment form is a small form of its own, not part of the article.
+  assert.ok(!clip.includes('尚未发布') && !clip.includes('评论'), clip)
   await click(button(labels['common.open'], toast), 'open the saved page')
   await until('picture in the editor', () => host(`document.querySelector('[data-testid=text-document] .ProseMirror img')?.naturalWidth === 480`))
   await until('saved files in the tree', () => host(`(() => { const text = document.querySelector('[data-capability-panel=files] [data-focus-zone=sidebar]')?.innerText ?? ''; return text.includes('assets') && text.includes('长安城的坊市制度-1') })()`))
   await shoot('2-saved-page')
-  note(`2 saved page: ${clip.length} characters, 1 picture on disk byte for byte, scripted SVG left as a link`)
+  note(`2 saved page: ${clip.length} characters, 1 picture on disk byte for byte, scripted SVG and comment form left out`)
 
   // 3. Annotate the page, scrolled, then a picture of the project
   const annotations = (): string[] => {
@@ -439,6 +441,8 @@ async function main() {
   const composer = css('[data-focus-zone=chat]')
   await click(css('[data-tutorial=source-selector-button]'), 'add menu')
   await until('add menu open', () => host(`document.querySelector('[role=menu]') !== null`))
+  // Radix moves focus into the menu and starts listening for Escape after it first appears.
+  await until('menu focused', () => host(`document.activeElement?.getAttribute('role') === 'menu'`))
   await press('Escape', 27)
   await until('add menu closed', () => host(`document.querySelector('[role=menu]') === null`))
   await fill(css('[data-focus-zone=chat] [role=textbox]'), SIDE_QUESTION)

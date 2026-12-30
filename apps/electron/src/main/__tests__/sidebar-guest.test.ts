@@ -114,6 +114,16 @@ describe('page clip', () => {
     }
   })
 
+  test('drops a comment form together with its label and status text', () => {
+    expect(seen.clip.markdown).not.toMatch(/评论|尚未发布/)
+  })
+
+  test('keeps the text of a form that wraps the article', () => {
+    expect(seen.wrapped).toContain('# 表单包住的正文')
+    expect(seen.wrapped).toContain('这样的表单必须连同里面的正文一起保留下来')
+    expect(seen.wrapped).not.toContain('提交')
+  })
+
   test('keeps only real raster images, whatever the address or content type says', () => {
     expect(seen.clip.images.map((image: any) => [image.alt, image.file?.extension])).toEqual([
       ['示意 [图]', 'png'], ['脚本图', undefined], ['伪装图', undefined], ['后文图', 'png'],

@@ -10,6 +10,19 @@ const MAX_MARKDOWN = 2_000_000
 const DROPPED = 'script, style, noscript, template, iframe, frame, object, embed, svg, canvas, audio, video, button, input, select, textarea, dialog, nav, [role="navigation"], [role="dialog"], [aria-modal="true"]'
 const PAGE_CHROME = 'header, footer, aside, [role="banner"], [role="contentinfo"], [role="complementary"], [role="search"]'
 
+const FORM_CONTROLS = 'input, textarea, select, button, [role="button"], [contenteditable="true"], [contenteditable=""]'
+const FORM_CONTENT = 'h1, h2, h3, h4, h5, h6, article, main, table, blockquote, pre, figure, ul, ol, dl'
+
+/**
+ * A small form around its own controls, such as a comment box or a subscribe box.
+ * A form that wraps the article (some sites do) holds most of the text and stays.
+ */
+function isControlForm(form: Element, content: Element): boolean {
+  if (!form.querySelector(FORM_CONTROLS) || form.querySelector(FORM_CONTENT)) return false
+  const text = visibleTextLength(form)
+  return text <= 120 && text < visibleTextLength(content) * 0.5
+}
+
 /** A picture further down that has not loaded yet. It has no size so far, and is fetched when the page is saved. */
 function isWaiting(element: Element): boolean {
   return element instanceof HTMLImageElement && element.loading === 'lazy' && !element.naturalWidth && Boolean(element.src)
@@ -49,6 +62,7 @@ function copyVisible(source: Element, wholePage: boolean, images: HTMLImageEleme
     if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent ?? '')
     if (!(node instanceof Element)) return null
     if (node.matches(DROPPED) || (wholePage && node.matches(PAGE_CHROME)) || isHidden(node)) return null
+    if (node.localName === 'form' && isControlForm(node, source)) return null
     if (node instanceof HTMLImageElement) {
       // Tracking pixels and icons are not illustrations.
       if (!isWaiting(node) && (!node.complete || node.naturalWidth < 32 || node.naturalHeight < 32)) return null
