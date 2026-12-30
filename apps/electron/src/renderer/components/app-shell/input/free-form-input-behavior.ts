@@ -232,6 +232,21 @@ export function getPrimaryInputAction(input: {
   return 'send'
 }
 
+/**
+ * Height the composer reports to its animated container. Compact mode collapses
+ * to the bottom bar while the agent works and returns to the measured content
+ * height once the turn ends, stops or fails.
+ */
+export function resolveReportedHeight(input: {
+  compactMode?: boolean
+  isProcessing?: boolean
+  contentHeight: number
+  collapsedHeight: number
+}): number {
+  if (input.compactMode && input.isProcessing) return input.collapsedHeight
+  return input.contentHeight
+}
+
 export function shouldShowTextInput(_input: {
   compactMode?: boolean
   isProcessing?: boolean
