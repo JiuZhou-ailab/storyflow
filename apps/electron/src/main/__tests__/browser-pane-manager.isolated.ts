@@ -1575,6 +1575,59 @@ describe('BrowserPaneManager', () => {
     expect(changes.filter(change => change.active)).toHaveLength(2)
   })
 
+  describe('return waiting for the interrupted command', () => {
+    async function returnWhileBusy(sessionId: string) {
+      const sidebar = setupSidebar()
+      const changes: Array<{ active: boolean; options?: { resume?: boolean } }> = []
+      manager.setHumanTakeoverHandler((_sessionId, active, options) => {
+        changes.push({ active, options })
+        if (!active && options?.resume !== false) manager.setTakeoverReturnPending(sessionId, true)
+      })
+      sidebar.attach(41)
+      sidebar.attach(42)
+      await sidebar.sync(41, true, sessionId)
+      await sidebar.sync(42, false, sessionId)
+      await manager.setHumanTakeover(sessionId, true)
+      await manager.setHumanTakeover(sessionId, false)
+      changes.length = 0
+      const pendingEvents = () => sidebar.host.webContents.send.mock.calls
+        .filter((call: unknown[]) => (call[2] as { type?: string })?.type === 'return-pending')
+        .map((call: unknown[]) => [call[1], (call[2] as { active: boolean }).active])
+      return { changes, pendingEvents }
+    }
+
+    it('shows the wait only on the page the AI will continue on', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait')
+      expect(pendingEvents()).toEqual([[41, true]])
+      manager.setTakeoverReturnPending('sess-wait', false)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+    })
+
+    it('withdraws the return when that page closes, but not when another tab closes', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-close')
+      manager.destroyInstance('sidebar-42')
+      expect(changes).toEqual([])
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('also withdraws a return made after the turn has stopped and unbound the page', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', false)
+      manager.unbindAllForSession('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', true)
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('ends the wait when the user takes over again', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait-again')
+      await manager.setHumanTakeover('sess-wait-again', true)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+      expect(manager.isHumanTakeoverActive('sess-wait-again')).toBe(true)
+    })
+  })
+
   describe('failed interaction tracking', () => {
     it('clickElement records failed lastAction on error', async () => {
       manager.createInstance('fail-click')

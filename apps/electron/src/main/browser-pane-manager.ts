@@ -204,6 +204,8 @@ type BrowserInstance = BrowserSurface & {
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
   humanTakeover: boolean
+  /** Control was returned, but the AI has not continued yet. Closing this page withdraws the return. */
+  takeoverReturnPending: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -442,6 +444,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       lastAction: null,
       agentControl: null,
       humanTakeover: false,
+      takeoverReturnPending: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -2377,7 +2380,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     this.destroyingIds.delete(instance.id)
-    if (instance.humanTakeover && instance.ownerSessionId) {
+    if ((instance.humanTakeover || instance.takeoverReturnPending) && instance.ownerSessionId) {
       void this.humanTakeoverHandler?.(instance.ownerSessionId, false, { resume: false })
     }
     if (instance.ownerSessionId) {
@@ -2739,7 +2742,20 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (instance.guest) instance.guest.send({ type: 'takeover', active })
       this.emitStateChange(instance)
     }
+    if (active) this.setTakeoverReturnPending(sessionId, false)
     await this.humanTakeoverHandler?.(sessionId, active)
+  }
+
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void {
+    // Only the page the AI will continue on waits; closing another tab must not withdraw the return.
+    // A stopped turn has already unbound its pages, so boundSessionId cannot identify it.
+    const page = pending ? this.selectedGuest(sessionId) : undefined
+    for (const instance of this.instances.values()) {
+      const next = instance === page
+      if (instance.ownerSessionId !== sessionId || instance.takeoverReturnPending === next) continue
+      instance.takeoverReturnPending = next
+      instance.guest?.send({ type: 'return-pending', active: next })
+    }
   }
 
   isHumanTakeoverActive(sessionId: string): boolean {

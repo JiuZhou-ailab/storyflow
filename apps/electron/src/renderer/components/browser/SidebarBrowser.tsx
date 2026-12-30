@@ -99,6 +99,7 @@ function GuestPage(props: PageProps) {
   const [size, setSize] = useState({ width: 640, height: 480 })
   const [controlled, setControlled] = useState(false)
   const [humanTakeover, setHumanTakeover] = useState(false)
+  const [returnPending, setReturnPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { sessionId, selected, visible, initialUrl } = props
   const shown = selected && visible
@@ -174,6 +175,7 @@ function GuestPage(props: PageProps) {
         case 'capture': return setCapturing(event.active)
         case 'control': return setControlled(event.active)
         case 'takeover': return setHumanTakeover(event.active)
+        case 'return-pending': return setReturnPending(event.active)
         default: latest.current.onVisibility(event.type === 'focus')
       }
     })
@@ -189,9 +191,11 @@ function GuestPage(props: PageProps) {
 
   return (
     <div className="min-h-0 flex-1 flex-col" style={{ display: shown ? 'flex' : 'contents' }}>
-      {shown && (controlled || humanTakeover) && (
+      {shown && (controlled || humanTakeover || returnPending) && (
         <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-accent/30 bg-accent/10 px-3 py-2 text-xs text-foreground">
-          <span>{humanTakeover ? t('browser.humanTakeoverActive', '已接管网页，AI 工具调用已暂停') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
+          <span>{humanTakeover
+            ? t('browser.humanTakeoverActive', '已接管网页，AI 工具调用已暂停')
+            : returnPending ? t('browser.returnPending') : t('browser.aiOperating', 'AI 正在操作此网页')}</span>
           <button
             type="button"
             className="shrink-0 rounded-md border border-foreground/20 px-2 py-1 font-medium hover:bg-foreground/10"
