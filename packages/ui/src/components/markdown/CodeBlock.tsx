@@ -196,7 +196,7 @@ export function CodeBlock({ code, language = 'text', className, mode = 'full', f
     <button
       onClick={handleCopy}
       className={cn(
-        'inline-flex h-6 w-6 items-center justify-center rounded-[5px]',
+        'inline-flex h-6 w-6 items-center justify-center rounded-[6px]',
         'text-muted-foreground/60 transition-all hover:bg-foreground/[0.06] hover:text-foreground',
         'focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
         !languageLabel && 'absolute right-2 top-2 opacity-0 shadow-minimal group-hover/code-block:opacity-100 focus-visible:opacity-100',
@@ -226,7 +226,7 @@ export function CodeBlock({ code, language = 'text', className, mode = 'full', f
 
   // Full mode: rich styling with header and copy button
   return (
-    <div className={cn('relative group/code-block overflow-hidden rounded-[7px] border border-border/55 bg-foreground/[0.025]', className)}>
+    <div className={cn('relative group/code-block overflow-hidden rounded-[8px] border border-border/55 bg-foreground/[0.025]', className)}>
       {languageLabel ? (
         <div className="flex min-h-8 items-center justify-between border-b border-border/45 bg-foreground/[0.025] px-3 py-1 text-xs">
           <span className="font-medium text-muted-foreground/75">

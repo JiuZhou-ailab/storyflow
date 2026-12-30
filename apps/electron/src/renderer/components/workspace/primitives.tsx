@@ -42,7 +42,7 @@ export function AddWorkspaceContainer({
   return (
     <div className={cn(
       "flex w-full max-w-[28rem] flex-col items-center",
-      !embedded && "bg-background rounded-[20px] shadow-strong p-8",
+      !embedded && "bg-background rounded-[16px] shadow-strong p-8",
       className
     )}>
       {children}

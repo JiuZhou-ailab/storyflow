@@ -69,7 +69,7 @@ function SpotlightBackdrop({ rect }: { rect: TargetRect | null }) {
       <div className="absolute left-0 bg-black/30" style={{ top, width: left, height: bottom - top }} />
       <div className="absolute right-0 bg-black/30" style={{ top, left: right, height: bottom - top }} />
       <div
-        className="absolute rounded-[10px] border border-accent/70"
+        className="absolute rounded-[12px] border border-accent/70"
         style={{ top, left, width: right - left, height: bottom - top }}
       />
     </>
