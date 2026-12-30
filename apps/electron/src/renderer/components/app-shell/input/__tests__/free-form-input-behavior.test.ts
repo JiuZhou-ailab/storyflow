@@ -16,6 +16,7 @@ import {
   isCompositionInput,
   readAttachmentBatch,
   resolveAutoCapitalisedInput,
+  resolveReportedHeight,
   shouldShowTextInput,
 } from '../free-form-input-behavior'
 
@@ -93,6 +94,26 @@ describe('FreeFormInput behavior helpers', () => {
         compactMode: true,
         isProcessing: true,
       })).toBe(true)
+    })
+  })
+
+  describe('resolveReportedHeight', () => {
+    const collapsedHeight = 44
+    const contentHeight = 112
+
+    it('collapses to the bottom bar in compact mode while processing', () => {
+      expect(resolveReportedHeight({ compactMode: true, isProcessing: true, contentHeight, collapsedHeight }))
+        .toBe(collapsedHeight)
+    })
+
+    it('returns the measured height once the turn ends or stops', () => {
+      expect(resolveReportedHeight({ compactMode: true, isProcessing: false, contentHeight, collapsedHeight }))
+        .toBe(contentHeight)
+    })
+
+    it('leaves the measured height alone outside compact mode', () => {
+      expect(resolveReportedHeight({ compactMode: false, isProcessing: true, contentHeight, collapsedHeight }))
+        .toBe(contentHeight)
     })
   })
 
