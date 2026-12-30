@@ -422,6 +422,31 @@ async function smokeManagedLoginRedirect(app: LaunchedApp): Promise<void> {
 
 async function clickSelector(app: LaunchedApp, selector: string): Promise<void> {
   const selectorLiteral = JSON.stringify(selector)
+  const boxExpression = `function (selector) {
+      const element = document.querySelector(selector)
+      if (!element) return null
+      const rect = element.getBoundingClientRect()
+      if (rect.width < 2 || rect.height < 2) return null
+      return {
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+      }
+    }`
+  // Hover-only controls (e.g. rail row actions from #728) keep pointer-events:none until
+  // the row is hovered, so the pointer must land on the target before the hit test.
+  await waitFor(
+    app,
+    `(${boxExpression})(${selectorLiteral}) !== null`,
+    15_000,
+    `visible target: ${selector}`,
+  )
+  const initialBox = await callOn<{ x: number; y: number } | null>(app, boxExpression, [selector])
+  assert.ok(initialBox, `click target is missing or hidden: ${selector}`)
+  await app.cdp.send(
+    'Input.dispatchMouseEvent',
+    { type: 'mouseMoved', x: initialBox.x, y: initialBox.y, button: 'none' },
+    app.sid,
+  )
   await waitFor(
     app,
     `(() => {
@@ -446,26 +471,8 @@ async function clickSelector(app: LaunchedApp, selector: string): Promise<void> 
     process.stderr.write(`click diagnostic: ${JSON.stringify(diagnostic)}\n`)
     throw error
   })
-  const box = await callOn<{ x: number; y: number } | null>(
-    app,
-    `function (selector) {
-      const element = document.querySelector(selector)
-      if (!element) return null
-      const rect = element.getBoundingClientRect()
-      if (rect.width < 2 || rect.height < 2) return null
-      return {
-        x: Math.round(rect.left + rect.width / 2),
-        y: Math.round(rect.top + rect.height / 2),
-      }
-    }`,
-    [selector],
-  )
+  const box = await callOn<{ x: number; y: number } | null>(app, boxExpression, [selector])
   assert.ok(box, `click target is missing or hidden: ${selector}`)
-  await app.cdp.send(
-    'Input.dispatchMouseEvent',
-    { type: 'mouseMoved', x: box.x, y: box.y, button: 'none' },
-    app.sid,
-  )
   await app.cdp.send(
     'Input.dispatchMouseEvent',
     { type: 'mousePressed', x: box.x, y: box.y, button: 'left', buttons: 1, clickCount: 1 },

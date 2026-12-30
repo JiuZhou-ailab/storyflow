@@ -211,8 +211,8 @@ describe('ActivityRail free-conversation scope', () => {
       </Provider>
     )
 
-    const fixedSection = html.match(/<section aria-label="固定">([\s\S]*?)<\/section>/)?.[1]
-    const freeSection = html.match(/<section aria-label="自由">([\s\S]*?)<\/section>/)?.[1]
+    const fixedSection = html.match(/<section aria-label="固定"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+    const freeSection = html.match(/<section aria-label="自由"[^>]*>([\s\S]*?)<\/section>/)?.[1]
     expect(fixedSection).toContain('data-session-id="fixed"')
     expect(freeSection).toContain('data-session-id="regular"')
     expect(freeSection).not.toContain('data-session-id="fixed"')
@@ -239,8 +239,8 @@ describe('ActivityRail free-conversation scope', () => {
         </FocusProvider>
       </Provider>,
     )
-    expect(html.match(/<section aria-label="固定">([\s\S]*?)<\/section>/)?.[1]).toContain('data-session-id="project-pin"')
-    expect(html.match(/<section aria-label="自由">([\s\S]*?)<\/section>/)?.[1]).not.toContain('data-session-id="project-pin"')
+    expect(html.match(/<section aria-label="固定"[^>]*>([\s\S]*?)<\/section>/)?.[1]).toContain('data-session-id="project-pin"')
+    expect(html.match(/<section aria-label="自由"[^>]*>([\s\S]*?)<\/section>/)?.[1]).not.toContain('data-session-id="project-pin"')
     expect(html.match(/data-session-id="project-pin"/g)).toHaveLength(1)
   })
 
@@ -351,7 +351,7 @@ describe('ActivityRail free-conversation scope', () => {
       </Provider>
     )
 
-    expect(html).toContain('自由对话')
+    expect(html).toContain('<section aria-label="自由"')
     expect(html).not.toContain('最近对话')
     const createButtonStart = html.indexOf('aria-label="新建任务"')
     const createButton = html.slice(createButtonStart, html.indexOf('</button>', createButtonStart))
@@ -369,7 +369,7 @@ describe('ActivityRail free-conversation scope', () => {
       </Provider>
     )
 
-    const sectionStart = html.indexOf('<section aria-label="自由">')
+    const sectionStart = html.indexOf('<section aria-label="自由"')
     const sectionHtml = html.slice(sectionStart, html.indexOf('</section>', sectionStart))
     expect(sectionHtml).toContain('aria-label="新建自由对话"')
   })
@@ -484,5 +484,104 @@ describe('ActivityRail free-conversation scope', () => {
     expect(html).toContain('飞')
     expect(appSource).toContain('avatarUrl: user?.avatarUrl')
     expect(appSource).toContain('onClientAuthStateChanged(setClientAuthState)')
+  })
+})
+
+describe('ActivityRail reduced distraction', () => {
+  it('keeps the new-task shortcut hidden until hover or keyboard focus without shifting the label', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" newTaskShortcut="⌘N" onCreateConversationInProject={() => {}} onOpenFreeConversations={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    const createStart = html.indexOf('aria-label="新建任务"')
+    const createButton = html.slice(createStart, html.indexOf('</button>', createStart))
+    expect(createButton).toContain('group/new-task')
+    expect(createButton).toMatch(/<kbd[^>]*class="[^"]*opacity-0[^"]*group-hover\/new-task:opacity-100[^"]*group-focus-visible\/new-task:opacity-100/)
+    expect(createButton).not.toMatch(/class="[^"]*\bhidden\b/)
+    expect(createButton).toContain('⌘N')
+  })
+
+  it('keeps the original group names and draws both group headers identically', () => {
+    for (const [locale, name] of [['zh-Hans', '自由'], ['ja', 'フリー'], ['pl', 'Swobodne'], ['en', 'Free chats']]) {
+      expect(i18n.getFixedT(locale!)('rail.free')).toBe(name!)
+    }
+    installElectronApi()
+    const store = createStore()
+    store.set(sessionMetaMapAtom, new Map([
+      ['free-1', { ...meta('free-1', FREE_CONVERSATION_WORKSPACE_ID, '自由对话记录'), messageCount: 1 }],
+    ]))
+    store.set(sessionMetadataReadyAtom, true)
+    const html = renderToStaticMarkup(
+      <Provider store={store}>
+        <FocusProvider>
+          <ActivityRail
+            activeItem="recent"
+            runtimeWorkspaceId={FREE_CONVERSATION_WORKSPACE_ID}
+            workspaces={[{ id: PROJECT_WORKSPACE_ID, name: '九州', slug: 'jiuzhou', rootPath: '/tmp/jiuzhou', createdAt: 1 }]}
+            onOpenFreeConversations={() => {}}
+            onAddLocalProject={() => {}}
+          />
+        </FocusProvider>
+      </Provider>
+    )
+    // Section spacing, header row, toggle, label and count: everything up to the group's own action.
+    const header = (name: string) => {
+      const start = html.indexOf(`<section aria-label="${name}"`)
+      expect(start).toBeGreaterThan(-1)
+      return html.slice(start, html.indexOf('</button>', start)).replaceAll(name, 'GROUP')
+    }
+    expect(header('自由')).toContain('GROUP<span class="ml-1 font-normal">(1)</span>')
+    expect(header('自由')).toBe(header('项目'))
+  })
+
+  it('explains the groups on hover only and adds nothing else to the empty groups', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" onOpenFreeConversations={() => {}} onAddLocalProject={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    expect(activityRailSource).toContain("description={t('rail.freeScope')}")
+    expect(activityRailSource).toContain("description={t('rail.projectsScope')}")
+    expect(html).not.toContain('不绑定文件夹，每个对话各自存放文件。')
+    expect(html).not.toContain('每个项目对应你选的一个文件夹，对话默认在其中工作。')
+    expect(html.match(/lucide-folder-plus/g)).toHaveLength(1)
+    const freeSection = html.slice(html.indexOf('<section aria-label="自由"'), html.indexOf('<section aria-label="项目"'))
+    expect(freeSection).toMatch(/lucide-chevron-down[^"]*opacity-0[^"]*group-hover\/rail-row:opacity-100[^"]*group-has-\[:focus-visible\]\/rail-row:opacity-100/)
+  })
+
+  it('enlarges the logo without moving the wordmark start', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" onOpenFreeConversations={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    expect(html).toContain('-mx-[1.5px] size-[18px] shrink-0 rounded-[25%] object-cover')
+    expect(html).toContain('Storyflow')
+  })
+})
+
+describe('empty workspace composer', () => {
+  it('lets NavigationProvider create the replacement only after metadata proves the list is empty', () => {
+    const navigationSource = readFileSync(new URL('../../../contexts/NavigationContext.tsx', import.meta.url), 'utf8')
+    expect(appSource).toContain('onEnsureBaseSession={ensureBaseSessionId}')
+    expect(appSource).toContain('navigate(replacementId ? routes.view.allSessions(replacementId) : routes.view.writing())')
+    expect(appSource).not.toContain('activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID\n        ? await ensureBaseSessionId')
+    expect(navigationSource).toContain('if (baseSessionRequestedForRef.current === navigationState) return')
+    expect(navigationSource).toContain('if (!store.get(sessionMetadataReadyAtom)) return')
+    expect(navigationSource).toContain("if (currentState.filter.kind !== 'allSessions' || !onEnsureBaseSession) return")
+    expect(navigationSource).toContain('dispatchFocusInputEvent({ sessionId })')
   })
 })

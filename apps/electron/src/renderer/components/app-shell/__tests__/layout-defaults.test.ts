@@ -316,7 +316,7 @@ describe('app shell layout defaults', () => {
     expect(activityRailControlsSource).toContain('style={{ width: activityRailControlsWidth, height: WINDOW_TITLE_BAR_HEIGHT }}')
     expect(activityRailControlsSource).not.toContain('left-[84px]')
     expect(activityRailControlsSource.match(/titlebar-no-drag pointer-events-auto/g)).toHaveLength(2)
-    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2.5 pb-2"')
+    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2 pb-[8px]"')
     expect(appShellSource).toContain('{showActivityRail ? activityRailControls : null}')
     expect(appShellSource.indexOf('{showActivityRail ? activityRailControls : null}')).toBeGreaterThan(
       appShellSource.indexOf('data-testid="panel-stack-inset"'),
