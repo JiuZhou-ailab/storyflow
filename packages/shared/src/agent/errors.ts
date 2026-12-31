@@ -346,8 +346,10 @@ export function parseError(
   const fullErrorText = extractErrorMessages(error);
   const errorMessage = error instanceof Error ? error.message : String(error);
   const lowerMessage = fullErrorText.toLowerCase();
+  const hasStructuredUpstream400 = /["']upstream_status["']\s*:\s*400/.test(fullErrorText) &&
+    (lowerMessage.includes('invalid_request_error') || lowerMessage.includes('request_body_invalid'));
   const isProviderHttp400 = /\b(?:http(?:\s+status)?\s*)?400\b/.test(lowerMessage) &&
-    (lowerMessage.includes('api error') || lowerMessage.includes('bad request') || lowerMessage.includes('provider returned')) &&
+    (lowerMessage.includes('api error') || lowerMessage.includes('bad request') || lowerMessage.includes('provider returned') || hasStructuredUpstream400) &&
     !lowerMessage.includes('image exceeds');
   const hasExplicitAuthExpiry =
     lowerMessage.includes('token is expired') ||
@@ -417,8 +419,6 @@ export function parseError(
     code = 'service_error';
   } else if (lowerMessage.includes('convert_request_failed')) {
     code = 'invalid_request';
-  } else if (isProviderHttp400) {
-    code = 'invalid_request';
   } else if (
     lowerMessage.includes('401') ||
     lowerMessage.includes('unauthorized') ||
@@ -430,6 +430,14 @@ export function parseError(
     hasExplicitAuthExpiry
   ) {
     code = hasExplicitAuthExpiry ? 'expired_oauth_token' : 'invalid_api_key';
+  } else if (
+    lowerMessage.includes('image') &&
+    (lowerMessage.includes('dimension') || lowerMessage.includes('8000') || lowerMessage.includes('5mb')) &&
+    (lowerMessage.includes('exceed') || lowerMessage.includes('too large'))
+  ) {
+    code = 'image_too_large';
+  } else if (isProviderHttp400) {
+    code = 'invalid_request';
   } else if (lowerMessage.includes('is not a valid model') || lowerMessage.includes('model not found') || lowerMessage.includes('invalid model') || lowerMessage.includes('model identifier is invalid')) {
     code = 'invalid_model';
   } else if (lowerMessage.includes('429') || lowerMessage.includes('rate limit') || lowerMessage.includes('too many requests')) {
@@ -442,12 +450,6 @@ export function parseError(
     code = 'network_error';
   } else if (lowerMessage.includes('mcp') && (lowerMessage.includes('auth') || lowerMessage.includes('401'))) {
     code = 'mcp_auth_required';
-  } else if (
-    lowerMessage.includes('image') &&
-    (lowerMessage.includes('dimension') || lowerMessage.includes('8000') || lowerMessage.includes('5mb')) &&
-    (lowerMessage.includes('exceed') || lowerMessage.includes('too large'))
-  ) {
-    code = 'image_too_large';
   } else if (lowerMessage.includes('exited with code') || lowerMessage.includes('process exited')) {
     // SDK subprocess crashed - likely auth/setup issue
     // Check if the error contains more specific info

@@ -92,15 +92,29 @@ function firstFunctionCallThoughtSignature(
   return firstFunctionCallPart(model, context)?.thoughtSignature;
 }
 
-async function runGeminiChunks(chunks: Record<string, unknown>[]) {
+const readTool = {
+  name: 'read',
+  description: 'Read a file',
+  parameters: {
+    type: 'object',
+    properties: { path: { type: 'string' } },
+    required: ['path'],
+  },
+};
+
+async function runGeminiChunks(chunks: Record<string, unknown>[], tools: unknown[] = []) {
   const body = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("");
   const fetch = (async () => new Response(body, {
     headers: { "content-type": "text/event-stream" },
   })) as unknown as typeof globalThis.fetch;
   const events = [];
+  const messages = [
+    ...(tools.length > 0 ? [{ role: 'system', content: '', toolsAdded: tools, timestamp: 0 }] : []),
+    { role: "user", content: "Inspect the active session.", timestamp: 1 },
+  ];
   for await (const event of stream(
     googleModel("gemini-3.8-flash"),
-    { messages: [{ role: "user", content: "Inspect the active session.", timestamp: 1 }] } as Context,
+    { messages } as Context,
     { apiKey: "fixture", maxRetries: 0, fetch },
   )) {
     events.push(event);
@@ -176,10 +190,10 @@ describe("Gemini thought-signature compatibility", () => {
 
   it("keeps a split tool call as one call instead of creating an empty-name sibling", async () => {
     const message = await runGeminiChunks([
-      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: {} } }] } }] },
-      { candidates: [{ content: { parts: [{ functionCall: { name: "", args: { path: "synthetic.md" } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-read', name: "read", args: {} } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-read', name: "", args: { path: "synthetic.md" } } }] } }] },
       { candidates: [{ finishReason: "STOP" }] },
-    ]);
+    ], [readTool]);
 
     expect(message.content).toEqual([
       expect.objectContaining({
@@ -205,14 +219,51 @@ describe("Gemini thought-signature compatibility", () => {
 
   it("does not let an invalid empty-name fragment rewrite a completed call", async () => {
     const message = await runGeminiChunks([
-      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: { path: "one.md" } } }] } }] },
-      { candidates: [{ content: { parts: [{ functionCall: { name: "", args: { path: "invalid.md" } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-read', name: "read", args: { path: "one.md" } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-read', name: "", args: { path: "invalid.md" } } }] } }] },
       { candidates: [{ finishReason: "STOP" }] },
-    ]);
+    ], [readTool]);
 
     expect(message.content).toEqual([
       expect.objectContaining({ type: "toolCall", name: "read", arguments: { path: "one.md" } }),
     ]);
+  });
+
+  it("does not fill a parameterless tool from an empty-name fragment", async () => {
+    const message = await runGeminiChunks([
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-info', name: 'get_session_info', args: {} } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { id: 'call-info', name: '', args: { path: 'should-drop.md' } } }] } }] },
+      { candidates: [{ finishReason: 'STOP' }] },
+    ], [{ name: 'get_session_info', description: 'Session metadata', parameters: { type: 'object', properties: {} } }]);
+
+    expect(message.content).toEqual([
+      expect.objectContaining({ type: 'toolCall', name: 'get_session_info', arguments: {} }),
+    ]);
+  });
+
+  it("drops an empty-name fragment when its ID cannot be tied to the pending call", async () => {
+    const originalWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    try {
+      const message = await runGeminiChunks([
+        { candidates: [{ content: { parts: [{ functionCall: { name: 'read', args: {} } }] } }] },
+        { candidates: [{ content: { parts: [{ functionCall: { name: '', args: { path: 'unassociated.md' } } }] } }] },
+        { candidates: [{ finishReason: 'STOP' }] },
+      ]);
+
+      expect(message.content).toEqual([
+        expect.objectContaining({ type: 'toolCall', name: 'read', arguments: {} }),
+      ]);
+      expect(warnings).toEqual([
+        [
+          '[pi-ai] dropped unassociated Gemini empty-name functionCall fragment',
+          { id: undefined },
+        ],
+      ]);
+    } finally {
+      console.warn = originalWarn;
+    }
   });
 
   it("removes malformed empty-name calls and their results while preserving valid calls", () => {

@@ -12,6 +12,7 @@ import { describe, it, test, expect, beforeEach } from 'bun:test';
 import { PiEventAdapter } from '../backend/pi/event-adapter.ts';
 import { stream as streamGemini } from '@earendil-works/pi-ai/api/google-generative-ai';
 import type { AssistantMessage, Model } from '@earendil-works/pi-ai';
+import { setupI18n } from '../../i18n/index.ts';
 
 function geminiModel(): Model<"google-generative-ai"> {
   return {
@@ -818,6 +819,46 @@ describe('PiEventAdapter', () => {
       expect(events[0].type).toBe('typed_error');
       expect(events[0].error.code).toBe('content_filtered');
       expect(events[0].error.message).not.toContain('finish_reason');
+    });
+
+    it('should turn the real Gemini request_body_invalid JSON into one typed error', async () => {
+      const i18n = setupI18n();
+      const previousLanguage = i18n.language;
+      await i18n.changeLanguage('zh-Hans');
+      try {
+      const raw = JSON.stringify({
+        error: {
+          message: 'Request contains an invalid argument.',
+          type: 'invalid_request_error',
+          code: 'request_body_invalid',
+          upstream_status: 400,
+          scope: 'upstream_request',
+          retryable: false,
+        },
+      });
+      const events = collect(adapter.adaptEvent({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'error',
+          errorMessage: raw,
+        },
+      } as any));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        type: 'typed_error',
+        error: {
+          code: 'invalid_request',
+          title: '模型请求被拒绝',
+          message: '模型服务拒绝了这次请求。请重试，或切换模型后继续。',
+          details: [raw],
+          originalError: raw,
+        },
+      });
+      } finally {
+        await i18n.changeLanguage(previousLanguage);
+      }
     });
 
     it('should not emit error without errorMessage even if stopReason is error', () => {
@@ -1762,6 +1803,18 @@ describe('PiEventAdapter', () => {
       stopReason: 'error',
       errorMessage: 'Your input exceeds the context window of this model. Please adjust your input and try again. (context_length_exceeded)',
     };
+
+    it('keeps an API error 400 context overflow in native overflow recovery', () => {
+      const events = collect(adapter.adaptEvent({
+        type: 'message_end',
+        message: {
+          ...overflowMessage,
+          errorMessage: 'API error (400): Your input exceeds the context window of this model. (context_length_exceeded)',
+        },
+      } as any));
+
+      expect(events).toEqual([]);
+    });
 
     it('surfaces a recovered turn and completes once at agent_settled', () => {
       collect(adapter.adaptEvent({ type: 'turn_start' } as any));

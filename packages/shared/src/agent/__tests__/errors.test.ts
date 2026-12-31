@@ -148,6 +148,45 @@ describe('parseError', () => {
     }
   })
 
+  it('classifies the Gemini SDK request_body_invalid JSON shape as a localized 400', async () => {
+    const i18n = setupI18n()
+    const previous = i18n.language
+    await i18n.changeLanguage('zh-Hans')
+    try {
+      const raw = JSON.stringify({
+        error: {
+          message: 'Request contains an invalid argument.',
+          type: 'invalid_request_error',
+          code: 'request_body_invalid',
+          upstream_status: 400,
+          scope: 'upstream_request',
+          retryable: false,
+        },
+      })
+      expect(parseError(new Error(raw))).toMatchObject({
+        code: 'invalid_request',
+        title: '模型请求被拒绝',
+        message: '模型服务拒绝了这次请求。请重试，或切换模型后继续。',
+        details: [raw],
+      })
+    } finally {
+      await i18n.changeLanguage(previous)
+    }
+  })
+
+  it('keeps specific 400 classifications ahead of the generic provider rejection', () => {
+    const cases = [
+      ['API error (400): token is expired', 'expired_oauth_token'],
+      ['API error (400): image dimensions exceed 8000px', 'image_too_large'],
+      ['API error (400): wallet_jumeng_insufficient_balance', 'billing_error'],
+      ['API error (400): content_filtered by provider safety filter', 'content_filtered'],
+    ] as const
+
+    for (const [raw, code] of cases) {
+      expect(parseError(new Error(raw)).code).toBe(code)
+    }
+  })
+
   it('maps provider content filtering to non-retryable content_filtered', () => {
     const parsed = parseError(new Error('Provider finish_reason: content_filtered'))
 

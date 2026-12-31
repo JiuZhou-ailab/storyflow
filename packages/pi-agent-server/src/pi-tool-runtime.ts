@@ -32,6 +32,7 @@ import {
   enforceToolResultImageBudget,
   pruneContextToolImages,
 } from '../../shared/src/agent/tool-result-images.ts';
+import { sanitizeMalformedToolHistory } from '../../shared/src/agent/backend/pi/history-sanitizer.ts';
 import {
   PRODUCT_TREE_HEAD_TYPE,
   executeProductRewind,
@@ -90,8 +91,12 @@ function createSessionToolHooks(state: SessionToolHookState) {
     onContext: (event, ctx) => {
       const model = ctx.model ?? state.getSession()?.agent.state.model;
       const supportsImages = model ? model.input.includes('image') : true;
-      const pruned = pruneContextToolImages(event.messages, { supportsImages });
-      return pruned ? { messages: pruned } : undefined;
+      const sanitized = sanitizeMalformedToolHistory(event.messages, (kind, id) => {
+        debugLog(`[history] dropped malformed ${kind}${id ? ` id=${id}` : ''}`);
+      });
+      const pruned = pruneContextToolImages(sanitized, { supportsImages });
+      if (pruned) return { messages: pruned };
+      return sanitized === event.messages ? undefined : { messages: sanitized };
     },
   });
 }
