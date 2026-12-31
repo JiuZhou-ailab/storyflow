@@ -61,8 +61,13 @@ function packages(overrides = {}, profile = 'full') {
 }
 
 test('every platform is built once and must upload in the current attempt', () => {
-  expect(gate.needs).toEqual(['build-arm64', 'build-x64', 'build-windows']);
+  expect(gate.needs).toEqual(['build-arm64', 'build-windows']);
   expect(Object.keys(jobs).filter(name => name.startsWith('build-'))).toEqual(gate.needs as string[]);
+  // An empty `env:` parses as null and makes the whole workflow invalid.
+  for (const job of Object.values(jobs)) {
+    expect((job as { env?: unknown }).env).not.toBe(null);
+    for (const step of job.steps ?? []) expect(step.env).not.toBe(null);
+  }
   expect(gate.permissions).toEqual({});
   expect(gate.outputs).toEqual({ attempt: '${{ github.run_attempt }}' });
   expect(jobs['verify-release'].needs).toContain('check-packages');
@@ -82,7 +87,7 @@ test('every platform is built once and must upload in the current attempt', () =
 
 test('hotfixes only require their own platform', () => {
   expect(packages({ 'build-windows': skipped }, 'macos-hotfix').status).toBe(0);
-  expect(packages({ 'build-arm64': skipped, 'build-x64': skipped }, 'windows-hotfix').status).toBe(0);
+  expect(packages({ 'build-arm64': skipped }, 'windows-hotfix').status).toBe(0);
   expect(packages({ 'build-arm64': skipped }, 'macos-hotfix').status).toBe(1);
   expect(packages({ 'build-windows': skipped }, 'windows-hotfix').status).toBe(1);
 });
@@ -109,13 +114,11 @@ function writeStep(script: string, draft: string, profile = 'full') {
   return run(`
     mkdir -p apps/electron/release
     touch apps/electron/release/Storyflow-x64.exe
-    python3() { :; }
-    mktemp() { echo "$RUNNER_TEMP"; }
-  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile, MAC_ARCH: 'arm64' });
+  ` + script, { DRAFT: draft, RELEASE_PROFILE: profile });
 }
 
 test('every metadata edit and clobber checks the live draft state, including after creation', () => {
-  expect(writers).toHaveLength(6);
+  expect(writers).toHaveLength(4);
   for (const { step } of writers) {
     expect(step.env.RELEASE_PROFILE).toContain('inputs.release_profile');
     // arm64 is checked after its upload, so a macOS hotfix must not touch a public release either.
@@ -136,8 +139,8 @@ const publish = jobs['publish-r2'];
 const download = publish.steps.find(step => step.name === 'Download release assets')!;
 const verify = jobs['verify-release'];
 const fixtureNames = [
-  'Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'Storyflow-x64.dmg', 'Storyflow-x64.zip',
-  'latest-mac.yml', 'latest-mac-arm64.yml', 'latest-mac-x64.yml', 'latest.yml', 'Storyflow-x64.exe',
+  'Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'Storyflow-arm64.dmg.blockmap', 'Storyflow-arm64.zip.blockmap',
+  'latest-mac.yml', 'latest-mac-arm64.yml', 'latest.yml', 'Storyflow-x64.exe',
   'install-app.sh', 'install-app.ps1', 'whats-new.json', 'Storyflow-x64.exe.blockmap',
 ];
 
@@ -401,7 +404,7 @@ test('workflow cancellation stops retries and only a Windows hotfix may skip the
     expect(enabled(jobs['publish-r2'], results(success), true, false, profile)).toBe(false);
   }
   const windows = attempt({ profile: 'windows-hotfix' });
-  for (const name of ['build-arm64', 'build-x64', ...LAUNCHES]) expect(windows[name].result).toBe('skipped');
+  for (const name of ['build-arm64', ...LAUNCHES]) expect(windows[name].result).toBe('skipped');
   expect(windows['publish-r2'].result).toBe('success');
 
   const mac = attempt({ profile: 'macos-hotfix', missed: 1 });

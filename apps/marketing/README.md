@@ -25,7 +25,7 @@ The tutorial index includes the approved 80-second live writing video with Chine
 
 ## Downloads
 
-Download controls name both macOS and Windows; the menu lists Apple Silicon, Intel Mac and Windows x64 independently of the visitor’s OS. Download buttons point at `https://story-storage.zjding.com/latest` by default and use
+Download controls name both macOS and Windows; the menu lists Apple Silicon and Windows x64 independently of the visitor’s OS. Download buttons point at `https://story-storage.zjding.com/latest` by default and use
 stable installer names such as `Storyflow-arm64.dmg`. Override the base URL at build
 time with `VITE_STORYFLOW_DOWNLOAD_BASE_URL` when testing another R2 custom domain or
 prefix. The marketing page intentionally does not know the current release version.

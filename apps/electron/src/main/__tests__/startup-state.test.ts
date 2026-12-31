@@ -25,7 +25,7 @@ describe('getStartupRecoveryDownloadUrl', () => {
       'https://story-storage.zjding.com/latest/Storyflow-arm64.dmg',
     )
     expect(getStartupRecoveryDownloadUrl('darwin', 'x64')).toBe(
-      'https://story-storage.zjding.com/latest/Storyflow-x64.dmg',
+      'https://story.zjding.com',
     )
     expect(getStartupRecoveryDownloadUrl('win32', 'x64')).toBe(
       'https://story-storage.zjding.com/latest/Storyflow-x64.exe',

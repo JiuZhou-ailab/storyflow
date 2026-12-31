@@ -24,7 +24,7 @@ Build, validation, packaging, install, and local development entry scripts for t
 - `install-app.ps1` - Windows app installer.
 - `install-app.sh` - Unix app installer.
 - `install-server.sh` - server installer.
-- `merge-macos-update-manifests.py` - merge per-architecture macOS update manifests for release assets.
+- `build/macos-update-manifest.ts` - validate and annotate the Apple Silicon update manifest.
 - `release.ts` - release gate that runs version checks, CI validation, and packaging.
 - `sort-locales.ts` - locale key sorter.
 - `test-workflow-local.sh` - local workflow test helper.

@@ -12,7 +12,7 @@ CRAFT_SKIP_INSTALL=1 bun run scripts/build.ts --platform=darwin --arch=arm64
 bun run electron:package:verify -- --platform=darwin --arch=arm64 --measure-only
 ```
 
-Use `darwin/x64` on an Intel runner and `win32/x64` on Windows. The inspector expects
+Use `win32/x64` on Windows. The inspector expects
 both final DMG and ZIP on macOS, or the final NSIS EXE on Windows, plus the corresponding
 unpacked application. `--release-dir` can select another build output directory.
 Do not compare builds with different source, dependencies, architecture, signing or

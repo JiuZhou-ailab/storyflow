@@ -42,8 +42,10 @@ mac:
   extendInfo:
     CFBundleIconName: icon
   target:
-    - dmg
-    - zip
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
   hardenedRuntime: true
   gatekeeperAssess: false
   strictVerify: true
@@ -86,7 +88,7 @@ mac:
 
 dmg:
   format: UDBZ
-  # Use predictable naming: Storyflow-arm64.dmg, Storyflow-x64.dmg
+  # Use predictable naming: Storyflow-arm64.dmg
   artifactName: "Storyflow-${arch}.dmg"
   sign: true
   writeUpdateInfo: false

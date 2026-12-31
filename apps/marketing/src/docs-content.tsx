@@ -97,7 +97,8 @@ export const docsChapters = [
             <h2 id="install-title">安装并连接模型</h2>
             <p>这里是教程网页。下面的写作操作要在安装后的 Storyflow 桌面应用里完成。</p>
             <h3 id="choose-installer">选择安装包</h3>
-            <p>Mac：点屏幕左上角苹果菜单，打开“关于本机”。芯片是 Apple M 系列就选 Apple Silicon，处理器是 Intel 就选 Intel Mac。Windows 电脑选择 Windows 版。</p>
+            <p>Mac：点屏幕左上角苹果菜单，打开“关于本机”。芯片是 Apple M 系列就选 Apple Silicon。Windows 电脑选择 Windows 版。</p>
+            <p>不再支持 Intel Mac。“关于本机”里处理器显示 Intel 的电脑没有可用的安装包。</p>
             <div className="installer-grid">
               {downloadOptions.map((option) => (
                 <a download href={option.href} key={option.id}>

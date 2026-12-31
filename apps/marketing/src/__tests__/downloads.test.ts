@@ -35,6 +35,7 @@ describe("downloadOptions", () => {
     );
     expect(downloadBaseUrl).toBe(defaultDownloadBaseUrl);
 
+    expect(downloadOptions).toHaveLength(2);
     expect(downloadOptions).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -42,12 +43,6 @@ describe("downloadOptions", () => {
           label: "下载 Apple Silicon 版",
           fileName: releaseAssetFiles.macArm64Dmg,
           href: `${downloadBaseUrl}/${releaseAssetFiles.macArm64Dmg}`,
-        }),
-        expect.objectContaining({
-          id: "mac-x64",
-          label: "下载 Intel Mac 版",
-          fileName: releaseAssetFiles.macX64Dmg,
-          href: `${downloadBaseUrl}/${releaseAssetFiles.macX64Dmg}`,
         }),
         expect.objectContaining({
           id: "windows-x64",
@@ -120,7 +115,7 @@ describe("downloadOptions", () => {
     expect(html).toContain('href="mailto:zjdding@gmail.com"');
     expect(html).toContain('href="/docs/"');
     expect(html).toContain("本地项目是否等于离线模型");
-    expect(html).toContain("支持 Apple Silicon、Intel Mac 和 Windows x64");
+    expect(html).toContain("支持 Apple Silicon 和 Windows x64");
     expect(html).toContain("更新日志");
     expect(html).toContain('href="/changelog/"');
     expect(html).not.toContain('class="release-card"');
@@ -205,6 +200,9 @@ describe("downloadOptions", () => {
     }
     expect(promptCount).toBe(4);
     const install = renderToStaticMarkup(createElement(DocsPage, { pathname: "/docs/install/" }));
+    expect(install).toContain("不再支持 Intel Mac");
+    // Intel Macs get a statement only: no installer, old release or replacement steps.
+    expect(install).not.toMatch(/x64\.(?:dmg|zip)|releases\/tag|CRAFT_DISABLE_AUTO_UPDATE/);
     for (const option of downloadOptions) expect(install).toContain(`href="${option.href}"`);
   });
 
