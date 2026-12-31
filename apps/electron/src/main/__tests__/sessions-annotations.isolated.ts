@@ -45,11 +45,12 @@ function makeAnnotation(id: string, extraMeta?: Record<string, unknown>): Annota
   }
 }
 
-function createHarness(initialAnnotations: AnnotationV1[] = []) {
+function createHarness(initialAnnotations: AnnotationV1[] = [], options: { present?: boolean; runtimeState?: string } = {}) {
   const managed = {
     id: 'session-1',
     workspace: { id: 'ws-1' },
     messages: [{ id: 'msg-1', content: 'hello world', annotations: initialAnnotations }],
+    ...(options.runtimeState ? { runtimeState: options.runtimeState } : {}),
   }
 
   let persistCalls = 0
@@ -58,7 +59,7 @@ function createHarness(initialAnnotations: AnnotationV1[] = []) {
   // Real construction: SessionManager has no constructor body, so this is
   // cheap — and per-instance stubs below shadow the prototype methods.
   const manager = new SessionManager((_workspaceId, candidate) => candidate.workspace) as any
-  manager.sessions = new Map([['session-1', managed]])
+  manager.sessions = new Map(options.present === false ? [] : [['session-1', managed]])
   manager.persistSession = () => { persistCalls += 1 }
   manager.sendEvent = (event: any, workspaceId: string) => {
     events.push({ event, workspaceId })
@@ -181,4 +182,24 @@ describe('SessionManager annotation validation', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  for (const state of ['missing', 'invalidating'] as const) {
+    for (const operation of ['add', 'update', 'remove'] as const) {
+      it(`rejects ${operation} when the session is ${state}`, async () => {
+        const h = createHarness([], {
+          present: state !== 'missing',
+          runtimeState: state === 'invalidating' ? 'invalidating' : undefined,
+        })
+        const invoke = operation === 'add'
+          ? h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-unavailable'))
+          : operation === 'update'
+            ? h.manager.updateMessageAnnotation('session-1', 'msg-1', 'ann-unavailable', {})
+            : h.manager.removeMessageAnnotation('session-1', 'msg-1', 'ann-unavailable')
+
+        await expect(invoke).rejects.toThrow('ANNOTATION_SESSION_NOT_FOUND')
+        expect(h.persistCalls).toBe(0)
+        expect(h.events).toHaveLength(0)
+      })
+    }
+  }
 })
