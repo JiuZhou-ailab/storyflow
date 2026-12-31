@@ -1,5 +1,5 @@
 // input: Source-line Search Hit, current source, and the editor's own Markdown parser
-// output: Verified ProseMirror selection or an explicit stale/non-visible result
+// output: One-time search location and the status snapshot from that jump
 // pos: Translates source coordinates at the document representation boundary
 
 import type { Node } from '@tiptap/pm/model'
@@ -11,12 +11,24 @@ export interface DocumentSearchTarget {
   lineNumber: number
   query: string
   snippet: string
+  result?: DocumentSearchLocation
 }
 
 export interface DocumentSearchLocation {
   status: 'located' | 'relocated' | 'missing' | 'not-visible'
+  /** The owning editor has consumed this jump and future remounts must not repeat it. */
+  handled?: boolean
   from?: number
   to?: number
+  /** Source text used for the one search jump. */
+  source?: string
+}
+
+/** Show the status from the jump while the document still matches its snapshot. */
+export function searchNotice(content: string, location?: DocumentSearchLocation, result?: DocumentSearchLocation) {
+  if (result?.handled && result.status === 'not-visible') return undefined
+  if (result?.source !== undefined && result.source !== content) return undefined
+  return result?.status ?? location?.status
 }
 
 export function locateSourceSearch(source: string, target: DocumentSearchTarget): DocumentSearchLocation {
@@ -35,7 +47,11 @@ export function locateSourceSearch(source: string, target: DocumentSearchTarget)
     ? matches.find(match => match.index! >= start && match.index! + match[0].length <= start + line.length)
     : undefined
   const match = original ?? matches[0]!
-  return { status: original ? 'located' : 'relocated', from: match.index!, to: match.index! + match[0].length }
+  return {
+    status: original ? 'located' : 'relocated',
+    from: match.index!,
+    to: match.index! + match[0].length,
+  }
 
 }
 

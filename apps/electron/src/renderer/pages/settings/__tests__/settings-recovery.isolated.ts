@@ -84,6 +84,7 @@ const entry = `
       onUpdateAvailable: () => {}, onUpdateDownloadProgress: () => {},
       getNotificationsEnabled: async () => false,
       getBrowserToolEnabled: async () => false,
+      getBrowserDiagnosticsEnabled: async () => false,
       getKeepAwakeWhileRunning: async () => { if (powerFailed) throw Error(); return true },
       getNetworkProxySettings: async () => proxy,
       setNetworkProxySettings: async value => {
@@ -165,6 +166,60 @@ const entry = `
       await wait(30)
       check(!writes.length && text() === 'credentials', 'discard closed validation')
     }
+    if (scenario === 'oauthCancel') {
+      let wizard, claudeCompleted, releaseCopilot, releaseExchange
+      api.checkGitBash = async () => ({ platform: 'darwin', found: true })
+      api.clearClaudeOAuthState = async () => {}
+      api.startClaudeOAuth = async () => ({ success: true })
+      api.startCopilotOAuth = async () => new Promise(resolve => { releaseCopilot = resolve })
+      api.exchangeClaudeCode = async () => new Promise(resolve => { releaseExchange = resolve })
+      api.onCopilotDeviceCode = () => () => {}
+      api.testLlmConnection = async () => ({ success: true })
+      api.onClaudeOAuthCompleted = callback => {
+        claudeCompleted = callback
+        return () => { claudeCompleted = null }
+      }
+      api.setupLlmConnection = async data => {
+        writes.push(data.slug)
+        return { success: true }
+      }
+      function Harness() {
+        wizard = useOnboarding({ onComplete() {} })
+        return wizard.state.step
+      }
+      root.render(<Harness />)
+      await until(() => wizard && !wizard.state.isCheckingGitBash, 'OAuth harness ready')
+
+      await wizard.handleStartOAuth('claude_oauth')
+      await until(() => claudeCompleted, 'Claude OAuth callback subscribed')
+      await wizard.handleCancelOAuth()
+      claudeCompleted({ success: true, connectionSlug: 'claude-max' })
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'cancelled Claude callback ignored')
+
+      await wizard.handleStartOAuth('claude_oauth')
+      await until(() => claudeCompleted, 'Claude OAuth callback resubscribed')
+      wizard.reset()
+      claudeCompleted({ success: true, connectionSlug: 'claude-max' })
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'reset Claude callback ignored')
+
+      const copilot = wizard.handleStartOAuth('pi_copilot_oauth')
+      await until(() => releaseCopilot, 'Copilot OAuth pending')
+      await wizard.handleCancelOAuth()
+      releaseCopilot({ success: true })
+      await copilot
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'late Copilot OAuth ignored')
+
+      const exchange = wizard.handleSubmitAuthCode('fixture-code')
+      await until(() => releaseExchange, 'Claude code exchange pending')
+      await wizard.handleCancelOAuth()
+      releaseExchange({ success: true })
+      await exchange
+      await wait(30)
+      check(!writes.length && wizard.state.step === 'credentials', 'late Claude code exchange ignored')
+    }
     if (scenario === 'tiers' || scenario === 'defaultModel') {
       const pending = {}
       api.getPiProviderModels = provider => new Promise(resolve => { pending[provider] = resolve })
@@ -225,10 +280,10 @@ const entry = `
     if (scenario === 'proxy') {
       root.render(<UpdateCheckerProvider><AppSettingsPage /></UpdateCheckerProvider>)
       const switches = () => all('[role=switch]').map(s => s.getAttribute('aria-checked')).join()
-      await until(() => switches() === 'false,false,true' && button('Retry'), 'independent settings')
+      await until(() => switches() === 'false,false,false,true' && button('Retry'), 'independent settings')
       powerFailed = false
       button('Retry').click()
-      await until(() => switches() === 'false,true,false,true', 'recover power')
+      await until(() => switches() === 'false,true,false,false,true', 'recover power')
       release = null
       edit(all('input')[0], 'http://one.test')
       await until(() => button('Save'), 'dirty proxy')
@@ -253,6 +308,10 @@ const entry = `
       await until(() => all('form').length, 'sign in')
       all('form')[0].dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
       await until(() => text().includes(i18n.t('settings.invalidLogin')), 'closed registration')
+      const placeholder = () => all('input[autocomplete=username]')[0]?.placeholder
+      check(placeholder() === 'email@example.com', 'email example: ' + placeholder())
+      root.render(<ClientSignInForm emailPasswordEnabled usernameLoginEnabled emailSignUpEnabled={false} presentation="settings" />)
+      await until(() => placeholder() === 'username 或 email@example.com', 'generic username example')
     }
     if (scenario === 'install') {
       root.render(<UpdateCheckerProvider><Install /><Toaster /></UpdateCheckerProvider>)
@@ -304,6 +363,7 @@ const cases = {
   bootstrap: 'retries failed and hung startup reads without losing auth events',
   gitBash: 'wires Git Bash controls in the settings overlay',
   reset: 'discards validation after closing setup',
+  oauthCancel: 'ignores cancelled and reset OAuth completions',
   tiers: 'ignores stale provider models and blocks pending submits',
   defaultModel: 'retains a selected default independently of tier order',
   language: 'syncs document language on startup and switch',

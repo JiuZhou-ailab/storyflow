@@ -20,11 +20,12 @@ import { getDefaultSummarizationModel } from '../../shared/src/config/models.ts'
 import { THINKING_TO_PI } from '../../shared/src/agent/backend/pi/constants.ts';
 import type { PiInitMessage } from '../../shared/src/agent/backend/pi/protocol.ts';
 import {
-  LLM_QUERY_TIMEOUT_MS,
+  llmQueryTimeoutMs,
   type LLMQueryRequest,
   type LLMQueryResult,
 } from '../../shared/src/agent/llm-tool.ts';
 import { withTimeout } from '../../shared/src/utils/with-timeout.ts';
+import { observeSessionDiagnostics, type ReportDiagnostic } from './diagnostics.ts';
 import { createProviderHooks } from './provider-hooks.ts';
 import { createSystemPromptOverride } from './system-prompt-override.ts';
 import { resolveChatGptPlanModel, resolvePiModel, isDeniedMiniModelId } from './model-resolution.ts';
@@ -39,6 +40,41 @@ interface EphemeralLlmQueryContext {
   modelRuntime: ModelRuntime;
   preferCustomEndpoint: boolean;
   debug: (message: string) => void;
+  report?: ReportDiagnostic;
+}
+
+const EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS = 5_000;
+const MAX_QUERY_OUTPUT_TOKENS = 32768;
+
+/**
+ * Headroom added to an explicit `maxTokens` while thinking is on. Providers count reasoning against
+ * the output cap, so an answer-sized value could be spent entirely on thinking (#682). Keyed by the
+ * requested level; the 8192/16384 defaults are already whole budgets and get no reserve.
+ */
+const THINKING_RESERVE_TOKENS: Record<NonNullable<LLMQueryRequest['thinkingLevel']>, number> = {
+  off: 0, low: 4096, medium: 8192, high: 16384, xhigh: 16384, max: 16384,
+};
+
+/** Dispose an ephemeral session without letting a stalled provider block the caller. */
+export async function disposeEphemeralLlmSession(
+  session: AgentSession,
+  debug: (message: string) => void,
+  timeoutMs = EPHEMERAL_SESSION_CLEANUP_TIMEOUT_MS,
+): Promise<void> {
+  try {
+    session.dispose();
+  } catch (error) {
+    debug(`[queryLlm] Session dispose failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    await withTimeout(
+      Promise.resolve().then(() => session.abort()),
+      timeoutMs,
+      'queryLlm cleanup timed out',
+    );
+  } catch (error) {
+    debug(`[queryLlm] Session abort cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export async function queryLlmWithEphemeralPiSession(
@@ -54,9 +90,9 @@ export async function queryLlmWithEphemeralPiSession(
   // Sign in with ChatGPT rejects max_output_tokens, so Pi omits it.
   if (plan && request.maxTokens !== undefined) throw new Error('maxTokens is not supported with a ChatGPT subscription');
   const requestedBudget = plan ? undefined : (request.maxTokens ?? (request.longOutput ? 16384 : 8192));
-  const timeoutMs = request.timeoutMs ?? (request.longOutput ? 300000 : LLM_QUERY_TIMEOUT_MS);
-  if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > 32768)) {
-    throw new Error('maxTokens must be between 1 and 32768');
+  const timeoutMs = llmQueryTimeoutMs(request);
+  if (requestedBudget !== undefined && (!Number.isInteger(requestedBudget) || requestedBudget < 1 || requestedBudget > MAX_QUERY_OUTPUT_TOKENS)) {
+    throw new Error(`maxTokens must be between 1 and ${MAX_QUERY_OUTPUT_TOKENS}`);
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw new Error('timeoutMs must be between 1 and 300000');
   if (!Object.hasOwn(THINKING_TO_PI, request.thinkingLevel ?? 'medium')) throw new Error('Invalid thinkingLevel');
@@ -115,7 +151,7 @@ export async function queryLlmWithEphemeralPiSession(
       settingsManager,
       extensionFactories: [
         promptOverride.extension,
-        createProviderHooks({ enable1MContext: config.enable1MContext === true, fallback: { getSession: () => activeSession, getConfig: context.getConfig ?? (() => config), fixedModel: !!request.model, diagnostic: data => debug(JSON.stringify(data)) } }),
+        createProviderHooks({ enable1MContext: config.enable1MContext === true, report: context.report, fallback: { getSession: () => activeSession, getConfig: context.getConfig ?? (() => config), fixedModel: !!request.model, diagnostic: data => debug(JSON.stringify(data)) } }),
       ],
       noExtensions: true,
       noSkills: true,
@@ -130,12 +166,17 @@ export async function queryLlmWithEphemeralPiSession(
     const { session } = await createAgentSession(ephemeralOptions);
     let effectiveMaxTokens: number | undefined;
     if (requestedBudget !== undefined) {
-      const maxTokens = Math.min(requestedBudget, Number.isSafeInteger(piModel.maxTokens) && piModel.maxTokens > 0 ? piModel.maxTokens : 8192);
-      session.maxOutputTokens = maxTokens;
-      effectiveMaxTokens = maxTokens;
+      // Native fallback can swap the model, so resolve the budget for the one actually called and keep
+      // Pi's length recovery (session.maxOutputTokens) on the same number.
+      const applyBudget = (model: { reasoning: boolean; maxTokens: number }): number => {
+        const reserve = request.maxTokens !== undefined && model.reasoning ? THINKING_RESERVE_TOKENS[requestedThinkingLevel] : 0;
+        const capacity = Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192;
+        return session.maxOutputTokens = Math.min(MAX_QUERY_OUTPUT_TOKENS, requestedBudget + reserve, capacity);
+      };
+      effectiveMaxTokens = applyBudget(piModel);
       const stream = session.agent.streamFunction;
       session.agent.streamFunction = (model, input, options) => {
-        effectiveMaxTokens = Math.min(maxTokens, Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 8192);
+        effectiveMaxTokens = applyBudget(model);
         debug(`[queryLlm] model=${model.id} budget=${effectiveMaxTokens} requestedThinking=${requestedThinkingLevel} deadlineMs=${timeoutMs}`);
         return stream(model, input, { ...options, maxTokens: effectiveMaxTokens,
           ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
@@ -145,6 +186,7 @@ export async function queryLlmWithEphemeralPiSession(
     try {
       activeSession = session;
       context.activeSessions?.add(session);
+      if (context.report) observeSessionDiagnostics(session, context.report);
       await session.bindExtensions({});
       if (context.isCancelled?.()) return { text: '', status: 'cancelled', model: piModel.id, stopReason: 'aborted' };
       const remainingMs = deadline - performance.now();
@@ -217,8 +259,11 @@ export async function queryLlmWithEphemeralPiSession(
         unsubscribe();
       }
     } finally {
-      await session.abort();
-      session.dispose();
+      // A provider can ignore the abort signal while its socket is stalled.
+      // Dispose immediately, then give the SDK a short bounded window to
+      // settle. The query deadline must also bound cleanup, otherwise a call
+      // that timed out can remain visible as running indefinitely.
+      await disposeEphemeralLlmSession(session, debug);
       context.activeSessions?.delete(session);
     }
   };

@@ -17,7 +17,7 @@
  * and passed to the subprocess during initialization.
  */
 
-import type { AgentEvent, TurnUsage } from '@craft-agent/core/types';
+import type { AgentEvent, ModelCallRecord, TurnUsage } from '@craft-agent/core/types';
 import { formatAttachmentContextForModel, type FileAttachment } from '../utils/files.ts';
 
 import type {
@@ -66,6 +66,11 @@ export class PiAgent extends PiAgentToolHost {
     return this.adapter.getTurnUsageSnapshot();
   }
 
+  /** Stays readable after the subprocess exits, until the next turn starts. */
+  getCurrentTurnModelCalls(): ModelCallRecord[] {
+    return this.adapter.getTurnModelCalls();
+  }
+
   // ============================================================
   // Chat (AsyncGenerator with event queue -- mirrors CopilotAgent)
   // ============================================================
@@ -102,7 +107,7 @@ export class PiAgent extends PiAgentToolHost {
           await this.onPlanSubmitted?.(planPath);
         },
         onAuthRequest: (request) => this.onAuthRequest?.(request),
-        queryFn: (request) => this.queryLlm(request),
+        queryFn: (request) => this.queryLlm(request, 'call_llm'),
       });
     }
 
@@ -122,7 +127,13 @@ export class PiAgent extends PiAgentToolHost {
       const compactMatch = trimmedMessage.match(/^\/compact(?:\s+([\s\S]+))?$/i);
       if (compactMatch) {
         const customInstructions = compactMatch[1]?.trim() || undefined;
+        // Pi's own compaction events are not drained while this RPC is pending.
+        yield { type: 'activity', signal: { kind: 'compaction_started' } };
         const compactResult = await this.requestCompact(customInstructions);
+        // Stop can race the compact RPC after the subprocess has already
+        // produced its result. The stop owns the turn in that case, so do not
+        // publish a success or failure from the stale compact continuation.
+        if (epoch !== this.queryCancellationEpoch) return;
         if (compactResult) {
           yield {
             type: 'info',
@@ -245,6 +256,7 @@ export class PiAgent extends PiAgentToolHost {
       }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
+      if (epoch !== this.queryCancellationEpoch) return;
 
       const errorObj = error instanceof Error ? error : new Error(String(error));
       // Executable paths and local startup errors can contain provider error keywords.
@@ -401,6 +413,7 @@ export class PiAgent extends PiAgentToolHost {
   }
 
   forceAbort(reason: AbortReason): void {
+    this.recordDiagnostic({ event: 'stop', source: reason });
     this.requestAbort();
   }
 
@@ -488,7 +501,8 @@ export class PiAgent extends PiAgentToolHost {
     this.debug('PiAgent destroyed');
   }
 
-  async disposeForRestart(): Promise<void> {
+  async disposeForRestart(reason: AbortReason = AbortReason.RuntimeDisposed): Promise<void> {
+    if (this._isProcessing) this.recordDiagnostic({ event: 'stop', source: reason });
     await this.killSubprocessGracefully();
     if (this.config.session?.id) {
       unregisterSessionScopedToolCallbacks(this.config.session.id);
@@ -626,7 +640,7 @@ export class PiAgent extends PiAgentToolHost {
    * See packages/shared/CLAUDE.md → "queryLlm backend contract" and
    * packages/pi-agent-server/src/index.ts → handleLlmQuery for the invariant.
    */
-  async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
+  async queryLlm(request: LLMQueryRequest, origin: 'call_llm' | 'internal' = 'internal'): Promise<LLMQueryResult> {
     this.debug('[PiAgent.queryLlm] Starting');
 
     const epoch = this.queryCancellationEpoch;
@@ -639,7 +653,7 @@ export class PiAgent extends PiAgentToolHost {
     });
 
     try {
-      if (!this.send({ type: 'llm_query', id, request })) throw new Error('Pi subprocess is not writable');
+      if (!this.send({ type: 'llm_query', id, request, origin })) throw new Error('Pi subprocess is not writable');
     } catch (error) {
       this.pendingLlmQueries.get(id)?.reject(error instanceof Error ? error : new Error(String(error)));
       this.pendingLlmQueries.delete(id);

@@ -1,6 +1,6 @@
 # 发版与撤回操作手册
 
-适用于桌面正式版；从仓库根目录执行命令。事实源是 [Release workflow](../.github/workflows/release.yml)、[Validate](../.github/workflows/validate.yml)、[Windows installed startup](../.github/workflows/windows-startup.yml)、[R2 上传脚本](../scripts/upload-r2-release-assets.ts)。本说明不授权发布；执行者需有本次发布或撤回的授权。准备 Git、gh（仓库写权限）、Bun 1.3.14、Node 22+、uv；本地打包还需对应平台工具链。
+适用于桌面正式版；从仓库根目录执行命令。事实源是 [Release workflow](../.github/workflows/release.yml)、[Validate](../.github/workflows/validate.yml)、[Windows installed startup](../.github/workflows/windows-startup.yml)、[R2 上传脚本](../scripts/upload-r2-release-assets.ts)。本说明不授权发布；执行者需有本次发布或撤回的授权。准备 Git、gh（仓库写权限）、Bun 1.3.14、Node 22.12+、uv；本地打包还需对应平台工具链。
 
 ## 门禁
 
@@ -37,27 +37,14 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 ## 准备版本和安装包验收
 
 1. 普通发版从通过 CI 的 `main` 发；明确限定范围的补丁从上一个稳定 tag 建 `release/<version>`，只挑本次授权改动，以 PR 合入该分支。0.26.1 曾以 v0.26.0 为基线走补丁分支，这不是以后所有版本都从该分支发。
-2. 在准备 PR 中同步根、`apps/*`、`packages/*` 的所有 package.json 版本及 bun.lock workspace 版本，写 `apps/electron/resources/release-notes/<version>.md`。`bun install` 后检查 lock diff，避免带入无关依赖更新。执行 `RELEASE_VERSION=vX.Y.Z bun run check-version`，确认相对稳定 tag 的完整 diff 符合范围。CI 绿后合并版本 PR，记录最终提交 SHA。
+2. 在准备 PR 中同步根、`apps/*`、`packages/*` 的所有 package.json 版本及 bun.lock workspace 版本，写 `apps/electron/resources/release-notes/<version>.md`，例如本次的 `0.26.14.md`。`bun install` 后检查 lock diff，避免带入无关依赖更新。执行 `RELEASE_VERSION=vX.Y.Z bun run check-version`，确认相对稳定 tag 的完整 diff 符合范围。CI 绿后合并版本 PR，记录最终提交 SHA。
 3. **触发 Release 前**，在最终候选 SHA 上构建安装包。macOS 用 `bun run electron:dist:mac -- --arch=arm64`（需签名、公证配置），Windows 用 `bun run electron:dist:win`；本机开发预检可用 `bun run electron:dist:dev:mac -- --arch=arm64`，但未签名开发包不能冒充最终签名产物。不要裸跑 electron-builder，脚本负责 runtime staging。
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
 5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
-## 打标签前探测 arm64
-
-先在候选分支运行 [Probe macOS arm64](../.github/workflows/probe-arm64.yml)。它只请求 GitHub 托管机器并检查原生架构和 Xcode，不读取密钥、不创建版本。
-
-```bash
-gh workflow run probe-arm64.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH" -f runner=macos-latest
-gh run list --repo JiuZhou-ailab/storyflow --workflow probe-arm64.yml --limit 5 --json databaseId,headSha,status,conclusion
-# 选中刚触发且 headSha 匹配的 PROBE_ID
-gh run watch "$PROBE_ID" --repo JiuZhou-ailab/storyflow --exit-status
-```
-
-只有 probe 和 result 都成功且摘要为 PASS 才算通过。取消、超时、架构不符或 FAIL 都不能当作通过。可以用 `-f runner=macos-26` 单独探测另一个标签。两者都不通过时先等待容量恢复。探测不预留机器，不能保证正式构建时仍能分配。
-
 ## 打标签前模型检查
 
-在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册、逐模型生成和 Gemini 直连接口的正向鉴权。Gemini 的 `x-goog-api-key` 正向路径只由这个检查覆盖，Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
+在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册和逐模型生成。Gemini 的 `x-goog-api-key` 正向鉴权由其中的 Gemini 逐模型生成覆盖，Release 不跑这一项。每个模型的日志都带 `finishReason` 和 token 用量，没有文本时先看这两项。Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
 
 ```bash
 gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"
@@ -101,33 +88,56 @@ gh run watch "$RUN_ID" --repo JiuZhou-ailab/storyflow
 gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,jobs,url
 ```
 
-完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含打包后 core E2E、Pi loader、包内容和体积检查。macOS 还验签、公证，Windows 还验证迁移、安装启动和升级。
+完整发版（full/full）时，草稿创建只依赖凭据预检，构建可与验证并行。构建包含包内容、架构和体积检查；macOS 还签名、公证、验签，Windows 还验证迁移、安装启动和升级。Windows 在构建任务里跑打包后 core E2E 和 Pi loader，arm64 在上传草稿后单独跑。
 
-arm64 按 `macos-latest → macos-26 → macos-latest → macos-26` 最多排队 4 次。只有上一次为 `cancelled`，且本轮 Jobs API 记录显示同一提交、没有机器名、步骤为空，才会再排。查询任务用 `github.token`，仅授予 `actions: read`。限流、查询失败、已执行步骤、构建失败、人工取消整轮都停止补排。两种平台 hotfix 仍只构建指定平台一次，允许更新已有版本。
+### arm64 打包与启动验证
 
-**补排成功后整轮仍会显示失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
+1. `build-arm64` 在 `macos-15-intel` 上打包一次，签名、公证后上传到草稿。苹果芯片机器经常分不到，所以不用它打包。这台 Intel 机器只负责打包，不产出 Intel 版。
+2. `verify-release` 核对草稿里的全部文件，记下 `Storyflow-arm64.dmg` 的 SHA256。
+3. `verify-arm64-1` 在苹果芯片机器（`macos-latest`）上从草稿下载这个 DMG，核对 SHA256，安装并验签，再跑 core E2E 和 Pi loader。
+4. 排队 15 分钟仍没有机器时，GitHub 会取消任务，`verify-arm64-2`、`verify-arm64-3` 依次接着排。它们只读草稿，不重新打包。检查失败或卡死算失败，不会再排。
+5. 有一次通过，`publish-r2` 才会发布，发布前再核对一遍全部文件的 SHA256。三次都没分到机器时，版本停在草稿，按下表单独重跑即可。
+
+**`macos-15-intel` 由 GitHub 提供到 [2027 年 8 月](https://github.com/actions/runner-images/issues/13045)，这是最后一个 Intel 镜像。** 到期前要把 `build-arm64` 换到当时可用的 macOS 机器。
+
+### hotfix
+
+两种平台 hotfix 只构建指定平台。`windows-hotfix` 在上传前完成检查，可以直接更新已公开的版本，不跑 arm64 启动验证。`macos-hotfix` 要先上传才能验证 arm64，所以**只能写草稿**。目标版本已公开时，先转回草稿再触发，验证通过后会自动重新公开：
+
+```bash
+gh release edit "$RELEASE_TAG" --repo JiuZhou-ailab/storyflow --draft=true
+```
+
+转回草稿期间，GitHub 上的这个版本不可下载，R2 仍提供原来的文件。
+
+### 核对任务结果
+
+**启动验证补排过的话，整轮仍会显示已取消或失败。** 先看 jobs 明细。完整发版须逐项确认以下任务成功，再按下节核对公开渠道。
 
 - `preflight-release-secrets`、`validate`、`verify-managed-auth` 的各项必要检查、`verify-market-contracts`、`create-release`。
-- `build-windows` 和恰好一个 `build-arm64-N`。此前的 arm64 任务均须为零步骤取消且对应的 `check-allocation-N` 成功，后续补排跳过。
-- `check-packages` 确认 arm64 与 Windows 两个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 核验清单和资产，`publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
+- `build-arm64`、`build-windows`。
+- `check-packages` 确认两个平台的上传来自同一 run、同一轮次、同一 SHA，`verify-release` 核验清单和资产。
+- 恰好一个 `verify-arm64-N`。它前面的应为已取消且没有步骤，后面的应为跳过。
+- `publish-r2` 公开 GitHub Release、上传 R2 并通过公开下载检查。
 
 ### 选择重跑方式
 
-先确认 run、提交和 Release 状态。完整发版仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
+先确认 run、提交和 Release 状态。完整发版和 `macos-hotfix` 仅允许在草稿上替换文件。下表中的 **Re-run all jobs** 仅适用于尚未创建或仍为草稿的版本。修复失败原因后再操作。
 
 | 失败位置或现象 | 在原 run 中选择 |
 | --- | --- |
 | `preflight-release-secrets` 或 `create-release` | **Re-run all jobs** |
 | `validate`、`verify-managed-auth` 或 `verify-market-contracts` | **Re-run all jobs**，否则验证会拒绝上一轮的包 |
-| `check-allocation-N` 查询失败或限流 | 确认读取权限、配额及连接恢复后 **Re-run all jobs** |
-| arm64 四次未分到机器、任一平台构建失败或取消 | **Re-run all jobs** |
+| 任一平台构建失败或取消 | **Re-run all jobs** |
+| 三个 `verify-arm64-N` 都没分到机器 | 在 **verify-arm64-3** 任务上点 **Re-run job**。不会重新打包，通过后自动发布 |
+| `verify-arm64-N` 检查失败 | 先看日志。偶发的网络或机器问题，在该任务上点 **Re-run job**；安装包本身有问题，修复后重新发版 |
 | `check-packages` 缺包或轮次不符、`verify-release` 失败 | **Re-run all jobs** |
 | 人工取消整轮且尚未通过验证 | 确认可以恢复后 **Re-run all jobs** |
-| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job**。即使有早先取消的 arm64 任务，也只重跑这一项 |
+| `verify-release` 已成功，仅 `publish-r2` 失败或取消（含 GitHub 已公开，R2 上传或公开检查未完成） | 在该次验证所属 run 的 **publish-r2** 任务上点 **Re-run job** |
 | 下载文件与验证时的文件名或 SHA-256 不一致 | 暂停并排查。仍是草稿时 **Re-run all jobs**，已公开时交授权运维核查，禁止重建覆盖 |
-| 补排成功且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
+| 启动验证补排后成功，且上述发布任务均成功 | 不重跑，继续核对公开渠道 |
 
-不要用整轮的 **Re-run failed jobs** 恢复补排后的发布，它可能选中之前取消的构建。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
+单独重跑 `verify-arm64-N` 或 `publish-r2` 都不会重新打包。单独重跑 `publish-r2` 会检查同一 run 和 SHA 的验证结果，重新下载并核对全部文件，再继续发布。
 
 配置由授权运维提供：Apple 签名/公证凭据、`STORYFLOW_R2_BUCKET`、`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、session JWT 及客户端认证配置，具体键以 preflight 为准。权限错误应报告，不打印 secret、不临时改验证脚本。
 
@@ -160,7 +170,8 @@ HEAD 200 只证明 URL 可达。将 GitHub 和 R2 的两个安装包实际下载
 ```bash
 BAD_TAG=vX.Y.Z
 GOOD_TAG=vA.B.C # 已验证的上一稳定版，不要自动取可能已污染的 latest
-# 若 GOOD_TAG 为 v0.26.12 或更早版本，旧清单可能引用 Intel 文件，而 latest/ 中的 Intel 文件已停在 v0.26.13。此时不要宣称更新器恢复完成，先选择仍包含匹配资产的版本。
+# 若 GOOD_TAG 为 v0.26.14 或更早版本，它的清单和 install-app.sh 仍带 Intel 项，撤回后 Intel 用户会重新收到旧版更新。
+# latest/ 里的 Intel 文件停在 v0.26.14，上传脚本不再覆盖。GOOD_TAG 早于 v0.26.14 时，清单里的 Intel 哈希与文件对不上，Intel 更新会校验失败。苹果芯片和 Windows 不受影响。
 gh run list --repo JiuZhou-ailab/storyflow --workflow release.yml --limit 20
 # 仅当坏版本运行仍 queued/in_progress 时：
 gh run cancel "$BAD_RUN_ID" --repo JiuZhou-ailab/storyflow
@@ -191,7 +202,7 @@ bun run release:upload-r2 -- --tag="$GOOD_TAG" --assets-dir="$ROLLBACK_DIR/good"
 bun run release:upload-r2 -- --tag="$GOOD_TAG" --assets-dir="$ROLLBACK_DIR/good" --profile=full
 ```
 
-Intel Mac 的最后版本是 **v0.26.13**。需要给 Intel Mac 用户恢复或手动安装时，固定使用 [v0.26.13 GitHub Release](https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13) 中的安装包，不要把后续版本的 `latest/` 目录当作 Intel 版本。v0.26.13 的 Intel 文件会继续保留在 GitHub Release 和 R2 的 `releases/v0.26.13/` 目录中。R2 清理时固定保留该目录，不计入最近 5 个版本的滚动保留数量。下一版发布后 `latest/` 里的 Intel 文件不再更新，会停在 v0.26.13，`latest/` 其余文件只代表 Apple Silicon 和 Windows 的最新版本。
+v0.26.14 是最后一个带 Intel 安装包的版本，之后不再支持 Intel Mac。不要向用户提供任何 Intel 安装包的下载链接。线上旧文件没有删除：各版本 GitHub Release 里的 Intel 包仍在；R2 `latest/` 里的 Intel 文件不再更新，停在 v0.26.14，不代表最新版；R2 清理时固定保留 `releases/v0.26.13/` 和 `releases/v0.26.14/`，不计入最近 5 个版本。要下架这些文件，须先由负责人决定，再去掉 `scripts/upload-r2-release-assets.ts` 里的固定保留。
 
 上传脚本先写 `releases/<GOOD_TAG>/`，再覆盖 arm64 与 Windows 的 latest 安装包、ZIP、blockmap、安装脚本、whats-new 和分架构清单，**最后写 latest-mac.yml/latest.yml**。不要只改 version 字段、只删清单或只覆盖两个 YAML，否则哈希和包字节可能不一致。若过程失败，保留备份和错误，在补齐前保持撤回未完成。
 

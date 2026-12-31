@@ -13,14 +13,16 @@ import type { BrowserInstanceInfo } from '../../shared/types'
 /** Map of all browser instances by ID */
 export const browserInstancesMapAtom = atom<Map<string, BrowserInstanceInfo>>(new Map())
 
-export const browserInstanceForSessionAtomFamily = atomFamily(
+/** The separate window AI is using for a session. Sidebar pages show their own notice above the page. */
+export const browserWindowForSessionAtomFamily = atomFamily(
   (sessionId: string | undefined) => selectAtom(
     browserInstancesMapAtom,
     (map) => {
       if (!sessionId) return null
       let match: BrowserInstanceInfo | null = null
       for (const instance of map.values()) {
-        if (instance.boundSessionId === sessionId && instance.agentControlActive && instance.isVisible) {
+        if (instance.surface !== 'sidebar'
+          && instance.boundSessionId === sessionId && instance.agentControlActive && instance.isVisible) {
           match = instance
         }
       }
@@ -30,6 +32,26 @@ export const browserInstanceForSessionAtomFamily = atomFamily(
   ),
   (a, b) => a === b,
 )
+
+/** Sessions with a page AI opened while there was no room to show it beside the conversation. */
+export const unseenBrowserPageSessionsAtom = atom<ReadonlySet<string>>(new Set<string>())
+
+export const markBrowserPageUnseenAtom = atom(null, (get, set, sessionId: string, unseen: boolean) => {
+  const current = get(unseenBrowserPageSessionsAtom)
+  if (current.has(sessionId) === unseen) return
+  const next = new Set(current)
+  if (unseen) next.add(sessionId)
+  else next.delete(sessionId)
+  set(unseenBrowserPageSessionsAtom, next)
+})
+
+/** The sidebar page to point the user at, while they have not seen it yet. */
+export const unseenBrowserPageAtomFamily = atomFamily((sessionId: string | undefined) => atom(get => {
+  if (!sessionId || !get(unseenBrowserPageSessionsAtom).has(sessionId)) return null
+  const pages = Array.from(get(browserInstancesMapAtom).values()).filter(page =>
+    page.surface === 'sidebar' && page.ownerSessionId === sessionId && page.url !== 'about:blank')
+  return pages.find(page => page.agentControlActive) ?? pages.at(-1) ?? null
+}))
 
 /** Tombstones for instances removed from renderer state (guards against late out-of-order updates) */
 export const removedBrowserInstanceIdsAtom = atom<Set<string>>(new Set<string>())

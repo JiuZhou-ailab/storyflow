@@ -6,10 +6,15 @@ The gateway enforces model-to-protocol ownership and merges approved dynamic
 families with NewAPI's live model inventory before exposing `/v1/models`.
 Catalog v3 includes GPT-6.3 Astra (Responses) and Gemini 4 Hydrogen with native
 Gemini thinking levels. Before rollout, verify the gateway's NewAPI group can
-serve `gpt-6.3-astra` via `/v1/responses` (currently `genai` or `vip`). The
-gateway also serves the published legacy and v2 catalogs to older clients.
-Deploy catalog changes to the production worker before tagging a release that
-depends on them. The release canary reads the live catalog.
+serve `gpt-6.3-astra` via `/v1/responses` (currently `genai` or `vip`). Catalog
+v4 declares `thinking_format: "deepseek"` for the relayed DeepSeek models, so Pi
+sends `thinking: {type: "disabled"}` for `off` and `enabled` plus
+`reasoning_effort` otherwise; v1–v3 clients keep the earlier non-thinking
+DeepSeek record. The gateway also serves the published legacy, v2 and v3
+catalogs to older clients. Deploy catalog changes to the production worker
+before tagging a release that depends on them: a pre-v4 worker treats the v4
+header as v1. The release canary reads the live catalog, and the Live model
+canary checks each DeepSeek thinking level, including `off`.
 Files: `wrangler.toml`, `package.json`, and `src/` for the Worker entrypoint plus tests.
 
 `src/upstream-error.ts` adds bounded, safe retry metadata to failures while retaining
@@ -37,13 +42,28 @@ and the validated NewAPI `upstream_request_id` to the headers log when present.
   failures and premature EOF yield `upstream_interrupted`, even if a stop reason
   was already reported. Stream cancellation or request abort yields
   `client_disconnected`. Keep `enable_request_signal` enabled for HTTP disconnects.
-- Stream `duration_ms` and `first_text_ms` run from upstream headers, including
-  usage registration. First text means the first parsed nonempty visible text
-  event, or null if absent. `text_length` counts UTF-16 units across text
+- Stream `duration_ms`, `first_content_ms` and `first_text_ms` run from upstream
+  headers, including usage registration. First text means the first parsed nonempty
+  visible text event, or null if absent. `text_length` counts UTF-16 units across text
   starts and deltas, excluding thinking, tool arguments and repeated final output.
+- `first_content_ms` is the first nonempty text or reasoning, tool call start or
+  refusal. The start of an Anthropic thinking block or a Responses reasoning item
+  also counts, because hidden reasoning sends no text. Pi's `model_first_content`
+  ignores those starts and runs from the request, so the two values differ.
+  When `first_text_ms` is null, a set `first_content_ms` means the model was
+  thinking, calling tools or refusing. If both are null, no content was parsed.
+- `reasoning_length` counts streamed reasoning text or summaries in UTF-16 units.
+  It stays 0 when the provider hides reasoning, so check `reasoning_tokens` too.
+  `tool_call_count` counts calls the client must run, up to 100, and excludes
+  tools the provider runs itself.
 - `stop_reason` is allowlisted, `unknown` for unrecognized values, or null
-  if absent. `input_tokens` and `output_tokens` use the last reported valid
-  counts per field. Missing counts are omitted.
+  if absent. `input_tokens`, `output_tokens`, `reasoning_tokens`,
+  `cache_read_tokens` and `cache_write_tokens` use the last reported valid
+  counts per field. Missing counts are omitted, so 0 means the upstream reported 0.
+- Token counts keep each provider's own meaning. `input_tokens` includes cached
+  tokens except on Messages, where cache reads and writes are separate.
+  `output_tokens` includes reasoning except on Gemini, where it is separate.
+  Gemini does not report cache writes.
 - Messages also retains the first 64 events' types, block types, indices and
   text lengths plus the number `omitted`. Counts include later events and
   unmatched block indices. Invalid, incomplete or oversized events can leave

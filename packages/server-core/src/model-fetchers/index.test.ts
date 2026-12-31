@@ -41,7 +41,10 @@ function setupModelRefreshConfigDir() {
   return configDir
 }
 
-function setupManagedModelRefreshConfigDir({ persistedModels = true }: { persistedModels?: boolean } = {}) {
+function setupManagedModelRefreshConfigDir({ persistedModels = true, api = 'openai-responses' }: {
+  persistedModels?: boolean
+  api?: 'openai-responses' | 'openai-completions'
+} = {}) {
   const configDir = mkdtempSync(join(tmpdir(), 'craft-managed-model-refresh-'))
   writeFileSync(
     join(configDir, 'config.json'),
@@ -56,7 +59,7 @@ function setupManagedModelRefreshConfigDir({ persistedModels = true }: { persist
         providerType: 'pi_compat',
         authType: 'api_key_with_endpoint',
         baseUrl: 'https://model.example.com/v1',
-        customEndpoint: { api: 'openai-responses' },
+        customEndpoint: { api },
         models: persistedModels ? [
           {
             id: 'gpt-6.1-sol',
@@ -257,7 +260,7 @@ describe('ModelRefreshService credentials', () => {
         if (String(input) !== 'https://model.example.com/v1/models') {
           throw new Error('unexpected URL: ' + String(input));
         }
-        if (new Headers(init?.headers).get('x-storyflow-model-catalog-version') !== '3') throw new Error('missing v3 negotiation');
+        if (new Headers(init?.headers).get('x-storyflow-model-catalog-version') !== '4') throw new Error('missing v4 negotiation');
         if (new Headers(init?.headers).get('authorization') !== 'Bearer managed-token') {
           throw new Error('missing managed token');
         }
@@ -340,6 +343,45 @@ describe('ModelRefreshService credentials', () => {
         supportsImages: true,
       },
     ])
+  })
+
+  it('persists a declared thinking dialect and rejects an unknown one without replacing the catalog', () => {
+    const configDir = setupManagedModelRefreshConfigDir({ api: 'openai-completions', persistedModels: false })
+    const deepseek = (thinkingFormat: string) => ({
+      id: 'deepseek-v4-pro',
+      name: 'DeepSeek V4 Pro',
+      short_name: 'DeepSeek',
+      description: '',
+      provider: 'pi',
+      context_window: 1_000_000,
+      supports_thinking: true,
+      thinking_level_map: { low: null, high: 'high', max: 'max' },
+      thinking_format: thinkingFormat,
+      supports_images: false,
+      api: 'openai-completions',
+    })
+
+    const output = runModelRefreshEval(configDir, `
+      const bodies = [${JSON.stringify(deepseek('deepseek'))}, ${JSON.stringify(deepseek('qwen'))}];
+      globalThis.fetch = async (_input, init) => {
+        if (new Headers(init?.headers).get('x-storyflow-model-catalog-version') !== '4') throw new Error('missing v4 negotiation');
+        return Response.json({ object: 'list', data: [bodies.shift()] });
+      };
+      const service = initModelRefreshService(async () => ({ apiKey: 'managed-token' }));
+      const { getLlmConnection } = await import('@craft-agent/shared/config');
+      await service.refreshNow('storyflow-managed');
+      const accepted = getLlmConnection('storyflow-managed').models;
+      await service.refreshNow('storyflow-managed').catch(() => {});
+      service.stopAll();
+      console.log(JSON.stringify({ accepted, afterUnknown: getLlmConnection('storyflow-managed').models }));
+    `)
+
+    const { accepted, afterUnknown } = JSON.parse(output)
+    expect(accepted).toEqual([expect.objectContaining({
+      id: 'deepseek-v4-pro', supportsThinking: true, thinkingFormat: 'deepseek',
+      thinkingLevelMap: { low: null, high: 'high', max: 'max' },
+    })])
+    expect(afterUnknown).toEqual(accepted)
   })
 
   it('passes the full connection to the credential resolver', () => {

@@ -6,6 +6,7 @@
  */
 
 import type { ActivityItem } from '../components/chat/TurnCard'
+import { getToolOutputForDisplay } from './redact-error-details'
 import type { ToolType } from '../components/terminal/TerminalOutput'
 
 // ============================================================================
@@ -248,6 +249,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   const input = activity.toolInput as Record<string, unknown> | undefined
   const rawContent = activity.content || ''
+  const outputContent = getToolOutputForDisplay(rawContent, activity.status === 'error')
   const toolName = activity.toolName?.toLowerCase() || ''
 
   // Get file path from various input formats
@@ -255,7 +257,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // Read tool → Code overlay (read mode)
   if (toolName === 'read') {
-    const parsed = parseReadResult(rawContent)
+    const parsed = parseReadResult(outputContent)
     return {
       type: 'code',
       filePath,
@@ -272,7 +274,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // Write tool → Document overlay for .md/.txt (rendered markdown), Code overlay for everything else
   if (toolName === 'write') {
-    const content = (input?.content as string) || rawContent
+    const content = (input?.content as string) || outputContent
     const ext = filePath.split('.').pop()?.toLowerCase()
     if (ext === 'md' || ext === 'txt') {
       return {
@@ -297,7 +299,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // Bash tool → Terminal overlay
   if (toolName === 'bash') {
-    const parsed = parseBashResult(rawContent)
+    const parsed = parseBashResult(outputContent)
     return {
       type: 'terminal',
       command: (input?.command as string) || '',
@@ -314,7 +316,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
     const pattern = (input?.pattern as string) || ''
     const searchPath = (input?.path as string) || '.'
     const outputMode = (input?.output_mode as string) || 'files_with_matches'
-    const parsed = parseGrepResult(rawContent, pattern, searchPath, outputMode)
+    const parsed = parseGrepResult(outputContent, pattern, searchPath, outputMode)
     return {
       type: 'terminal',
       command: parsed.command,
@@ -329,7 +331,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
   if (toolName === 'glob') {
     const pattern = (input?.pattern as string) || '*'
     const searchPath = (input?.path as string) || '.'
-    const parsed = parseGlobResult(rawContent, pattern, searchPath)
+    const parsed = parseGlobResult(outputContent, pattern, searchPath)
     return {
       type: 'terminal',
       command: parsed.command,
@@ -342,7 +344,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // WebSearch tool → Document overlay with formatted links
   if (toolName === 'websearch') {
-    const formattedContent = parseWebSearchResult(rawContent)
+    const formattedContent = parseWebSearchResult(outputContent)
     return {
       type: 'document',
       filePath: 'Web Search Results',
@@ -385,10 +387,10 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
     sections.push(prompt)
 
     // Output section
-    if (rawContent) {
+    if (outputContent) {
       sections.push('---')
       sections.push('## Response')
-      sections.push(rawContent)
+      sections.push(outputContent)
     }
 
     return {
@@ -402,7 +404,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
 
   // Try to detect JSON content for unknown tools (MCP tools, WebFetch, etc.)
   // JSON objects/arrays get interactive tree viewer, other content falls through to generic
-  const trimmedContent = rawContent.trim()
+  const trimmedContent = outputContent.trim()
   if ((trimmedContent.startsWith('{') && trimmedContent.endsWith('}')) ||
       (trimmedContent.startsWith('[') && trimmedContent.endsWith(']'))) {
     try {
@@ -422,7 +424,7 @@ export function extractOverlayData(activity: ActivityItem): OverlayData | null {
   // Fallback for unknown tools - plain text/markdown content
   return {
     type: 'generic',
-    content: rawContent || (input ? JSON.stringify(input, null, 2) : ''),
+    content: outputContent || (input ? JSON.stringify(input, null, 2) : ''),
     title: activity.displayName || activity.toolName || 'Activity',
     error: activity.error,
   }
@@ -523,7 +525,7 @@ export function extractOverlayCards(activity: ActivityItem): OverlayCard[] {
 
   // Output card (always present for consistent Input/Output UX)
   const output = extractOverlayData(activity)
-  const rawContent = (activity.content || '').trim()
+  const rawContent = getToolOutputForDisplay(activity.content, activity.status === 'error').trim()
   const isInputMirrorFallback =
     hasInput &&
     rawContent.length === 0 &&

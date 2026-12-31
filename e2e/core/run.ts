@@ -383,7 +383,7 @@ async function smokeManagedLoginRedirect(app: LaunchedApp): Promise<void> {
   await clickSelector(app, '[role="dialog"] button[aria-label]')
   await waitFor(app, `!document.querySelector('#client-auth-identifier')`, 5_000, 'profile dismissal')
   const previousRoute = await evalOn<string | null>(app, `new URL(location.href).searchParams.get('route')`)
-  await clickSelector(app, '[data-testid="activity-projects"] button[title="新建任务"]')
+  await clickSelector(app, '[data-testid="activity-projects"] button[data-project-action="create"]')
   // Startup may already have restored a session. Wait for the newly created
   // session before configuring its connection, rather than accepting the old route.
   await waitFor(app, `(() => {

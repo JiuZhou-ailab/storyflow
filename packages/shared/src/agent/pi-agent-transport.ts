@@ -41,6 +41,7 @@ import { getExtendedPromptCache } from '../config/storage.ts';
 // Event adapter
 import { PiEventAdapter } from './backend/pi/event-adapter.ts';
 import type { PiInboundMessage, PiOutboundMessage } from './backend/pi/protocol.ts';
+import { emitAgentDiagnostic, type AgentDiagnostic } from './backend/pi/diagnostics.ts';
 import { EventQueue } from './backend/event-queue.ts';
 
 // Credential manager for token storage
@@ -126,9 +127,17 @@ export abstract class PiAgentTransport extends PiAgentHost {
    */
   private subprocessGeneration = 0;
   private expectedExitGeneration?: number;
+  /** Diagnostics report every child, including replaced ones whose generation has moved on. */
+  private readonly expectedExits = new WeakSet<ChildProcess>();
 
   protected expectSubprocessExit(): void {
     this.expectedExitGeneration = this.subprocessGeneration;
+    if (this.subprocess) this.expectedExits.add(this.subprocess);
+  }
+
+  /** Host-owned session identity wins over anything the subprocess sent. */
+  protected recordDiagnostic(record: AgentDiagnostic): void {
+    emitAgentDiagnostic({ ...record, session_id: this.config.session?.id, turn: this.getCurrentUserIteration() });
   }
 
   protected get isExpectedExit(): boolean {
@@ -438,8 +447,19 @@ export abstract class PiAgentTransport extends PiAgentHost {
       }
     });
 
+    const startedAt = performance.now();
+    child.on('spawn', () => this.recordDiagnostic({ event: 'subprocess_start', pid: child.pid }));
+
     // Handle subprocess exit
     child.on('exit', (code, signal) => {
+      this.recordDiagnostic({
+        event: 'subprocess_exit',
+        pid: child.pid,
+        exit_code: code ?? undefined,
+        signal: signal ?? undefined,
+        uptime_ms: performance.now() - startedAt,
+        expected: this.expectedExits.has(child),
+      });
       // Settle this generation's own waiter even when replaced; a no-op once ready.
       rejectReady(new Error(`Pi subprocess exited before ready (${signal ? `signal ${signal}` : `code ${code}`})`));
       if (generation !== this.subprocessGeneration) {
@@ -456,6 +476,7 @@ export abstract class PiAgentTransport extends PiAgentHost {
       // A spawn failure never emits a reliable `exit`; clear this generation so
       // the next call respawns. The rejected ready promise carries the real cause.
       if (child.pid === undefined) {
+        this.recordDiagnostic({ event: 'subprocess_exit', expected: false, error_code: (error as NodeJS.ErrnoException).code });
         this.handleSubprocessExit(null, null);
         return;
       }
@@ -879,6 +900,10 @@ export abstract class PiAgentTransport extends PiAgentHost {
         if (msg.promptId && msg.promptId !== this.activePromptId) break;
         // Pi SDK event -- forward through PiEventAdapter
         this.handleSubprocessEvent(msg.event as Record<string, unknown>);
+        break;
+
+      case 'diagnostic':
+        this.recordDiagnostic(msg.record);
         break;
 
       case 'prompt_result':

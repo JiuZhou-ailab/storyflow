@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { SessionMeta } from '@/atoms/sessions'
 import {
+  sessionCycleIds,
   moveSessionId,
   normalizeSessionOrder,
   orderSessionMetas,
@@ -24,6 +25,13 @@ function meta(id: string, lastMessageAt: number, isPinned = false): SessionMeta 
 }
 
 describe('ActivityRail session order', () => {
+  it('cycles in sidebar order with pins first, even when recency disagrees', () => {
+    const sessions = [meta('a', 3), meta('b', 2), meta('c', 1)]
+    expect(sessionCycleIds(sessions, ['a', 'c', 'b'])).toEqual(['a', 'c', 'b'])
+    expect(sessionCycleIds([...sessions, meta('pin', 0, true)], ['a', 'pin', 'c', 'b']))
+      .toEqual(['pin', 'a', 'c', 'b'])
+  })
+
   it('keeps a manual order while placing unseen new sessions first', () => {
     const sessions = [meta('older', 1), meta('new', 3), meta('newer', 2)]
 

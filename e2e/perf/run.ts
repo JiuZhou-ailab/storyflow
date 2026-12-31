@@ -27,7 +27,9 @@ import {
 } from './contract.ts'
 import {
   expandWritingChapterDirectoryExpression,
-  openFixtureProjectExpression,
+  expandFixtureProjectExpression,
+  fixtureProjectSelector,
+  type PerfFixtureProject,
   openWritingChapterExpression,
   projectButtonsReadyExpression,
   writingChapterLabel,
@@ -117,9 +119,7 @@ async function enterWorkspaceWithSessions(live: LaunchedApp): Promise<void> {
   )
   await dismissStartupAnnouncement(live)
 
-  const opened = await openNonNovelProject(live)
-  if (!opened) throw new Error('Could not open a non-writing fixture project from ActivityRail')
-  await openExpandedProjectSession(live)
+  await openExpandedProjectSession(live, 'sessions')
 
   // Backend session index for this workspace (300/workspace can take a moment).
   await waitFor(
@@ -163,10 +163,11 @@ export async function enterFirstWritingWorkspace(live: LaunchedApp): Promise<Wri
     })`,
   )
 
-  const opened = await openWritingProject(live)
-  if (!opened) throw new Error('Could not open the writing fixture project from ActivityRail')
+  const writing = fixtureProjectSelector('writing')
+  await evalOn(live, `document.querySelector('[data-testid="activity-all-projects"][aria-expanded="false"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('${writing}')`, 10_000, 'writing project revealed')
   const projectClickedAt = Date.now()
-  await openExpandedProjectSession(live)
+  await openExpandedProjectSession(live, 'writing')
   await navigateToWritingWorkspace(live)
 
   await waitFor(live, `!!document.querySelector('[data-tutorial="writing-catalog"]')`, 45_000, 'writing catalog')
@@ -223,35 +224,16 @@ async function dismissStartupAnnouncement(live: LaunchedApp): Promise<void> {
   }
 }
 
-/** Open the first ActivityRail project whose name is not the deterministic writing fixture. */
-async function openNonNovelProject(live: LaunchedApp): Promise<string | null> {
-  return evalOn<string | null>(live, openFixtureProjectExpression('sessions'))
-}
-
-/** Open the deterministic 400-chapter writing fixture from ActivityRail. */
-async function openWritingProject(live: LaunchedApp): Promise<string | null> {
-  // The sidebar initially shows eight projects; the standard fixture has twenty.
-  await evalOn(live, `Array.from(document.querySelectorAll('section[aria-label="项目目录"] button'))
-    .find(button => /^显示全部 /.test(button.textContent || ''))?.click()`)
-  await waitFor(live, `Array.from(document.querySelectorAll('button[aria-label]'))
-    .some(button => button.getAttribute('aria-label') === '项目：400章长篇小说')`, 10_000, 'writing project revealed')
-  return evalOn<string | null>(live, openFixtureProjectExpression('writing'))
-}
-
-/** ActivityRail project buttons expand folders; selecting a child session enters the project. */
-export async function openExpandedProjectSession(live: LaunchedApp): Promise<void> {
-  const selector = '[data-testid="activity-project-conversations"] [data-session-id] button'
-  await waitFor(live, `!!document.querySelector('${selector}')`, 90_000, 'expanded project session')
-  const opened = await evalOn<boolean>(live, `(() => {
-    const button = document.querySelector('${selector}')
-    if (!(button instanceof HTMLButtonElement)) return false
-    button.click()
-    return true
-  })()`)
-  if (!opened) throw new Error('Could not open a session from the expanded ActivityRail project')
+/** Expand without switching runtimes, then enter through the intended project's session. */
+export async function openExpandedProjectSession(live: LaunchedApp, project: PerfFixtureProject): Promise<void> {
+  await evalOn(live, expandFixtureProjectExpression(project))
+  const root = `document.querySelector('${fixtureProjectSelector(project)}')`
+  const session = '[data-session-id] > button'
+  await waitFor(live, `!!${root}?.querySelector('${session}')`, 90_000, 'expanded project session')
+  await evalOn(live, `${root}.querySelector('${session}').click()`)
   await waitFor(
     live,
-    `!!document.querySelector('[data-testid="activity-project-conversations"] [data-session-id] button[aria-current="page"]')`,
+    `!!${root}?.querySelector('${session}[aria-current="page"]')`,
     90_000,
     'selected project session',
   )
@@ -265,11 +247,11 @@ export async function navigateToWritingWorkspace(live: LaunchedApp): Promise<voi
   }))`)
   await waitFor(
     live,
-    `!!document.querySelector('[data-tutorial="writing-catalog"], [aria-label="展开右侧栏"]')`,
+    `!!document.querySelector('[data-tutorial="writing-catalog"], [data-testid="expand-right-workspace"]')`,
     90_000,
     'writing workspace control',
   )
-  await evalOn(live, `document.querySelector('[aria-label="展开右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-testid="expand-right-workspace"]')?.click()`)
 }
 
 // ---- Scenario 1: startup ------------------------------------------------
@@ -793,7 +775,7 @@ export async function openWritingChapter(live: LaunchedApp, chapter: number): Pr
 async function ensureWritingChapterDirectory(live: LaunchedApp): Promise<void> {
   await evalOn(
     live,
-    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`,
   )
   await waitFor(live, `!!document.querySelector('[data-panel-role="directory"]')`, 5_000, 'writing directory visible')
   const expanded = await evalOn<'expanded' | 'already-expanded' | null>(

@@ -99,6 +99,7 @@ export const RPC_CHANNELS = {
     READ: 'file:read',
     WRITE: 'file:write',
     CREATE: 'file:create',
+    CREATE_IMAGE: 'file:createImage',
     DELETE: 'file:delete',
     DELETE_ENTRY: 'file:deleteEntry',
     MOVE_ENTRY: 'file:moveEntry',
@@ -345,6 +346,8 @@ export const RPC_CHANNELS = {
   tools: {
     GET_BROWSER_TOOL_ENABLED: 'tools:getBrowserToolEnabled',
     SET_BROWSER_TOOL_ENABLED: 'tools:setBrowserToolEnabled',
+    GET_BROWSER_DIAGNOSTICS_ENABLED: 'tools:getBrowserDiagnosticsEnabled',
+    SET_BROWSER_DIAGNOSTICS_ENABLED: 'tools:setBrowserDiagnosticsEnabled',
   },
   caching: {
     GET_EXTENDED_PROMPT_CACHE: 'caching:getExtendedPromptCache',

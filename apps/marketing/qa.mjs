@@ -131,7 +131,7 @@ assert.match(
 await page.press("#downloads button", "Enter");
 assert.match(
   await page.evaluate(() => document.querySelector("#installer-options").textContent),
-  /Intel Mac 不再提供新版本/,
+  /不再支持 Intel Mac/,
 );
 const expectedInstallers = [
   "Storyflow-arm64.dmg",

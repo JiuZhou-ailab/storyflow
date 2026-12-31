@@ -1,5 +1,5 @@
 // input: Toolbar priority state, session ID, and browser-pane IPC events
-// output: Escape or active-session browser status overlay
+// output: Escape overlay, or a status row for the separate browser window AI is using or a page it could not show
 // pos: Input-toolbar status owner and renderer-side browser-pane state sync
 
 import * as React from 'react'
@@ -12,9 +12,10 @@ import { cn } from '@/lib/utils'
 import { Kbd } from '@/components/ui/kbd'
 import { getHostname, getThemeLuminance } from '@/components/browser/utils'
 import {
-  browserInstanceForSessionAtomFamily,
+  browserWindowForSessionAtomFamily,
   removeBrowserInstanceAtom,
   setBrowserInstancesAtom,
+  unseenBrowserPageAtomFamily,
   updateBrowserInstanceAtom,
 } from '@/atoms/browser-pane'
 import type { BrowserInstanceInfo } from '../../../../shared/types'
@@ -30,7 +31,9 @@ export function ToolbarStatusSlot({
   showEscapeOverlay,
   sessionId,
 }: ToolbarStatusSlotProps) {
-  const browserInstance = useAtomValue(browserInstanceForSessionAtomFamily(sessionId))
+  const { t } = useTranslation()
+  const browserInstance = useAtomValue(browserWindowForSessionAtomFamily(sessionId))
+  const unseenPage = useAtomValue(unseenBrowserPageAtomFamily(sessionId))
   const setBrowserInstances = useSetAtom(setBrowserInstancesAtom)
   const updateBrowserInstance = useSetAtom(updateBrowserInstanceAtom)
   const removeBrowserInstance = useSetAtom(removeBrowserInstanceAtom)
@@ -94,7 +97,20 @@ export function ToolbarStatusSlot({
         <BrowserStatusBar
           key="browser"
           instance={browserInstance}
+          label={browserInstance.agentControlStopping
+            ? t('chat.stopping')
+            : t('chat.usingConnection', { name: getHostname(browserInstance.url) })}
           onClick={() => handleBrowserClick(browserInstance.id)}
+        />
+      )}
+
+      {!showEscapeOverlay && !browserInstance && unseenPage && (
+        <BrowserStatusBar
+          key="unseen-page"
+          testId="browser-opened-hint"
+          instance={unseenPage}
+          label={t('browser.openedHint')}
+          onClick={() => window.dispatchEvent(new CustomEvent('craft:show-browser-page', { detail: { sessionId } }))}
         />
       )}
     </AnimatePresence>
@@ -102,18 +118,22 @@ export function ToolbarStatusSlot({
 }
 
 /**
- * Browser status bar — shows when the agent is actively using a browser window.
+ * Browser status row — shows when the agent is actively using a separate browser window, or opened a page
+ * that has no room beside the conversation.
+ * It takes its own row above the controls: Stop, Send and the menus must stay reachable meanwhile.
  * Uses the site's theme color as background with luminance-based text contrast.
  */
 function BrowserStatusBar({
   instance,
+  label,
   onClick,
+  testId,
 }: {
   instance: BrowserInstanceInfo
+  label: string
   onClick: () => void
+  testId?: string
 }) {
-  const { t } = useTranslation()
-  const hostname = getHostname(instance.url)
   const themeColor = instance.themeColor
   const themeLuminance = themeColor ? getThemeLuminance(themeColor) : null
   const isDarkTheme = themeLuminance !== null && themeLuminance < 0.42
@@ -136,15 +156,14 @@ function BrowserStatusBar({
   return (
     <motion.button
       type="button"
+      data-testid={testId}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.15 }}
       className={cn(
-        "absolute inset-0 z-10",
-        "rounded-b-[12px]",
-        "flex items-center justify-center gap-2",
-        "pointer-events-auto cursor-pointer",
+        "relative flex w-full items-center justify-center gap-2 px-3 py-1.5",
+        "cursor-pointer",
         "transition-[background-color] duration-200",
         textColorClass,
       )}
@@ -154,14 +173,14 @@ function BrowserStatusBar({
       onClick={onClick}
     >
       {/* Accent gradient loading line at top of banner */}
-      <div className="absolute top-0 left-0 right-0 h-[2px] z-10 overflow-hidden">
+      {instance.agentControlActive && <div className="absolute top-0 left-0 right-0 h-[2px] z-10 overflow-hidden">
         <div
           className="h-full w-full animate-shimmer-loading"
           style={{
             background: 'linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%)',
           }}
         />
-      </div>
+      </div>}
 
       <span className={`shrink-0 flex items-center justify-center ${isDarkTheme ? 'h-4 w-4' : 'h-3.5 w-3.5'}`}>
         {instance.isLoading ? (
@@ -188,8 +207,8 @@ function BrowserStatusBar({
           <Globe className="h-3.5 w-3.5" />
         )}
       </span>
-      <span className="text-sm font-medium truncate max-w-[200px]">
-        {t('chat.usingConnection', { name: hostname })}
+      <span className={cn("text-sm font-medium truncate", !testId && "max-w-[200px]")}>
+        {label}
       </span>
     </motion.button>
   )

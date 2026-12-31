@@ -1,10 +1,19 @@
 import React, { useCallback } from 'react'
-import { useTranslation } from 'react-i18next'
+import { initReactI18next, useTranslation } from 'react-i18next'
 import ReactDOM from 'react-dom/client'
+import { setupI18n } from '@craft-agent/shared/i18n'
 import { BrowserEmptyStateCard } from '@craft-agent/ui'
 import { routes } from '../shared/routes'
 import { EMPTY_STATE_PROMPT_SAMPLES } from './components/browser/empty-state-prompts'
 import './index.css'
+
+// Like the toolbar, this page cannot read the language saved by the main window. It has no preload API either,
+// because it shares its web view with websites, so the main process calls this function.
+const i18n = setupI18n([initReactI18next])
+declare global {
+  interface Window { setAppLanguage?: (language: string) => void }
+}
+window.setAppLanguage = language => { void i18n.changeLanguage(language) }
 
 function BrowserEmptyStateApp() {
   const { t } = useTranslation()

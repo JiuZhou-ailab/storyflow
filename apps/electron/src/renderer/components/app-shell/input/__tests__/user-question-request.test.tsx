@@ -76,8 +76,11 @@ describe('UserQuestionRequest', () => {
     expect(inputContainerSource).not.toContain("structuredInput?.type === 'user_question'")
   })
 
-  it('enters free-form mode as soon as the other-answer input receives focus', () => {
-    expect(userQuestionSource).toContain(`onFocus={() => {
-                    setSelected(current => ({ ...current, [question.question]: [] }))`)
+  it('keeps selected options while the other-answer field is only focused', () => {
+    expect(userQuestionSource).not.toContain('onClick={() => {')
+    expect(userQuestionSource).toContain('value={custom[question.question] ?? \'\'}')
+    expect(userQuestionSource).toContain('previousSelections')
+    expect(userQuestionSource).toContain('value.trim()')
+    expect(userQuestionSource).toContain('setCustom(current => ({ ...current, [questionKey]: value }))')
   })
 })

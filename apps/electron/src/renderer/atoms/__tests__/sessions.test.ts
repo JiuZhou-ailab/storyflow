@@ -549,6 +549,19 @@ describe('session message loading atoms', () => {
     return { store, id, requests }
   }
 
+  it('loads a genuinely empty session once across return visits', async () => {
+    const { store, id, requests } = setupLoads()
+    const empty = makeSession({ id, messages: [], messageCount: 0 })
+    store.set(initializeSessionsAtom, [empty])
+    const loading = store.set(ensureSessionMessagesLoadedAtom, id)
+    requests[0].resolve(empty)
+    const loaded = await loading
+
+    expect(store.get(sessionMessagesLoadedAtomFamily(id))).toBe(true)
+    expect(await store.set(ensureSessionMessagesLoadedAtom, id)).toBe(loaded)
+    expect(requests).toHaveLength(1)
+  })
+
   function startOverlappingLoads() {
     const { store, id, requests } = setupLoads()
     const initial = store.set(ensureSessionMessagesLoadedAtom, id)

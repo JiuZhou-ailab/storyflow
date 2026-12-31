@@ -63,8 +63,9 @@ it('settles incomplete output with a usable error and usage in a fresh headless 
 });
 
 // Helper: collect all events from a generator
+/** Transcript-facing events. Live activity signals are covered in pi-event-adapter-activity.test.ts. */
 function collect(gen: Generator<any>): any[] {
-  return [...gen];
+  return [...gen].filter(event => event.type !== 'activity');
 }
 
 describe('PiEventAdapter', () => {
@@ -973,6 +974,17 @@ describe('PiEventAdapter', () => {
       });
     });
 
+    it('passes the Pi execution time through for completed, failed and file-read tools', () => {
+      const run = (toolCallId: string, command: string, end: object) => {
+        collect(adapter.adaptEvent({ type: 'tool_execution_start', toolCallId, toolName: 'bash', args: { command } } as any));
+        return collect(adapter.adaptEvent({ type: 'tool_execution_end', toolCallId, result: 'x', ...end } as any))[0];
+      };
+      expect(run('ok', 'make', { isError: false, durationMs: 1500 })).toMatchObject({ toolName: 'Bash', durationMs: 1500 });
+      expect(run('bad', 'make', { isError: true, durationMs: 0 })).toMatchObject({ isError: true, durationMs: 0 });
+      expect(run('read', 'cat /tmp/a.txt', { isError: false, durationMs: 12 })).toMatchObject({ toolName: 'Read', durationMs: 12 });
+      expect(run('none', 'make', { isError: false })).not.toHaveProperty('durationMs');
+    });
+
     it('should handle string result in tool_execution_end', () => {
       collect(adapter.adaptEvent({ type: 'turn_start' } as any));
       collect(adapter.adaptEvent({
@@ -1280,6 +1292,36 @@ describe('PiEventAdapter', () => {
       expect(finish('done').result).toBe('done');
     });
 
+    it('should project subagent progress without using it as the tool result', () => {
+      collect(adapter.adaptEvent({ type: 'turn_start' } as any));
+      const call = { toolCallId: 'subagent-call', toolName: 'subagent', args: { task: 'inspect' } };
+      collect(adapter.adaptEvent({ type: 'tool_execution_start', ...call } as any));
+      const update = (progress: unknown) => collect(adapter.adaptEvent({
+        type: 'tool_execution_update', ...call,
+        partialResult: { content: [], details: { kind: 'storyflow-subagent', progress } },
+      } as any));
+
+      expect(update({ step: 2, currentTool: 'bash', filesWritten: 1, startedAt: 10 })).toEqual([{
+        type: 'subagent_progress',
+        toolUseId: 'subagent-call',
+        progress: { step: 2, currentTool: 'Bash', filesWritten: 1, startedAt: 10 },
+      }]);
+      expect(update({ step: 3, filesWritten: 1, startedAt: 10 })).toEqual([{
+        type: 'subagent_progress',
+        toolUseId: 'subagent-call',
+        progress: { step: 3, filesWritten: 1, startedAt: 10 },
+      }]);
+      for (const invalid of [undefined, {}, { step: 0, filesWritten: 0, startedAt: 1 }, { step: 1, filesWritten: '1', startedAt: 1 }]) {
+        expect(update(invalid)).toEqual([]);
+      }
+
+      const [result] = collect(adapter.adaptEvent({
+        type: 'tool_execution_end', ...call, isError: true,
+        result: { content: [{ type: 'text', text: 'Subagent execution aborted' }], details: {} },
+      } as any));
+      expect(result).toMatchObject({ type: 'tool_result', result: 'Subagent execution aborted', isError: true });
+    });
+
     it('should preserve the final result of an atomic subagent call', () => {
       collect(adapter.adaptEvent({ type: 'turn_start' } as any));
       collect(adapter.adaptEvent({
@@ -1489,19 +1531,83 @@ describe('PiEventAdapter', () => {
       expect(events).toHaveLength(0);
     });
 
-    it('should emit status for auto_retry_start', () => {
-      const events = collect(adapter.adaptEvent({
-        type: 'auto_retry_start',
-        attempt: 2,
-        maxAttempts: 3,
-      } as any));
+    it('should hide an exhausted-recovery failure before agent_start', () => {
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: true,
+        reason: 'overflow',
+      } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([]);
 
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        type: 'status',
-        message: 'Retrying (attempt 2/3)...',
-        statusType: 'retrying',
-      });
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([]);
+    });
+
+    it('should keep a real context overflow failure after agent_start', () => {
+      adapter.startTurn();
+      collect(adapter.adaptEvent({ type: 'agent_start' } as any));
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.',
+      }]);
+    });
+
+    it('should keep an exhausted-recovery failure after agent_start', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'compaction_start', reason: 'overflow' } as any))).toHaveLength(1);
+      // A successful compact-and-retry must not make the next exhausted
+      // recovery failure look stale.
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: { summary: 'summary', estimatedTokensAfter: 10 },
+        aborted: false,
+        reason: 'overflow',
+      } as any))).toHaveLength(2);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
+    });
+
+    it('should keep a custom-only turn recovery failure after agent_start', () => {
+      adapter.startTurn();
+      expect(collect(adapter.adaptEvent({ type: 'message_start', message: { role: 'custom', content: 'extension' } } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({ type: 'agent_start' } as any))).toEqual([]);
+      expect(collect(adapter.adaptEvent({
+        type: 'compaction_end',
+        result: null,
+        aborted: false,
+        reason: 'overflow',
+        errorMessage: 'Truncated response recovery failed after one compact-and-retry attempt.',
+      } as any))).toEqual([{
+        type: 'error',
+        message: 'Context compaction failed: Truncated response recovery failed after one compact-and-retry attempt.',
+      }]);
     });
 
     it('should leave final failure projection to message_end when auto_retry_end fails', () => {
@@ -1630,6 +1736,25 @@ describe('PiEventAdapter', () => {
   // Pi owns compact-and-retry and emits agent_settled after the full lifecycle.
   // The adapter only hides the transient overflow error and projects one final
   // complete event.
+
+  describe('model calls', () => {
+    const report = (call: object) => collect(adapter.adaptEvent({ type: 'model_call', call } as any));
+
+    it('keeps the latest report per call in order, without emitting events', () => {
+      adapter.startTurn();
+      expect(report({ modelCallId: 'a', attempt: 0 })).toEqual([]);
+      report({ modelCallId: 'b', attempt: 0, stopReason: 'toolUse', durationMs: 5 });
+      report({ modelCallId: 'a', attempt: 1, stopReason: 'stop', durationMs: 9 });
+      expect(adapter.getTurnModelCalls()).toEqual([
+        { modelCallId: 'a', attempt: 1, stopReason: 'stop', durationMs: 9 },
+        { modelCallId: 'b', attempt: 0, stopReason: 'toolUse', durationMs: 5 },
+      ]);
+      collect(adapter.adaptEvent({ type: 'agent_settled' } as any));
+      expect(adapter.getTurnModelCalls()).toHaveLength(2);
+      adapter.startTurn();
+      expect(adapter.getTurnModelCalls()).toEqual([]);
+    });
+  });
 
   describe('overflow recovery', () => {
     const overflowMessage = {

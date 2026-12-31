@@ -12,10 +12,10 @@ let app
 try {
 execFileSync(process.execPath,['run','scripts/perf/generate-fixture.ts','--out',fixture,'--scale','0.01'],{cwd:resolve(import.meta.dirname,'../..'),stdio:'pipe'})
 app=await launchApp(fixture)
-await waitFor(app,`document.querySelector('[aria-label="调整侧边栏宽度"]') && !document.querySelector('.z-splash')`)
+await waitFor(app,`document.querySelector('[data-testid="activity-rail"] [role="separator"]') && !document.querySelector('.z-splash')`)
 await evalOn(app,`Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
 await evalOn(app,`window.__dragFrames=[];window.__dragProbe=true;(()=>{const sample=()=>{if(!window.__dragProbe)return;const rail=document.querySelector('[data-testid="activity-rail"]'),wrapper=rail.parentElement;window.__dragFrames.push({time:performance.now(),rail:rail.getBoundingClientRect().width,wrapper:wrapper.getBoundingClientRect().width,background:getComputedStyle(wrapper).backgroundColor});requestAnimationFrame(sample)};sample()})()`)
-const p=await evalOn(app,`(()=>{const r=document.querySelector('[aria-label="调整侧边栏宽度"]').getBoundingClientRect();return {x:r.right-3,y:r.top+300}})()`)
+const p=await evalOn(app,`(()=>{const r=document.querySelector('[data-testid="activity-rail"] [role="separator"]').getBoundingClientRect();return {x:r.right-3,y:r.top+300}})()`)
 // Measure resolved paint, not class names: the visible seam belongs to the wrapper.
 for (const theme of ['light', 'dark']) {
   await evalOn(app, `document.documentElement.classList.toggle('dark', ${theme === 'dark'})`)
@@ -24,11 +24,11 @@ for (const theme of ['light', 'dark']) {
     if (state === 'focus') {
       await app.cdp.send('Input.dispatchKeyEvent', {type:'keyDown',key:'Tab',code:'Tab'}, app.sid)
       await app.cdp.send('Input.dispatchKeyEvent', {type:'keyUp',key:'Tab',code:'Tab'}, app.sid)
-      await evalOn(app, `document.querySelector('[aria-label="调整侧边栏宽度"]').focus()`)
+      await evalOn(app, `document.querySelector('[data-testid="activity-rail"] [role="separator"]').focus()`)
     } else await evalOn(app, `document.activeElement?.blur()`)
     await sleep(250)
     const paint = await evalOn<{border:number;highlight:number;width:string;focus:boolean}>(app, `(() => {
-      const handle=document.querySelector('[aria-label="调整侧边栏宽度"]');
+      const handle=document.querySelector('[data-testid="activity-rail"] [role="separator"]');
       const wrapper=document.querySelector('[data-testid="activity-rail-motion"]');
       const ctx=document.createElement('canvas').getContext('2d');
       const alpha=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3]};
@@ -63,11 +63,11 @@ const result=await evalOn<{peakGap:number;last:{rail:number;wrapper:number}}>(ap
 assert.ok(result.peakGap<=1,`Rail/container width mismatch: ${result.peakGap}px`)
 assert.equal(result.last.rail,200)
 assert.equal(result.last.wrapper,200)
-await evalOn(app, `document.querySelector('[aria-label="收起侧边栏"]').click()`)
+await evalOn(app, `document.querySelector('[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="true"]').click()`)
 await waitFor(app, `!document.querySelector('[data-testid="activity-rail"]')`)
-await evalOn(app, `document.querySelector('[aria-label="展开侧边栏"]').click()`)
+await evalOn(app, `document.querySelector('[data-testid="activity-rail-titlebar-actions"] button[aria-expanded="false"]').click()`)
 await waitFor(app, `document.querySelector('[data-testid="activity-rail-motion"]')?.getBoundingClientRect().width === 200`)
 await evalOn(app, `location.reload()`)
-await waitFor(app, `document.querySelector('[aria-label="调整侧边栏宽度"]')?.getAttribute('aria-valuenow') === '200' && !document.querySelector('.z-splash')`)
+await waitFor(app, `document.querySelector('[data-testid="activity-rail"] [role="separator"]')?.getAttribute('aria-valuenow') === '200' && !document.querySelector('.z-splash')`)
 console.log('PASS: every drag frame stays aligned; collapse/reopen and saved width work',result)
 }finally{await app?.close();rmSync(fixture,{recursive:true,force:true})}

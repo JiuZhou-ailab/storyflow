@@ -379,30 +379,18 @@ describe('session event no-op guards', () => {
     expect(handleInfo(state, event).state).toBe(state)
   })
 
-  it('keeps retry status ephemeral and overwrites the current status', () => {
+  it('ignores the untranslated retry status of older Hosts', () => {
     const state = makeState({
       messages: [{ id: 'msg-1', role: 'user', content: 'hello' }],
       currentStatus: undefined,
     })
-    const firstEvent = {
+    const event = {
       type: 'status',
       sessionId: 'session-1',
       message: 'Retrying (attempt 1/3)...',
       statusType: 'retrying',
-    } satisfies StatusEvent
-    const secondEvent = {
-      ...firstEvent,
-      message: 'Retrying (attempt 2/3)...',
-    }
+    } as unknown as StatusEvent
 
-    const first = handleStatus(state, firstEvent)
-    const second = handleStatus(first.state, secondEvent)
-
-    expect(first.state.session.messages).toBe(state.session.messages)
-    expect(second.state.session.messages).toBe(state.session.messages)
-    expect(second.state.session.currentStatus).toEqual({
-      message: 'Retrying (attempt 2/3)...',
-      statusType: 'retrying',
-    })
+    expect(handleStatus(state, event).state).toBe(state)
   })
 })

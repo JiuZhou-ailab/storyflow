@@ -676,7 +676,7 @@ export function NavigationProvider({
             await window.electronAPI.sessionCommand(session.id, { type: 'setSessionStatus', state: parsed.params.status })
           }
           if (parsed.params.label) {
-            await window.electronAPI.sessionCommand(session.id, { type: 'setLabels', labels: [parsed.params.label] })
+            await window.electronAPI.sessionCommand(session.id, { type: 'updateLabel', change: { action: 'add', entry: parsed.params.label } })
           }
 
           // Determine navigation filter

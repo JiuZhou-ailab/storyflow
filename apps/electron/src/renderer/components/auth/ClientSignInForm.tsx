@@ -218,7 +218,7 @@ export function ClientSignInForm({
     : usernameLoginEnabled ? '用户名或邮箱' : '邮箱'
   const identifierPlaceholder = authMode === 'sign-up'
     ? 'email@example.com'
-    : usernameLoginEnabled ? 'zjding 或 email@example.com' : 'email@example.com'
+    : usernameLoginEnabled ? 'username 或 email@example.com' : 'email@example.com'
   const isSettingsPresentation = presentation === 'settings'
 
   return (

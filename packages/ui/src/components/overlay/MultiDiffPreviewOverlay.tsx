@@ -171,40 +171,28 @@ export function MultiDiffPreviewOverlay({
     return createFileSections(changes, consolidated)
   }, [changes, consolidated])
 
-  // ── Fade-in reveal ──────────────────────────────────────────────────
-  // Content starts invisible (opacity 0) while ShikiDiffViewers load and
-  // scroll position is achieved. Once all diffs fire onReady AND scroll is
-  // done, we reveal with a CSS transition. If everything is ready within
-  // the first frame (~50ms), we skip the transition for an instant show.
-  // Only count visible (non-error) diffs for reveal gating
-  const diffCount = useMemo(() => changes.filter(c => !c.error).length, [changes])
-  const readyCountRef = useRef(0)
-  const scrollDoneRef = useRef(!focusedChangeId) // no scroll needed → already done
-  const revealedRef = useRef(false)
-  const mountedAtRef = useRef(performance.now())
+  // Count each viewer once, including under StrictMode effect replays.
   const [contentVisible, setContentVisible] = useState(false)
   const [animateReveal, setAnimateReveal] = useState(true)
-
-  const checkReveal = useCallback(() => {
-    if (revealedRef.current) return
-    if (readyCountRef.current >= diffCount && scrollDoneRef.current) {
-      revealedRef.current = true
-      // If all conditions met within first frame, show instantly (no transition)
-      const elapsed = performance.now() - mountedAtRef.current
-      if (elapsed < 50) setAnimateReveal(false)
+  const mountedAtRef = useRef(performance.now())
+  const readyCallbacks = useMemo(() => {
+    const pending = new Set(changes.filter(change => !change.error))
+    const reveal = () => {
+      if (focusedChangeId) {
+        changeRefs.current.get(focusedChangeId)?.scrollIntoView({ behavior: 'instant', block: 'start' })
+      }
+      if (performance.now() - mountedAtRef.current < 50) setAnimateReveal(false)
       setContentVisible(true)
     }
-  }, [diffCount])
+    const callbacks = new Map([...pending].map(change => [change, () => {
+      if (pending.delete(change) && !pending.size) reveal()
+    }]))
+    return { callbacks, reveal }
+  }, [changes, focusedChangeId])
 
-  const handleDiffReady = useCallback(() => {
-    readyCountRef.current++
-    checkReveal()
-  }, [checkReveal])
-
-  // Check reveal on mount — handles edge cases like diffCount=0 (all errors)
   useEffect(() => {
-    checkReveal()
-  }, [checkReveal])
+    if (!readyCallbacks.callbacks.size) readyCallbacks.reveal()
+  }, [readyCallbacks])
 
   // Diff viewer controls state — initialized from props (user preferences)
   // Settings are persisted via onDiffViewerSettingsChange callback to preferences.json
@@ -238,27 +226,6 @@ export function MultiDiffPreviewOverlay({
     }
     return { additions, deletions }
   }, [changes])
-
-  // Scroll to focused change after mount, then signal scroll completion for reveal
-  useEffect(() => {
-    if (!focusedChangeId) {
-      scrollDoneRef.current = true
-      checkReveal()
-      return
-    }
-
-    // Small delay to allow ShikiDiffViewer to render (async syntax highlighting)
-    const timer = setTimeout(() => {
-      const el = changeRefs.current.get(focusedChangeId)
-      if (el) {
-        el.scrollIntoView({ behavior: 'instant', block: 'start' })
-      }
-      scrollDoneRef.current = true
-      checkReveal()
-    }, 150)
-
-    return () => clearTimeout(timer)
-  }, [focusedChangeId, checkReveal])
 
   // Determine header content based on single vs. multiple files
   const isMultiFile = fileSections.length > 1
@@ -379,7 +346,7 @@ export function MultiDiffPreviewOverlay({
                         onFileHeaderClick={onOpenFileExternal}
                         theme={theme}
                         shikiTheme={shikiTheme}
-                        onReady={handleDiffReady}
+                        onReady={readyCallbacks.callbacks.get(change)}
                       />
                     ) : (
                       // Claude Code format: original/modified strings
@@ -393,7 +360,7 @@ export function MultiDiffPreviewOverlay({
                         onFileHeaderClick={onOpenFileExternal}
                         theme={theme}
                         shikiTheme={shikiTheme}
-                        onReady={handleDiffReady}
+                        onReady={readyCallbacks.callbacks.get(change)}
                       />
                     )}
                   </div>

@@ -22,6 +22,7 @@ import { registerShellIpc } from './handlers/shell-ipc'
 import { registerClientAuthIpc } from './handlers/client-auth-ipc'
 import { registerMarketIpc } from './handlers/market-ipc'
 import { registerFeedbackIpc } from './handlers/feedback-ipc'
+import { registerDiagnosticBundleIpc } from './handlers/diagnostic-bundle-ipc'
 import { registerHostIpc } from './handlers/host-ipc'
 import { registerChatGptPlanIpc } from './handlers/chatgpt-plan-ipc'
 import { createChatGptPlanService } from './chatgpt-plan'
@@ -57,6 +58,7 @@ import { handleDeepLink, parseDeepLink, type DeepLinkTarget } from './deep-link'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { registerThumbnailScheme, registerThumbnailHandler } from './thumbnail-protocol'
 import log, { isDebugMode, mainLog, getLogFilePath, getMessagingGatewayLogFilePath, messagingGatewayLog } from './logger'
+import { installDiagnosticLog } from './diagnostic-log'
 import { configurePerfTracking, enableDebug, formatPerfMetric } from '@craft-agent/shared/utils'
 import {
   isRestorableWindowWorkspace,
@@ -108,6 +110,10 @@ import {
 
 // Initialize electron-log for renderer process support
 log.initialize()
+// main.log stays off in packaged builds; this content-free log is the only record they keep.
+if (process.env.CRAFT_DISABLE_FILE_LOG !== '1') {
+  installDiagnosticLog(log, join(app.getPath('userData'), 'logs', 'diagnostics.jsonl'), app.getVersion())
+}
 
 // Enable debug/perf in dev mode (running from source)
 if (isDebugMode) {
@@ -578,6 +584,7 @@ app.whenReady().then(async () => {
     registerFeedbackIpc({
       fetch: (url, init) => net.fetch(url, init),
     })
+    registerDiagnosticBundleIpc({ getSessionManager: () => sessionManager })
 
     let scheduleDeferredRuntime: (() => void) | null = null
 

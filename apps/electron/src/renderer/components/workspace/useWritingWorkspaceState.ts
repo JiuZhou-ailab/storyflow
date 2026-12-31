@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import * as storage from '@/lib/local-storage'
 import { navigate, routes } from '@/lib/navigate'
@@ -18,6 +19,16 @@ import {
   type NovelDocumentTabsState, type NovelWorkspaceFile,
 } from '@/lib/writing-workspace'
 
+function creationErrorReason(t: TFunction, kind: WorkspaceCreateEntryTarget['kind'], error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error)
+  if (/EACCES|EPERM|EROFS|permission denied/i.test(reason)) return t('textDocument.permission')
+  if (/ENOSPC|EDQUOT/.test(reason)) return t('textDocument.diskFull')
+  if (/EINVAL|ENAMETOOLONG|invalid (file ?)?name/i.test(reason)) {
+    return kind === 'file' ? t('writing.createFile.invalidName') : t('writing.createFolder.invalidName')
+  }
+  return reason
+}
+
 interface WritingWorkspaceStateOptions {
   activeWorkspaceId: string | null
   novelWorkspaceRoot: string | null
@@ -31,6 +42,7 @@ interface WritingWorkspaceStateOptions {
   ensureNovelDocumentSavedRef: React.MutableRefObject<() => Promise<boolean>>
   invalidateNovelWorkspaceCatalogRequests: (rootPath: string) => void
   refreshNovelWorkspaceFilesAfterMutation: (rootPath: string) => Promise<boolean>
+  onCreatedDocumentOpened?: (path: string) => void
 }
 
 function joinWorkspacePath(rootPath: string, relativePath: string): string {
@@ -75,6 +87,7 @@ export function useWritingWorkspaceState({
   setNovelWorkspaceFiles, setNovelWorkspaceDirectories, setNovelDocumentTabs,
   selectedNovelFilePath, isCurrentNovelDocumentDirty, ensureNovelDocumentSavedRef,
   invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
+  onCreatedDocumentOpened,
 }: WritingWorkspaceStateOptions) {
   const { t } = useTranslation()
   // Unified sidebar keyboard navigation state. Expansion uses one positive,
@@ -173,6 +186,7 @@ export function useWritingWorkspaceState({
       expandWorkspaceTreeDirectory(workspaceCreateEntryTarget.parentRelativePath)
       if (workspaceCreateEntryTarget.kind === 'file') {
         setNovelDocumentTabs(current => openNovelDocumentTab(current, novelWorkspaceRoot, targetPath))
+        onCreatedDocumentOpened?.(targetPath)
         navigate(routes.view.writing())
       }
       setWorkspaceCreateEntryTarget(null)
@@ -181,7 +195,9 @@ export function useWritingWorkspaceState({
       console.error('[AppShell] Failed to create workspace entry:', error)
       toast.error(workspaceCreateEntryTarget.kind === 'file'
         ? t('writing.createFile.failed', '创建文件失败')
-        : t('writing.createFolder.failed', '创建文件夹失败'))
+        : t('writing.createFolder.failed', '创建文件夹失败'), {
+        description: creationErrorReason(t, workspaceCreateEntryTarget.kind, error),
+      })
     } finally {
       setWorkspaceCreatingEntry(false)
     }
@@ -190,6 +206,7 @@ export function useWritingWorkspaceState({
     novelWorkspaceDirectories,
     novelWorkspaceFiles,
     novelWorkspaceRoot,
+    onCreatedDocumentOpened,
     refreshNovelWorkspaceFilesAfterMutation,
     t,
     workspaceCreateEntryTarget,
@@ -262,6 +279,7 @@ export function useWritingWorkspaceState({
       expandWorkspaceTreeDirectory(parentRelativePath)
       if (lastImportedPath) {
         setNovelDocumentTabs(current => openNovelDocumentTab(current, novelWorkspaceRoot, lastImportedPath))
+        onCreatedDocumentOpened?.(lastImportedPath)
         navigate(routes.view.writing())
       }
       toast.success(t('writing.importFile.success', '已导入文件'))
@@ -277,6 +295,7 @@ export function useWritingWorkspaceState({
     novelWorkspaceDirectories,
     novelWorkspaceFiles,
     novelWorkspaceRoot,
+    onCreatedDocumentOpened,
     refreshNovelWorkspaceFilesAfterMutation,
     t,
   ])
@@ -438,7 +457,7 @@ export function useWritingWorkspaceState({
   ])
 
   return {
-    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange,
+    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange, expandWorkspaceTreeDirectory,
     workspaceCreateEntryTarget, setWorkspaceCreateEntryTarget,
     workspaceCreateEntryValue, setWorkspaceCreateEntryValue, workspaceCreatingEntry,
     openWorkspaceCreateEntryDialog, handleSubmitWorkspaceCreateEntry, handleImportNovelFiles,

@@ -2,6 +2,8 @@
 // output: Runtime-neutral browser command callback types
 // pos: Shared contract between Pi browser execution and Electron BrowserPaneManager
 
+import type { SensitiveActionKind } from '../browser/sensitive-action.ts'
+
 // ============================================================================
 // Browser Pane Function Interface
 // ============================================================================
@@ -84,6 +86,12 @@ export interface BrowserLifecycleActionResult {
   reason?: string
 }
 
+/** Where an interaction is about to land. A key press goes to the focused element. */
+export type BrowserActionTarget =
+  | { ref: string }
+  | { x: number; y: number; drag?: boolean }
+  | { key: string; modifiers?: string[] };
+
 export interface BrowserPaneFns {
   openPanel: (options?: { background?: boolean }) => Promise<{ instanceId: string }>;
   navigate: (url: string) => Promise<{ url: string; title: string }>;
@@ -111,6 +119,10 @@ export interface BrowserPaneFns {
   evaluate: (expression: string) => Promise<unknown>;
   focusWindow: (instanceId?: string) => Promise<{ instanceId: string; title: string; url: string }>;
   releaseControl: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
+  /** Pause automation because the next step belongs to the user. */
+  requestHumanTakeover?: () => Promise<void>;
+  /** What the given click, drag or key press would activate, when only the user may do it. */
+  detectSensitiveAction?: (target: BrowserActionTarget) => Promise<SensitiveActionKind | null>;
   closeWindow: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
   hideWindow: (instanceId?: string) => Promise<BrowserLifecycleActionResult>;
   listWindows: () => Promise<Array<{

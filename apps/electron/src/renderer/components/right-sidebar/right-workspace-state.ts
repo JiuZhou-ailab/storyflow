@@ -264,7 +264,7 @@ export function resolveWorkspaceDirectoryMode({
  * expanded right workspace (rejecting hidden keepAlive mounts with `aria-expanded="false"`).
  */
 export function hasVisibleExpandedRightSidebarButton(root: Pick<Document, 'querySelectorAll'>): boolean {
-  const buttons = Array.from(root.querySelectorAll('button[aria-label="收起右侧栏"]'))
+  const buttons = Array.from(root.querySelectorAll('button[data-testid="collapse-right-workspace"]'))
   return buttons.some((btn) => {
     if (btn.getAttribute('aria-expanded') !== 'true') return false
     if (btn.closest('[aria-hidden="true"]')) return false

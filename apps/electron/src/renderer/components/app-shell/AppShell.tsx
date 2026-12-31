@@ -78,11 +78,14 @@ import type { ChatDisplayHandle } from "./ChatDisplay"
 import { NovelDocumentEditorPanel, type NovelDocumentEditorPanelHandle, type NovelSelectionAiRequest } from "@/components/writing/NovelDocumentEditorPanel"
 import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStrip"
 import { FileViewer } from "@/components/files/FileViewer"
-import { documentErrorMessage, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
+import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
+import { PreviewAnnotator } from "../annotation/PreviewAnnotator"
 import { SidebarBrowser } from "../browser/SidebarBrowser"
+import { useWebPageActions } from "../browser/web-page-actions"
 import { RightWorkspaceHost } from "../right-sidebar/RightWorkspaceHost"
 import {
   clampDirectoryWidth,
@@ -102,6 +105,7 @@ import {
   type RightWorkspaceCapabilityId,
   type RightWorkspaceCapabilityModule,
 } from "../right-sidebar/right-workspace-state"
+import { createBrowserRevealListener } from './browser-reveal-policy'
 import {
   RIGHT_WORKSPACE_DRAG_COLLAPSE_OVERSHOOT,
   resolveResponsiveRightWorkspaceLayout,
@@ -125,7 +129,9 @@ import {
   readWorkspaceCatalogRevision,
   type WorkspaceCreateEntryKind,
 } from "@/components/workspace/workspace-file-tree-model"
-import { useSession } from "@/hooks/useSession"
+import { useSessionSelectionStore } from "@/hooks/useSession"
+import { createInitialState } from "@/hooks/useMultiSelect"
+import { sessionCycleIds } from './activity-rail-session-order'
 import { AppShellProvider, type AppShellContextType } from "@/context/AppShellContext"
 import { sessionOptionsAtomFamily } from "@/hooks/useSessionOptions"
 import { EscapeInterruptProvider, useEscapeInterruptActions } from "@/context/EscapeInterruptContext"
@@ -150,6 +156,7 @@ import { useSessionSearchTarget } from "@/hooks/useSessionSearchTarget"
 import { sessionListSearchActiveAtom, sessionListSearchQueryAtom } from "@/atoms/session-list-search"
 import { sourcesAtom } from "@/atoms/sources"
 import { skillsAtom } from "@/atoms/skills"
+import { markBrowserPageUnseenAtom } from "@/atoms/browser-pane"
 import { panelStackAtom, panelCountAtom, focusedPanelIdAtom, focusedSessionIdAtom, focusNextPanelAtom, focusPrevPanelAtom, parseSessionIdFromRoute } from "@/atoms/panel-stack"
 import { type SessionStatusId, type SessionStatus, statusConfigsToSessionStatuses } from "@/config/session-status-config"
 import { useStatuses } from "@/hooks/useStatuses"
@@ -162,7 +169,7 @@ import { LabelIcon } from "@/components/ui/label-icon"
 import { filterSessionStatuses as filterLabelMenuStates } from "@/components/ui/label-menu"
 import { createLabelMenuItems, filterItems as filterLabelMenuItems, type LabelMenuItem } from "@/components/ui/label-menu-utils"
 import { getLabelDisplayName, sortLabelsForDisplay } from "@craft-agent/shared/labels"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 import * as storage from "@/lib/local-storage"
 import { toast } from "sonner"
 import { navigate, routes } from "@/lib/navigate"
@@ -185,6 +192,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { PanelHeader } from "./PanelHeader"
 import { SendToWorkspaceDialog } from "./SendToWorkspaceDialog"
 import { MessagingDialogHost } from "@/components/messaging/MessagingDialogHost"
+import { DiagnosticBundleDialog } from "@/components/diagnostics/DiagnosticBundleDialog"
 import { EditPopover, getEditConfig } from "@/components/ui/EditPopover"
 import { GLOBAL_SETTINGS_SUBPAGES, SettingsDialog } from "@/pages/settings/SettingsNavigator"
 import {
@@ -239,6 +247,21 @@ import { FREE_CONVERSATION_WORKSPACE_ID } from "@craft-agent/shared/protocol"
 // Explicit file operations refresh directly. Passive refreshes retain a bounded replay history
 // and share in-flight keys so repeated notifications cannot trigger duplicate work.
 const novelFileChangeRefreshTracker = createNovelFileChangeRefreshTracker()
+
+// Keep only positions for the renderer lifetime. ProseMirror and source offsets differ.
+const workspacePositions = new Map<string, {
+  writing: Map<string, { head: number; scrollTop: number }>
+  source: SourcePositions
+}>()
+
+function positionsForWorkspace(id: string) {
+  let positions = workspacePositions.get(id)
+  if (!positions) {
+    positions = { writing: new Map(), source: new Map() }
+    workspacePositions.set(id, positions)
+  }
+  return positions
+}
 
 /**
  * AppShellProps - Minimal props interface for AppShell component
@@ -704,6 +727,8 @@ function AppShellContent({
   onAddLocalProject,
   isAddingLocalProject = false,
 }: AppShellProps) {
+  const browserRevealSessionsRef = React.useRef(new Set<string>())
+  const markBrowserPageUnseen = useSetAtom(markBrowserPageUnseenAtom)
   // Destructure commonly used values from context
   // Note: sessions is NOT destructured here - shell leaves metadata list subscriptions to leaf views.
   // to prevent closures from retaining the full messages array
@@ -853,7 +878,7 @@ function AppShellContent({
     }
   }, [isAutoCompact, rightWorkspaceMaximized])
 
-  const [session, setSession] = useSession()
+  const { state: session, setState: setSession } = useSessionSelectionStore()
   const { resolvedMode, isDark, setMode } = useTheme()
   const {
     goBack,
@@ -1115,6 +1140,28 @@ function AppShellContent({
     retryLoad: refreshAutomations, getAutomationHistory, handleReplayAutomation,
   } = useAutomations(isScheduledRoute ? FREE_CONVERSATION_WORKSPACE_ID : projectWorkspaceId)
 
+  const [sessionBrowserOpen, setSessionBrowserOpen] = React.useState(false)
+  // Keep the list reachable when widening a compact window after Back.
+  React.useEffect(() => {
+    if (isAutoCompact && sessionsContext && !sessionsContext.sessionId) setSessionBrowserOpen(true)
+  }, [isAutoCompact, sessionsContext])
+
+  const browseSessions = (archived: boolean) => {
+    const kind = archived ? 'archived' : 'allSessions'
+    if (!isAutoCompact && sessionBrowserOpen && sessionFilter?.kind === kind) {
+      setSessionBrowserOpen(false)
+      return
+    }
+    setSearchActive(false)
+    setSearchQuery('')
+    setRightWorkspaceMaximized(false)
+    setSessionBrowserOpen(true)
+    if (isAutoCompact) setIsActivityRailVisible(false)
+    if (isAutoCompact || sessionFilter?.kind !== kind) {
+      navigate(archived ? routes.view.archived() : routes.view.allSessions(), { skipAutoSelect: true })
+    }
+  }
+
   // Skills and scheduled tasks own their lists. Conversations use the Activity Rail.
   const hideSessionListNavigator = isSkillsNavigation(navState)
     || isSourcesNavigation(navState)
@@ -1123,7 +1170,7 @@ function AppShellContent({
       showActivityRail
       && !isAutoCompact
       && (
-        isSessionsNavigation(navState)
+        (isSessionsNavigation(navState) && !sessionBrowserOpen)
         || (isProjectRuntime && isWritingNavigation(navState))
       )
     )
@@ -1225,9 +1272,9 @@ function AppShellContent({
   }, [])
 
   // Handle session label changes (add/remove via # menu or badge X)
-  const handleSessionLabelsChange = React.useCallback(async (sessionId: string, labels: string[]) => {
+  const handleSessionLabelsChange = React.useCallback(async (sessionId: string, change: SessionLabelChange) => {
     try {
-      await window.electronAPI.sessionCommand(sessionId, { type: 'setLabels', labels })
+      await window.electronAPI.sessionCommand(sessionId, { type: 'updateLabel', change })
       // Session will emit a 'labels_changed' event that updates the session state
     } catch (err) {
       console.error('[Chat] Failed to set session labels:', err)
@@ -1321,7 +1368,7 @@ function AppShellContent({
   }, [navState, navigate])
 
   // Focus zone management
-  const { focusZone, focusNextZone, focusPreviousZone } = useFocusActions()
+  const { focusZone, focusNextZone, focusPreviousZone, canCycleZones } = useFocusActions()
 
   // Register focus zones
   const { zoneRef: sidebarRef, isFocused: sidebarFocused } = useFocusZone({ zoneId: 'sidebar' })
@@ -1335,13 +1382,9 @@ function AppShellContent({
   useAction('nav.focusChat', () => focusZone('chat', { intent: 'keyboard' }))
 
   // Tab navigation between zones
-  useAction('nav.nextZone', () => {
-    focusNextZone()
-  }, { enabled: () => !hasBlockingFocusDialog() })
-
-  useAction('nav.previousZone', () => {
-    focusPreviousZone()
-  }, { enabled: () => !hasBlockingFocusDialog() })
+  const zoneNavigation = { enabled: () => !hasBlockingFocusDialog() && canCycleZones() }
+  useAction('nav.nextZone', focusNextZone, zoneNavigation)
+  useAction('nav.previousZone', focusPreviousZone, zoneNavigation)
 
   // Shift+Tab cycles permission mode through enabled modes (textarea handles its own, this handles when focus is elsewhere)
   // In multi-panel, targets the focused panel's session
@@ -1353,7 +1396,8 @@ function AppShellContent({
   )
   const effectiveSessionId = rawEffectiveSessionBelongsToWorkspace ? rawEffectiveSessionId : null
 
-  // Focus chat input for the target session only (multi-panel safe).
+  // Request focus alongside navigation. Waiting for a frame can leave the
+  // newly committed transcript without an editor for the first keystroke.
   const focusChatInputForSession = useCallback((targetSessionId?: string | null) => {
     if (!targetSessionId) return
     dispatchFocusInputEvent({ sessionId: targetSessionId })
@@ -1395,13 +1439,12 @@ function AppShellContent({
   const cycleSession = useCallback((direction: 1 | -1) => {
     if (!activeWorkspaceId) return
 
-    const sessionIds = [...store.get(sessionMetaMapAtom).values()]
-      .filter(meta => meta.workspaceId === activeWorkspaceId
-        && !meta.hidden
-        && meta.isArchived !== true
-        && hasSessionHistoryContent(meta))
-      .sort((left, right) => (right.lastMessageAt ?? right.createdAt ?? 0) - (left.lastMessageAt ?? left.createdAt ?? 0))
-      .map(meta => meta.id)
+    const sessionIds = sessionCycleIds(
+      [...store.get(sessionMetaMapAtom).values()].filter(meta =>
+        (meta.workspaceId === activeWorkspaceId || (!!remoteWorkspaceId && meta.workspaceId === remoteWorkspaceId))
+        && !meta.hidden && !meta.isArchived && hasSessionHistoryContent(meta)),
+      storage.get<unknown>(storage.KEYS.activitySessionOrder, [], activeWorkspaceId),
+    )
 
     if (sessionIds.length < 2) return
 
@@ -1413,9 +1456,9 @@ function AppShellContent({
     const nextSessionId = sessionIds[nextIndex]
     if (nextSessionId) {
       navigateToSessionInPanel(nextSessionId)
-      requestAnimationFrame(() => focusChatInputForSession(nextSessionId))
+      focusChatInputForSession(nextSessionId)
     }
-  }, [activeWorkspaceId, focusChatInputForSession, focusedSessionId, navigateToSessionInPanel, session.selected, store])
+  }, [activeWorkspaceId, remoteWorkspaceId, focusChatInputForSession, focusedSessionId, navigateToSessionInPanel, session.selected, store])
 
   useAction('nav.nextSession', () => cycleSession(1))
   useAction('nav.previousSession', () => cycleSession(-1))
@@ -2352,7 +2395,13 @@ function AppShellContent({
     [novelDocumentTabs.paths, novelWorkspaceFileByPath, novelWorkspaceRoot],
   )
 
-  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchTarget & { path: string }) | null>(null)
+  const [novelSearchTarget, setNovelSearchTarget] = React.useState<(DocumentSearchRequest & { path: string; scopeKey: string }) | null>(null)
+  React.useEffect(() => {
+    // Switching projects hides the tab. Closing, deleting or moving it retires the search.
+    if (novelSearchTarget && !rightWorkspaceTabsByScope[novelSearchTarget.scopeKey]?.paths.includes(novelSearchTarget.path)) {
+      setNovelSearchTarget(null)
+    }
+  }, [novelSearchTarget, rightWorkspaceTabsByScope])
   const [novelDocumentReloadVersion, setNovelDocumentReloadVersion] = React.useState(0)
   // One draft per file; the view is only how it is shown. Markdown opens in the writing view.
   const [novelSourceViewPaths, setNovelSourceViewPaths] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -2364,6 +2413,7 @@ function AppShellContent({
     && !novelSourceViewPaths.has(selectedNovelDocumentPath)
     ? 'writing'
     : 'source'
+  const documentPositions = activeWorkspaceId ? positionsForWorkspace(activeWorkspaceId) : undefined
   const novelDocumentEditorRef = React.useRef<NovelDocumentEditorPanelHandle>(null)
   const latestNovelDocumentPathRef = React.useRef<string | null>(null)
   const novelDocumentSwitchStartRef = React.useRef<{ filePath: string; startedAt: number } | null>(null)
@@ -2428,7 +2478,7 @@ function AppShellContent({
   const novelDocumentDirty = !!selectedNovelDocumentState
     && selectedNovelDocumentState.content !== selectedNovelDocumentState.baseline
   const {
-    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange,
+    expandedFolders, workspaceFileTreeRef, handleWorkspaceTreeExpandedChange, expandWorkspaceTreeDirectory,
     workspaceCreateEntryTarget, setWorkspaceCreateEntryTarget,
     workspaceCreateEntryValue, setWorkspaceCreateEntryValue, workspaceCreatingEntry,
     openWorkspaceCreateEntryDialog, handleSubmitWorkspaceCreateEntry, handleImportNovelFiles,
@@ -2438,6 +2488,7 @@ function AppShellContent({
     setNovelWorkspaceFiles, setNovelWorkspaceDirectories, setNovelDocumentTabs,
     selectedNovelFilePath, isCurrentNovelDocumentDirty, ensureNovelDocumentSavedRef,
     invalidateNovelWorkspaceCatalogRequests, refreshNovelWorkspaceFilesAfterMutation,
+    onCreatedDocumentOpened: (path) => setNovelSearchTarget(current => current?.path === path ? null : current),
   })
 
   const ensureNovelDocumentSaved = React.useCallback(async (sending = false): Promise<boolean> => {
@@ -2456,12 +2507,13 @@ function AppShellContent({
   }, [saveSelectedNovelDocument, selectedNovelDocumentModel, t])
   ensureNovelDocumentSavedRef.current = ensureNovelDocumentSaved
 
-  const revealRightWorkspace = React.useCallback((options?: { preserveMaximized?: boolean }) => {
+  /** Returns false when `automatic` is set and opening would cover the conversation; nothing changes then. */
+  const revealRightWorkspace = React.useCallback((options?: { preserveMaximized?: boolean; automatic?: boolean }): boolean => {
     // Read live DOM geometry first so an immediate open right after a window resize
     // never relies on an older ResizeObserver-driven React state snapshot.
     const liveShellWidth = syncShellWidth()
     const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
-    if (liveCompact) return
+    if (liveCompact) return true
     if (activeWritingWorkspaceRoot && !novelWorkspaceCatalogCacheRef.current.has(activeWritingWorkspaceRoot)) {
       void loadNovelWorkspaceFiles(activeWritingWorkspaceRoot, undefined, true).catch(() => {})
     }
@@ -2480,8 +2532,10 @@ function AppShellContent({
     const availableRightBudget = liveMainAreaWidth
       - WRITING_ASSISTANT_MIN_WIDTH
       - livePanelGap
+    const coversConversation = availableRightBudget < RIGHT_WORKSPACE_MIN_WIDTH
+    if (options?.automatic && coversConversation && !latestRightWorkspaceVisibleRef.current) return false
     setUserRightWorkspaceVisible(true)
-    if (availableRightBudget < RIGHT_WORKSPACE_MIN_WIDTH) {
+    if (coversConversation) {
       pendingRightWorkspaceRevealRef.current = false
       setRightWorkspaceMaximized(true)
     } else if (!options?.preserveMaximized || !latestRightWorkspaceVisibleRef.current) {
@@ -2490,18 +2544,20 @@ function AppShellContent({
     } else {
       pendingRightWorkspaceRevealRef.current = false
     }
+    return true
   }, [activeWritingWorkspaceRoot, loadNovelWorkspaceFiles, showActivityRail, syncShellWidth])
 
   const handleSelectNovelFile = React.useCallback(async (
     file: NovelWorkspaceFile,
     openMode: NovelDocumentOpenMode = 'append',
+    origin: 'open' | 'tab' = 'open',
   ): Promise<boolean> => {
     const liveShellWidth = syncShellWidth()
     const liveCompact = liveShellWidth > 0 ? liveShellWidth < MOBILE_THRESHOLD : isAutoCompactRef.current
     if (liveCompact) setCompactWorkspaceRoot(novelWorkspaceRoot ?? activeWritingWorkspaceRoot)
     const root = novelWorkspaceRoot ?? activeWritingWorkspaceRoot
     if (file.path === selectedNovelFilePath) {
-      setNovelSearchTarget(null)
+      if (origin === 'open') setNovelSearchTarget(null)
       setNarrowProjectDirectoryOverride(null)
       if (root) {
         const scopeKey = getProjectScopeKey(root)
@@ -2522,7 +2578,7 @@ function AppShellContent({
       durationMs: performance.now() - saveStartedAt,
     })
     if (!saved) return false
-    setNovelSearchTarget(null)
+    if (origin === 'open') setNovelSearchTarget(null)
     setNarrowProjectDirectoryOverride(null)
 
     novelDocumentSwitchStartRef.current = {
@@ -2578,7 +2634,16 @@ function AppShellContent({
     if (selected && refreshCleanDocument) {
       setNovelDocumentReloadVersion(version => version + 1)
     }
-    if (selected) setNovelSearchTarget(target ? { ...target, path: filePath } : null)
+    if (selected) setNovelSearchTarget(target && root ? {
+      ...target,
+      path: filePath,
+      scopeKey: getProjectScopeKey(root),
+      // Completion belongs to this search across editor remounts and view changes.
+      onResult: (result, source) => setNovelSearchTarget(current => {
+        if (current?.requestId !== target.requestId) return current
+        return { ...current, result: { ...result, source } }
+      }),
+    } : null)
     if (selected && !isWritingNavigation(navState) && !isSessionsNavigation(navState)) {
       onOpenWritingWorkspace()
     }
@@ -2662,7 +2727,7 @@ function AppShellContent({
     }
   }, [effectiveSessionId, ensureNovelDocumentSaved, selectedNovelFile, t])
 
-  const handleAddNovelSelectionToChat = React.useCallback((message: string) => {
+  const handleAddNovelSelectionToChat = React.useCallback((message: string, files?: File[]) => {
     if (!effectiveSessionId) return
 
     const currentDraft = getDraft(effectiveSessionId)
@@ -2674,6 +2739,9 @@ function AppShellContent({
     window.dispatchEvent(new CustomEvent('craft:restore-input', {
       detail: { sessionId: effectiveSessionId, text: nextDraft },
     }))
+    if (files?.length) {
+      window.dispatchEvent(new CustomEvent('craft:paste-files', { detail: { files, sessionId: effectiveSessionId } }))
+    }
     toast.success(t('writing.selectionContext.addedToChat', '已添加到对话框'))
   }, [effectiveSessionId, getDraft, onInputChange, t])
 
@@ -2702,6 +2770,22 @@ function AppShellContent({
     if (!saved) return
     await handleNovelWorkspaceSendMessage(effectiveSessionId, message)
   }, [effectiveSessionId, ensureNovelDocumentSaved, handleNovelWorkspaceSendMessage])
+
+  const webPageActions = useWebPageActions({
+    addToDraft: handleAddNovelSelectionToChat,
+    sendToChat: handleSendNovelSelectionToChat,
+    document: selectedNovelDocumentModel,
+    documentView: selectedNovelDocumentView,
+    editorRef: novelDocumentEditorRef,
+    openFile: handleSelectNovelFileByPath,
+    projectRoot: isFreeConversationRuntime ? null : novelWorkspaceRoot,
+    showSaved: async (root, directories) => {
+      await refreshNovelWorkspaceFilesAfterMutation(root)
+      directories.forEach(expandWorkspaceTreeDirectory)
+    },
+  })
+  // Only the desktop window can be captured.
+  const annotatePreview = window.sidebarBrowser ? webPageActions.annotate : undefined
 
   // The navigator column now holds exactly one role — the conversation list —
   // so its width no longer flips meaning with the route.
@@ -2770,6 +2854,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<PanelRightOpen className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={label}
+        data-testid="expand-right-workspace"
         aria-label={label}
         aria-expanded={false}
         onClick={handleExpandRightWorkspace}
@@ -2815,6 +2900,7 @@ function AppShellContent({
       <HeaderIconButton
         icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
         tooltip={directoryToggleLabel}
+        data-testid="toggle-directory"
         aria-label={directoryToggleLabel}
         aria-expanded={effectiveProjectDirectoryVisible}
         data-state={effectiveProjectDirectoryVisible ? 'open' : 'closed'}
@@ -2891,15 +2977,13 @@ function AppShellContent({
     }
   }, [session.selected, panelStack, ensureMessagesLoaded, reconcileSessionTranscriptWorkingSet])
 
-  // Wrap delete handler to clear selection when deleting the currently selected session
-  // This prevents stale state during re-renders that could cause crashes
   const handleDeleteSession = useCallback(async (sessionId: string, skipConfirmation?: boolean, workspaceId?: string): Promise<boolean> => {
-    // Clear selection first if this is the selected session
-    if (session.selected === sessionId && (!workspaceId || workspaceId === activeWorkspaceId)) {
-      setSession({ selected: null })
+    const deleted = await onDeleteSession(sessionId, skipConfirmation, workspaceId)
+    if (deleted && (!workspaceId || workspaceId === activeWorkspaceId)) {
+      setSession(current => current.selected === sessionId ? createInitialState() : current)
     }
-    return onDeleteSession(sessionId, skipConfirmation, workspaceId)
-  }, [session.selected, setSession, onDeleteSession, activeWorkspaceId])
+    return deleted
+  }, [setSession, onDeleteSession, activeWorkspaceId])
 
   const activityRailSessionActions = React.useMemo(() => ({
     onRename: onRenameSession,
@@ -2995,6 +3079,28 @@ function AppShellContent({
         : (activeWritingWorkspaceRoot ? getProjectScopeKey(activeWritingWorkspaceRoot) : null))
 
   const browserAvailable = Boolean(effectiveSessionId && activeRightWorkspaceScopeKey && window.sidebarBrowser)
+  React.useEffect(() => {
+    const browserPane = window.electronAPI?.browserPane
+    if (!browserPane
+      || typeof browserPane.onStateChanged !== 'function'
+      || !effectiveSessionId
+      || !activeRightWorkspaceScopeKey) return
+
+    const handleBrowserReveal = createBrowserRevealListener({
+      sessionId: effectiveSessionId,
+      scopeKey: activeRightWorkspaceScopeKey,
+      revealedSessions: browserRevealSessionsRef.current,
+      setBrowserCapability: scopeKey => setRightWorkspaceCapabilityByScope(previous => (
+        previous[scopeKey] === 'browser'
+          ? previous
+          : { ...previous, [scopeKey]: 'browser' }
+      )),
+      revealRightWorkspace: () => revealRightWorkspace({ preserveMaximized: true, automatic: true }),
+      onNoRoom: sessionId => markBrowserPageUnseen(sessionId, true),
+    })
+    return browserPane.onStateChanged(handleBrowserReveal)
+
+  }, [activeRightWorkspaceScopeKey, effectiveSessionId, markBrowserPageUnseen, revealRightWorkspace, setRightWorkspaceCapabilityByScope])
   const fallbackReviewableChanges = React.useMemo(
     () => (isFreeConversationRuntime ? latestNovelFileChanges : reviewableNovelFileChanges).filter(change => !change.error),
     [isFreeConversationRuntime, latestNovelFileChanges, reviewableNovelFileChanges],
@@ -3022,6 +3128,16 @@ function AppShellContent({
         : { ...previous, [activeRightWorkspaceScopeKey]: nextCapability }
     ))
   }, [activeRightCapability, activeRightWorkspaceScopeKey, flushSelectedNovelDocument, setRightWorkspaceCapabilityByScope])
+
+  React.useEffect(() => {
+    const showBrowserPage = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId !== effectiveSessionId) return
+      handleSelectRightCapability('browser')
+      revealRightWorkspace({ preserveMaximized: true })
+    }
+    window.addEventListener('craft:show-browser-page', showBrowserPage)
+    return () => window.removeEventListener('craft:show-browser-page', showBrowserPage)
+  }, [effectiveSessionId, handleSelectRightCapability, revealRightWorkspace])
 
   const handleOpenConversationFileChanges = React.useCallback<NonNullable<AppShellContextType['onOpenFileChanges']>>(
     (sessionId, changes, options) => {
@@ -3285,7 +3401,7 @@ function AppShellContent({
         }] satisfies readonly WorkspaceFileTreeMenuAction[] : []),
         ...(activeProjectId && onSetProjectArchived ? [{
           id: 'archive-project',
-          label: '归档项目',
+          label: t('rail.archiveProject'),
           icon: <Archive className="h-3.5 w-3.5" />,
           onSelect: () => void onSetProjectArchived(activeProjectId, true),
         }] satisfies readonly WorkspaceFileTreeMenuAction[] : []),
@@ -3297,7 +3413,7 @@ function AppShellContent({
           variant: 'destructive' as const,
           onSelect: () => {
             const confirmed = window.confirm(
-              `从列表中移除「${activeWorkspace.name}」？不会删除磁盘文件。`
+              t('rail.remove', { name: activeWorkspace.name })
             )
             if (confirmed) void onRemoveProject(activeProjectId)
           },
@@ -3379,9 +3495,9 @@ function AppShellContent({
     >
       <button
         type="button"
-        aria-label={isActivityRailVisible ? '收起侧边栏' : '展开侧边栏'}
+        aria-label={isActivityRailVisible ? t('rail.collapse') : t('rail.expand')}
         aria-expanded={isActivityRailVisible}
-        title={isActivityRailVisible ? '收起侧边栏' : '展开侧边栏'}
+        title={isActivityRailVisible ? t('rail.collapse') : t('rail.expand')}
         className="titlebar-no-drag pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         onClick={() => setIsActivityRailVisible((visible) => !visible)}
       >
@@ -3389,8 +3505,8 @@ function AppShellContent({
       </button>
       <button
         type="button"
-        aria-label="搜索"
-        title="搜索"
+        aria-label={t('sidebar.search')}
+        title={t('sidebar.search')}
         data-tutorial="activity-search"
         className={cn(
           'titlebar-no-drag pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground outline-none transition-colors',
@@ -3419,7 +3535,7 @@ function AppShellContent({
     } else if (onSelectProjectSession) {
       await onSelectProjectSession(workspaceId, sessionId)
     }
-    requestAnimationFrame(() => focusChatInputForSession(sessionId))
+    focusChatInputForSession(sessionId)
   }, [activeWorkspaceId, focusChatInputForSession, navigateToSessionInPanel, onSelectProjectSession])
 
   const handleActivityProjectSessionCreate = React.useCallback(async (workspaceId: string) => {
@@ -3474,6 +3590,8 @@ function AppShellContent({
     if (!sessionFilter) return t("sidebar.allSessions")
 
     switch (sessionFilter.kind) {
+      case 'archived':
+        return t('rail.archivedSessions')
       case 'flagged':
         return t("sidebar.flagged")
       case 'state': {
@@ -3596,6 +3714,7 @@ function AppShellContent({
                   {selectedNovelDocumentView === 'writing' && !selectedNovelDocumentState.page ? (
                     <NovelDocumentEditorPanel
                       ref={novelDocumentEditorRef}
+                      positions={documentPositions?.writing}
                       className="h-auto min-h-0 flex-1"
                       file={selectedNovelFile}
                       content={selectedNovelDocumentState.content}
@@ -3623,12 +3742,15 @@ function AppShellContent({
                       ) : null}
                       <div className="relative flex min-h-0 flex-1 flex-col">
                         <TextDocumentSource
+                          positions={documentPositions?.source}
                           model={selectedNovelDocumentModel}
                           state={selectedNovelDocumentState}
                           searchTarget={novelSearchTarget?.path === selectedNovelFile.path ? novelSearchTarget : undefined}
                         />
                         {writingDocumentStatusNode ? (
-                          <div className="tiptap-editor-status-badge">{writingDocumentStatusNode}</div>
+                          <div className="tiptap-editor-status-badge">
+                            <SourceDocumentStatus model={selectedNovelDocumentModel} state={selectedNovelDocumentState} status={writingDocumentStatusNode} />
+                          </div>
                         ) : null}
                       </div>
                     </>
@@ -3663,6 +3785,11 @@ function AppShellContent({
                 </div>
               </div>
             ) : null
+  const annotatableDocumentSurface = selectedNovelFile ? (
+    <PreviewAnnotator path={selectedNovelFile.relativePath} onAnnotate={annotatePreview}>
+      {writingDocumentSurface}
+    </PreviewAnnotator>
+  ) : writingDocumentSurface
 
   const canShowProjectWorkspace = isProjectRuntime && hasPrimarySidebar && !showEmptyProjectSession
   const canShowConversationWorkspace = isFreeConversationRuntime
@@ -3676,7 +3803,7 @@ function AppShellContent({
     <NovelDocumentTabStrip
       files={openNovelFiles}
       activePath={selectedNovelFilePath}
-      onActivate={(file) => { void handleSelectNovelFile(file) }}
+      onActivate={(file) => { void handleSelectNovelFile(file, 'append', 'tab') }}
       onClose={handleCloseNovelFileTab}
       onReorder={(nextPaths) => {
         const root = novelWorkspaceRootRef.current
@@ -3746,6 +3873,7 @@ function AppShellContent({
           onDirectoryResize={beginResize}
           resizingDirectory={isResizing === 'directory-dock'}
           visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'files')}
+          onAnnotate={annotatePreview}
         />
       ) : (
         <WorkspaceDockLayout
@@ -3758,7 +3886,7 @@ function AppShellContent({
           onDismissDirectoryOverlay={() => setNarrowProjectDirectoryOverride(false)}
           resizingDirectory={isResizing === 'directory-dock'}
         >
-          {writingDocumentSurface}
+          {annotatableDocumentSurface}
         </WorkspaceDockLayout>
       ),
     },
@@ -3771,12 +3899,14 @@ function AppShellContent({
       render: (context) => (
         <SidebarBrowser
           sessionId={effectiveSessionId ?? null}
+          actions={webPageActions}
           visible={context?.visible ?? (showWritingDocumentColumn && activeRightCapability === 'browser')}
           onVisibilityChange={(sessionId, visible) => {
             if (sessionId !== effectiveSessionId || !canMountRightWorkspace || !isWorkspaceContentRoute) return
             if (visible) {
-              handleSelectRightCapability('browser')
-              revealRightWorkspace({ preserveMaximized: true })
+              // Asked for by AI, not by the user.
+              if (revealRightWorkspace({ preserveMaximized: true, automatic: true })) handleSelectRightCapability('browser')
+              else markBrowserPageUnseen(sessionId, true)
             } else if (showWritingDocumentColumn && activeRightCapability === 'browser') {
               handleToggleRightWorkspace()
             }
@@ -3860,6 +3990,9 @@ function AppShellContent({
                   : null}
                 onAddLocalProject={onAddLocalProject}
                 isAddingLocalProject={isAddingLocalProject}
+                onBrowseSessions={browseSessions}
+                openSessionList={sessionBrowserOpen ? sessionFilter?.kind : undefined}
+                onOpenProject={onSelectWorkspace}
                 onOpenProjectInNewWindow={onOpenProjectInNewWindow}
                 onOpenProjectFolder={onOpenProjectFolder}
                 onRelinkProject={onRelinkProject}
@@ -3909,7 +4042,7 @@ function AppShellContent({
             {(
               <>
             <PanelHeader
-              title={isSidebarVisible ? listTitle : undefined}
+              title={isSidebarVisible || sessionFilter ? listTitle : undefined}
               compensateForStoplight={!isActivityRailVisible}
               badge={automationFilter?.automationType === 'scheduled' ? (
                 <Tooltip>
@@ -3932,6 +4065,7 @@ function AppShellContent({
                     <DropdownMenu onOpenChange={(open) => { if (!open) { setFilterDropdownQuery(''); setFilterAltHeld(false) } }}>
                       <DropdownMenuTrigger asChild>
                         <HeaderIconButton
+                          aria-label={t("sidebar.filterChats")}
                           icon={<ListFilter className="h-4 w-4" />}
                           className={(listFilter.size > 0 || labelFilter.size > 0) ? "bg-accent/5 text-accent rounded-[8px] shadow-tinted" : "rounded-[8px]"}
                           style={(listFilter.size > 0 || labelFilter.size > 0) ? { '--shadow-color': 'var(--accent-rgb)' } as React.CSSProperties : undefined}
@@ -4524,7 +4658,7 @@ function AppShellContent({
                 workspaces={workspaces}
               />
             )}
-            {isSessionsNavigation(navState) && (!showActivityRail || isAutoCompact) && (
+            {isSessionsNavigation(navState) && !hideSessionListNavigator && (
               /* Sessions List */
               <>
                 {/* SessionList: Scrollable list of session cards */}
@@ -4652,6 +4786,16 @@ function AppShellContent({
             />
           )}
           onResizeStart={beginResize}
+          keyboardResize={{
+            min: RIGHT_WORKSPACE_MIN_WIDTH,
+            max: getRightWorkspaceMaxWidth({ shellWidth, activityRailWidth: activityRailOffset, navigatorWidth: visibleSessionListWidth }),
+            onChange: width => {
+              lastExpandedRightWorkspaceWidthRef.current = width
+              latestRightWorkspaceWidthRef.current = width
+              setRightWorkspaceWidth(width)
+              storage.set(storage.KEYS.rightWorkspaceWidth, width)
+            },
+          }}
           onClose={handleToggleRightWorkspace}
           panelRef={navigatorPanelRef}
           capabilities={rightWorkspaceCapabilities}
@@ -4670,7 +4814,7 @@ function AppShellContent({
         header={writingWorkspaceHeader}
         directory={workspaceDirectoryVisible ? activityWorkspaceDirectory : undefined}
       >
-        {writingDocumentSurface}
+        {annotatableDocumentSurface}
       </CompactWorkspaceDialog>}
 
       <WhatsNewAnnouncementDialog
@@ -4772,6 +4916,7 @@ function AppShellContent({
       {/* Messaging dialogs (pairing-code + WA connect) — driven by messagingDialogAtom.
           Mounted here so they survive context-menu / dropdown close. */}
       <MessagingDialogHost />
+      <DiagnosticBundleDialog />
       <FirstRunTour />
 
     </AppShellProvider>

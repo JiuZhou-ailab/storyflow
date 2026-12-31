@@ -7,7 +7,7 @@ import { Check, ChevronDown, FileText, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui/tooltip'
 import { filterTabItems, type WorkspaceTabItem } from './tab-strip-model'
 
 export interface TabOverflowSearchPopoverProps {
@@ -29,6 +29,8 @@ export function TabOverflowSearchPopover({
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
   const [highlightedIndex, setHighlightedIndex] = React.useState(0)
+  const listId = React.useId()
+  const optionId = (id: string) => `${listId}-${encodeURIComponent(id)}`
   const listRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
 
@@ -68,6 +70,7 @@ export function TabOverflowSearchPopover({
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'ArrowDown') {
       if (filteredItems.length === 0) return
       event.preventDefault()
@@ -128,6 +131,11 @@ export function TabOverflowSearchPopover({
             ref={inputRef}
             type="text"
             data-testid="tab-overflow-search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-activedescendant={filteredItems[highlightedIndex] ? optionId(filteredItems[highlightedIndex].id) : undefined}
             aria-label={t('tabStrip.searchTabs', 'Search open tabs...')}
             placeholder={t('tabStrip.searchTabs', 'Search open tabs...')}
             value={query}
@@ -156,6 +164,7 @@ export function TabOverflowSearchPopover({
 
         <div
           ref={listRef}
+          id={listId}
           role="listbox"
           aria-label={triggerLabel}
           className="max-h-72 overflow-y-auto p-1"
@@ -173,8 +182,10 @@ export function TabOverflowSearchPopover({
               return (
                 <div
                   key={item.id}
+                  id={optionId(item.id)}
                   role="option"
-                  aria-selected={active}
+                  aria-selected={highlighted}
+                  aria-current={active ? 'page' : undefined}
                   data-tab-overflow-item={item.id}
                   data-tab-overflow-highlighted={highlighted ? 'true' : 'false'}
                   onMouseEnter={() => setHighlightedIndex(index)}

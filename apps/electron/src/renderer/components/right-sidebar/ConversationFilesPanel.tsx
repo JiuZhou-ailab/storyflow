@@ -10,6 +10,8 @@ import { useTranslation } from 'react-i18next'
 import { useAtom } from 'jotai'
 import { FolderTree } from 'lucide-react'
 import type { ConversationFile, ConversationFiles } from '../../../shared/types'
+import { PreviewAnnotator } from '../annotation/PreviewAnnotator'
+import type { RegionNote } from '../annotation/region'
 import { FileViewer } from '../files/FileViewer'
 import { HeaderIconButton } from '../ui/HeaderIconButton'
 import type { ResizableColumnMode } from '../app-shell/ResizableColumn'
@@ -89,6 +91,7 @@ export interface ConversationFilesPanelProps {
   onDirectoryResize?: (mode: ResizableColumnMode, event: React.MouseEvent<HTMLDivElement>) => void
   resizingDirectory?: boolean
   visible?: boolean
+  onAnnotate?: (note: RegionNote) => void
 }
 
 // Reset asynchronous file-list queries synchronously when session ownership changes,
@@ -110,6 +113,7 @@ function ConversationFilesContent({
   onDirectoryResize,
   resizingDirectory,
   visible = true,
+  onAnnotate,
 }: ConversationFilesPanelProps) {
   const { t } = useTranslation()
   const headerSlotEl = React.useContext(RightWorkspaceHeaderSlotContext)
@@ -349,6 +353,7 @@ function ConversationFilesContent({
           <HeaderIconButton
             icon={<FolderTree className="h-4 w-4" strokeWidth={1.7} />}
             tooltip={directoryLabel}
+            data-testid="toggle-directory"
             aria-label={directoryLabel}
             aria-expanded={directoryVisible}
             data-state={directoryVisible ? 'open' : 'closed'}
@@ -390,14 +395,16 @@ function ConversationFilesContent({
               {t('conversationFiles.missing')}
             </div>
           ) : selected ? (
-            <FileViewer
-              workspaceId={FREE_CONVERSATION_WORKSPACE_ID}
-              sessionId={sessionId}
-              refresh={`${selected.modifiedAt}:${selected.size}:${revision}`}
-              path={selected.path}
-              displayPath={selectedDisplayPath}
-              externalPreviewHint={selected.readOnly ? t('conversationFiles.unsupported') : undefined}
-            />
+            <PreviewAnnotator path={selected.path} onAnnotate={onAnnotate}>
+              <FileViewer
+                workspaceId={FREE_CONVERSATION_WORKSPACE_ID}
+                sessionId={sessionId}
+                refresh={`${selected.modifiedAt}:${selected.size}:${revision}`}
+                path={selected.path}
+                displayPath={selectedDisplayPath}
+                externalPreviewHint={selected.readOnly ? t('conversationFiles.unsupported') : undefined}
+              />
+            </PreviewAnnotator>
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
               {t(empty ? 'conversationFiles.empty' : 'conversationFiles.select')}

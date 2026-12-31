@@ -21,6 +21,30 @@ function countSessionFiles(files: SessionFile[]): number {
   return count
 }
 
+// Counts entries the scan pulls from each directory and how many directory handles it holds at once.
+function trackOpendir() {
+  const opendir = fsPromises.opendir
+  const usage = { open: 0, peakOpen: 0, entriesRead: 0 }
+  const spy = spyOn(fsPromises, 'opendir').mockImplementation((async (...args: Parameters<typeof opendir>) => {
+    const directory = await opendir(...args)
+    usage.open += 1
+    usage.peakOpen = Math.max(usage.peakOpen, usage.open)
+    return {
+      async *[Symbol.asyncIterator]() {
+        try {
+          for await (const entry of directory) {
+            usage.entriesRead += 1
+            yield entry
+          }
+        } finally {
+          usage.open -= 1
+        }
+      },
+    }
+  }) as unknown as typeof opendir)
+  return { usage, restore: () => spy.mockRestore() }
+}
+
 function createHarness(sessionPath: string) {
   const handlers = new Map<string, HandlerFn>()
   const events: string[] = []
@@ -215,26 +239,86 @@ describe('sessions file tree RPC', () => {
     const disappearing = join(tempRoot, 'temp.txt')
     const disappearingDir = join(tempRoot, 'temp')
     mkdirSync(disappearingDir)
+    writeFileSync(join(disappearingDir, 'inner.txt'), 'inner')
     writeFileSync(disappearing, 'temporary')
     writeFileSync(join(tempRoot, 'a.txt'), 'before')
     writeFileSync(join(tempRoot, 'z.txt'), 'after')
 
-    const readdir = fsPromises.readdir
-    const scan = spyOn(fsPromises, 'readdir').mockImplementation((async (...args: Parameters<typeof readdir>) => {
-      const entries = await readdir(...args)
-      if (args[0] === tempRoot) {
-        rmSync(disappearing)
+    // Delete each entry only when its own lookup starts, so the real ENOENT path is exercised.
+    const vanished: string[] = []
+    const opendir = fsPromises.opendir
+    const stat = fsPromises.stat
+    const opens = spyOn(fsPromises, 'opendir').mockImplementation((async (...args: Parameters<typeof opendir>) => {
+      if (args[0] === disappearingDir) {
         rmSync(disappearingDir, { recursive: true })
+        vanished.push(disappearingDir)
       }
-      return entries
-    }) as typeof readdir)
+      return opendir(...args)
+    }) as typeof opendir)
+    const stats = spyOn(fsPromises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => {
+      if (args[0] === disappearing) {
+        rmSync(disappearing)
+        vanished.push(disappearing)
+      }
+      return stat(...args)
+    }) as typeof stat)
     try {
       const { getFiles } = createHarness(tempRoot)
       const files = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1') as SessionFile[]
-      expect(scan).toHaveBeenCalled()
+      expect(vanished).toEqual([disappearingDir, disappearing])
       expect(files.map(file => file.name)).toEqual(['a.txt', 'z.txt'])
     } finally {
-      scan.mockRestore()
+      opens.mockRestore()
+      stats.mockRestore()
+    }
+  })
+
+  it('refills a vanished prefix slot from the extra collected entry', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-refill-'))
+    for (let i = 0; i < 501; i += 1) writeFileSync(join(tempRoot, `file-${String(i).padStart(3, '0')}.txt`), 'x')
+
+    let vanished = ''
+    const stat = fsPromises.stat
+    const stats = spyOn(fsPromises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => {
+      if (!vanished) {
+        vanished = String(args[0])
+        rmSync(vanished)
+      }
+      return stat(...args)
+    }) as typeof stat)
+    try {
+      const { getFiles } = createHarness(tempRoot)
+      const tree = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+      expect(vanished).toBe(join(tempRoot, 'file-000.txt'))
+      expect(tree.truncated).toBe(false)
+      expect(tree.files).toHaveLength(500)
+      expect(tree.files.at(-1)?.name).toBe('file-500.txt')
+    } finally {
+      stats.mockRestore()
+    }
+  })
+
+  it('reports truncation when vanished entries leave budget but unread entries remain', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-unread-'))
+    for (let i = 0; i < 503; i += 1) writeFileSync(join(tempRoot, `file-${String(i).padStart(3, '0')}.txt`), 'x')
+
+    let vanishing = 2
+    const stat = fsPromises.stat
+    const stats = spyOn(fsPromises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => {
+      if (vanishing > 0) {
+        vanishing -= 1
+        rmSync(String(args[0]))
+      }
+      return stat(...args)
+    }) as typeof stat)
+    try {
+      const { getFiles } = createHarness(tempRoot)
+      const tree = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+      expect(vanishing).toBe(0)
+      expect(tree.files.length).toBeLessThanOrEqual(500)
+      expect(tree.truncated).toBe(true)
+    } finally {
+      stats.mockRestore()
     }
   })
 
@@ -263,6 +347,81 @@ describe('sessions file tree RPC', () => {
     await expect(query()).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('does not stat entries beyond the shared 500-entry budget', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-bounded-scan-'))
+    for (let i = 0; i < 2000; i += 1) writeFileSync(join(tempRoot, `file-${i}.txt`), 'x')
+
+    const stat = fsPromises.stat
+    const stats = spyOn(fsPromises, 'stat').mockImplementation(stat)
+    const directories = trackOpendir()
+    try {
+      const { getFiles } = createHarness(tempRoot)
+      const result = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+      expect(result.files).toHaveLength(500)
+      expect(result.truncated).toBe(true)
+      expect(stats).toHaveBeenCalledTimes(500)
+      // Budget + 1 entries are kept for sorting; one more read proves the listing continues.
+      expect(directories.usage.entriesRead).toBe(502)
+    } finally {
+      stats.mockRestore()
+      directories.restore()
+    }
+  })
+
+  it('charges children against the budget after sorting instead of while collecting', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-nonempty-dirs-'))
+    for (let i = 0; i < 500; i += 1) {
+      const directory = join(tempRoot, `dir-${String(i).padStart(3, '0')}`)
+      mkdirSync(directory)
+      writeFileSync(join(directory, 'chapter.txt'), 'x')
+    }
+
+    const { getFiles } = createHarness(tempRoot)
+    const tree = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+    expect(tree.truncated).toBe(true)
+    expect(tree.files).toHaveLength(250)
+    expect(countSessionFiles(tree.files)).toBe(500)
+    expect(tree.files[0]).toMatchObject({ name: 'dir-000', type: 'directory', children: [{ name: 'chapter.txt' }] })
+    expect(tree.files.every(file => file.children?.length === 1)).toBe(true)
+  })
+
+  it('expands a non-empty directory that shares the prefix with files', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-mixed-prefix-'))
+    mkdirSync(join(tempRoot, 'notes'))
+    writeFileSync(join(tempRoot, 'notes', 'nested.txt'), 'x')
+    for (let i = 0; i < 499; i += 1) writeFileSync(join(tempRoot, `file-${String(i).padStart(3, '0')}.txt`), 'x')
+
+    const { getFiles } = createHarness(tempRoot)
+    const tree = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+    expect(tree.truncated).toBe(true)
+    expect(tree.files).toHaveLength(499)
+    expect(countSessionFiles(tree.files)).toBe(500)
+    expect(tree.files[0]).toMatchObject({ name: 'notes', type: 'directory', children: [{ name: 'nested.txt' }] })
+    expect(tree.files.at(-1)?.name).toBe('file-497.txt')
+  })
+
+  it('closes each directory handle before descending into children', async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-deep-'))
+    let deepest = tempRoot
+    for (let depth = 0; depth < 32; depth += 1) {
+      deepest = join(deepest, 'd')
+      mkdirSync(deepest)
+    }
+    writeFileSync(join(deepest, 'leaf.txt'), 'x')
+
+    const directories = trackOpendir()
+    try {
+      const { getFiles } = createHarness(tempRoot)
+      const tree = await getFiles({ clientId: 'client-1', workspaceId: null, webContentsId: null }, 'session-1', 'tree') as SessionFileTree
+      expect(tree.truncated).toBe(false)
+      expect(countSessionFiles(tree.files)).toBe(33)
+      expect(directories.usage.peakOpen).toBe(1)
+      expect(directories.usage.open).toBe(0)
+    } finally {
+      directories.restore()
+    }
+  })
+
   it('reports truncation only beyond 500 entries and preserves the legacy array', async () => {
     tempRoot = mkdtempSync(join(tmpdir(), 'craft-session-files-'))
     for (let i = 0; i < 500; i += 1) {
@@ -282,6 +441,6 @@ describe('sessions file tree RPC', () => {
 
     expect(countSessionFiles(files)).toBe(500)
     expect(files[0]?.name).toBe('file-000.txt')
-    expect(files.at(-1)?.name).toBe('file-499.txt')
+    expect(files.every(file => /^file-\d{3}\.txt$/.test(file.name))).toBe(true)
   })
 })

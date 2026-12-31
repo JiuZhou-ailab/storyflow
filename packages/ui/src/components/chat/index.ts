@@ -4,6 +4,7 @@
 
 // Turn utilities (pure functions, no React)
 export * from './turn-utils'
+export { describeSubagentProgress } from './subagent-progress'
 export * from './follow-up-helpers'
 
 // Components

@@ -4,8 +4,9 @@
 
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
+import { usePendingAction } from './usePendingAction'
 import { toast } from 'sonner'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import {
   Paperclip,
   ArrowUp,
@@ -44,7 +45,7 @@ import {
 import type { LabelConfig } from '@craft-agent/shared/labels'
 import type { NextMessageSuggestion } from '@craft-agent/shared/protocol'
 import { parseMentions } from '@/lib/mentions'
-import { RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
+import { getCursorPosition, RichTextInput, type RichTextInputChangeMeta, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import {
   DropdownMenu,
@@ -118,10 +119,14 @@ import {
   collectDroppedFiles,
   readAttachmentBatch,
   resolveAutoCapitalisedInput,
+  resolveReportedHeight,
   shouldShowTextInput,
   type ModelMenuOption,
   type ModelMenuSeries,
 } from './free-form-input-behavior'
+
+/** Compact mode keeps only the bottom toolbar visible while a turn runs. */
+const COMPACT_COLLAPSED_HEIGHT = 44
 
 function stripPiPrefixForDisplay(value: string): string {
   return value.startsWith('pi/') ? value.slice(3) : value
@@ -198,13 +203,13 @@ export interface FreeFormInputProps {
   /** Callback when message is submitted (skillSlugs from slash-selected skill tokens) */
   onSubmit: (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => SessionSendResult | Promise<SessionSendResult>
   /** Callback to stop processing. Pass silent=true to skip "Response interrupted" message */
-  onStop?: (silent?: boolean) => void
+  onStop?: (silent?: boolean) => void | Promise<void>
   /** External ref for the input */
   inputRef?: React.RefObject<RichTextInputHandle>
   /** Current model ID */
   currentModel: string
   /** Callback when model changes (includes connection slug for proper persistence) */
-  onModelChange: (model: string, connection?: string) => void
+  onModelChange: (model: string, connection?: string) => void | Promise<void>
   // Thinking level (session-level setting)
   /** Current thinking level ('off', 'think', 'max') */
   thinkingLevel?: ThinkingLevel
@@ -608,9 +613,9 @@ export function FreeFormInput({
     }
   }, [enabledSourceSlugs])
 
-  // Sync from parent when inputValue changes externally (e.g., switching sessions)
+  // Commit external draft replacements in the same update as the parent.
   const prevInputValueRef = React.useRef(coerceInputText(inputValue))
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (inputValue === undefined) return
     const nextInputValue = coerceInputText(inputValue)
     if (nextInputValue !== prevInputValueRef.current) {
@@ -619,22 +624,39 @@ export function FreeFormInput({
     }
   }, [inputValue])
 
+  const inputRef = React.useRef(input)
+  inputRef.current = input
+  const finishComposition = React.useRef<(() => void) | undefined>(undefined)
+  const endComposition = React.useCallback(() => {
+    // Wait for RichTextInput's bubble handler to publish the committed DOM value.
+    const finish = finishComposition.current
+    finishComposition.current = undefined
+    if (finish) queueMicrotask(finish)
+  }, [])
+  React.useEffect(() => endComposition, [sessionId, endComposition])
+
+  const beforeTextEdit = React.useCallback((element: HTMLDivElement, target?: StaticRange) => {
+    if (sessionId && sessionDrafts?.isClaimed(sessionId)) {
+      sessionDrafts.observeEditStart(sessionId, getCursorPosition(element, 0, target))
+    }
+  }, [sessionDrafts, sessionId])
+
   // Debounced sync to parent (saves draft without blocking typing)
   const syncTimeoutRef = React.useRef<NodeJS.Timeout | null>(null)
   const syncToParent = React.useCallback((value: string) => {
     if (!onInputChange) return
+    inputRef.current = value
+    if (sessionId) sessionDrafts?.observeText(sessionId, value)
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current)
     syncTimeoutRef.current = setTimeout(() => {
       syncTimeoutRef.current = null
       onInputChange(value)
       prevInputValueRef.current = value
     }, 300) // Debounce 300ms
-  }, [onInputChange])
+  }, [onInputChange, sessionDrafts, sessionId])
 
   // Sync immediately on unmount to preserve input across mode switches
   // Also cleanup any pending debounced sync
-  const inputRef = React.useRef(input)
-  inputRef.current = input // Keep ref in sync with state
   const onSubmitRef = React.useRef(onSubmit)
   onSubmitRef.current = onSubmit
 
@@ -735,16 +757,19 @@ export function FreeFormInput({
   // writing that shared ref directly would let the exiting instance null the
   // survivor and open menus off-screen at (0, 0).
   const richInputRef = React.useRef<RichTextInputHandle | null>(null)
+  // A quick return can revive an exiting editor without remounting it.
+  // Republish its handle when it becomes present so keyboard focus follows it.
+  const present = useIsPresent()
   const assignRichInputRef = React.useCallback((handle: RichTextInputHandle | null) => {
     assignSharedInputHandle(
       richInputRef,
-      externalInputRef as React.MutableRefObject<RichTextInputHandle | null> | undefined,
+      present ? externalInputRef : undefined,
       handle,
     )
-  }, [externalInputRef])
+  }, [externalInputRef, present])
 
-  // Track last caret position for focus restoration (e.g., after permission mode popover closes)
-  const lastCaretPositionRef = React.useRef<number | null>(null)
+  // The editor owns the position, including any prefix trimmed while blurred.
+  const restoreCaretRef = React.useRef(false)
 
   // Listen for craft:insert-text events (generic mechanism for inserting text into input)
   // Used by components that want to pre-fill the input with text
@@ -999,8 +1024,24 @@ export function FreeFormInput({
     }
   }, [sessionId, sessionDrafts, clearLocalText])
 
-  // Listen for craft:focus-input events (restore focus after popover/dropdown closes)
-  React.useEffect(() => {
+  // Consume queued focus in the same commit that makes the editor interactive.
+  React.useLayoutEffect(() => {
+    // An inert editor can still be mounted when the request to return arrives.
+    // Leave the request queued until its layer is interactive again.
+    if (!present) return
+
+    const focusEditor = () => {
+      const editor = richInputRef.current
+      if (!editor) return
+      const caret = editor.selectionStart
+      editor.focus()
+      if (restoreCaretRef.current) {
+        editor.setSelectionRange(caret, caret)
+        restoreCaretRef.current = false
+      }
+    }
+    if (consumePendingFocusForSession(sessionId)) focusEditor()
+
     const handleFocusInput = (e: Event) => {
       const detail = (e as CustomEvent<{ sessionId?: string }>).detail
       const targetSessionId = detail?.sessionId
@@ -1010,31 +1051,12 @@ export function FreeFormInput({
         clearPendingFocusForSession(targetSessionId)
       }
 
-      richInputRef.current?.focus()
-      // Restore caret position if saved, then clear it (one-shot)
-      if (lastCaretPositionRef.current !== null) {
-        richInputRef.current?.setSelectionRange(
-          lastCaretPositionRef.current,
-          lastCaretPositionRef.current
-        )
-        lastCaretPositionRef.current = null
-      }
+      focusEditor()
     }
 
     window.addEventListener('craft:focus-input', handleFocusInput)
     return () => window.removeEventListener('craft:focus-input', handleFocusInput)
-  }, [sessionId, isFocusedPanel, richInputRef])
-
-  // Recover queued focus requests after session switch/mount races.
-  React.useEffect(() => {
-    if (!consumePendingFocusForSession(sessionId)) return
-
-    const timer = setTimeout(() => {
-      richInputRef.current?.focus()
-    }, 0)
-
-    return () => clearTimeout(timer)
-  }, [sessionId, richInputRef])
+  }, [sessionId, isFocusedPanel, present])
 
   // Get the next available number for a pasted file prefix (e.g., pasted-image-1, pasted-image-2)
   const getNextPastedNumber = (
@@ -1199,30 +1221,43 @@ export function FreeFormInput({
     return getEditConfig('add-label', workspaceRootPath)
   }, [workspaceRootPath])
 
-  // Report height changes to parent (for external animation sync)
-  React.useLayoutEffect(() => {
-    if (!onHeightChange || !containerRef.current) return
+  // Report height changes to parent (for external animation sync). Compact mode
+  // collapses to the bottom bar while processing, so the observer keeps the
+  // measured height and the reported height is resolved from it. The element
+  // height does not change when a turn ends, so the observer alone would leave
+  // the collapsed height in place (#720).
+  const contentHeightRef = React.useRef(0)
+  const reportHeight = React.useCallback(() => {
+    if (!onHeightChange) return
+    onHeightChange(resolveReportedHeight({
+      compactMode,
+      isProcessing,
+      contentHeight: contentHeightRef.current,
+      collapsedHeight: COMPACT_COLLAPSED_HEIGHT,
+    }))
+  }, [compactMode, isProcessing, onHeightChange])
 
+  React.useLayoutEffect(() => {
+    const element = containerRef.current
+    if (!onHeightChange || !element) return
+
+    // The observer tracks the measured content height; what the parent shows is
+    // resolved from it, so a resize while collapsed must not expand the container.
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        onHeightChange(entry.contentRect.height)
+        contentHeightRef.current = entry.contentRect.height
+        reportHeight()
       }
     })
 
-    observer.observe(containerRef.current)
+    observer.observe(element)
     return () => observer.disconnect()
-  }, [onHeightChange])
+  }, [onHeightChange, reportHeight])
 
-  // In compact mode, immediately report collapsed height when processing state changes
-  // This ensures smooth animation timing when input collapses/expands
-  React.useEffect(() => {
-    if (!onHeightChange || !compactMode) return
-    if (isProcessing) {
-      // Collapsed state - only bottom bar visible (~44px)
-      onHeightChange(44)
-    }
-    // When not processing, ResizeObserver will report the full height
-  }, [compactMode, isProcessing, onHeightChange])
+  // Collapse or expand as soon as the turn starts or ends.
+  React.useLayoutEffect(() => {
+    reportHeight()
+  }, [reportHeight])
 
   // Check if running in Electron environment (has electronAPI)
   const hasElectronAPI = typeof window !== 'undefined' && !!window.electronAPI
@@ -1529,9 +1564,9 @@ export function FreeFormInput({
     submitMessage()
   }
 
-  const handleStop = (silent = false) => {
-    onStop?.(silent)
-  }
+  const stop = usePendingAction(() => onStop?.(false), isProcessing)
+  const modelChange = usePendingAction(onModelChange)
+  const failedModel = modelChange.failure?.args
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // During IME composition, ESC should cancel composition, not trigger app/menu ESC behavior.
@@ -2019,6 +2054,20 @@ export function FreeFormInput({
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       >
+        {isProcessing && stop.failure && (
+          <div role="alert" className="flex items-center gap-2 px-3 pt-2 text-xs text-destructive">
+            {t('chat.stopFailed')}
+            <button type="button" className="underline" onClick={() => stop.run()}>{t('common.retry')}</button>
+          </div>
+        )}
+        {failedModel && (
+          <div role="alert" className="flex items-center gap-2 px-3 pt-2 text-xs text-destructive">
+            <span className="break-all">{t('chat.modelSwitchFailed', { model: currentModelDisplayName })}</span>
+            <button type="button" className="shrink-0 underline" onClick={() => modelChange.run(...failedModel)}>
+              {t('common.retry')}
+            </button>
+          </div>
+        )}
         {/* Inline Slash Command Autocomplete */}
         <InlineSlashCommand
           open={inlineSlash.isOpen}
@@ -2195,14 +2244,18 @@ export function FreeFormInput({
           value={input}
           onChange={handleInputChange}
           onInput={handleRichInput}
+          onBeforeTextEdit={beforeTextEdit}
+          onCompositionStartCapture={() => {
+            if (sessionId) finishComposition.current = sessionDrafts?.beginComposition(sessionId)
+          }}
+          onCompositionEndCapture={endComposition}
           onKeyDown={handleKeyDown}
           inlineSuggestion={inlineSuggestion}
           onPaste={handlePaste}
           onLongTextPaste={handleLongTextPaste}
           onFocus={() => { setIsFocused(true); onFocusChange?.(true) }}
           onBlur={() => {
-            // Save caret position before losing focus (for restoration via craft:focus-input)
-            lastCaretPositionRef.current = richInputRef.current?.selectionStart ?? null
+            restoreCaretRef.current = true
             setIsFocused(false)
             onFocusChange?.(false)
           }}
@@ -2228,7 +2281,7 @@ export function FreeFormInput({
 
         {/* Bottom Row: Controls - wrapped in relative container for status slot overlay */}
         <div className="relative">
-          {/* Status slot overlay - escape interrupt (highest priority), browser status, etc. */}
+          {/* Status slot - escape interrupt overlay (highest priority), or a browser window status row */}
           <ToolbarStatusSlot
             showEscapeOverlay={isProcessing && showEscapeOverlay}
             sessionId={sessionId}
@@ -2381,13 +2434,17 @@ export function FreeFormInput({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
+                    disabled={modelChange.pending}
+                    aria-busy={modelChange.pending}
                     className={cn(
                       "input-toolbar-btn inline-flex !h-7 min-w-0 max-w-[240px] select-none items-center gap-1 rounded-full px-2 text-[12px] transition-colors hover:bg-foreground/[0.07]",
                       modelDropdownOpen && "bg-foreground/[0.07]",
                       connectionUnavailable && "text-destructive",
                     )}
                   >
-                    {connectionUnavailable ? (
+                    {modelChange.pending ? (
+                      <span role="status" className="min-w-0 truncate">{t('chat.switchingModel')}</span>
+                    ) : connectionUnavailable ? (
                       <>
                         <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                         <span className="min-w-0 truncate">{t('common.unavailable')}</span>
@@ -2434,7 +2491,7 @@ export function FreeFormInput({
                     series,
                     connection,
                     selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
-                    selectModel: modelId => onModelChange(modelId, connection.slug),
+                    selectModel: modelId => modelChange.run(modelId, connection.slug),
                   }))}
                   {managedModelSeries.length > 0 && customConnectionsByProvider.length > 0 && (
                     <StyledDropdownMenuSeparator className="my-1" />
@@ -2484,7 +2541,7 @@ export function FreeFormInput({
                                       onConnectionChange(conn.slug)
                                     }
                                     // Always pass connection with model for proper persistence
-                                    onModelChange(modelId, conn.slug)
+                                    modelChange.run(modelId, conn.slug)
                                   },
                                 }))}
                               </StyledDropdownMenuSubContent>
@@ -2503,7 +2560,7 @@ export function FreeFormInput({
                   series,
                   connection,
                   selectedModelId: effectiveConnection === connection.slug ? currentModel : undefined,
-                  selectModel: modelId => onModelChange(modelId, connection.slug),
+                  selectModel: modelId => modelChange.run(modelId, connection.slug),
                 }))
               ) : (
                 /* Flat model list (single connection or session started) */
@@ -2522,7 +2579,7 @@ export function FreeFormInput({
                     series,
                     connection: effectiveConnectionDetails ?? undefined,
                     selectedModelId: currentModel,
-                    selectModel: modelId => onModelChange(modelId, effectiveConnection),
+                    selectModel: modelId => modelChange.run(modelId, effectiveConnection),
                   }))}
                 </>
               )}
@@ -2603,12 +2660,13 @@ export function FreeFormInput({
               type="button"
               size="icon"
               variant="secondary"
-              aria-label={t('chat.stopResponse')}
-              disabled={disabled}
+              aria-label={stop.pending ? t('chat.stopping') : t('chat.stopResponse')}
+              aria-busy={stop.pending}
+              disabled={disabled || stop.pending}
               className="send-btn h-7 w-7 rounded-full shrink-0 hover:bg-foreground/15 active:bg-foreground/20 ml-2"
-              onClick={() => handleStop(false)}
+              onClick={() => stop.run()}
             >
-              <Square className="h-3 w-3 fill-current" />
+              {stop.pending ? <Spinner /> : <Square className="h-3 w-3 fill-current" />}
             </Button>
           ) : (
             <Button

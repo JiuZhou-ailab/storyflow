@@ -8,11 +8,15 @@
 
 import { normalizeCanonicalBrowserToolName } from '@craft-agent/shared/agent'
 
+// `windows` only lists pages. `focus` may switch to a separate window, which takes control once it is
+// bound; activating earlier would open a blank sidebar page.
 const BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS = new Set([
   '--help',
   '-h',
   'help',
   'open',
+  'windows',
+  'focus',
   'release',
   'close',
   'hide',

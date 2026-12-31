@@ -200,10 +200,9 @@ describe("downloadOptions", () => {
     }
     expect(promptCount).toBe(4);
     const install = renderToStaticMarkup(createElement(DocsPage, { pathname: "/docs/install/" }));
-    expect(install).toContain("Intel Mac 不再提供新版本");
-    expect(install).toContain("v0.26.13 是最后支持 Intel Mac 的版本");
-    expect(install).toContain("https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13");
-    expect(install).toContain("Storyflow-x64.dmg");
+    expect(install).toContain("不再支持 Intel Mac");
+    // Intel Macs get a statement only: no installer, old release or replacement steps.
+    expect(install).not.toMatch(/x64\.(?:dmg|zip)|releases\/tag|CRAFT_DISABLE_AUTO_UPDATE/);
     for (const option of downloadOptions) expect(install).toContain(`href="${option.href}"`);
   });
 

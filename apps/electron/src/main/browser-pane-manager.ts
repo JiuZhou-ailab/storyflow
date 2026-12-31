@@ -15,9 +15,13 @@ import { randomUUID } from 'node:crypto'
 import { validateFilePathInDirs } from '@craft-agent/server-core/handlers'
 import { BrowserView, BrowserWindow, app, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type WebContents, type Session as ElectronSession } from 'electron'
 import { GuestLifecycle, allowSidebarURL, prepareSidebarGuest } from './sidebar-browser'
-import { SIDEBAR_BROWSER_PARTITION, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent } from '../shared/sidebar-browser'
+import { attachGuestBridge, captureGuestRegion, captureWindowRegion, clipGuestPage, locateGuestRegion } from './sidebar-guest-bridge'
+import {
+  SIDEBAR_BROWSER_PARTITION, SIDEBAR_CAPTURE_WINDOW, SIDEBAR_COMMAND, SIDEBAR_EVENT, type SidebarCommand, type SidebarEvent,
+} from '../shared/sidebar-browser'
 import { installBrowserPermissions } from './browser-permissions'
 import { mainLog } from './logger'
+import { loadPage } from './page-load'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry } from './browser-cdp'
 import {
@@ -26,8 +30,11 @@ import {
   type BrowserInstanceInfo,
 } from '../shared/types'
 import { DEFAULT_THEME, loadAppTheme } from '@craft-agent/shared/config'
+import { setupI18n } from '@craft-agent/shared/i18n'
 import { getBrowserLiveFxCornerRadii } from '../shared/browser-live-fx'
-import type { IBrowserPaneManager } from '@craft-agent/server-core/handlers'
+import type { BrowserActionTarget } from '@craft-agent/shared/agent'
+import type { SensitiveActionKind } from '@craft-agent/shared/browser/sensitive-action'
+import type { BrowserScreenshotRegionTarget, HumanTakeoverChangeOptions, IBrowserPaneManager } from '@craft-agent/server-core/handlers'
 
 export type { BrowserInstanceInfo }
 
@@ -50,6 +57,7 @@ const THEME_COLOR_NULL_SENTINEL = '__NULL__'
 const THEME_OBSERVER_MIN_INTERVAL_MS = 120
 const EARLY_THEME_EXTRACTION_DELAY_MS = 100
 const BROWSER_EMPTY_STATE_PAGE = 'browser-empty-state.html'
+const GUEST_PRELOAD = join(__dirname, 'sidebar-guest-preload.cjs')
 const EMPTY_STATE_PATH = join(__dirname, 'renderer', BROWSER_EMPTY_STATE_PAGE)
 const EMPTY_STATE_URL = VITE_DEV_SERVER_URL
   ? new URL(BROWSER_EMPTY_STATE_PAGE, VITE_DEV_SERVER_URL + '/').href
@@ -159,6 +167,8 @@ interface AgentControlState {
   sessionId: string
   displayName?: string
   intent?: string
+  /** The turn was stopped, but its last browser step has not ended yet. */
+  stopping?: boolean
 }
 
 interface AgentControlLockState {
@@ -202,6 +212,11 @@ type BrowserInstance = BrowserSurface & {
   pendingShowToken: number
   lastAction: LastBrowserAction | null
   agentControl: AgentControlState | null
+  humanTakeover: boolean
+  /** The takeover began because the agent reached a step that is the user's to do. */
+  awaitingUser: boolean
+  /** Control was returned, but the AI has not continued yet. Closing this page withdraws the return. */
+  takeoverReturnPending: boolean
   lockState: AgentControlLockState
   nativeOverlayReady: boolean
   themeColor: string | null
@@ -240,18 +255,6 @@ export interface BrowserConsoleEntry {
 export interface BrowserConsoleOptions {
   level?: 'all' | BrowserConsoleEntry['level']
   limit?: number
-}
-
-export interface BrowserScreenshotRegionTarget {
-  x?: number
-  y?: number
-  width?: number
-  height?: number
-  ref?: string
-  selector?: string
-  padding?: number
-  format?: 'png' | 'jpeg'
-  jpegQuality?: number
 }
 
 export interface BrowserNetworkEntry {
@@ -353,6 +356,12 @@ interface LastBrowserAction {
   timestamp: number
 }
 
+interface PendingSidebarWaiter {
+  resolve: (instanceId: string) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
 let instanceCounter = 0
 
 export class BrowserPaneManager implements IBrowserPaneManager {
@@ -371,6 +380,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private windowManager: WindowManager | null = null
   private uploadDirsForSession?: (sessionId: string) => string[]
   private sessionPathResolver: ((sessionId: string) => string | null) | null = null
+  private humanTakeoverHandler: ((sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void) | null = null
+  private pendingSidebarSessions = new Set<string>()
+  private pendingAgentControls = new Map<string, AgentControlState>()
+  private sidebarWaiters = new Map<string, Set<PendingSidebarWaiter>>()
+  /** Sessions whose separate window was closed while AI was using it this turn, and whether AI has been told. */
+  private closedWindowSessions = new Map<string, boolean>()
 
   setWindowManager(windowManager: WindowManager): void {
     this.windowManager = windowManager
@@ -382,6 +397,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   setSessionPathResolver(fn: (sessionId: string) => string | null): void {
     this.sessionPathResolver = fn
+  }
+
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void {
+    this.humanTakeoverHandler = handler
   }
 
   onStateChange(callback: (info: BrowserInstanceInfo) => void): void {
@@ -425,6 +444,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       pendingShowToken: 0,
       lastAction: null,
       agentControl: null,
+      humanTakeover: false,
+      awaitingUser: false,
+      takeoverReturnPending: false,
       lockState: {
         active: false,
         previousResizable: this.getWindowResizable(window),
@@ -452,7 +474,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const host = window.webContents
     const guests = new Map<number, BrowserInstance>()
     host.on('will-attach-webview', (event, prefs, params) => {
-      if (!prepareSidebarGuest(prefs, params)) {
+      if (!prepareSidebarGuest(prefs, params, GUEST_PRELOAD)) {
         event.preventDefault()
         return
       }
@@ -477,6 +499,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }, cdp, 'session', null, false)
       guests.set(id, instance)
       this.setupPageListeners(instance)
+      this.connectGuestPage(instance)
       wc.once('destroyed', () => {
         lifecycle.dispose()
         guests.delete(id)
@@ -484,6 +507,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.lastNetworkActivityByWebContentsId.delete(id)
         this.finalizeDestroyedInstance(instance, 'closed')
       })
+    })
+    // ERR_ABORTED (-3) means stopped or replaced by another load. Decide here because IPC drops errno.
+    const unlessCancelled = (load: Promise<unknown>, cancelled: number[]) => load.catch((error: NodeJS.ErrnoException) => {
+      if (!cancelled.includes(error.errno ?? 0)) throw error
     })
     host.ipc.handle(SIDEBAR_COMMAND, async (event, id: number, command: SidebarCommand) => {
       const instance = guests.get(id)
@@ -498,17 +525,60 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         guest.selected = command.selected
         instance.boundSessionId = command.selected ? command.sessionId : null
         instance.isVisible = command.selected && command.visible
+        const pendingControl = this.pendingAgentControls.get(command.sessionId)
+        if (pendingControl) {
+          instance.agentControl = pendingControl
+          this.pendingAgentControls.delete(command.sessionId)
+        }
         this.instances.set(instance.id, instance)
+        this.followSelectedReturnPage(command.sessionId)
+        this.clearPendingSidebar(command.sessionId)
+        this.resolveSidebarWaiters(command.sessionId, instance.id)
+        if (instance.agentControl) this.reapplyAgentControlVisual(instance)
         this.emitStateChange(instance)
+        guest.send({ type: 'takeover', active: instance.humanTakeover, awaitingUser: instance.awaitingUser })
         await guest.lifecycle.touch(instance.isVisible || !!instance.agentControl)
       } else if (command.type === 'navigate') {
-        await this.navigate(instance.id, command.url)
+        await unlessCancelled(this.navigate(instance.id, command.url), [-3])
       } else if (command.type === 'detach') {
         const url = instance.pageView.webContents.getURL()
         if (!allowSidebarURL(url)) return
         const target = this.createInstance(undefined, { show: true, skipEmptyState: true })
-        await this.navigate(target, url)
+        // Stopping in the new window gives the generic ERR_FAILED (-2). Other causes are unlikely for a page already open here.
+        await unlessCancelled(this.navigate(target, url), [-3, -2])
+      } else if (command.type === 'takeover') {
+        if (!instance.ownerSessionId) throw new Error('Sidebar tab is not attached to a session')
+        await this.setHumanTakeover(instance.ownerSessionId, command.active)
+      } else {
+        await this.readyInstance(instance.id)
+        const { webContents } = instance.pageView
+        if (command.type === 'clip') {
+          return clipGuestPage(webContents, (url, limit) => instance.cdp.getLoadedResource(url, limit),
+            message => mainLog.warn(`[browser-pane] ${message}`))
+        }
+        if (command.type === 'locate') return locateGuestRegion(webContents, command.rect)
+        return captureGuestRegion(webContents, command.rect, command.position,
+          target => this.screenshotRegion(instance.id, target))
       }
+    })
+    host.ipc.handle(SIDEBAR_CAPTURE_WINDOW, async (event, rect: unknown) => {
+      if (event.senderFrame !== host.mainFrame) throw new Error('Unknown window')
+      return captureWindowRegion(host, rect)
+    })
+  }
+
+  /** Let the page's preload report selections and stop user-only actions. */
+  private connectGuestPage(instance: BrowserInstance): void {
+    attachGuestBridge(instance.pageView.webContents, {
+      isAgentActing: () => Boolean(instance.agentControl?.active) && !instance.humanTakeover,
+      onUserOnlyAction: kind => {
+        const sessionId = instance.ownerSessionId ?? instance.boundSessionId
+        if (!sessionId) return
+        mainLog.info(`[browser-pane] stopped user-only action kind=${kind} instance=${instance.id}`)
+        this.setHumanTakeover(sessionId, true, { awaitingUser: true })
+          .catch(error => mainLog.error('[browser-pane] handing over to the user failed', error))
+      },
+      onSelection: selection => instance.guest?.send({ type: 'selection', selection }),
     })
   }
 
@@ -569,10 +639,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const pageView = new BrowserView({
       webPreferences: {
+        preload: GUEST_PRELOAD,
         partition: SESSION_PARTITION,
         session: ses,
         contextIsolation: true,
         nodeIntegration: false,
+        // Runs the sandboxed preload, not Node, in frames. See prepareSidebarGuest.
+        nodeIntegrationInSubFrames: true,
         sandbox: true,
       },
     })
@@ -612,6 +685,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.layoutAllViews(instance)
 
     this.setupWindowListeners(instance)
+    this.connectGuestPage(instance)
     this.instances.set(instanceId, instance)
     this.emitStateChange(instance)
     mainLog.info(`[browser-pane] toolbar version: v4-react-chromeless`)
@@ -625,6 +699,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         }
       })
     if (!options?.skipEmptyState) void this.loadEmptyStatePage(instance).catch((error) => {
+      // ERR_ABORTED (-3): an address was opened meanwhile. A blank page would replace it.
+      if ((error as NodeJS.ErrnoException).errno === -3) return
       mainLog.warn(`[browser-pane] empty-state load failed id=${instance.id}: ${error instanceof Error ? error.message : String(error)}`)
       void pageView.webContents.loadURL('about:blank')
     })
@@ -766,6 +842,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance
   }
 
+  /** For native clicks, drags and keys, which only reach a page once it has been drawn. */
+  private async readyForInput(id: string): Promise<BrowserInstance> {
+    const { humanTakeover, agentControl } = this.requireAliveInstance(id)
+    const instance = await this.readyInstance(id)
+    await instance.cdp.waitForFirstPaint()
+    // The page's guard only stops the agent. Input sent after the user took over or stopped
+    // the agent would pass as the user's own, so drop it here.
+    const takenOver = instance.humanTakeover && !humanTakeover
+    const stopped = agentControl?.active && (!instance.agentControl?.active || instance.agentControl.stopping)
+    if (takenOver || stopped) throw new Error(setupI18n().t('browser.takeoverPaused'))
+    return instance
+  }
+
   async handleEmptyStateLaunchFromRenderer(
     senderWebContentsId: number,
     payload: BrowserEmptyStateLaunchPayload,
@@ -878,15 +967,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       .filter((win) => !win.isDestroyed())
   }
 
-  async navigate(id: string, url: string): Promise<{ url: string; title: string }> {
+  async navigate(id: string, url: string, signal?: AbortSignal): Promise<{ url: string; title: string }> {
     const instance = await this.readyInstance(id)
 
     let normalizedUrl = url.trim()
     const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(normalizedUrl)
     const isAbout = normalizedUrl.startsWith('about:')
     if (!hasScheme && !isAbout) {
+      // Servers on this machine rarely have a certificate, so https would fail to connect.
+      const isLoopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(normalizedUrl)
       const looksLikeHost = /^(localhost|\d{1,3}(?:\.\d{1,3}){3}|[\w-]+(?:\.[\w-]+)+)(?::\d+)?(?:\/|$)/i.test(normalizedUrl)
-      if (looksLikeHost) {
+      if (isLoopback) {
+        normalizedUrl = `http://${normalizedUrl}`
+      } else if (looksLikeHost) {
         normalizedUrl = `https://${normalizedUrl}`
       } else {
         normalizedUrl = `https://duckduckgo.com/?q=${encodeURIComponent(normalizedUrl)}`
@@ -896,11 +989,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (instance.guest && !allowSidebarURL(normalizedUrl)) throw new Error('Unsupported sidebar URL')
     if (isBlockedBrowserNavigation(normalizedUrl)) throw new Error('Blocked browser navigation')
 
+    signal?.throwIfAborted()
     const timeoutMs = 30_000
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+    const stopLoading = () => this.stop(id)
 
     try {
-      const loaded = instance.pageView.webContents.loadURL(normalizedUrl)
+      const loaded = loadPage(instance.pageView.webContents, normalizedUrl)
+      signal?.addEventListener('abort', stopLoading, { once: true })
       const timeout = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => reject(new Error(`Navigation to "${normalizedUrl}" timed out after ${timeoutMs / 1000}s`)), timeoutMs)
       })
@@ -909,6 +1005,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
       return { url: instance.currentUrl, title: instance.title }
     } finally {
+      signal?.removeEventListener('abort', stopLoading)
       if (timeoutHandle) {
         clearTimeout(timeoutHandle)
       }
@@ -1027,7 +1124,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async clickAtCoordinates(id: string, x: number, y: number): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       await instance.cdp.clickAtCoordinates(x, y)
@@ -1047,7 +1144,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async drag(id: string, x1: number, y1: number, x2: number, y2: number): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       await instance.cdp.drag(x1, y1, x2, y2)
@@ -1099,9 +1196,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   async clickElement(
     id: string,
     ref: string,
-    options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }
+    options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number },
+    signal?: AbortSignal,
   ): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     try {
       const geometry = await instance.cdp.clickElement(ref)
@@ -1116,6 +1214,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       const waitFor = options?.waitFor ?? 'none'
       if (waitFor === 'navigation') {
         const timeoutMs = Math.max(100, options?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS)
+        signal?.throwIfAborted()
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => {
             cleanup()
@@ -1130,17 +1229,24 @@ export class BrowserPaneManager implements IBrowserPaneManager {
             resolve()
           }
 
+          const onStop = () => {
+            cleanup()
+            reject(signal?.reason)
+          }
+
           const cleanup = () => {
             clearTimeout(timer)
+            signal?.removeEventListener('abort', onStop)
             instance.pageView.webContents.removeListener('did-navigate', onNav)
             instance.pageView.webContents.removeListener('did-navigate-in-page', onNav)
           }
 
           instance.pageView.webContents.once('did-navigate', onNav)
           instance.pageView.webContents.once('did-navigate-in-page', onNav)
+          signal?.addEventListener('abort', onStop, { once: true })
         })
       } else if (waitFor === 'network-idle') {
-        await this.waitFor(id, { kind: 'network-idle', timeoutMs: options?.timeoutMs })
+        await this.waitFor(id, { kind: 'network-idle', timeoutMs: options?.timeoutMs }, signal)
       }
     } catch (error) {
       instance.lastAction = {
@@ -1430,12 +1536,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
       const viewport = await instance.cdp.getViewportMetrics()
 
-      const clippedX = Math.max(0, Math.floor(box.x))
-      const clippedY = Math.max(0, Math.floor(box.y))
+      // In CSS pixels, round outwards, so a region between two pixels does not lose its last row or column.
+      // In device pixels, round to the nearest one, which is where the page paints its boxes.
+      const nearest = (value: number) => Math.round(value * viewport.dpr) / viewport.dpr
+      const [start, end] = target.scale === 'device' ? [nearest, nearest] : [Math.floor, Math.ceil]
+      const clippedX = Math.max(0, start(box.x))
+      const clippedY = Math.max(0, start(box.y))
       const maxWidth = Math.max(0, Math.floor(viewport.width - clippedX))
       const maxHeight = Math.max(0, Math.floor(viewport.height - clippedY))
-      const clippedWidth = Math.min(Math.max(1, Math.floor(box.width)), maxWidth)
-      const clippedHeight = Math.min(Math.max(1, Math.floor(box.height)), maxHeight)
+      const clippedWidth = Math.min(Math.max(1, end(box.x + box.width) - clippedX), maxWidth)
+      const clippedHeight = Math.min(Math.max(1, end(box.y + box.height) - clippedY), maxHeight)
 
       if (maxWidth <= 0 || maxHeight <= 0 || clippedWidth <= 0 || clippedHeight <= 0) {
         throw new Error('Resolved screenshot region is outside the current viewport')
@@ -1450,7 +1560,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           width: clippedWidth,
           height: clippedHeight,
         },
-        dpr: viewport.dpr,
+        dpr: target.scale === 'device' ? 1 : viewport.dpr,
         format: target.format,
         jpegQuality: target.jpegQuality,
       })
@@ -1699,7 +1809,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return filtered.slice(-limit)
   }
 
-  async waitFor(id: string, args: BrowserWaitArgs): Promise<BrowserWaitResult> {
+  async waitFor(id: string, args: BrowserWaitArgs, signal?: AbortSignal): Promise<BrowserWaitResult> {
     const instance = await this.readyInstance(id)
 
     const timeoutMs = Math.max(100, args.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS)
@@ -1709,6 +1819,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const until = async (predicate: () => Promise<boolean>, detail: string): Promise<BrowserWaitResult> => {
       while (Date.now() - started <= timeoutMs) {
+        signal?.throwIfAborted()
         if (await predicate()) {
           return {
             ok: true,
@@ -1765,7 +1876,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async sendKey(id: string, args: BrowserKeyArgs): Promise<void> {
-    const instance = await this.readyInstance(id)
+    const instance = await this.readyForInput(id)
 
     const key = args.key?.trim()
     if (!key) throw new Error('browser_key requires key')
@@ -1784,7 +1895,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     } as any)
   }
 
-  async getDownloads(id: string, options?: BrowserDownloadOptions): Promise<BrowserDownloadEntry[]> {
+  async getDownloads(id: string, options?: BrowserDownloadOptions, signal?: AbortSignal): Promise<BrowserDownloadEntry[]> {
     const instance = await this.readyInstance(id)
 
     const action = options?.action ?? 'list'
@@ -1794,6 +1905,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       const timeoutMs = Math.max(100, Number(options?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
       const started = Date.now()
       while (Date.now() - started <= timeoutMs) {
+        signal?.throwIfAborted()
         const hasTerminal = instance.downloads.some((d) => d.state === 'completed' || d.state === 'interrupted' || d.state === 'cancelled')
         if (hasTerminal) break
         await this.sleep(100)
@@ -1850,6 +1962,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return instance.pageView.webContents.executeJavaScript(expression)
   }
 
+  async detectSensitiveAction(id: string, target: BrowserActionTarget): Promise<SensitiveActionKind | null> {
+    const instance = await this.readyInstance(id)
+    return instance.cdp.detectSensitiveAction(target)
+  }
+
   async detectSecurityChallenge(id: string): Promise<{ detected: boolean; provider: string; signals: string[] }> {
     const instance = this.instances.get(id)
     if (!instance || instance.window.isDestroyed()) return { detected: false, provider: 'none', signals: [] }
@@ -1881,6 +1998,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         if (document.querySelector('#turnstile-wrapper')) signals.push('dom:turnstile-wrapper');
         if (document.querySelector('.cf-turnstile')) signals.push('dom:cf-turnstile');
         if (document.querySelector('iframe[src*="challenges.cloudflare.com"]')) signals.push('dom:cf-challenge-iframe');
+        if (document.querySelector('.g-recaptcha, iframe[src*="recaptcha" i], .h-captcha, iframe[src*="hcaptcha" i]')) signals.push('dom:human-verification-widget');
+        const sensitiveInput = Array.from(document.querySelectorAll('input, textarea')).find((element) => {
+          const input = element;
+          if (input.disabled || input.getClientRects().length === 0) return false;
+          const attrs = [input.getAttribute('type'), input.getAttribute('autocomplete'), input.getAttribute('name'), input.id, input.getAttribute('aria-label'), input.getAttribute('placeholder')].filter(Boolean).join(' ');
+          return /(^|[\\s_-])(password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|cvv|cvc|card[- ]?number|cc-(?:number|csc|exp[a-z-]*))(?=$|[\\s_-])|验证码|校验码|银行卡号|安全码/i.test(attrs);
+        });
+        if (sensitiveInput) {
+          const type = sensitiveInput.getAttribute('type')?.toLowerCase();
+          signals.push(type === 'password' || /password|passcode/i.test(sensitiveInput.getAttribute('autocomplete') ?? '') ? 'input:password' : 'input:verification-code');
+        }
         return signals;
       })()`) as string[]
 
@@ -1902,8 +2030,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         return actionableRoles.has(role) && !node.disabled
       }).length
 
-      if (snapshot.nodes.length > 0 && actionableCount <= 2) {
+      // Sparse accessibility trees occur on ordinary landing pages. Treat the
+      // near-empty shape as evidence only when another challenge signal is
+      // already present, so page copy such as “forgot password” cannot pause AI.
+      if (snapshot.nodes.length > 0 && actionableCount <= 2 && signals.length > 0) {
         signals.push(`ax:near-empty(${actionableCount}/${snapshot.nodes.length})`)
+      }
+      if (snapshot.nodes.some(node => {
+        const role = (node.role ?? '').toLowerCase();
+        return (role === 'textbox' || role === 'searchbox')
+          && /password|passcode|one[- ]?time[- ]?code|verification[- ]?code|sms[- ]?code|otp|验证码|短信验证码/i.test(`${node.name} ${node.description ?? ''}`);
+      })) {
+        signals.push('ax:credential-or-human-verification')
       }
     } catch {
       // AX snapshot can fail transiently during navigation; ignore
@@ -1956,10 +2094,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Unbind all instances bound to the given session (non-destructive — window stays alive and reusable). */
   unbindAllForSession(sessionId: string): void {
+    this.closedWindowSessions.delete(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId) {
         instance.boundSessionId = null
-        if (!instance.guest) instance.ownerType = 'manual'
+        if (!instance.guest) {
+          instance.ownerType = 'manual'
+          // A window has no button to give control back; the user's next message does that.
+          instance.humanTakeover = false
+          instance.awaitingUser = false
+        }
         // Keep ownerSessionId for post-turn lifecycle commands like `close` and `hide`.
         instance.ownerSessionId = instance.ownerSessionId ?? sessionId
         this.emitStateChange(instance)
@@ -1973,56 +2117,107 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   getBoundForSession(sessionId: string): string | null {
-    const selected = this.selectedGuest(sessionId)
-    if (selected) return selected.id
+    return (this.windowForSession(sessionId) ?? this.selectedGuest(sessionId))?.id ?? null
+  }
+
+  /** The separate window AI switched to. It comes before the sidebar page until the turn lets go of it. */
+  private windowForSession(sessionId: string): BrowserInstance | undefined {
     for (const instance of this.instances.values()) {
       if (!instance.guest && instance.ownerType === 'session' && instance.ownerSessionId === sessionId) {
         if (instance.window.isDestroyed()) {
-          this.cleanupDestroyedInstance(instance, `getBoundForSession(${sessionId})`)
+          this.cleanupDestroyedInstance(instance, `windowForSession(${sessionId})`)
           continue
         }
-        return instance.id
+        return instance
       }
     }
-    return null
+    return undefined
   }
 
-  private findReusableUnboundInstance(): BrowserInstance | null {
-    const unbound = Array.from(this.instances.values()).filter(i => !i.guest && i.boundSessionId === null && i.ownerType === 'manual')
-    if (unbound.length === 0) return null
+  private getSidebarForSession(sessionId: string): BrowserInstance | undefined {
+    return this.selectedGuest(sessionId) ?? Array.from(this.instances.values()).find(instance =>
+      !!instance.guest && instance.ownerSessionId === sessionId,
+    )
+  }
 
-    // Prefer visible windows first, then fall back to first available.
-    return unbound.find(i => i.isVisible) ?? unbound[0]
+  private requestSidebarForSession(sessionId: string): void {
+    if (this.getSidebarForSession(sessionId) || this.closedWindowSessions.has(sessionId)) return
+    this.pendingSidebarSessions.add(sessionId)
+    this.stateChangeCallback?.({
+      id: `sidebar-pending-${sessionId}`,
+      url: 'about:blank',
+      title: 'New Tab',
+      favicon: null,
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      boundSessionId: sessionId,
+      ownerType: 'session',
+      ownerSessionId: sessionId,
+      surface: 'sidebar',
+      isVisible: true,
+      agentControlActive: true,
+      humanTakeoverActive: false,
+      themeColor: null,
+    })
+  }
+
+  /** Withdraw the stand-in page once it is replaced or given up; no later event would correct its AI control. */
+  private clearPendingSidebar(sessionId: string): void {
+    if (this.pendingSidebarSessions.delete(sessionId)) this.removedCallback?.(`sidebar-pending-${sessionId}`)
+  }
+
+  private resolveSidebarWaiters(sessionId: string, instanceId: string): void {
+    const waiters = this.sidebarWaiters.get(sessionId)
+    if (!waiters) return
+    this.sidebarWaiters.delete(sessionId)
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(instanceId)
+    }
+  }
+
+  waitForSessionInstance(sessionId: string, { opening = false, timeoutMs = 5_000 }: { opening?: boolean; timeoutMs?: number } = {}): Promise<string> {
+    const window = this.windowForSession(sessionId)
+    const told = this.closedWindowSessions.get(sessionId)
+    // Another page would not be the one AI means, so every command says so until AI, once told, opens or focuses one.
+    if (told !== undefined && !(told && opening)) {
+      this.closedWindowSessions.set(sessionId, true)
+      return Promise.reject(new Error('The browser window you were using was closed by the user, so this command did not run and no other page was opened. If you still need a page, use "open" for the sidebar browser, or "windows" and then "focus <id>" for a page that is already open.'))
+    }
+    this.closedWindowSessions.delete(sessionId)
+    const existing = window ?? this.getSidebarForSession(sessionId)
+    if (existing) return Promise.resolve(existing.id)
+    this.requestSidebarForSession(sessionId)
+    return new Promise<string>((resolve, reject) => {
+      const waiter: PendingSidebarWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const waiters = this.sidebarWaiters.get(sessionId)
+          waiters?.delete(waiter)
+          if (waiters?.size === 0) {
+            this.sidebarWaiters.delete(sessionId)
+            this.clearPendingSidebar(sessionId)
+          }
+          reject(new Error(setupI18n().t('browser.sidebarNotReady')))
+        }, timeoutMs),
+      }
+      const waiters = this.sidebarWaiters.get(sessionId) ?? new Set<PendingSidebarWaiter>()
+      waiters.add(waiter)
+      this.sidebarWaiters.set(sessionId, waiters)
+    })
   }
 
   createForSession(sessionId: string, options?: { show?: boolean }): string {
-    const existing = this.getBoundForSession(sessionId)
+    const existing = this.getSidebarForSession(sessionId)
     if (existing) {
-      const instance = this.instances.get(existing)
-      if (instance?.guest && !instance.boundSessionId) instance.boundSessionId = sessionId
       if (options?.show) {
-        this.focus(existing)
+        this.focus(existing.id)
       }
-      return existing
+      return existing.id
     }
-
-    // Reuse an unbound/manual window before creating a new one.
-    // This helps agents avoid unnecessary browser window sprawl.
-    const reusable = this.findReusableUnboundInstance()
-    if (reusable) {
-      this.bindSession(reusable.id, sessionId)
-      if (options?.show) {
-        this.focus(reusable.id)
-      }
-      mainLog.info(`[browser-pane] Reused unbound instance ${reusable.id} for session ${sessionId}`)
-      return reusable.id
-    }
-
-    return this.createInstance(undefined, {
-      show: options?.show ?? false,
-      ownerType: 'session',
-      ownerSessionId: sessionId,
-    })
+    throw new Error('Sidebar browser is not ready for this session. Open the Browser tab and try again.')
   }
 
   focusBoundForSession(sessionId: string): string {
@@ -2032,7 +2227,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   getOrCreateForSession(sessionId: string): string {
-    return this.createForSession(sessionId, { show: false })
+    const existing = this.windowForSession(sessionId) ?? this.getSidebarForSession(sessionId)
+    if (existing) return existing.id
+    this.requestSidebarForSession(sessionId)
+    return `sidebar-pending-${sessionId}`
   }
 
   getBoundInstanceId(sessionId: string): string | null {
@@ -2051,14 +2249,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   destroyForSession(sessionId: string): void {
+    this.pendingAgentControls.delete(sessionId)
+    this.clearPendingSidebar(sessionId)
     for (const [id, instance] of this.instances) {
       if (instance.boundSessionId === sessionId || (instance.guest && instance.ownerSessionId === sessionId)) {
         this.destroyInstance(id)
       }
     }
+    this.closedWindowSessions.delete(sessionId)
   }
 
   async clearVisualsForSession(sessionId: string): Promise<void> {
+    this.pendingAgentControls.delete(sessionId)
+    this.clearPendingSidebar(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.boundSessionId === sessionId || instance.agentControl?.sessionId === sessionId) {
         instance.agentControl = null
@@ -2069,7 +2272,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
   }
 
-  private getAgentControlLabel(agentControl: Pick<AgentControlState, 'displayName' | 'intent'> | null | undefined): string {
+  markAgentControlStopping(sessionId: string): void {
+    this.pendingAgentControls.delete(sessionId)
+    this.clearPendingSidebar(sessionId)
+    const waiters = this.sidebarWaiters.get(sessionId) ?? []
+    this.sidebarWaiters.delete(sessionId)
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(setupI18n().t('browser.sidebarNotReady')))
+    }
+    for (const instance of this.instances.values()) {
+      if (instance.agentControl?.sessionId !== sessionId) continue
+      instance.agentControl = { ...instance.agentControl, stopping: true }
+      // Electron holds scripts back until the page has loaded, so a slow page would keep the step running.
+      const { webContents } = instance.pageView
+      if (webContents.isLoadingMainFrame()) webContents.stop()
+      this.updateNativeOverlayState(instance)
+      instance.guest?.send({ type: 'control', active: true, stopping: true })
+      this.emitStateChange(instance)
+    }
+  }
+
+  private getAgentControlLabel(agentControl: Pick<AgentControlState, 'displayName' | 'intent' | 'stopping'> | null | undefined): string {
+    if (agentControl?.stopping) return setupI18n().t('chat.stopping')
     if (agentControl?.intent) {
       return `${agentControl.displayName ?? 'Agent'} — ${agentControl.intent}`
     }
@@ -2292,6 +2517,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     this.destroyingIds.delete(instance.id)
+    if ((instance.humanTakeover || instance.takeoverReturnPending) && instance.ownerSessionId) {
+      void this.humanTakeoverHandler?.(instance.ownerSessionId, false, { resume: false })
+    }
+    if (instance.ownerSessionId) {
+      this.pendingAgentControls.delete(instance.ownerSessionId)
+      // Same condition as windowForSession(). AI lets go of a window before it closes one itself.
+      if (!instance.guest && instance.ownerType === 'session') this.closedWindowSessions.set(instance.ownerSessionId, false)
+    }
     runCleanup('closePopupsForParent', () => this.closePopupsForParent(instance.id, 'parent_destroy'))
     runCleanup('applyAgentControlLock', () => this.applyAgentControlLock(instance, false))
     runCleanup('updateNativeOverlayState', () => this.updateNativeOverlayState(instance))
@@ -2503,8 +2736,21 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       canGoBack: instance.canGoBack,
       canGoForward: instance.canGoForward,
       themeColor: instance.themeColor,
+      language: setupI18n().language,
     }
     instance.toolbarView.webContents.send(TOOLBAR_CHANNELS.STATE_UPDATE, state)
+  }
+
+  /** The blank page has no preload API to receive state with. Websites in the same view must not get this call. */
+  private async pushEmptyStateLanguage(instance: BrowserInstance): Promise<void> {
+    if (instance.guest || instance.pageView.webContents.isDestroyed()) return
+    try {
+      const { mainFrame } = instance.pageView.webContents
+      if (!this.isBrowserEmptyStateUrl(mainFrame.url)) return
+      await mainFrame.executeJavaScript(`window.setAppLanguage?.(${JSON.stringify(setupI18n().language)})`)
+    } catch {
+      // A crashed page has no frame to read. It gets the language when it loads again.
+    }
   }
 
   /** Register IPC handlers for toolbar actions. Call once at app startup. */
@@ -2516,6 +2762,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (!toolbar || toolbar.isDestroyed() || event.sender !== toolbar || event.senderFrame !== toolbar.mainFrame) return
       return instance
     }
+
+    // Open windows are translated again as soon as the app language changes.
+    setupI18n().on('languageChanged', () => {
+      for (const instance of this.instances.values()) {
+        this.pushToolbarState(instance)
+        void this.pushEmptyStateLanguage(instance)
+      }
+    })
 
     ipcMain.handle(TOOLBAR_CHANNELS.NAVIGATE, async (event, instanceId: string, url: string) => {
       const inst = findInstance(event, instanceId)
@@ -2614,7 +2868,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void {
     const target = this.getBoundForSession(sessionId)
     const instance = target && this.instances.get(target)
-    if (!instance) return
+    if (this.closedWindowSessions.has(sessionId)) return
+    if (!instance) {
+      this.pendingAgentControls.set(sessionId, { active: true, sessionId, ...meta })
+      this.requestSidebarForSession(sessionId)
+      return
+    }
     instance.agentControl = {
       active: true,
       sessionId,
@@ -2628,6 +2887,53 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.emitStateChange(instance)
 
     mainLog.info(`[browser-pane] agent control activated session=${sessionId} label=${label}`)
+  }
+
+  async setHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
+    const affected = Array.from(this.instances.values()).filter(instance =>
+      instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId,
+    )
+    for (const instance of affected) {
+      instance.humanTakeover = active
+      instance.awaitingUser = active && Boolean(options?.awaitingUser)
+      if (active && instance.agentControl?.active) {
+        instance.agentControl = null
+        this.applyAgentControlLock(instance, false)
+        this.updateNativeOverlayState(instance)
+      }
+      if (instance.guest) instance.guest.send({ type: 'takeover', active, awaitingUser: instance.awaitingUser })
+      this.emitStateChange(instance)
+    }
+    if (active) this.setTakeoverReturnPending(sessionId, false)
+    await this.humanTakeoverHandler?.(sessionId, active, options)
+  }
+
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void {
+    // Only the page browser tools will use waits; closing another tab must not withdraw the return.
+    // A stopped turn has already unbound its pages, so boundSessionId cannot identify it.
+    const page = pending ? this.getSidebarForSession(sessionId) : undefined
+    for (const instance of this.instances.values()) {
+      const next = instance === page
+      if (instance.ownerSessionId !== sessionId || instance.takeoverReturnPending === next) continue
+      instance.takeoverReturnPending = next
+      instance.guest?.send({ type: 'return-pending', active: next })
+    }
+  }
+
+  /** Browser tools use the selected page, so a tab switch moves the wait along with it. */
+  private followSelectedReturnPage(sessionId: string): void {
+    const waiting = Array.from(this.instances.values()).find(i => i.takeoverReturnPending && i.ownerSessionId === sessionId)
+    // Closing the selected tab selects its neighbour without deselecting the closed one, and that sync
+    // can arrive before the page is destroyed. Moving the wait then would lose the withdrawal.
+    if (!waiting || waiting.guest?.selected) return
+    this.setTakeoverReturnPending(sessionId, true)
+  }
+
+  isHumanTakeoverActive(sessionId: string): boolean {
+    return Array.from(this.instances.values()).some(instance =>
+      instance.humanTakeover
+      && (instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId),
+    )
   }
 
   /**
@@ -3276,6 +3582,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     pageWc.on('dom-ready', () => {
+      void this.pushEmptyStateLanguage(instance)
       this.installThemeObserver(instance)
       void this.extractThemeColor(instance)
     })
@@ -3416,8 +3723,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       boundSessionId: instance.boundSessionId,
       ownerType: instance.ownerType,
       ownerSessionId: instance.ownerSessionId,
+      surface: instance.guest ? 'sidebar' : 'window',
       isVisible: instance.isVisible,
       agentControlActive: !!instance.agentControl?.active,
+      agentControlStopping: instance.agentControl?.stopping,
+      humanTakeoverActive: instance.humanTakeover,
       themeColor: instance.themeColor,
     }
   }

@@ -50,6 +50,28 @@ function buildContent(a: FileAttachment): DraftAttachmentContent {
   }
 }
 
+// Keep the identity of a path-backed entry across view remounts without persisting
+// a token or keeping its bytes alive. A new file at the same path gets its own token.
+const entryIds = new WeakMap<FileAttachment | DraftAttachmentRef, symbol>()
+
+function entryId(entry: FileAttachment | DraftAttachmentRef) {
+  const existing = entryIds.get(entry)
+  if (existing) return existing
+  const id = Symbol()
+  entryIds.set(entry, id)
+  return id
+}
+
+export function sameDraftFile(sent: DraftFile, current: DraftFile): boolean {
+  if (sent === current) return true
+  if (sent.path !== current.path || sent.name !== current.name) return false
+  if (sent.draftStatus || current.draftStatus) return entryId(sent) === entryId(current)
+  // A completed read can reveal changed bytes even if the size stayed the same.
+  if (sent.text === undefined && sent.base64 === undefined) return false
+  return sent.type === current.type && sent.mimeType === current.mimeType && sent.size === current.size
+    && sent.text === current.text && sent.base64 === current.base64
+}
+
 /**
  * Turn a live `FileAttachment` into the persisted `DraftAttachmentRef`, picking
  * Track P or Track C based on whether the attachment has a real OS path.
@@ -59,7 +81,9 @@ function buildContent(a: FileAttachment): DraftAttachmentContent {
  */
 export function toDraftRef(a: FileAttachment): DraftAttachmentRef | null {
   if (isAbsolutePath(a.path)) {
-    return { path: a.path, name: a.name }
+    const ref = { path: a.path, name: a.name }
+    entryIds.set(ref, entryId(a))
+    return ref
   }
   if (estimateContentBytes(a) > CONTENT_PERSIST_CAP) {
     return null
@@ -90,8 +114,14 @@ export function attachmentFromContentRef(ref: DraftAttachmentRef): FileAttachmen
 export type DraftFile = FileAttachment & { draftStatus?: 'loading' | 'missing' }
 
 export function seedDraftFiles(refs: DraftAttachmentRef[]): DraftFile[] {
-  return refs.map(ref => attachmentFromContentRef(ref) ?? {
-    path: ref.path, name: ref.name, type: 'unknown', mimeType: '', size: 0, draftStatus: 'loading',
+  return refs.map(ref => {
+    const content = attachmentFromContentRef(ref)
+    if (content) return content
+    const file: DraftFile = {
+      path: ref.path, name: ref.name, type: 'unknown', mimeType: '', size: 0, draftStatus: 'loading',
+    }
+    entryIds.set(file, entryId(ref))
+    return file
   })
 }
 
@@ -103,9 +133,11 @@ export async function loadDraftFiles(
   await Promise.all(seed.map(async file => {
     if (!file.draftStatus) return
     const loaded = await read(file.path).catch(() => null)
-    replacements.set(file, loaded
+    const replacement: DraftFile = loaded
       ? { ...loaded, path: file.path, name: file.name }
-      : { ...file, draftStatus: 'missing' })
+      : { ...file, draftStatus: 'missing' }
+    entryIds.set(replacement, entryId(file))
+    replacements.set(file, replacement)
   }))
   return (current: DraftFile[]) => current.map(file => replacements.get(file) ?? file)
 }

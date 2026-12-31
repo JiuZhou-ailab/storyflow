@@ -9,15 +9,18 @@ export function allowSidebarURL(url: string, subframe = false): boolean {
 }
 
 // Guests always start blank. Only the host may request the first navigation.
-export function prepareSidebarGuest(prefs: WebPreferences, params: Partial<Record<string, string>>): boolean {
+export function prepareSidebarGuest(prefs: WebPreferences, params: Partial<Record<string, string>>, preload: string): boolean {
   if (params.src !== 'about:blank' || params.partition !== SIDEBAR_BROWSER_PARTITION
     || params.webpreferences || params.blinkfeatures || params.disableblinkfeatures) return false
-  delete prefs.preload
+  // Whatever preload the webview asked for is replaced by our own.
   Object.assign(prefs, {
+    preload,
     partition: SIDEBAR_BROWSER_PARTITION,
     nodeIntegration: false,
     nodeIntegrationInWorker: false,
-    nodeIntegrationInSubFrames: false,
+    // Despite its name this gives frames no Node access while `sandbox` is on.
+    // It runs the preload in them, so its guard also covers embedded pay and sign-in frames.
+    nodeIntegrationInSubFrames: true,
     webviewTag: false,
     sandbox: true,
     contextIsolation: true,

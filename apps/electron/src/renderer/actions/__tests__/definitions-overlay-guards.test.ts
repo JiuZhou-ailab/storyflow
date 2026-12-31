@@ -17,8 +17,9 @@ describe('action overlay guards', () => {
   })
 
   it('keeps Shift+Tab split between zone navigation and chat permission cycling', () => {
-    expect(actions['nav.previousZone'].when).toBe('!inputFocus')
-    expect(actions['chat.cyclePermissionMode'].when).toBe('chatFocus && inputFocus && !menuOpen')
+    expect(actions['nav.nextZone'].when).toBe('!inputFocus && !structuredInputFocus || leavingRequest')
+    expect(actions['nav.previousZone'].when).toBe('!inputFocus && !structuredInputFocus || leavingRequest')
+    expect(actions['chat.cyclePermissionMode'].when).toBe('chatFocus && inputFocus && !structuredInputFocus && !menuOpen')
   })
 
   it('reserves Ctrl+Tab for cycling sessions', () => {
@@ -27,6 +28,6 @@ describe('action overlay guards', () => {
     expect(appShellSource).toContain("useAction('nav.nextSession', () => cycleSession(1))")
     expect(appShellSource).toContain("useAction('nav.previousSession', () => cycleSession(-1))")
     expect(appShellSource).toContain('navigateToSessionInPanel(nextSessionId)')
-    expect(appShellSource).toContain('requestAnimationFrame(() => focusChatInputForSession(nextSessionId))')
+    expect(appShellSource).toMatch(/navigateToSessionInPanel\(nextSessionId\)\s+focusChatInputForSession\(nextSessionId\)/)
   })
 })

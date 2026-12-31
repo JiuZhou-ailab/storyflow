@@ -21,7 +21,7 @@ import type { ToolResult } from './types.ts';
 
 // Handlers
 import { handleSubmitPlan } from './handlers/submit-plan.ts';
-import { handleAskUserQuestion } from './handlers/ask-user-question.ts';
+import { handleAskUserQuestion, hasUniqueOptionLabels } from './handlers/ask-user-question.ts';
 import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillCreate } from './handlers/skill-create.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
@@ -64,6 +64,9 @@ export const AskUserQuestionSchema = z.object({
     })).max(4).refine(
       options => options.length === 0 || options.length >= 2,
       'Provide either no options for free-form input or 2-4 concrete options.',
+    ).refine(
+      hasUniqueOptionLabels,
+      'Option labels must be unique within each question.',
     ),
     multiSelect: z.boolean().default(false),
   })).min(1).max(4).refine(
@@ -123,7 +126,7 @@ export const CredentialPromptSchema = z.object({
 export const CallLlmSchema = z.object({
   outputPath: z.string().min(1).optional().describe('Optional create-only output file in an existing directory, subject to Host write permission. Only complete results are published; returns a path and bounded preview.'),
   longOutput: z.boolean().optional().describe('Explicit long-form generation: defaults to 16384 tokens and 300 seconds, within model capability.'),
-  maxTokens: z.number().int().min(1).max(32768).optional().describe('Output budget, capped by declared model capability; ordinary default 8192.'),
+  maxTokens: z.number().int().min(1).max(32768).optional().describe('Total output budget shared by thinking and the visible answer, capped by declared model capability; ordinary default 8192. While thinking is on (every thinkingLevel except off, including the medium default), leave ample room beyond the answer length, or the answer may be cut off or empty.'),
   thinkingLevel: z.enum(['off', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Query reasoning effort; defaults to medium independently of the parent.'),
   timeoutMs: z.number().int().min(1).max(300000).optional().describe('Query deadline; ordinary default 120000 milliseconds.'),
   prompt: z.string().describe('Instructions for the LLM'),

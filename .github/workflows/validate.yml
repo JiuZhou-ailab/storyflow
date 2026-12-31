@@ -62,3 +62,6 @@ jobs:
 
       - name: Run validation suite
         run: bun run validate:ci
+
+      - name: Verify tests left the real home directory untouched
+        run: test ! -e "$HOME/.craft-agent"

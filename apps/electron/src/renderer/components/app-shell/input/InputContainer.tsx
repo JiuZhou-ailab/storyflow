@@ -3,7 +3,8 @@
 // pos: Presentation shell around the active chat input mode.
 
 import * as React from 'react'
-import { motion, AnimatePresence, useMotionValue, useMotionValueEvent, animate } from 'motion/react'
+import { useTranslation } from 'react-i18next'
+import { motion, AnimatePresence, useIsPresent, useMotionValue, useMotionValueEvent, animate } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { FreeFormInput, type FreeFormInputProps } from './FreeFormInput'
 import { StructuredInput } from './StructuredInput'
@@ -15,7 +16,7 @@ interface InputContainerProps extends Omit<FreeFormInputProps, 'inputRef'> {
   /** Structured input state - when present, shows structured UI instead of freeform */
   structuredInput?: StructuredInputState
   /** Callback when user responds to structured input */
-  onStructuredResponse?: (response: StructuredResponse) => void
+  onStructuredResponse?: (response: StructuredResponse) => void | Promise<void>
   /** External ref for the input (for focus control) */
   textareaRef?: React.RefObject<RichTextInputHandle>
   /** Per-frame callback during height animation (for scroll sync) */
@@ -24,9 +25,37 @@ interface InputContainerProps extends Omit<FreeFormInputProps, 'inputRef'> {
   isFocusedPanel?: boolean
 }
 
+const requestLabels = {
+  permission: 'chat.permissionRequired',
+  credential: 'chat.credentialAuthenticationRequired',
+  admin_approval: 'chat.adminApprovalRequired',
+  user_question: 'chat.questionRequired',
+} as const
+
 // Animation timing - synced across height and opacity
 const TRANSITION_DURATION = 0.25
 const TRANSITION_EASE = [0.4, 0, 0.2, 1] as const
+
+// AnimatePresence retains the previous child for the crossfade. Remove it
+// from keyboard and pointer navigation as soon as the replacement mounts.
+function InputLayer({ freeform, children }: { freeform: boolean; children: React.ReactNode }) {
+  const present = useIsPresent()
+  // React 18 uses an empty attribute for inert. Update it before the
+  // editor's layout effect tries to focus a returning layer.
+
+  return (
+    <motion.div
+      {...(present ? {} : { inert: '' })}
+      className={freeform ? "absolute bottom-0 left-0 right-0" : "absolute inset-0"}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: TRANSITION_DURATION, ease: TRANSITION_EASE }}
+    >
+      {children}
+    </motion.div>
+  )
+}
 
 // Fallback heights (used on first render before measurement)
 const FALLBACK_HEIGHTS: Record<InputMode | string, number> = {
@@ -57,6 +86,7 @@ export function InputContainer({
   isFocusedPanel = true,
   ...freeFormProps
 }: InputContainerProps) {
+  const { t } = useTranslation()
   const mode: InputMode = structuredInput ? 'structured' : 'freeform'
   const measureRef = React.useRef<HTMLDivElement>(null)
   // Separate height states: freeform uses callback, structured uses measuring div
@@ -98,9 +128,11 @@ export function InputContainer({
     }
   }, [contentKey, isTransitioning])
 
-  // Track isProcessing changes in compact mode - animate height collapse/expand
+  // Track isProcessing changes in compact mode - animate height collapse/expand.
+  // FreeFormInput reports the new height from a layout effect; opening the animation
+  // window in the same phase batches both updates, otherwise the height snaps (#720).
   const prevIsProcessingRef = React.useRef(isProcessing)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (compactMode && prevIsProcessingRef.current !== isProcessing) {
       prevIsProcessingRef.current = isProcessing
       setIsAnimating(true)
@@ -191,14 +223,15 @@ export function InputContainer({
         ease: TRANSITION_EASE
       })
     } else {
-      // Instant update - no animation
-      heightMotionValue.set(targetHeight)
+      // Instant update - no animation. set() would leave a running animation alive,
+      // and its next frame would overwrite this height with the older target (#720).
+      heightMotionValue.jump(targetHeight)
       prevAnimatedHeightRef.current = targetHeight
     }
   }, [targetHeight, shouldAnimateHeight, heightMotionValue])
 
   const handleStructuredResponse = (response: StructuredResponse) => {
-    onStructuredResponse?.(response)
+    return onStructuredResponse?.(response)
   }
 
   // Render the current content (measuring div only for structured, freeform uses callback)
@@ -243,7 +276,12 @@ export function InputContainer({
 
       {/* Visible animated container */}
       <motion.div
+        data-structured-input={structuredInput?.type}
+        role={structuredInput ? 'group' : undefined}
+        aria-label={structuredInput ? t(requestLabels[structuredInput.type]) : undefined}
+        tabIndex={structuredInput ? -1 : undefined}
         className={cn(
+          structuredInput && "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
           "input-container relative rounded-[12px] overflow-hidden border border-foreground/[0.07] transition-colors focus-within:border-foreground/[0.12]",
           "bg-foreground/[0.025]"
         )}
@@ -254,16 +292,9 @@ export function InputContainer({
       >
         {/* Crossfading content - freeform anchored to bottom (for auto-grow), others fill */}
         <AnimatePresence mode="sync" initial={false}>
-          <motion.div
-            key={contentKey}
-            className={mode === 'freeform' ? "absolute bottom-0 left-0 right-0" : "absolute inset-0"}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: TRANSITION_DURATION, ease: TRANSITION_EASE }}
-          >
+          <InputLayer key={contentKey} freeform={mode === 'freeform'}>
             {renderContent(false)}
-          </motion.div>
+          </InputLayer>
         </AnimatePresence>
       </motion.div>
     </div>

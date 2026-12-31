@@ -12,8 +12,8 @@ beforeAll(async () => {
   TextDocumentBar = (await import('../TextDocument')).TextDocumentBar
 })
 
-function bar(state: Partial<DocumentState>) {
-  const model = documentModel('test', { path: '/feedback.txt' })
+function bar(state: Partial<DocumentState>, path = '/feedback.txt') {
+  const model = documentModel('test', { path })
   updateDocument(model, { loading: false, ...state })
   const html = renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
@@ -66,4 +66,34 @@ it('identifies the control character to delete before saving', () => {
 
 it('keeps the original reason for unrecognized failures', () => {
   expect(bar({ error: 'Error: Invalid Unicode' })).toContain('Error: Invalid Unicode')
+})
+
+it('counts plain text literally and excludes Markdown markers and hidden headers in source', () => {
+  expect(bar({ content: '*甲* 乙……' })).toContain('总字数 5')
+  expect(bar({ content: '---\ntitle: A\n---\n# 甲\n\n**乙**……' }, '/chapter.md')).toContain('总字数 3')
+  expect(bar({ content: '' })).toContain('总字数 0')
+  expect(bar({ loading: true })).not.toContain('总字数')
+  expect(bar({ error: 'missing' })).not.toContain('总字数')
+  expect(bar({ content: '第一页', page: { index: 0, count: 3 } })).not.toContain('总字数')
+})
+
+it('distinguishes external document, archive, video and unknown formats', async () => {
+  const { externalFileIcon } = await import('../external-file-icon')
+  const { FileText, FileArchive, FileVideo, File } = await import('lucide-react')
+  expect(externalFileIcon('文稿.DOCX')).toBe(FileText)
+  expect(externalFileIcon('文稿.zip')).toBe(FileArchive)
+  expect(externalFileIcon('视频.mkv')).toBe(FileVideo)
+  expect(externalFileIcon('未知.bin')).toBe(File)
+})
+
+it('names the normal file action reload, reserving retry for failures', async () => {
+  const { WorkspaceFileHeaderActions } = await import('../../workspace/WorkspaceFileHeaderActions')
+  const { TooltipProvider } = await import('@craft-agent/ui')
+  const html = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <TooltipProvider><WorkspaceFileHeaderActions path="/feedback.txt" onRefresh={() => {}} /></TooltipProvider>
+    </I18nextProvider>,
+  )
+  expect(html).toContain('aria-label="重新载入"')
+  expect(html).not.toContain('重试')
 })

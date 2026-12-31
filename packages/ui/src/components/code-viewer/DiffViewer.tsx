@@ -81,17 +81,22 @@ export function DiffViewer({
     unsafeCSS,
   }), [resolvedThemeName, theme, diffStyle, disableBackground, disableFileHeader, unsafeCSS, wrap])
 
-  // Call onReady after first render
+  // Pierre may mount an empty shadow root while highlighting. The diff (or
+  // its error view) inserts a pre only when it has content to lay out.
   useEffect(() => {
-    if (onReady) {
-      // Give Shiki time to highlight
-      const timer = setTimeout(() => {
-        onReady()
-      }, 100)
-      return () => {
-        clearTimeout(timer)
-      }
+    if (!onReady) return
+    const root = containerRef.current?.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+    if (!root || root.querySelector('pre')) {
+      onReady()
+      return
     }
+    const observer = new MutationObserver(() => {
+      if (!root.querySelector('pre')) return
+      observer.disconnect()
+      onReady()
+    })
+    observer.observe(root, { childList: true, subtree: true })
+    return () => observer.disconnect()
   }, [onReady, fileDiff, fallback])
 
   // Attach a click listener to the file header inside pierre's shadow DOM.

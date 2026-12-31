@@ -1,6 +1,7 @@
 // input: Built Electron app, isolated project files, and deterministic Market responses
 // output: Catalog refresh/recovery, authenticated publication, real file installation, and Skill draft and mode checks
 // pos: Skills Market UI acceptance; publication is intercepted and never reaches the public registry
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
@@ -31,6 +32,13 @@ try {
   const detail = { ...summary, skillMarkdown: markdown, manifest: JSON.parse(Buffer.from(bundle.resources.skills![0]!.files.find(file => file.relativePath === 'storyflow.json')!.contentBase64, 'base64').toString()), downloadPath: '/unused', installUrl: buildSkillInstallDeepLink(summary as never) }
   app = await launchApp(fixture)
   const live = app
+  const language = process.env.E2E_LANGUAGE
+  if (language) {
+    await waitFor(live, 'document.querySelector("[data-tutorial=activity-profile]")')
+    await evalOn(live, `localStorage.setItem('i18nextLng', ${JSON.stringify(language)}); location.reload()`)
+    await waitFor(live, `document.documentElement.lang === ${JSON.stringify(language)}`)
+  }
+  const { t, literal } = await rendererLanguage(live)
   await waitFor(live, 'window.electronAPI && document.querySelector("[data-tutorial=activity-profile]")')
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
 
@@ -140,7 +148,7 @@ try {
 
   const modeTrigger = '[data-tutorial="permission-mode-dropdown"]'
   const executeMode = '[data-tutorial="permission-mode-allow-all"]'
-  const isExecuteMode = `document.querySelector(${JSON.stringify(modeTrigger)})?.textContent.includes("直接运行")`
+  const isExecuteMode = `document.querySelector(${JSON.stringify(modeTrigger)})?.textContent.includes(${literal('mode.execute')})`
   await waitFor(live, `document.querySelector(${JSON.stringify(modeTrigger)})`)
   await evalOn(live, `document.querySelector(${JSON.stringify(modeTrigger)}).click()`)
   await waitFor(live, `document.querySelector(${JSON.stringify(executeMode)})`)
@@ -189,8 +197,11 @@ try {
   await waitFor(live, 'document.body.textContent.includes("QA Consumption")')
   const card = 'Array.from(document.querySelectorAll("article")).find(e=>e.textContent.includes("QA Consumption"))'
   const catalogAlert = 'document.querySelector("main [role=alert]")'
+  // Only the timestamp varies. Check the same translated text before and after sign-out.
+  const parts = t('skillsHub.lastRefreshed', { time: '__TIME__' }).split('__TIME__').filter(Boolean)
+  const showsLastRefresh = `${JSON.stringify(parts)}.every(part => ${catalogAlert}.textContent.includes(part))`
   const searchInput = 'document.querySelector("#skills-hub-search")'
-  await click('公司')
+  await click(t('skillsHub.company'))
   await evalOn(live, `${searchInput}.focus()`)
   await live.cdp.send('Input.insertText', { text: 'QA' }, live.sid)
   await waitFor(live, `${searchInput}.value === 'QA'`)
@@ -198,20 +209,20 @@ try {
     qa.catalog = [...qa.catalog, { ...qa.catalog[0], slug: 'qa-new', displayName: 'QA New' }];
     qa.holdList = true;
   }`)
-  await click('刷新')
-  await waitFor(live, 'document.body.textContent.includes("正在刷新")')
+  await click(t('skillsHub.refresh'))
+  await waitFor(live, `document.body.textContent.includes(${literal('skillsHub.refreshing')})`)
   assert.ok(await evalOn(live, `Boolean(${card})`))
   await marketFixture('qa => qa.releaseList()')
   await waitFor(live, 'document.body.textContent.includes("QA New")')
   assert.equal(await evalOn(live, `${searchInput}.value`), 'QA')
-  assert.equal(await evalOn(live, 'document.querySelector("main [aria-pressed=true]").textContent'), '公司')
+  assert.equal(await evalOn(live, 'document.querySelector("main [aria-pressed=true]").textContent'), t('skillsHub.company'))
 
   await marketFixture(`qa => { qa.listError = 'QA offline'; }`)
-  await click('刷新')
+  await click(t('skillsHub.refresh'))
   await waitFor(live, `${catalogAlert}?.textContent.includes("QA offline")`)
-  assert.ok(await evalOn(live, `Boolean(${card}) && ${catalogAlert}.textContent.includes("成功刷新的结果")`))
+  assert.ok(await evalOn(live, `Boolean(${card}) && ${showsLastRefresh}`))
   await marketFixture('qa => { qa.listError = null; qa.catalog = qa.catalog.slice(0, 1); }')
-  await click('重试')
+  await click(t('common.retry'))
   await waitFor(live, `!${catalogAlert} && !document.body.textContent.includes("QA New")`)
   console.log('PASS manual refresh preserves search, filter and cards, and failed refresh shows the last successful time and retry')
 
@@ -242,54 +253,54 @@ try {
   console.log('PASS refresh at 60 seconds, pause while hidden, unfocused or away, and refresh on stale return')
 
   await marketFixture('qa => { qa.holdList = true; }')
-  await click('刷新')
+  await click(t('skillsHub.refresh'))
   await evalOn(live, `${card}.querySelector('button').click()`)
   await waitFor(live, 'document.querySelector("[role=dialog]")?.textContent.includes("Ask the user")')
   await marketFixture(`qa => { qa.listError = 'QA anonymous offline'; qa.setSignedIn(false); }`)
   await waitFor(live, `${catalogAlert}?.textContent.includes("QA anonymous offline")`)
   await marketFixture('qa => qa.releaseList()')
   await evalOn(live, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-  assert.ok(await evalOn(live, `!${card} && !document.querySelector('[role=dialog]') && !${catalogAlert}.textContent.includes('成功刷新的结果')`))
+  assert.ok(await evalOn(live, `!${card} && !document.querySelector('[role=dialog]') && !${showsLastRefresh}`))
   await evalOn(live, 'marketClock.restore()')
   await marketFixture('qa => { qa.listError = null; qa.setSignedIn(true); }')
   await waitFor(live, card)
   console.log('PASS account changes clear company cards and detail, even when the new request fails and the old response arrives late')
 
-  await click('发布')
+  await click(t('skillsHub.publish'))
   await click('qa-upload', '[role="menuitem"]')
   await waitFor(live, 'document.querySelector("#skill-market-name") && !document.querySelector("fieldset").disabled')
   const uploadFiles = await evalOn<string>(live, 'document.querySelector("details").textContent')
   assert.ok(uploadFiles.includes('SKILL.md') && uploadFiles.includes('reference.md'))
-  assert.equal(await evalOn(live, 'document.querySelector("#skill-market-visibility").textContent'), '公司内部')
-  await click('审核并发布', 'button[type="submit"]')
+  assert.equal(await evalOn(live, 'document.querySelector("#skill-market-visibility").textContent'), t('skillsMarket.visibilityCompany'))
+  await click(t('skillsMarket.publish'), 'button[type="submit"]')
   await waitFor(live, 'document.querySelector("[role=alert]")?.textContent.includes("QA review rejected")')
   assert.equal(await evalOn(live, 'document.querySelector("#skill-market-name").value'), 'qa-upload')
-  await click('审核并发布', 'button[type="submit"]')
-  await waitFor(live, 'document.querySelector("[role=dialog]")?.textContent.includes("此版本已上架")')
+  await click(t('skillsMarket.publish'), 'button[type="submit"]')
+  await waitFor(live, `document.querySelector("[role=dialog]")?.textContent.includes(${literal('skillsMarket.publishedHelp')})`)
   const shot = await live.cdp.send('Page.captureScreenshot', {format:'png'}, live.sid)
   writeFileSync(join(temporaryRoot, 'storyflow-skills-market-published.png'), Buffer.from(shot.data, 'base64'))
-  await click('查看市场')
+  await click(t('skillsMarket.viewMarket'))
   await waitFor(live, 'document.querySelector("main")?.textContent.includes("qa-upload")')
   console.log('PASS upload preview, company audience, rejected upload retry, persistent result and market listing')
-  await click('发布')
+  await click(t('skillsHub.publish'))
   await click('qa-upload', '[role="menuitem"]')
   await waitFor(live, 'document.querySelector("#skill-market-version")?.value === "1.0.1"')
-  await click('取消', '[role="dialog"] button')
+  await click(t('common.cancel'), '[role="dialog"] button')
   console.log('PASS next publication keeps audience/license and suggests a new immutable version')
 
   await evalOn(live, `${card}.querySelector('button').click()`)
   await waitFor(live, 'document.querySelector("[role=dialog]")?.textContent.includes("Ask the user")')
-  await click('安装', '[role="dialog"] button')
-  await waitFor(live, 'Array.from(document.querySelectorAll("[role=dialog] button")).some(e=>e.textContent.trim()==="立即使用")')
+  await click(t('skillsHub.install'), '[role="dialog"] button')
+  await waitFor(live, `Array.from(document.querySelectorAll("[role=dialog] button")).some(e=>e.textContent.trim()===${literal('skillsHub.use')})`)
   assert.equal(readFileSync(join(workspace.rootPath, '.pi/skills/qa-consume/SKILL.md'), 'utf8'), markdown)
-  await click('立即使用', '[role="dialog"] button')
+  await click(t('skillsHub.use'), '[role="dialog"] button')
   await waitFor(live, 'document.querySelector("[contenteditable=true]")?.textContent.includes("qa-consume")')
   await waitFor(live, isExecuteMode)
   console.log('PASS real project installation, Pi discovery and Skill-prefilled task in the remembered mode')
 
   await go('action/install-skill?' + new URLSearchParams({ slug: summary.slug, version: summary.version, sha256 }))
-  await waitFor(live, 'document.querySelector("[role=dialog]")?.textContent.includes("安装 Skill")')
-  await click('安装', '[role="dialog"] button')
+  await waitFor(live, `document.querySelector("[role=dialog]")?.textContent.includes(${literal('skillsMarket.installTitle')})`)
+  await click(t('skillsHub.install'), '[role="dialog"] button')
   await waitFor(live, 'document.querySelector("[role=status]")?.textContent.includes("qa-consume")')
   assert.equal(readFileSync(join(workspace.rootPath, '.pi/skills/qa-consume/SKILL.md'), 'utf8'), markdown)
   console.log('PASS shared-link confirmation and existing Skill preservation')
@@ -300,7 +311,7 @@ try {
   await evalOn(live, `${installedTab}.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}))`)
   const installedSkill = 'Array.from(document.querySelectorAll("#installed-skills-grid article")).find(e=>e.textContent.includes("qa-upload"))'
   await waitFor(live, installedSkill)
-  await evalOn(live, `Array.from((${installedSkill}).querySelectorAll('button')).find(b=>b.textContent.trim()==="立即使用").click()`)
+  await evalOn(live, `Array.from((${installedSkill}).querySelectorAll('button')).find(b=>b.textContent.trim()===${literal('skillsHub.use')}).click()`)
   await waitFor(live, 'document.querySelector("[contenteditable=true]")?.textContent.includes("qa-upload")')
   await waitFor(live, isExecuteMode)
   console.log('PASS installed Skill starts a new draft in the remembered mode')

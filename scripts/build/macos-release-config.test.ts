@@ -72,12 +72,14 @@ describe('macOS release configuration', () => {
     expect(workflow).toContain('Annotate macOS update manifest');
     expect(workflow).toContain('bun scripts/build/macos-update-manifest.ts "$manifest"');
     expect(workflow).toContain('cp "$manifest" "apps/electron/release/latest-mac-arm64.yml"');
-    expect(workflow).toContain('files=(Storyflow-arm64.dmg Storyflow-arm64.zip latest-mac.yml latest-mac-arm64.yml)');
+    for (const file of ['Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'latest-mac.yml', 'latest-mac-arm64.yml']) {
+      expect(workflow).toContain(`            apps/electron/release/${file}\n`);
+    }
     expect(workflow).toContain('gh release upload "$RELEASE_TAG" "${files[@]}" --clobber');
     expect(workflow).not.toContain('Merge macOS update manifests');
     expect(workflow).not.toContain('awk');
     expect(workflow.replaceAll('Storyflow-x64.exe', '')).not.toContain('Storyflow-x64');
-    expect(workflow).not.toMatch(/latest-mac-x64|macos-15-intel/);
+    expect(workflow).not.toMatch(/latest-mac-x64|build-x64|--platform=darwin --arch=x64/);
     for (const asset of ['Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'latest-mac.yml', 'latest-mac-arm64.yml', 'latest.yml']) {
       expect(workflow).toContain(`grep -E '^${asset.replace('.', '\\.')}$'`);
     }
@@ -138,14 +140,27 @@ describe('macOS release configuration', () => {
     expect(workflow).not.toContain('STORYFLOW_WHATS_NEW_OPENAI_API_KEY');
   });
 
-  test('runs packaged macOS E2E on the native Apple Silicon runner', () => {
-    const workflow = readRepoFile('.github/workflows/release.yml');
-
-    expect(workflow).toContain('runs-on: macos-latest');
-    expect(workflow).toContain('electron:dist:mac -- --arch=arm64');
-    expect(workflow).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
-    expect(workflow).toContain('release/mac-arm64/Storyflow.app/Contents/MacOS/Storyflow');
-    expect(workflow).toContain('Run packaged core E2E');
+  test('cross-builds only the Apple Silicon package on Intel and runs packaged E2E on Apple Silicon', () => {
+    const { jobs } = yaml.load(readRepoFile('.github/workflows/release.yml')) as { jobs: Record<string, {
+      'runs-on': string;
+      steps?: { name: string; if?: string; run?: string }[];
+    }> };
+    const checks = ['Run packaged core E2E', 'Verify packaged Pi Extension loader'];
+    const build = jobs['build-arm64'];
+    // The Intel machine is only the build host; removing it would stop Apple Silicon releases.
+    expect(build['runs-on']).toBe('macos-15-intel');
+    expect(Object.keys(jobs).filter(name => jobs[name]['runs-on'] === 'macos-15-intel')).toEqual(['build-arm64']);
+    const commands = build.steps!.map(step => step.run ?? '').join('\n');
+    expect(commands).toContain('electron:dist:mac -- --arch=arm64');
+    expect(commands).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
+    for (const check of ['codesign --verify', 'spctl --assess', 'stapler validate']) expect(commands).toContain(check);
+    // Only the checks that must run the app are left out of the cross-build.
+    expect(build.steps!.filter(step => step.if && step.if !== 'always()')).toEqual([]);
+    for (const check of checks) expect(build.steps!.map(step => step.name)).not.toContain(check);
+    for (const name of ['verify-arm64-1', 'verify-arm64-2', 'verify-arm64-3']) {
+      expect(jobs[name]['runs-on']).toBe('macos-latest');
+      expect(jobs[name].steps!.slice(-2).map(step => [step.name, step.if])).toEqual(checks.map(check => [check, undefined]));
+    }
   });
 
   test('manual release profiles can publish platform hotfixes and prune old R2 releases', () => {

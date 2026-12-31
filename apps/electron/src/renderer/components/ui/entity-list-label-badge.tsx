@@ -1,19 +1,19 @@
 import { useState } from "react"
-import { parseLabelEntry, formatLabelEntry, formatDisplayValue } from "@craft-agent/shared/labels"
+import { formatLabelEntry, formatDisplayValue } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import { useTheme } from "@/context/ThemeContext"
 import { LabelValuePopover } from "./label-value-popover"
 import { LabelValueTypeIcon } from "./label-icon"
-import type { LabelConfig } from "@craft-agent/shared/labels"
+import type { LabelConfig, SessionLabelChange } from "@craft-agent/shared/labels"
 
 interface EntityListLabelBadgeProps {
+  entry: string
   label: LabelConfig
   rawValue?: string
-  sessionLabels: string[]
-  onLabelsChange?: (updatedLabels: string[]) => void
+  onLabelsChange?: (change: SessionLabelChange) => void
 }
 
-export function EntityListLabelBadge({ label, rawValue, sessionLabels, onLabelsChange }: EntityListLabelBadgeProps) {
+export function EntityListLabelBadge({ entry, label, rawValue, onLabelsChange }: EntityListLabelBadgeProps) {
   const [open, setOpen] = useState(false)
   const { isDark } = useTheme()
   const color = label.color ? resolveEntityColor(label.color, isDark) : null
@@ -25,21 +25,8 @@ export function EntityListLabelBadge({ label, rawValue, sessionLabels, onLabelsC
       value={rawValue}
       open={open}
       onOpenChange={setOpen}
-      onValueChange={(newValue) => {
-        const updated = sessionLabels.map(entry => {
-          const parsed = parseLabelEntry(entry)
-          if (parsed.id === label.id) return formatLabelEntry(label.id, newValue)
-          return entry
-        })
-        onLabelsChange?.(updated)
-      }}
-      onRemove={() => {
-        const updated = sessionLabels.filter(entry => {
-          const parsed = parseLabelEntry(entry)
-          return parsed.id !== label.id
-        })
-        onLabelsChange?.(updated)
-      }}
+      onValueChange={value => onLabelsChange?.({ action: 'edit', original: entry, entry: formatLabelEntry(label.id, value) })}
+      onRemove={() => onLabelsChange?.({ action: 'remove', entry })}
     >
       <div
         role="button"

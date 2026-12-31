@@ -2,6 +2,7 @@
 // output: Real-UI E2E acceptance for enhanced tab strip: 12+ tabs active visibility, overflow search, dirty dot, drag reorder, context menu, middle-click, and Cmd/Ctrl+W
 // pos: Offline Electron E2E regression for issue #369 item 1
 
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -32,7 +33,7 @@ async function openChapterInNewTab(live: LaunchedApp, chapter: number): Promise<
   const label = writingChapterLabel(chapter)
   await evalOn(
     live,
-    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`,
+    `if (!document.querySelector('[data-panel-role="directory"]')) document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`,
   )
   await waitFor(live, `!!document.querySelector('[data-panel-role="directory"] [role="treeitem"]')`, 5_000, 'Directory panel visible')
   await evalOn(live, expandWritingChapterDirectoryExpression())
@@ -110,6 +111,7 @@ try {
 
   app = await launchApp(fixture)
   const live = app
+  const { t, literal } = await rendererLanguage(live)
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
 
   await waitFor(live, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`, 30_000, 'ActivityRail ready')
@@ -117,8 +119,8 @@ try {
   await evalOn(live, `window.electronAPI.switchWorkspace(${JSON.stringify(novelWs.id)})`)
   await evalOn(live, `(() => { const u = new URL(location.href); u.search = new URLSearchParams({ workspaceId: ${JSON.stringify(novelWs.id)}, ws: ${JSON.stringify(novelWs.id)}, route: 'writing' }).toString(); location.href = u.href })()`)
 
-  await waitFor(live, `!!document.querySelector('button[aria-label="展开右侧栏"], [data-panel-role="directory"]')`, 30_000, 'Writing workspace ready')
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await waitFor(live, `!!document.querySelector('button[data-testid="expand-right-workspace"], [data-panel-role="directory"]')`, 30_000, 'Writing workspace ready')
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   await waitFor(live, `!!document.querySelector('[data-panel-role="directory"]')`, 15_000, 'Directory panel open')
   await evalOn(live, expandWritingChapterDirectoryExpression())
 
@@ -223,14 +225,16 @@ try {
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: activeTabCenter.x, y: activeTabCenter.y, button: 'right', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelectorAll('[role="menuitem"]').length >= 4`, 5_000, 'Tab context menu items visible')
   const menuLabels = await evalOn<string[]>(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).map(el => el.textContent.trim())`)
-  assert.ok(menuLabels.some((l) => l === '关闭' || l === 'Close'), `Context menu has Close: ${menuLabels}`)
-  assert.ok(menuLabels.some((l) => /关闭其他|Close others/.test(l)), `Context menu has Close Others: ${menuLabels}`)
-  assert.ok(menuLabels.some((l) => /关闭全部|Close all/.test(l)), `Context menu has Close All: ${menuLabels}`)
-  assert.ok(menuLabels.some((l) => /Finder|文件管理器|Explorer/.test(l)), `Context menu has Reveal in Finder: ${menuLabels}`)
+  assert.ok(menuLabels.some((l) => l === t('common.close')), `Context menu has Close: ${menuLabels}`)
+  assert.ok(menuLabels.some((l) => l === t('tabStrip.closeOthers')), `Context menu has Close Others: ${menuLabels}`)
+  assert.ok(menuLabels.some((l) => l === t('tabStrip.closeAll')), `Context menu has Close All: ${menuLabels}`)
+  const fileManager = process.platform === 'darwin' ? 'Finder' : process.platform === 'win32' ? 'Explorer' : 'File Manager'
+  const revealLabel = t('chat.showInFileManager', { fileManager })
+  assert.ok(menuLabels.includes(revealLabel), `Context menu has Reveal in Finder: ${menuLabels}`)
   await saveShot(live, 'after-03-tabs-context-menu.png')
 
   // Click "在 Finder 中显示"
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => /Finder|文件管理器|Explorer/.test(el.textContent || '')).click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => el.textContent.trim() === ${JSON.stringify(revealLabel)}).click()`)
   await sleep(100)
   const revealed = await live.cdp.send('Runtime.evaluate', { contextId: preload.id, expression: 'globalThis.__revealedPaths', returnByValue: true }, live.sid)
   assert.deepEqual(revealed.result.value, [activeTabCenter.path], 'Reveal in Finder sends exact file path')
@@ -295,7 +299,7 @@ try {
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: reRight.x, y: reRight.y, button: 'right', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: reRight.x, y: reRight.y, button: 'right', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelectorAll('[role="menuitem"]').length >= 4`, 5_000, 'Context menu opens for Close Others')
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => /关闭其他|Close others/.test(el.textContent || '')).click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => el.textContent.trim() === ${literal('tabStrip.closeOthers')}).click()`)
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 1`, 8_000, 'Close others leaves 1 active tab')
 
   await openChapterInNewTab(live, 2)
@@ -319,7 +323,7 @@ try {
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: remainingCenter.x, y: remainingCenter.y, button: 'right', clickCount: 1 }, live.sid)
   await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: remainingCenter.x, y: remainingCenter.y, button: 'right', clickCount: 1 }, live.sid)
   await waitFor(live, `document.querySelectorAll('[role="menuitem"]').length >= 4`, 5_000, 'Context menu opens for Close All')
-  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => /关闭全部|Close all/.test(el.textContent || '')).click()`)
+  await evalOn(live, `Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => el.textContent.trim() === ${literal('tabStrip.closeAll')}).click()`)
   await waitFor(live, `document.querySelectorAll('[data-panel-role="writing-file-tabs"] [role="tab"]').length === 0`, 5_000, 'Close all removes all tabs')
   console.log('PASS: Close others, Cmd/Ctrl+W tab-first close, and Close all verified')
 
@@ -347,9 +351,9 @@ try {
   await saveShot(live, 'after-04-right-workspace-split.png')
 
   // P1 #1 regression: collapsing directory in wide mode (>= 640px) and reopening MUST restore docked two-column + sash (not overlay)
-  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="收起目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="true"]')?.click()`)
   await waitFor(live, `!document.querySelector('[data-panel-role="directory"]')`, 5_000, 'Wide directory collapsed')
-  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[aria-label="展开目录"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
   await waitFor(live, `(() => {
     const dir = document.querySelector('[data-panel-role="directory"]')
     const sash = document.querySelector('[data-panel-role="directory-resize-sash"]')
@@ -416,7 +420,7 @@ try {
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-yield-stage') === 'right-pane-collapsed'`, 5_000, 'AppShell Stage 3: right-pane-collapsed')
 
   // Clicking expand while auto-collapsed at 900px opens maximized, returning keeps preference, widening to 1440px restores expanded!
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   await waitFor(live, `document.querySelector('[data-testid="panel-stack-inset"]')?.getAttribute('data-right-maximized') === 'true'`, 5_000, 'Auto-collapsed expand enters maximized')
   await evalOn(live, `document.querySelector('[data-testid="right-workspace-return-to-chat"]')?.click()`)
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
@@ -453,7 +457,7 @@ try {
   for (const targetWidth of [650, 560, 440, 320, 300, 280]) {
     await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragWidthStart.sashX + (dragWidthStart.docWidth - targetWidth), y: dragWidthStart.sashY, button: 'left' }, live.sid)
   }
-  await waitFor(live, `document.querySelector('[data-testid="right-workspace-collapse-hint"]')?.textContent?.includes('松手收起右侧栏')`, 5_000, 'AppShell shows release-to-collapse hint at 280px')
+  await waitFor(live, `document.querySelector('[data-testid="right-workspace-collapse-hint"]')?.textContent?.includes(${literal('tabStrip.releaseToCollapse')})`, 5_000, 'AppShell shows release-to-collapse hint at 280px')
   assert.equal(await evalOn<boolean>(live, `!!document.querySelector('[data-panel-role="document"]')`), true, 'Panel remains visible while in preview-collapse zone before release')
   for (const targetWidth of [300, 350]) {
     await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragWidthStart.sashX + (dragWidthStart.docWidth - targetWidth), y: dragWidthStart.sashY, button: 'left' }, live.sid)
@@ -501,7 +505,7 @@ try {
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Releasing in preview-collapse zone collapses right workspace')
   const savedWidthAfterPreviewCollapse = await evalOn<number>(live, `Number(JSON.parse(localStorage.getItem('craft-right-workspace-width') || '0'))`)
   assert.ok(savedWidthAfterPreviewCollapse >= 660, `Continuous drag preview-zone collapse must preserve pre-drag wide width (>=660), got ${savedWidthAfterPreviewCollapse}`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   await waitFor(live, `(() => {
     const doc = document.querySelector('[data-panel-role="document"]')
     const dir = document.querySelector('[data-panel-role="directory"]')
@@ -524,12 +528,12 @@ try {
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell outward drag collapsed right workspace')
   const savedWidthAfterFullCollapse = await evalOn<number>(live, `Number(JSON.parse(localStorage.getItem('craft-right-workspace-width') || '0'))`)
   assert.ok(savedWidthAfterFullCollapse >= 660, `Continuous drag full collapse must preserve pre-drag wide width (>=660), got ${savedWidthAfterFullCollapse}`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   await waitFor(live, `!!document.querySelector('[data-panel-role="document"]')`, 5_000, 'AppShell expand restored right workspace after drag collapse')
 
   // P1 #2 regression (both immediate click after shrink AND settled click at 900px):
   // 1) Collapse at 1440px -> shrink to 900px -> click file link IMMEDIATELY without waiting for ResizeObserver settle
-  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="collapse-right-workspace"]')?.click()`)
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Right workspace collapsed before narrow file-open check')
   await evalOn(live, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', { detail: { route: ${JSON.stringify(`allSessions/session/${novelSessionId}`)} } }))`)
   await waitFor(live, `Array.from(document.querySelectorAll('a')).some(a => a.textContent === '打开第004章')`, 10_000, 'Seeded project file link rendered in chat')
@@ -539,7 +543,7 @@ try {
   await waitFor(live, writingDocumentReadyExpression(4), 10_000, '第004章 visible immediately after 900px immediate click')
 
   // 2) Return -> widen to 1440px -> collapse -> shrink to 900px and wait for layout rect to settle -> click 打开第008章 -> maximizes on first click
-  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[aria-label="收起右侧栏"]')?.click()`)
+  await evalOn(live, `document.querySelector('[data-panel-role="right-workspace-header"] button[data-testid="collapse-right-workspace"]')?.click()`)
   await waitFor(live, `!document.querySelector('[data-panel-role="document"]')`, 5_000, 'Collapsed before settled 900px check')
   await live.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false }, live.sid)
   await waitFor(live, `Math.round(document.querySelector('[data-testid="panel-stack-inset"]')?.getBoundingClientRect().width || 0) >= 1180`, 5_000, 'Widened back to 1440px before settled shrink check')

@@ -9,19 +9,13 @@
  *   SettingsSection,
  *   SettingsCard,
  *   SettingsToggle,
- *   SettingsRadioGroup,
- *   SettingsRadioCard,
  * } from '@/components/settings'
  */
 
 // Structure
 export {
   SettingsSection,
-  SettingsGroup,
-  SettingsDivider,
   type SettingsSectionProps,
-  type SettingsGroupProps,
-  type SettingsDividerProps,
 } from './SettingsSection'
 
 export {
@@ -45,21 +39,9 @@ export {
 
 // Selection
 export {
-  SettingsRadioGroup,
-  SettingsRadioCard,
-  SettingsRadioOption,
-  type SettingsRadioGroupProps,
-  type SettingsRadioCardProps,
-  type SettingsRadioOptionProps,
-} from './SettingsRadioGroup'
-
-export {
   SettingsSegmentedControl,
-  SettingsSegmentedControlCard,
   type SettingsSegmentedControlProps,
   type SettingsSegmentedOption,
-  type SettingsSegmentedControlCardProps,
-  type SettingsSegmentedCardOption,
 } from './SettingsSegmentedControl'
 
 export {

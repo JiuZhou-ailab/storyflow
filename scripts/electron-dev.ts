@@ -345,13 +345,13 @@ async function runEsbuild(
   entryPoint: string,
   outfile: string,
   defines: Record<string, string> = {},
-  options: { packagesExternal?: boolean; alias?: Record<string, string> } = {}
+  options: { packagesExternal?: boolean; alias?: Record<string, string>; platform?: "node" | "browser" } = {}
 ): Promise<{ success: boolean; error?: string }> {
   try {
     await esbuild.build({
       entryPoints: [join(ROOT_DIR, entryPoint)],
       bundle: true,
-      platform: "node",
+      platform: options.platform ?? "node",
       format: "cjs",
       outfile: join(ROOT_DIR, outfile),
       external: MAIN_PROCESS_EXTERNAL,
@@ -460,14 +460,16 @@ async function main(): Promise<void> {
   const mainCjsPath = join(DIST_DIR, "main.cjs");
   const preloadCjsPath = join(DIST_DIR, "bootstrap-preload.cjs");
   const toolbarPreloadCjsPath = join(DIST_DIR, "browser-toolbar-preload.cjs");
+  const guestPreloadCjsPath = join(DIST_DIR, "sidebar-guest-preload.cjs");
 
   // Remove old build files to ensure fresh build
   if (existsSync(mainCjsPath)) rmSync(mainCjsPath);
   if (existsSync(preloadCjsPath)) rmSync(preloadCjsPath);
   if (existsSync(toolbarPreloadCjsPath)) rmSync(toolbarPreloadCjsPath);
+  if (existsSync(guestPreloadCjsPath)) rmSync(guestPreloadCjsPath);
 
   // Build main and preload entries in parallel
-  const [mainResult, preloadResult, toolbarPreloadResult] = await Promise.all([
+  const [mainResult, preloadResult, toolbarPreloadResult, guestPreloadResult] = await Promise.all([
     runEsbuild(
       "apps/electron/src/main/entry.ts",
       "apps/electron/dist/main.cjs",
@@ -481,6 +483,12 @@ async function main(): Promise<void> {
     runEsbuild(
       "apps/electron/src/preload/browser-toolbar.ts",
       "apps/electron/dist/browser-toolbar-preload.cjs"
+    ),
+    runEsbuild(
+      "apps/electron/src/preload/sidebar-guest.ts",
+      "apps/electron/dist/sidebar-guest-preload.cjs",
+      undefined,
+      { platform: "browser" }
     ),
   ]);
 
@@ -499,25 +507,32 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (!guestPreloadResult.success) {
+    console.error("❌ Sidebar page preload build failed:", guestPreloadResult.error);
+    process.exit(1);
+  }
+
   // Wait for files to stabilize (filesystem flush)
   console.log("⏳ Waiting for build files to stabilize...");
-  const [mainStable, preloadStable, toolbarPreloadStable] = await Promise.all([
+  const [mainStable, preloadStable, toolbarPreloadStable, guestPreloadStable] = await Promise.all([
     waitForFileStable(mainCjsPath),
     waitForFileStable(preloadCjsPath),
     waitForFileStable(toolbarPreloadCjsPath),
+    waitForFileStable(guestPreloadCjsPath),
   ]);
 
-  if (!mainStable || !preloadStable || !toolbarPreloadStable) {
+  if (!mainStable || !preloadStable || !toolbarPreloadStable || !guestPreloadStable) {
     console.error("❌ Build files did not stabilize");
     process.exit(1);
   }
 
   // Verify the built files are valid JavaScript
   console.log("🔍 Verifying build output...");
-  const [mainValid, preloadValid, toolbarPreloadValid] = await Promise.all([
+  const [mainValid, preloadValid, toolbarPreloadValid, guestPreloadValid] = await Promise.all([
     verifyJsFile(mainCjsPath),
     verifyJsFile(preloadCjsPath),
     verifyJsFile(toolbarPreloadCjsPath),
+    verifyJsFile(guestPreloadCjsPath),
   ]);
 
   if (!mainValid.valid) {
@@ -532,6 +547,11 @@ async function main(): Promise<void> {
 
   if (!toolbarPreloadValid.valid) {
     console.error("❌ browser-toolbar-preload.cjs is invalid:", toolbarPreloadValid.error);
+    process.exit(1);
+  }
+
+  if (!guestPreloadValid.valid) {
+    console.error("❌ sidebar-guest-preload.cjs is invalid:", guestPreloadValid.error);
     process.exit(1);
   }
 
@@ -609,7 +629,22 @@ async function main(): Promise<void> {
   esbuildContexts.push(toolbarPreloadContext);
   console.log("👀 Watching browser toolbar preload...");
 
-  // 5. Start Electron (build already verified)
+  // 5. Sidebar page preload watcher (selection, page saving and action guard)
+  const guestPreloadContext = await esbuild.context({
+    entryPoints: [join(ROOT_DIR, "apps/electron/src/preload/sidebar-guest.ts")],
+    bundle: true,
+    platform: "browser",
+    format: "cjs",
+    outfile: join(ROOT_DIR, "apps/electron/dist/sidebar-guest-preload.cjs"),
+    external: ["electron"],
+    logLevel: "info",
+  });
+  await guestPreloadContext.watch();
+  await guestPreloadContext.rebuild();
+  esbuildContexts.push(guestPreloadContext);
+  console.log("👀 Watching sidebar page preload...");
+
+  // 6. Start Electron (build already verified)
   console.log("🚀 Starting Electron...\n");
 
   const electronProc = spawn({

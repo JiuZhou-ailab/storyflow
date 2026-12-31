@@ -7,6 +7,7 @@ const catalog = (): { data: Record<string, unknown>[] } => ({ data: MANAGED_MODE
   short_name: model.shortName, description: model.description, context_window: model.contextWindow,
   supports_thinking: model.supportsThinking, supports_images: model.supportsImages,
   thinking_level_map: model.thinkingLevelMap, fallback_capabilities: model.fallbackCapabilities,
+  ...(model.thinkingFormat ? { thinking_format: model.thinkingFormat } : {}),
 })) })
 
 describe('deployed managed catalog release gate', () => {
@@ -44,6 +45,7 @@ const malformedEntries: [string, unknown][] = [
   ['context_window', 1.5], ['supports_thinking', null], ['supports_images', null], ['api', 'unknown'],
   ['thinking_level_map', null], ['thinking_level_map', []],
   ['thinking_level_map', { bogus: 'low' }], ['thinking_level_map', { low: 1 }],
+  ['thinking_format', null], ['thinking_format', 'openai'],
   ['fallback_capabilities', null], ['fallback_capabilities', []],
   ['fallback_capabilities', { maxOutputTokens: 'unverified', tools: true, structuredOutput: 'prompt' }],
   ['fallback_capabilities', { maxOutputTokens: 0, tools: true, structuredOutput: 'prompt' }],
@@ -75,6 +77,15 @@ for (const [field, value] of [
   const body = catalog()
   body.data[0]![field] = value
   expect(() => verifyManagedModelCatalog(body)).toThrow('Incompatible')
+})
+test('rejects a dropped or spurious thinking dialect', () => {
+  // Without the dialect, `off` sends nothing and the relayed DeepSeek model keeps thinking (#682).
+  const dropped = catalog()
+  delete dropped.data.find(model => model.id === 'deepseek-v4-pro')!.thinking_format
+  expect(() => verifyManagedModelCatalog(dropped)).toThrow('Incompatible managed release model: deepseek-v4-pro')
+  const spurious = catalog()
+  spurious.data[0]!.thinking_format = 'deepseek'
+  expect(() => verifyManagedModelCatalog(spurious)).toThrow('Incompatible')
 })
 test('accepts reordered capability keys and valid extra models without optional metadata', () => {
   const body = catalog()

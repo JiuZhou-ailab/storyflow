@@ -402,12 +402,21 @@ export async function installDependencies(config: BuildConfig): Promise<void> {
   }
 }
 
+/** Installs skip other architectures' optional packages, but bun.lock still pins their hashes. */
+export function getLockedIntegrity(lockfile: string, name: string, version: string): string {
+  const entry = lockfile.split('\n').find((line) => line.includes(`["${name}@${version}"`));
+  const integrity = entry?.match(/"(sha512-[A-Za-z0-9+/=]+)"/)?.[1];
+  if (!integrity) throw new Error(`bun.lock has no sha512 for ${name}@${version}`);
+  return integrity;
+}
+
 function fetchScopedPackage(
   scope: string,
   pkg: string,
   version: string,
   destination: string,
   tempPrefix: string,
+  integrity: string,
 ): void {
   const tempDir = mkdtempSync(join(tmpdir(), tempPrefix));
   try {
@@ -421,6 +430,10 @@ function fetchScopedPackage(
     const tarball = readdirSync(tempDir).find((entry) => entry.endsWith('.tgz'));
     if (!tarball) {
       throw new Error(`npm pack did not produce a tarball for @${scope}/${pkg}@${version}`);
+    }
+    const actual = `sha512-${createHash('sha512').update(readFileSync(join(tempDir, tarball))).digest('base64')}`;
+    if (actual !== integrity) {
+      throw new Error(`@${scope}/${pkg}@${version} does not match bun.lock: ${actual}`);
     }
 
     execSync(`tar -xzf ${tarball}`, { cwd: tempDir, stdio: 'inherit', shell: true });
@@ -445,7 +458,10 @@ export function copyRipgrep(config: BuildConfig): void {
       throw new Error("@vscode/ripgrep is missing. Run 'bun install' before packaging.");
     }
     const version = JSON.parse(readFileSync(corePackagePath, 'utf8')).version;
-    fetchScopedPackage('vscode', packageName, version, rgSource, 'storyflow-ripgrep-');
+    const integrity = getLockedIntegrity(
+      readFileSync(join(rootDir, 'bun.lock'), 'utf8'), `@vscode/${packageName}`, version,
+    );
+    fetchScopedPackage('vscode', packageName, version, rgSource, 'storyflow-ripgrep-', integrity);
   }
 
   const rgScope = join(electronDir, 'node_modules', '@vscode');

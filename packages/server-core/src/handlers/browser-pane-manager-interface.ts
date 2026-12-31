@@ -8,6 +8,8 @@
  * so releaseBrowserOwnershipOnForcedStop() accepts IBrowserPaneManager.
  */
 
+import type { BrowserActionTarget } from '@craft-agent/shared/agent'
+import type { SensitiveActionKind } from '@craft-agent/shared/browser/sensitive-action'
 import type { BrowserInstanceInfo } from '@craft-agent/shared/protocol'
 
 // ---------------------------------------------------------------------------
@@ -49,6 +51,8 @@ export interface BrowserScreenshotRegionTarget {
   padding?: number
   format?: 'png' | 'jpeg'
   jpegQuality?: number
+  /** `css` (default) yields one image pixel per CSS pixel. `device` keeps the display's resolution. */
+  scale?: 'css' | 'device'
 }
 
 export interface BrowserConsoleOptions {
@@ -91,6 +95,13 @@ export interface BrowserWaitResult {
   kind: string
   elapsedMs: number
   detail: string
+}
+
+export interface HumanTakeoverChangeOptions {
+  /** The agent stopped at a step that only the user may confirm or complete. */
+  awaitingUser?: boolean
+  /** False when the browser was closed or the session was deleted. */
+  resume?: boolean
 }
 
 export interface BrowserKeyArgs {
@@ -158,6 +169,21 @@ export interface IBrowserPaneManager {
 
   /** Activate or update the agent control overlay for a session */
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void
+  /** The turn was stopped: say so on the pages AI holds and end their loading, until their control is cleared. */
+  markAgentControlStopping(sessionId: string): void
+  /** Wire user browser takeover to the active session runtime. */
+  setHumanTakeoverHandler(handler: (sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions) => Promise<void> | void): void
+  /** Pause or resume browser automation for a session after a user takeover. */
+  setHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void>
+  /** Mark that control was returned but the AI has not continued yet. Closing the page then reports `resume: false`. */
+  setTakeoverReturnPending(sessionId: string, pending: boolean): void
+  /** Whether browser automation is currently paused for user takeover. */
+  isHumanTakeoverActive(sessionId: string): boolean
+  /**
+   * The page browser tools act on: the separate window AI switched to, or the sidebar page once it is mounted.
+   * Rejects when that window was closed under AI. Once AI has seen that, a call with `opening` moves on to the sidebar.
+   */
+  waitForSessionInstance(sessionId: string, options?: { opening?: boolean; timeoutMs?: number }): Promise<string>
 
   // -- Instance management -------------------------------------------------
 
@@ -176,6 +202,9 @@ export interface IBrowserPaneManager {
   /** Bind a browser instance to a session */
   bindSession(id: string, sessionId: string): void
 
+  /** Let go of a browser instance; it stays open */
+  unbindSession(id: string): void
+
   /** Focus a browser instance window */
   focus(id: string): void
 
@@ -193,14 +222,14 @@ export interface IBrowserPaneManager {
 
   // -- Navigation ----------------------------------------------------------
 
-  navigate(id: string, url: string): Promise<{ url: string; title: string }>
+  navigate(id: string, url: string, signal?: AbortSignal): Promise<{ url: string; title: string }>
   goBack(id: string): Promise<void>
   goForward(id: string): Promise<void>
 
   // -- Interaction ---------------------------------------------------------
 
   getAccessibilitySnapshot(id: string): Promise<AccessibilitySnapshot>
-  clickElement(id: string, ref: string, options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }): Promise<void>
+  clickElement(id: string, ref: string, options?: { waitFor?: 'none' | 'navigation' | 'network-idle'; timeoutMs?: number }, signal?: AbortSignal): Promise<void>
   clickAtCoordinates(id: string, x: number, y: number): Promise<void>
   drag(id: string, x1: number, y1: number, x2: number, y2: number): Promise<void>
   fillElement(id: string, ref: string, value: string): Promise<void>
@@ -212,6 +241,8 @@ export interface IBrowserPaneManager {
   sendKey(id: string, args: BrowserKeyArgs): Promise<void>
   uploadFile(id: string, ref: string, filePaths: string[]): Promise<unknown>
   evaluate(id: string, expression: string): Promise<unknown>
+  /** What the interaction would activate, when that is the user's to do. Checked before dispatch. */
+  detectSensitiveAction(id: string, target: BrowserActionTarget): Promise<SensitiveActionKind | null>
 
   // -- Screenshot ----------------------------------------------------------
 
@@ -223,7 +254,7 @@ export interface IBrowserPaneManager {
   getConsoleLogs(id: string, options?: BrowserConsoleOptions): BrowserConsoleEntry[]
   windowResize(id: string, width: number, height: number): { width: number; height: number }
   getNetworkLogs(id: string, options?: BrowserNetworkOptions): BrowserNetworkEntry[]
-  waitFor(id: string, args: BrowserWaitArgs): Promise<BrowserWaitResult>
-  getDownloads(id: string, options?: BrowserDownloadOptions): Promise<BrowserDownloadEntry[]>
+  waitFor(id: string, args: BrowserWaitArgs, signal?: AbortSignal): Promise<BrowserWaitResult>
+  getDownloads(id: string, options?: BrowserDownloadOptions, signal?: AbortSignal): Promise<BrowserDownloadEntry[]>
   detectSecurityChallenge(id: string): Promise<{ detected: boolean; provider: string; signals: string[] }>
 }

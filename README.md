@@ -54,7 +54,7 @@ storyflow/
 
 ## 环境要求
 
-- [Bun](https://bun.sh/) 1.2 或更高版本。
+- [Bun](https://bun.sh/) 1.3.14 或更高版本。
 - Node.js 22.12 或更高版本，用于安装 Electron runtime 和 Miniflare 原生 Worker/D1 验收。
 - Git。
 - Electron 相关包所需的 Node 兼容原生工具链。
@@ -66,7 +66,7 @@ storyflow/
 ## 快速开始
 
 ```bash
-git clone https://github.com/JiuZhou-ailab/craft-agents-oss.git storyflow
+git clone https://github.com/JiuZhou-ailab/storyflow.git storyflow
 cd storyflow
 bun install
 bun run electron:dev
@@ -135,6 +135,11 @@ bun run electron:start
 ```
 
 设置 `CRAFT_APP_NAME` 后，日志目录名会随应用名改变。
+
+正式版不写 `main.log`，只写结构化诊断日志 `logs/diagnostics.jsonl`（位于 Electron userData 目录）。它记录模型调用、
+工具起止、重试、停止、子进程退出和 warn 以上日志的调用点，不含正文、命令、路径和文件名；
+当前文件加 3 个轮转文件，每个最多 5 MB。字段白名单见
+`packages/shared/src/agent/backend/pi/diagnostics.ts`。设置 `CRAFT_DISABLE_FILE_LOG=1` 可关闭。
 
 ## 写作工作区
 

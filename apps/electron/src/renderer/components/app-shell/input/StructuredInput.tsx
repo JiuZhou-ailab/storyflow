@@ -7,7 +7,7 @@ import type { StructuredInputState, StructuredResponse } from './structured/type
 
 interface StructuredInputProps {
   state: StructuredInputState
-  onResponse: (response: StructuredResponse) => void
+  onResponse: (response: StructuredResponse) => void | Promise<void>
   /** When true, removes container styling (shadow, bg, rounded) - used when wrapped by InputContainer */
   unstyled?: boolean
 }
@@ -24,6 +24,7 @@ export function StructuredInput({ state, onResponse, unstyled = false }: Structu
     case 'permission':
       return (
         <PermissionRequest
+          key={(state.data as PermissionRequestType).requestId}
           request={state.data as PermissionRequestType}
           onResponse={onResponse}
           unstyled={unstyled}
@@ -32,6 +33,7 @@ export function StructuredInput({ state, onResponse, unstyled = false }: Structu
     case 'credential':
       return (
         <CredentialRequest
+          key={(state.data as CredentialRequestType).requestId}
           request={state.data as CredentialRequestType}
           onResponse={onResponse}
           unstyled={unstyled}
@@ -40,6 +42,7 @@ export function StructuredInput({ state, onResponse, unstyled = false }: Structu
     case 'admin_approval':
       return (
         <AdminApprovalRequest
+          key={state.data.requestId}
           request={state.data as import('./structured/AdminApprovalRequest').AdminApprovalRequestData}
           onApprove={({ rememberForMinutes }) => onResponse({ type: 'admin_approval', approved: true, rememberForMinutes })}
           onCancel={() => onResponse({ type: 'admin_approval', approved: false })}

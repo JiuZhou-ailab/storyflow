@@ -9,7 +9,7 @@
  * product event vocabulary without controlling Pi lifecycle.
  */
 
-import type { AgentEvent as ProductAgentEvent, TurnUsage } from '@craft-agent/core/types';
+import type { AgentEvent as ProductAgentEvent, ModelCallRecord, TurnUsage } from '@craft-agent/core/types';
 import type {
   AgentEvent as PiAgentEvent,
 } from '@earendil-works/pi-agent-core';
@@ -20,8 +20,10 @@ import type { AssistantMessage, AssistantMessageEvent } from '@earendil-works/pi
 import { isContextOverflow } from '@earendil-works/pi-ai';
 import { parseReadCommand, type ReadCommandInfo } from '../read-patterns.ts';
 import { PI_TOOL_NAME_MAP } from './constants.ts';
+import type { PiModelCallEvent } from './protocol.ts';
 import {
   isPiSubagentDetails,
+  parsePiSubagentProgress,
   parsePiSubagentUsage,
 } from './subagent-contract.ts';
 import { setupI18n } from '../../../i18n/index.ts';
@@ -38,28 +40,33 @@ import { createLogger } from '../../../utils/debug.ts';
  * raw stack until the upstream fix lands. See plans/fix-pi-gpt-compaction.md.
  */
 const SDK_AUTOCOMPACT_RACE_SIGNATURE = /_autoCompactionAbortController\.signal/;
+const CONTEXT_OVERFLOW_RECOVERY_FAILURE =
+  'Context overflow recovery failed after one compact-and-retry attempt.';
 
 /**
  * Combined event type the adapter can handle.
  * AgentSessionEvent is a superset of PiAgentEvent. Pi also emits persistence-only
  * entry_appended events that have no renderer projection.
  */
-type PiEvent = PiAgentEvent | AgentSessionEvent | { type: 'entry_appended' };
+type PiEvent = PiAgentEvent | AgentSessionEvent | PiModelCallEvent | { type: 'entry_appended' };
 
 /**
  * Maps Pi SDK facts to renderer-visible Product Host events.
  *
  * Event mapping:
+ * - message_start (assistant) → activity: model connected
  * - message_update (thinking_delta/end) → intermediate text_delta/text_complete
  * - message_update (text_delta) → text_delta
+ * - message_update (thinking_start, toolcall_start/delta) → activity, tool name only
  * - message_end → text_complete
  * - tool_execution_start → tool_start
+ * - tool_execution_update → subagent_progress for subagent; otherwise a result fallback, plus activity when it changed
  * - tool_execution_end → tool_result
  * - agent_settled → complete
- * - compaction_start → status
- * - compaction_end → info/error + current context estimate
- * - auto_retry_start → status
- * - auto_retry_end → ignored (message_end owns final failure projection)
+ * - compaction_start → status + activity
+ * - compaction_end → activity + info/error + current context estimate
+ * - auto_retry_start/end → activity (message_end owns final failure projection)
+ * - model_call → collected for getTurnModelCalls()
  * - queue_update / entry_appended → ignored (no current UI consumer)
  */
 export class PiEventAdapter {
@@ -105,11 +112,18 @@ export class PiEventAdapter {
     contextTokens: number;
   } | undefined;
 
+  // Keyed by model call ID; each report replaces the previous state of that call.
+  private turnModelCalls = new Map<string, ModelCallRecord>();
+
   // Raw overflow errors stay hidden while Pi attempts its native compact-and-retry.
   // If Pi settles without recovery or an explicit compaction failure, surface it once.
   private outcome: { status: 'completed' | 'incomplete' | 'failed' | 'cancelled'; stopReason?: string; model?: string } = { status: 'completed' };
 
   private pendingOverflowError: string | null = null;
+  // Pi's preflight recovery check runs before agent_start. An exhausted-
+  // recovery event before that boundary belongs to the previous turn, while
+  // the same event after agent_start is a real failure this turn.
+  private agentStarted = false;
 
   startTurn(turnId?: string): void {
     this.outcome = { status: 'completed' };
@@ -180,6 +194,7 @@ export class PiEventAdapter {
     toolName: string,
     result: string,
     isError: boolean,
+    durationMs?: number,
     parentToolUseId?: string,
   ): ProductAgentEvent {
     return {
@@ -188,6 +203,7 @@ export class PiEventAdapter {
       toolName,
       result,
       isError,
+      ...(durationMs !== undefined && { durationMs }),
       turnId: this.currentTurnId || undefined,
       parentToolUseId,
     };
@@ -255,6 +271,11 @@ export class PiEventAdapter {
       : undefined;
   }
 
+  /** Main-session model calls of the current turn, one per call ID, in order. */
+  getTurnModelCalls(): ModelCallRecord[] {
+    return [...this.turnModelCalls.values()];
+  }
+
   private addSubagentUsage(details: unknown): void {
     const usage = parsePiSubagentUsage(details);
     if (!usage) return;
@@ -283,7 +304,9 @@ export class PiEventAdapter {
     this.subTurnCounter = 0;
     this.contentBlockTurnId = null;
     this.turnUsage = undefined;
+    this.turnModelCalls.clear();
     this.pendingOverflowError = null;
+    this.agentStarted = false;
     this.log.debug('Turn started', { turnIndex: this.turnIndex });
   }
 
@@ -297,7 +320,8 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'agent_start':
-        // Internal — agent run has started
+        // Pi performs its preflight overflow check before this event.
+        this.agentStarted = true;
         break;
 
       case 'agent_end':
@@ -348,7 +372,11 @@ export class PiEventAdapter {
       // ============================================================
 
       case 'message_start':
-        // Pi SDK emits message_start for user messages too — skip non-assistant
+        // Pi SDK emits message_start for user messages too. They are not the
+        // lifecycle boundary for overflow recovery, so skip them here.
+        if ((event.message as { role?: string } | undefined)?.role === 'assistant') {
+          yield { type: 'activity', signal: { kind: 'model_connected' } };
+        }
         break;
 
       case 'message_update': {
@@ -357,6 +385,20 @@ export class PiEventAdapter {
 
         if (amEvent.type === 'thinking_start') {
           this.contentBlockTurnId ??= this.nextSubTurnId('m');
+          // Encrypted or unsummarized reasoning may never send a delta.
+          yield { type: 'activity', signal: { kind: 'thinking_started' } };
+          break;
+        }
+
+        if (amEvent.type === 'toolcall_start') {
+          const block = amEvent.partial?.content?.[amEvent.contentIndex];
+          const rawName = block?.type === 'toolCall' ? block.name : '';
+          yield { type: 'activity', signal: { kind: 'tool_call_started', toolName: this.resolveToolName(rawName) } };
+          break;
+        }
+
+        if (amEvent.type === 'toolcall_delta') {
+          yield { type: 'activity', signal: { kind: 'tool_call_delta' } };
           break;
         }
 
@@ -547,13 +589,27 @@ export class PiEventAdapter {
 
       case 'tool_execution_update': {
         const { toolCallId, partialResult } = event;
+        const subagentProgress = parsePiSubagentProgress(partialResult?.details);
+        if (subagentProgress) {
+          yield {
+            type: 'subagent_progress',
+            toolUseId: toolCallId,
+            progress: subagentProgress.currentTool
+              ? { ...subagentProgress, currentTool: this.resolveToolName(subagentProgress.currentTool) }
+              : subagentProgress,
+          };
+          break;
+        }
+
         const text = this.extractContentText(partialResult);
         if (!text) break;
 
         // Pi progress is a replacement snapshot. Keep only the latest update.
         // Bash relies on the same behavior and its final result still carries
         // the exit status and truncation details when available.
+        if (this.commandOutput.get(toolCallId) === text) break;
         this.commandOutput.set(toolCallId, text);
+        yield { type: 'activity', signal: { kind: 'tool_output', toolUseId: toolCallId } };
         break;
       }
 
@@ -613,11 +669,11 @@ export class PiEventAdapter {
         // Check if this was classified as a file read
         const readInfo = this.consumeReadCommand(toolCallId);
         if (readInfo) {
-          yield this.createToolResult(toolCallId, 'Read', result, isError);
+          yield this.createToolResult(toolCallId, 'Read', result, isError, event.durationMs);
           break;
         }
 
-        yield this.createToolResult(toolCallId, resolvedToolName, result, isError);
+        yield this.createToolResult(toolCallId, resolvedToolName, result, isError, event.durationMs);
         break;
       }
 
@@ -627,10 +683,13 @@ export class PiEventAdapter {
 
       case 'compaction_start':
         yield { type: 'status', message: 'Compacting context...', statusType: 'compacting' };
+        yield { type: 'activity', signal: { kind: 'compaction_started' } };
         break;
 
       case 'compaction_end': {
         const compactionEvent = event as Extract<AgentSessionEvent, { type: 'compaction_end' }>;
+        yield { type: 'activity', signal: { kind: 'compaction_ended' } };
+        if (compactionEvent.aborted) break;
         if (compactionEvent.result && !compactionEvent.aborted) {
           yield {
             type: 'info',
@@ -655,6 +714,15 @@ export class PiEventAdapter {
             };
           }
         } else if (compactionEvent.errorMessage) {
+          if (
+            !this.agentStarted &&
+            compactionEvent.reason === 'overflow' &&
+            (compactionEvent.errorMessage === 'Truncated response recovery failed after one compact-and-retry attempt.' ||
+              compactionEvent.errorMessage.startsWith(CONTEXT_OVERFLOW_RECOVERY_FAILURE))
+          ) {
+            this.pendingOverflowError = null;
+            break;
+          }
           // Defensive handler for the Pi SDK auto-compaction race (cause A
           // in plans/fix-pi-gpt-compaction.md). The raw stack
           // `undefined is not an object (evaluating 'this._autoCompactionAbortController.signal')`
@@ -682,9 +750,13 @@ export class PiEventAdapter {
       case 'auto_retry_start': {
         const retryEvent = event as Extract<AgentSessionEvent, { type: 'auto_retry_start' }>;
         yield {
-          type: 'status',
-          message: `Retrying (attempt ${retryEvent.attempt}/${retryEvent.maxAttempts})...`,
-          statusType: 'retrying',
+          type: 'activity',
+          signal: {
+            kind: 'retry_waiting',
+            attempt: retryEvent.attempt,
+            maxAttempts: retryEvent.maxAttempts,
+            delayMs: retryEvent.delayMs,
+          },
         };
         break;
       }
@@ -692,6 +764,7 @@ export class PiEventAdapter {
       case 'auto_retry_end':
         // Pi already emits the exhausted attempt as message_end. Projecting
         // finalError here would create a second visible failure for one turn.
+        yield { type: 'activity', signal: { kind: 'retry_ended' } };
         break;
 
       case 'queue_update':
@@ -701,6 +774,10 @@ export class PiEventAdapter {
         break;
 
       case 'entry_appended':
+        break;
+
+      case 'model_call':
+        this.turnModelCalls.set(event.call.modelCallId, event.call);
         break;
 
       default:

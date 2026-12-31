@@ -11,8 +11,10 @@
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { describe, it, expect, beforeEach, mock } from 'bun:test'
+import { describe, it, expect, beforeEach, mock, spyOn } from 'bun:test'
 import { GuestLifecycle } from '../sidebar-browser'
+import { SIDEBAR_COMMAND } from '../../shared/sidebar-browser'
+import { setupI18n } from '@craft-agent/shared/i18n'
 
 const createdWindows: any[] = []
 const promptPermission = mock(async () => ({ response: 0 }))
@@ -25,7 +27,7 @@ function createMockWebContents() {
   const listeners: Record<string, Function[]> = {}
   let currentUrl = 'about:blank'
   return {
-    mainFrame: {},
+    mainFrame: { get url() { return currentUrl }, executeJavaScript: mock(async (_code: string) => {}) },
     userAgent: 'Mock Chrome Electron/99.0.0',
     session: {},
     isDestroyed: mock(() => false),
@@ -55,8 +57,12 @@ function createMockWebContents() {
     goForward: mock(() => {}),
     reload: mock(() => {}),
     stop: mock(() => {}),
+    isLoading: mock(() => false),
+    isLoadingMainFrame: mock(() => false),
+    removeListener: mock((event: string, cb: Function) => { listeners[event] = (listeners[event] ?? []).filter(fn => fn !== cb) }),
     setUserAgent: mock(() => {}),
     setBackgroundColor: mock(() => {}),
+    ipc: { on: mock(() => {}) },
     capturePage: mock(async () => {
       const img = {
         isEmpty: () => false,
@@ -213,6 +219,7 @@ mock.module('../logger', () => {
 mock.module('../browser-cdp', () => ({
   BrowserCDP: class MockBrowserCDP {
     detach = mock(() => {})
+    waitForFirstPaint = mock(async () => {})
     captureGuest = mock(async () => Buffer.from('guest-png'))
     getAccessibilitySnapshot = mock(async () => ({
       url: 'https://example.com',
@@ -270,7 +277,7 @@ describe('BrowserPaneManager', () => {
     const frame = {}
     Object.assign(host.webContents, {
       mainFrame: frame,
-      ipc: { handle: (_channel: string, fn: typeof command) => { command = fn } },
+      ipc: { handle: (channel: string, fn: typeof command) => { if (channel === SIDEBAR_COMMAND) command = fn } },
     })
     manager.installSidebarBrowser(host as unknown as Electron.BrowserWindow)
     const attach = (id: number) => {
@@ -381,6 +388,30 @@ describe('BrowserPaneManager', () => {
     expect(host.hide).not.toHaveBeenCalled()
     expect(host.destroy).not.toHaveBeenCalled()
     expect(manager.listInstances()).toEqual([])
+  })
+
+  it('reports failed sidebar loads but not stopped or replaced ones, while tools still see both', async () => {
+    const { host, attach, sync, command } = setupSidebar()
+    const page = attach(11)
+    await sync(11, true)
+    const failWith = (errno: number) => Object.assign(new Error(`load (${errno})`), { errno })
+    const run = (action: object) => command({ senderFrame: host.webContents.mainFrame }, 11, action)
+
+    page.loadURL.mockRejectedValueOnce(failWith(-3))
+    await expect(manager.navigate('sidebar-11', 'https://example.com')).rejects.toThrow('load (-3)')
+
+    const navigate = spyOn(manager, 'navigate')
+    const open = { type: 'navigate', url: 'https://example.com' }
+    // A blocked redirect also ends in ERR_FAILED (-2) without did-fail-load, so opening here must report it.
+    for (const [action, errno, reported] of [
+      [open, -3, false], [open, -2, true], [open, -102, true],
+      [{ type: 'detach' }, -3, false], [{ type: 'detach' }, -2, false], [{ type: 'detach' }, -102, true],
+    ] as const) {
+      navigate.mockRejectedValueOnce(failWith(errno))
+      const result = await run(action).then(() => null, (error: Error) => error.message)
+      expect(result, `${action.type} ${errno}`).toBe(reported ? `load (${errno})` : null)
+    }
+    manager.destroyAll()
   })
 
   it('creates and lists instances', () => {
@@ -516,6 +547,9 @@ describe('BrowserPaneManager', () => {
   })
 
   it('checks all upload paths against the bound session before sending any to CDP', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(41)
+    await sync(41, true, 'session-a')
     const id = manager.createForSession('session-a')
     const instance = (manager as any).instances.get(id)
     const send = instance.cdp.setFileInputFiles = mock(async () => ({}))
@@ -527,8 +561,7 @@ describe('BrowserPaneManager', () => {
     expect(send).not.toHaveBeenCalled()
     await manager.uploadFile(id, '@e1', [file])
     expect(send).toHaveBeenCalledWith('@e1', [file])
-    manager.bindSession(id, 'session-b')
-    await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
+    expect(() => manager.bindSession(id, 'session-b')).toThrow('different session')
     manager.unbindSession(id)
     await expect(manager.uploadFile(id, '@e1', [file])).rejects.toThrow('bound workspace')
     expect(send).toHaveBeenCalledTimes(1)
@@ -801,7 +834,10 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()[0].ownerType).toBe('manual')
   })
 
-  it('createForSession returns canonical bound instance', () => {
+  it('createForSession returns canonical sidebar instance', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(42)
+    await sync(42, true, 'sess-1')
     const id1 = manager.createForSession('sess-1')
     const id2 = manager.createForSession('sess-1')
     const info = manager.listInstances()[0]
@@ -812,23 +848,126 @@ describe('BrowserPaneManager', () => {
     expect(manager.listInstances()).toHaveLength(1)
   })
 
-  it('getOrCreateForSession reuses existing instance', () => {
+  it('refuses to create an independent window when the sidebar guest is unavailable', () => {
+    expect(() => manager.createForSession('sidebar-required')).toThrow(/sidebar/i)
+    expect(createdWindows).toHaveLength(0)
+  })
+
+  it('getOrCreateForSession requests a sidebar guest without creating a window', () => {
     const id1 = manager.getOrCreateForSession('sess-1')
     const id2 = manager.getOrCreateForSession('sess-1')
     expect(id1).toBe(id2)
-    expect(manager.listInstances()).toHaveLength(1)
+    expect(id1).toBe('sidebar-pending-sess-1')
+    expect(manager.listInstances()).toHaveLength(0)
   })
 
-  it('createForSession reuses an unbound manual window before creating new', () => {
+  it('waitForSessionInstance requests the sidebar guest before waiting', async () => {
+    const states: any[] = []
+    manager.onStateChange(info => states.push(info))
+    const pending = manager.waitForSessionInstance('wait-session', { timeoutMs: 20 })
+    expect(states).toContainEqual(expect.objectContaining({
+      id: 'sidebar-pending-wait-session',
+      boundSessionId: 'wait-session',
+      agentControlActive: true,
+    }))
+    await expect(pending).rejects.toThrow('sidebar browser')
+    expect(createdWindows).toHaveLength(0)
+  })
+
+  describe('stand-in page shown until the sidebar page exists', () => {
+    const standIn = 'sidebar-pending-sess-stand-in'
+    function requestPage() {
+      const states: Array<{ id: string; surface?: string; agentControlActive: boolean }> = []
+      const removed: string[] = []
+      manager.onStateChange(info => states.push(info))
+      manager.onRemoved(id => removed.push(id))
+      manager.getOrCreateForSession('sess-stand-in')
+      manager.setAgentControl('sess-stand-in', { displayName: 'Navigate' })
+      expect(states.at(-1)).toMatchObject({ id: standIn, surface: 'sidebar', agentControlActive: true })
+      expect(removed).toEqual([])
+      return { states, removed }
+    }
+
+    it('is withdrawn when the real page takes over', async () => {
+      const { attach, sync } = setupSidebar()
+      const { states, removed } = requestPage()
+      attach(71)
+      await sync(71, true, 'sess-stand-in')
+      expect(removed).toEqual([standIn])
+      expect(states.at(-1)).toMatchObject({ id: 'sidebar-71', surface: 'sidebar', agentControlActive: true })
+      await sync(71, true, 'sess-stand-in')
+      expect(removed).toEqual([standIn])
+    })
+
+    it('is withdrawn when the page never opens, and a later request sends it again', async () => {
+      const { states, removed } = requestPage()
+      const first = manager.waitForSessionInstance('sess-stand-in', { timeoutMs: 10 })
+      const second = manager.waitForSessionInstance('sess-stand-in', { timeoutMs: 40 })
+      await expect(first).rejects.toThrow('sidebar browser')
+      expect(removed).toEqual([])
+      await expect(second).rejects.toThrow('sidebar browser')
+      expect(removed).toEqual([standIn])
+      states.length = 0
+      manager.getOrCreateForSession('sess-stand-in')
+      expect(states).toContainEqual(expect.objectContaining({ id: standIn, agentControlActive: true }))
+    })
+
+    it('is withdrawn when the turn ends or is stopped first', async () => {
+      const { removed } = requestPage()
+      await manager.clearVisualsForSession('sess-stand-in')
+      expect(removed).toEqual([standIn])
+    })
+
+    it('is withdrawn at Stop, which also ends the wait for the page', async () => {
+      const { attach, sync } = setupSidebar()
+      const { states, removed } = requestPage()
+      const waiting = manager.waitForSessionInstance('sess-stand-in')
+      manager.markAgentControlStopping('sess-stand-in')
+      await expect(waiting).rejects.toThrow('sidebar browser')
+      expect(removed).toEqual([standIn])
+      attach(73)
+      await sync(73, true, 'sess-stand-in')
+      expect(states.at(-1)).toMatchObject({ id: 'sidebar-73', agentControlActive: false })
+    })
+
+    it('is withdrawn when the conversation is deleted, without leaving AI control behind', async () => {
+      const { attach, sync } = setupSidebar()
+      const { states, removed } = requestPage()
+      manager.destroyForSession('sess-stand-in')
+      expect(removed).toEqual([standIn])
+      attach(72)
+      await sync(72, true, 'sess-stand-in')
+      expect(states.at(-1)).toMatchObject({ id: 'sidebar-72', agentControlActive: false })
+    })
+  })
+
+  it('does not classify ordinary password text or links as a security challenge', async () => {
+    const { attach, sync } = setupSidebar()
+    const page = attach(61)
+    await sync(61, true, 'ordinary-page')
+    const instance = manager.getInstance('sidebar-61')!
+    page.executeJavaScript.mockResolvedValueOnce([])
+    instance.cdp.getAccessibilitySnapshot = mock(async () => ({
+      url: 'https://example.com/article',
+      title: 'Password recovery guide',
+      nodes: [
+        { ref: '@e1', role: 'link', name: 'Forgot password?' },
+        { ref: '@e2', role: 'staticText', name: 'This article explains password managers and verification codes.' },
+        { ref: '@e3', role: 'button', name: 'Read more' },
+      ],
+    }))
+    const result = await manager.detectSecurityChallenge('sidebar-61')
+    expect(result.detected).toBe(false)
+    expect(result.signals).toEqual([])
+  })
+
+  it('createForSession never reuses an independent manual window', () => {
     manager.createInstance('manual-1')
 
-    const id = manager.createForSession('sess-reuse')
-
-    expect(id).toBe('manual-1')
+    expect(() => manager.createForSession('sess-reuse')).toThrow(/sidebar/i)
     const info = manager.listInstances()[0]
-    expect(info.ownerType).toBe('session')
-    expect(info.ownerSessionId).toBe('sess-reuse')
-    expect(info.boundSessionId).toBe('sess-reuse')
+    expect(info.id).toBe('manual-1')
+    expect(info.ownerType).toBe('manual')
     expect(manager.listInstances()).toHaveLength(1)
   })
 
@@ -837,6 +976,30 @@ describe('BrowserPaneManager', () => {
     await manager.navigate('nav-1', 'example.com')
     const instance = (manager as any).instances.get('nav-1')
     expect(instance.pageView.webContents.loadURL).toHaveBeenCalledWith('https://example.com')
+  })
+
+  it.each([
+    ['localhost', 'http://localhost'],
+    ['localhost:3000', 'http://localhost:3000'],
+    ['LOCALHOST:3000/a?b=1#c', 'http://LOCALHOST:3000/a?b=1#c'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['127.0.0.1:8080?draft=1', 'http://127.0.0.1:8080?draft=1'],
+    ['[::1]', 'http://[::1]'],
+    ['[::1]:5173/index.html', 'http://[::1]:5173/index.html'],
+    // An explicit scheme always wins.
+    ['https://localhost:3000', 'https://localhost:3000'],
+    ['https://127.0.0.1', 'https://127.0.0.1'],
+    // Everything else keeps https or search.
+    ['example.com:8080/path', 'https://example.com:8080/path'],
+    ['192.168.1.10:3000', 'https://192.168.1.10:3000'],
+    ['localhost.example.com', 'https://localhost.example.com'],
+    ['127.0.0.1.example.com', 'https://127.0.0.1.example.com'],
+    ['http://example.com', 'http://example.com'],
+    ['localhost not working', 'https://duckduckgo.com/?q=localhost%20not%20working'],
+  ])('navigate opens %s as %s', async (typed, opened) => {
+    manager.createInstance('nav-local')
+    await manager.navigate('nav-local', typed)
+    expect((manager as any).instances.get('nav-local').pageView.webContents.loadURL).toHaveBeenLastCalledWith(opened)
   })
 
   it('navigate treats plain text as search query', async () => {
@@ -1075,6 +1238,7 @@ describe('BrowserPaneManager', () => {
         canGoBack: true,
         canGoForward: false,
         themeColor: '#123456',
+        language: 'en',
       },
     ])
   })
@@ -1106,8 +1270,55 @@ describe('BrowserPaneManager', () => {
         canGoBack: true,
         canGoForward: true,
         themeColor: '#654321',
+        language: 'en',
       },
     ])
+  })
+
+  it('sends a language change to open toolbars', async () => {
+    const i18n = setupI18n()
+    manager.registerToolbarIpc()
+    manager.createInstance('toolbar-language')
+    const { send } = (manager as any).instances.get('toolbar-language').toolbarView.webContents
+    send.mockClear()
+
+    try {
+      await i18n.changeLanguage('zh-Hans')
+      expect(send).toHaveBeenLastCalledWith('browser-toolbar:state-update', expect.objectContaining({ language: 'zh-Hans' }))
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
+  it('sends the language to an open blank page, but not to a website', async () => {
+    const i18n = setupI18n()
+    manager.registerToolbarIpc()
+    manager.createInstance('blank-language')
+    const page = (manager as any).instances.get('blank-language').pageView.webContents
+    const empty = page.loadFile.mock.calls.length
+      ? pathToFileURL(page.loadFile.mock.calls[0][0]).href
+      : page.loadURL.mock.calls[0][0]
+    const { executeJavaScript } = page.mainFrame
+
+    try {
+      await page.loadURL(empty)
+      page._emit('dom-ready')
+      expect(executeJavaScript).toHaveBeenLastCalledWith('window.setAppLanguage?.("en")')
+      await i18n.changeLanguage('zh-Hans')
+      expect(executeJavaScript).toHaveBeenLastCalledWith('window.setAppLanguage?.("zh-Hans")')
+
+      executeJavaScript.mockClear()
+      await page.loadURL('https://example.com/browser-empty-state.html')
+      page._emit('dom-ready')
+      await i18n.changeLanguage('de')
+      expect(executeJavaScript).not.toHaveBeenCalled()
+
+      // Electron throws when the page has crashed. The app must still change its language.
+      page.mainFrame = { get url() { throw new Error('Render frame was disposed before WebFrameMain could be accessed') } }
+      await i18n.changeLanguage('ja')
+    } finally {
+      await i18n.changeLanguage('en')
+    }
   })
 
   it('does not mark toolbar ready for about:blank did-finish-load', () => {
@@ -1479,6 +1690,17 @@ describe('BrowserPaneManager', () => {
       expect(instance.nativeOverlayView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 0, height: 0 })
     })
 
+    it('keeps human takeover active when the agent turn finishes', async () => {
+      const { attach, sync } = setupSidebar()
+      attach(31)
+      await sync(31, true, 'sess-takeover')
+      await manager.setHumanTakeover('sess-takeover', true)
+      await manager.clearVisualsForSession('sess-takeover')
+      expect(manager.isHumanTakeoverActive('sess-takeover')).toBe(true)
+      await manager.setHumanTakeover('sess-takeover', false)
+      expect(manager.isHumanTakeoverActive('sess-takeover')).toBe(false)
+    })
+
     it('setAgentControl ignores unbound sessions', () => {
       manager.createInstance('ac-7')
 
@@ -1498,6 +1720,340 @@ describe('BrowserPaneManager', () => {
       const instance = (manager as any).instances.get('ac-8')
       expect(instance.agentControl).toBeNull()
       expect(instance.nativeOverlayView.webContents.executeJavaScript).not.toHaveBeenCalled()
+    })
+  })
+
+  it('clears takeover through the handler when the owned webpage is destroyed', async () => {
+    const { attach, sync } = setupSidebar()
+    attach(32)
+    await sync(32, true, 'sess-close-takeover')
+    const changes: Array<{ sessionId: string; active: boolean; options?: { resume?: boolean } }> = []
+    manager.setHumanTakeoverHandler((sessionId, active, options) => {
+      changes.push({ sessionId, active, options })
+    })
+    await manager.setHumanTakeover('sess-close-takeover', true)
+    manager.destroyInstance('sidebar-32')
+    expect(changes).toEqual([
+      { sessionId: 'sess-close-takeover', active: true, options: undefined },
+      { sessionId: 'sess-close-takeover', active: false, options: { resume: false } },
+    ])
+    expect(manager.isHumanTakeoverActive('sess-close-takeover')).toBe(false)
+    attach(33)
+    await sync(33, true, 'sess-close-takeover')
+    await manager.setHumanTakeover('sess-close-takeover', true)
+    expect(manager.isHumanTakeoverActive('sess-close-takeover')).toBe(true)
+    expect(changes.filter(change => change.active)).toHaveLength(2)
+  })
+
+  describe('separate window AI switched to', () => {
+    it('comes before the sidebar page and never requests one, until the turn lets go of it', async () => {
+      const states: Array<{ id: string }> = []
+      manager.onStateChange(info => states.push(info))
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', 'sess-own')
+      manager.setAgentControl('sess-own', {})
+      expect(manager.getOrCreateForSession('sess-own')).toBe('own-window')
+      expect(await manager.waitForSessionInstance('sess-own')).toBe('own-window')
+      expect(states.every(state => state.id === 'own-window')).toBe(true)
+
+      const { attach, sync } = setupSidebar()
+      attach(81)
+      await sync(81, true, 'sess-own')
+      expect(await manager.waitForSessionInstance('sess-own')).toBe('own-window')
+      manager.unbindAllForSession('sess-own')
+      expect(await manager.waitForSessionInstance('sess-own')).toBe('sidebar-81')
+    })
+
+    it('is given back by the end of the turn, because it has no button for that', async () => {
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', 'sess-own')
+      await manager.setHumanTakeover('sess-own', true, { awaitingUser: true })
+      expect(manager.isHumanTakeoverActive('sess-own')).toBe(true)
+      manager.unbindAllForSession('sess-own')
+      expect(manager.isHumanTakeoverActive('sess-own')).toBe(false)
+    })
+  })
+
+  describe('separate window closed while AI uses it', () => {
+    const sessionId = 'sess-closed'
+    const target = (opening = false) => manager.waitForSessionInstance(sessionId, { opening, timeoutMs: 20 })
+    const pages: string[] = []
+
+    beforeEach(() => {
+      pages.length = 0
+      manager.onStateChange(info => pages.push(info.id))
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', sessionId)
+    })
+    const closeAsUser = () => {
+      (manager.getInstance('own-window')!.window as any)._emit('closed')
+      pages.length = 0
+    }
+    /** What a turn does before each command that acts on a page. */
+    const startCommand = () => {
+      manager.getOrCreateForSession(sessionId)
+      manager.setAgentControl(sessionId, {})
+    }
+
+    it('tells every command so and opens no other page', async () => {
+      closeAsUser()
+      for (let i = 0; i < 3; i++) {
+        startCommand()
+        await expect(target()).rejects.toThrow('closed by the user')
+      }
+      expect(pages).toEqual([])
+    })
+
+    it('does not move on to a sidebar page the user has open', async () => {
+      const { attach, sync } = setupSidebar()
+      attach(82)
+      await sync(82, true, sessionId)
+      closeAsUser()
+      startCommand()
+      await expect(target()).rejects.toThrow('closed by the user')
+      expect(manager.getInstance('sidebar-82')!.agentControl).toBeNull()
+      expect(await target(true)).toBe('sidebar-82')
+      expect(await target()).toBe('sidebar-82')
+    })
+
+    it('opens the sidebar page only once AI knows', async () => {
+      closeAsUser()
+      await expect(target(true)).rejects.toThrow('closed by the user')
+      expect(pages).toEqual([])
+      const opened = target(true)
+      expect(pages).toEqual([`sidebar-pending-${sessionId}`])
+      const { attach, sync } = setupSidebar()
+      attach(83)
+      await sync(83, true, sessionId)
+      expect(await opened).toBe('sidebar-83')
+    })
+
+    it('is over when AI focuses another window or the turn ends', async () => {
+      closeAsUser()
+      await expect(target()).rejects.toThrow('closed by the user')
+      manager.unbindAllForSession(sessionId)
+      manager.createInstance('other-window')
+      manager.bindSession('other-window', sessionId)
+      expect(await target()).toBe('other-window')
+      manager.unbindAllForSession(sessionId)
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+    })
+
+    it('does not count windows AI has let go of, or a deleted session', async () => {
+      manager.unbindSession('own-window')
+      manager.destroyInstance('own-window')
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+
+      manager.createInstance('own-window')
+      manager.bindSession('own-window', sessionId)
+      manager.destroyForSession(sessionId)
+      pages.length = 0
+      startCommand()
+      expect(pages).toContain(`sidebar-pending-${sessionId}`)
+    })
+  })
+
+  it('keeps an address opened while the empty page of a new window was still loading', async () => {
+    for (const [errno, blank] of [[-3, false], [-6, true]] as const) {
+      const load = spyOn(manager as any, 'loadEmptyStatePage').mockRejectedValue(Object.assign(new Error('empty page'), { errno }))
+      const id = manager.createInstance()
+      await Bun.sleep(0)
+      load.mockRestore()
+      const { loadURL } = manager.getInstance(id)!.pageView.webContents as any
+      expect(loadURL.mock.calls.some((call: unknown[]) => call[0] === 'about:blank')).toBe(blank)
+    }
+  })
+
+  describe('navigate while another page is loading', () => {
+    async function overlap() {
+      const id = manager.createInstance(undefined, { skipEmptyState: true })
+      const page = manager.getInstance(id)!.pageView.webContents as any
+      page.isLoading.mockReturnValue(true)
+      page._emit('did-frame-navigate', 'https://old.test/', 200, 'OK', true, 1, 1)
+      let settled = false
+      const navigated = manager.navigate(id, 'https://new.test/').finally(() => { settled = true })
+      navigated.catch(() => {})
+      await Bun.sleep(0)
+      page._emit('did-start-navigation', 'https://new.test/', false, true)
+      page._emit('did-frame-finish-load', true, 1, 1)
+      await Bun.sleep(5)
+      return { page, navigated, settled: () => settled }
+    }
+
+    it('waits for the new address, not for the page that was still loading', async () => {
+      const { page, navigated, settled } = await overlap()
+      expect(settled()).toBe(false)
+      page._emit('did-frame-navigate', 'https://new.test/', 200, 'OK', true, 1, 2)
+      page._emit('did-frame-finish-load', true, 1, 2)
+      await navigated
+      expect(settled()).toBe(true)
+    })
+
+    it('still gives up after 30 seconds', async () => {
+      const real = globalThis.setTimeout
+      const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => real(fn, ms === 30_000 ? 20 : ms)) as typeof setTimeout)
+      try {
+        const { navigated } = await overlap()
+        await expect(navigated).rejects.toThrow('timed out after 30s')
+      } finally {
+        timers.mockRestore()
+      }
+    })
+  })
+
+  describe('Stop during a browser step', () => {
+    async function controlled() {
+      const sidebar = setupSidebar()
+      const page = sidebar.attach(91)
+      await sidebar.sync(91, true, 'sess-stop')
+      manager.setAgentControl('sess-stop', { displayName: 'Browser' })
+      const events = () => sidebar.host.webContents.send.mock.calls
+        .map((call: unknown[]) => call[2] as { type: string; active?: boolean; stopping?: boolean }).filter(event => event.type === 'control')
+      return { page, events, stop: new AbortController() }
+    }
+
+    it('ends waits, downloads and click navigation at once', async () => {
+      const { stop } = await controlled()
+      const steps = [
+        manager.waitFor('sidebar-91', { kind: 'url', value: 'never', timeoutMs: 20_000 }, stop.signal),
+        manager.getDownloads('sidebar-91', { action: 'wait', timeoutMs: 20_000 }, stop.signal),
+        manager.clickElement('sidebar-91', '@e1', { waitFor: 'navigation', timeoutMs: 20_000 }, stop.signal),
+      ]
+      const ended = Promise.allSettled(steps)
+      await Bun.sleep(20)
+      const stoppedAt = Date.now()
+      stop.abort()
+      expect((await ended).map(step => step.status === 'rejected' && step.reason.name)).toEqual(Array(3).fill('AbortError'))
+      expect(Date.now() - stoppedAt).toBeLessThan(1_000)
+    })
+
+    it('stops the load it started, and starts none afterwards', async () => {
+      const { page, stop } = await controlled()
+      const load = Promise.withResolvers<void>()
+      page.loadURL.mockImplementationOnce(() => load.promise)
+      page.stop.mockImplementationOnce(() => load.reject(new Error('stopped')))
+      const step = manager.navigate('sidebar-91', 'https://example.com', stop.signal)
+      await Bun.sleep(0)
+      stop.abort()
+      await expect(step).rejects.toThrow('stopped')
+      await expect(manager.navigate('sidebar-91', 'https://example.com', stop.signal)).rejects.toThrow('aborted')
+      expect(page.loadURL).toHaveBeenCalledTimes(1)
+    })
+
+    it('says that it is stopping, releases scripts held back by loading, and unlocks once the turn ends', async () => {
+      const { page, events } = await controlled()
+      page.isLoadingMainFrame.mockReturnValueOnce(true)
+      manager.markAgentControlStopping('sess-stop')
+      expect(page.stop).toHaveBeenCalledTimes(1)
+      expect(manager.listInstances()[0]).toMatchObject({ agentControlActive: true, agentControlStopping: true })
+      await manager.clearVisualsForSession('sess-stop')
+      expect(events()).toEqual([
+        { type: 'control', active: true },
+        { type: 'control', active: true, stopping: true },
+        { type: 'control', active: false },
+      ])
+    })
+
+    it('leaves a page alone that the user has taken over or that has finished loading', async () => {
+      const { page, events } = await controlled()
+      manager.markAgentControlStopping('sess-stop')
+      await manager.setHumanTakeover('sess-stop', true)
+      page.isLoadingMainFrame.mockReturnValue(true)
+      const sent = events().length
+      manager.markAgentControlStopping('sess-stop')
+      expect(page.stop).not.toHaveBeenCalled()
+      expect(events()).toHaveLength(sent)
+    })
+
+    it('says so in a separate window too', async () => {
+      manager.createInstance('stop-window')
+      manager.bindSession('stop-window', 'sess-stop-window')
+      await Promise.resolve()
+      manager.setAgentControl('sess-stop-window', { displayName: 'Browser' })
+      manager.markAgentControlStopping('sess-stop-window')
+      const overlay = (manager as any).instances.get('stop-window').nativeOverlayView.webContents
+      expect(String(overlay.executeJavaScript.mock.calls.at(-1)[0])).toContain('Stopping')
+    })
+  })
+
+  describe('return waiting for the interrupted command', () => {
+    async function returnWhileBusy(sessionId: string) {
+      const sidebar = setupSidebar()
+      const changes: Array<{ active: boolean; options?: { resume?: boolean } }> = []
+      manager.setHumanTakeoverHandler((_sessionId, active, options) => {
+        changes.push({ active, options })
+        if (!active && options?.resume !== false) manager.setTakeoverReturnPending(sessionId, true)
+      })
+      sidebar.attach(41)
+      sidebar.attach(42)
+      await sidebar.sync(41, true, sessionId)
+      await sidebar.sync(42, false, sessionId)
+      await manager.setHumanTakeover(sessionId, true)
+      await manager.setHumanTakeover(sessionId, false)
+      changes.length = 0
+      const pendingEvents = () => sidebar.host.webContents.send.mock.calls
+        .filter((call: unknown[]) => (call[2] as { type?: string })?.type === 'return-pending')
+        .map((call: unknown[]) => [call[1], (call[2] as { active: boolean }).active])
+      // Every mounted tab syncs in tab order, so the newly selected one may report first or last.
+      const switchTo = async (id: number) => {
+        for (const tab of [41, 42]) await sidebar.sync(tab, tab === id, sessionId)
+      }
+      return { changes, pendingEvents, switchTo, sync: sidebar.sync }
+    }
+
+    it('shows the wait only on the page the AI will continue on', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait')
+      expect(pendingEvents()).toEqual([[41, true]])
+      manager.setTakeoverReturnPending('sess-wait', false)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+    })
+
+    it('withdraws the return when that page closes, but not when another tab closes', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-close')
+      manager.destroyInstance('sidebar-42')
+      expect(changes).toEqual([])
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('follows a tab switch, and withdraws the return when the newly selected page closes', async () => {
+      const { changes, pendingEvents, switchTo, sync } = await returnWhileBusy('sess-wait-switch')
+      await switchTo(42)
+      expect(await manager.waitForSessionInstance('sess-wait-switch')).toBe('sidebar-42')
+      expect(pendingEvents()).toEqual([[41, true], [41, false], [42, true]])
+      // Closing a tab selects its neighbour, which can report before the closed page is destroyed.
+      await sync(41, true, 'sess-wait-switch')
+      manager.destroyInstance('sidebar-42')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('keeps the return when the page the user switched away from closes', async () => {
+      const { changes, pendingEvents, switchTo } = await returnWhileBusy('sess-wait-background')
+      await switchTo(42)
+      await switchTo(41)
+      await switchTo(42)
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([])
+      expect(pendingEvents().at(-1)).toEqual([42, true])
+      expect(await manager.waitForSessionInstance('sess-wait-background')).toBe('sidebar-42')
+    })
+
+    it('also withdraws a return made after the turn has stopped and unbound the page', async () => {
+      const { changes } = await returnWhileBusy('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', false)
+      manager.unbindAllForSession('sess-wait-unbound')
+      manager.setTakeoverReturnPending('sess-wait-unbound', true)
+      manager.destroyInstance('sidebar-41')
+      expect(changes).toEqual([{ active: false, options: { resume: false } }])
+    })
+
+    it('ends the wait when the user takes over again', async () => {
+      const { pendingEvents } = await returnWhileBusy('sess-wait-again')
+      await manager.setHumanTakeover('sess-wait-again', true)
+      expect(pendingEvents()).toEqual([[41, true], [41, false]])
+      expect(manager.isHumanTakeoverActive('sess-wait-again')).toBe(true)
     })
   })
 

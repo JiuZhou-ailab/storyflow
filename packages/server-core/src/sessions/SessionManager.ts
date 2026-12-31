@@ -3,7 +3,7 @@
 // pos: Storyflow Product Host session boundary; Pi owns Agent turn execution
 
 import type { EventSink } from '@craft-agent/server-core/transport'
-import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput } from '@craft-agent/server-core/handlers'
+import type { ISessionManager, IBrowserPaneManager, ExecutePromptAutomationInput, HumanTakeoverChangeOptions } from '@craft-agent/server-core/handlers'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { join } from 'path'
 import { readFile, mkdir, rm } from 'fs/promises'
@@ -87,7 +87,7 @@ import type {
 } from '@craft-agent/shared/protocol'
 import { type Message, type StoredAttachment, type ToolDisplayMeta, type TurnMetrics, type TurnUsage, type TypedError } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, selectSpreadMessages, normalizePath } from '@craft-agent/shared/utils'
-import { getCurrentLanguageName } from '@craft-agent/shared/i18n'
+import { getCurrentLanguageName, setupI18n } from '@craft-agent/shared/i18n'
 import { buildNovelSelectionRewritePrompt, sanitizeNovelSelectionReplacement } from '@craft-agent/shared/writing'
 import { loadPiSkillCatalog } from '@craft-agent/shared/skills'
 import { getMiniModel } from '@craft-agent/shared/config'
@@ -117,6 +117,7 @@ import { getPiTurnAnchor, loadPiTurnAnchors, requireSdkForkBranchAnchor, savePiT
 import { resolveToolDisplayMeta } from './tool-display'
 export { consumePendingSdkFork } from './managed-session'
 import { SESSION_TURN_HARD_TIMEOUT_MS, TurnWatchdog, type TurnWatchdogTimeout } from './turn-watchdog'
+import { wireBrowserPaneTools } from './browser-pane-bridge'
 import { WorkspaceFreshness } from './workspace-freshness'
 import { isManagedAccessRefreshError } from '@craft-agent/shared/auth/managed-access'
 import {
@@ -142,6 +143,7 @@ import {
   getLastFinalOutputMessageId,
 } from './session-runtime'
 import { SessionBroadcaster } from './session-broadcaster'
+import { promptInputFrom, TurnActivityTracker } from './turn-activity'
 import { suggestNextMessage } from './next-message-suggestion'
 import { revokeShare } from './share-service'
 import { MessageEdits } from './message-edits'
@@ -323,6 +325,10 @@ export class SessionManager implements ISessionManager {
   }
   /** Outbound event delivery — sole owner of the EventSink and delta batching state. */
   private broadcaster = new SessionBroadcaster()
+  private turnActivity = new TurnActivityTracker((managed, activity) => {
+    if (this.sessions.get(managed.id) !== managed) return
+    this.sendEvent({ type: 'turn_activity', sessionId: managed.id, activity }, managed.workspace.id)
+  })
   private messageEdits = new MessageEdits({
     getSession: id => this.getMutableSession(id),
     persistSession: managed => this.persistSession(managed),
@@ -364,6 +370,7 @@ export class SessionManager implements ISessionManager {
     getSession: id => this.sessions.get(id),
     setSession: (id, managed) => this.sessions.set(id, managed),
     deleteSession: id => { this.sessions.delete(id) },
+    hasActiveOperations: id => this.agentLease.hasActiveOperations(id),
     hasExecuteGrant: (workspace, session) => this.permissionModePreferences.hasExecuteGrant(workspace, session),
     onQueuedRecovery: sessionId => this.processNextQueuedMessage(sessionId),
     prepareBootServices: async (skipFree) => {
@@ -534,6 +541,8 @@ export class SessionManager implements ISessionManager {
     const was = managed.isProcessing
     managed.isProcessing = processing
     this.clearStopTimer(managed)
+    if (processing) this.turnActivity.begin(managed)
+    else this.turnActivity.end(managed)
     if (!was && processing) {
       getSessionRuntimeHooks().onSessionStarted()
     } else if (was && !processing) {
@@ -614,6 +623,7 @@ export class SessionManager implements ISessionManager {
       errorCode: 'turn_timeout',
       errorTitle: '任务超时',
       errorCanRetry: true,
+      interruptReason: AbortReason.Timeout,
     }
 
     getSessionLog().warn('Turn watchdog timed out; forcing processing cleanup', {
@@ -624,7 +634,10 @@ export class SessionManager implements ISessionManager {
     })
 
     managed.messages.push(timeoutMessage)
+    managed.turnInterruptReason = AbortReason.Timeout
+    this.turnActivity.apply(managed, { type: 'stop_requested' })
     managed.agent?.forceAbort(AbortReason.Timeout)
+    this.stopBrowserSteps(managed)
     managed.drainingStop = true
     this.ensureStopDrainWaiter(managed, generation)
     this.sendEvent({
@@ -657,6 +670,14 @@ export class SessionManager implements ISessionManager {
   }
 
   private browserPaneManager: IBrowserPaneManager | null = null
+  /** Each take over or return stores a new object, so a waiting return can tell it was superseded. */
+  private browserTakeoverTurns = new Map<string, {
+    generation: number
+    interrupted: boolean
+    cancelled: boolean
+    /** Control was returned, but the continuation has not started yet. */
+    returning: boolean
+  }>()
 
   setEventSink(sink: EventSink): void {
     this.broadcaster.setEventSink(sink)
@@ -664,12 +685,125 @@ export class SessionManager implements ISessionManager {
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
     this.browserPaneManager = bpm
+    bpm.setHumanTakeoverHandler((sessionId, active, options) => this.handleBrowserHumanTakeover(sessionId, active, options))
     bpm.setUploadDirsResolver((sessionId) => {
       const managed = this.sessions.get(sessionId)
       if (!managed || managed.permissionMode === 'safe') return []
       return getWorkspaceAllowedDirs(managed.workspace.id)
     })
     bpm.setSessionPathResolver((sessionId) => this.getSessionPath(sessionId))
+  }
+
+  private async handleBrowserHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+    const i18n = setupI18n()
+    const notify = (key: string, level: 'info' | 'warning'): void => {
+      this.sendEvent({ type: 'info', sessionId, message: i18n.t(key), level }, managed.workspace.id)
+    }
+    const takeover = this.browserTakeoverTurns.get(sessionId)
+
+    if (active) {
+      const sameTurn = takeover?.generation === managed.processingGeneration
+      // A record left by an earlier turn does not cover this one: separate windows cannot give control back.
+      if (sameTurn && !takeover.returning) return
+      if (sameTurn) {
+        // Taken back before the return took effect: the same turn is still owed one continuation.
+        this.browserTakeoverTurns.set(sessionId, { ...takeover, returning: false })
+      } else {
+        // A turn the user already stopped is not interrupted by the takeover and must stay stopped.
+        const interrupted = managed.isProcessing && !managed.stopRequested && !managed.drainingStop
+        this.browserTakeoverTurns.set(sessionId, {
+          generation: managed.processingGeneration,
+          interrupted,
+          cancelled: false,
+          returning: false,
+        })
+        if (interrupted) {
+          managed.agent?.interruptForHandoff(AbortReason.AuthRequest)
+        }
+      }
+      notify(options?.awaitingUser ? 'browser.awaitingUser' : 'browser.humanTakeoverActive', 'info')
+      return
+    }
+
+    if (!takeover) return
+    if (options?.resume === false) {
+      this.browserTakeoverTurns.delete(sessionId)
+      if (takeover.interrupted && !takeover.cancelled) notify('browser.returnPageClosed', 'warning')
+      return
+    }
+    if (takeover.returning) return
+    if (!takeover.interrupted || takeover.cancelled) {
+      this.browserTakeoverTurns.delete(sessionId)
+      return
+    }
+
+    // Keep the record until the continuation starts: a new message, Stop, another
+    // takeover or a closed page must still be able to withdraw this return.
+    const pending = { ...takeover, returning: true }
+    this.browserTakeoverTurns.set(sessionId, pending)
+    const isPending = () => this.sessions.get(sessionId) === managed
+      && this.browserTakeoverTurns.get(sessionId) === pending
+      && !pending.cancelled
+    let started = false
+    // Stays on until the continuation starts, so closing the page is reported the whole time.
+    this.browserPaneManager?.setTakeoverReturnPending(sessionId, true)
+    try {
+      if (managed.isProcessing && managed.processingGeneration === pending.generation) {
+        // Pi may need 10+ seconds to stop a running command, and the turn only ends once
+        // Host cleanup finishes after that. waitForNativeTurn() alone resolves too early.
+        this.ensureStopDrainWaiter(managed, pending.generation)
+        notify('browser.returnPending', 'info')
+        await this.waitForStopDrain(managed)
+      }
+      // A queued message, a stop or a newer turn already decides what this conversation does next.
+      const newerTurnRunning = managed.isProcessing && managed.processingGeneration !== pending.generation
+      if (!isPending() || managed.stopRequested || managed.messageQueue.length > 0 || newerTurnRunning
+        || this.shuttingDown || managed.runtimeState === 'deleting') return
+      if (managed.isProcessing || managed.processingGeneration !== pending.generation) {
+        throw new Error('The interrupted turn is no longer the latest one')
+      }
+      await this.sendMessage(
+        sessionId,
+        i18n.t('browser.continueAfterTakeover'),
+        [],
+        [],
+        {
+          hideUserMessage: true,
+          oneTimeContext: i18n.t('browser.takeoverSafetyContext'),
+        },
+        undefined,
+        () => {
+          // Runs in the same tick that starts the turn, so nothing can withdraw the return after this
+          // check. It cannot be queued behind another turn: a user send admitted first has already
+          // withdrawn it above, and nothing else sends hidden messages.
+          if (!isPending()) throw new Error('Browser return was withdrawn')
+          started = true
+          this.browserTakeoverTurns.delete(sessionId)
+          this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
+        },
+      )
+    } catch (error) {
+      if (started) throw error
+      if (!isPending()) return
+      getSessionLog().error(`Could not continue session ${sessionId} after browser takeover:`, error)
+      notify('browser.returnFailed', 'warning')
+    } finally {
+      // A newer takeover or return owns the state once it has replaced this record.
+      if (this.browserTakeoverTurns.get(sessionId) === pending) {
+        this.browserTakeoverTurns.delete(sessionId)
+        this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
+      }
+    }
+  }
+
+  /** The user chose another next step, so returning browser control must not continue the old turn. */
+  private cancelBrowserContinuation(sessionId: string): void {
+    const takeover = this.browserTakeoverTurns.get(sessionId)
+    if (!takeover) return
+    takeover.cancelled = true
+    if (takeover.returning) this.browserPaneManager?.setTakeoverReturnPending(sessionId, false)
   }
 
   /** Returns a strictly increasing timestamp (ms). When Date.now() collides with
@@ -1065,7 +1199,7 @@ export class SessionManager implements ISessionManager {
 
   /**
    * Manually notify the ConfigWatcher of a file change.
-   * Workaround for Bun's fs.watch on Linux not detecting atomic renames.
+   * Workaround for Bun's fs.watch not detecting atomic renames (Linux; macOS on Bun 1.3.14).
    */
   notifyConfigFileChange(workspaceRootPath: string, relativePath: string): void {
     const watcher = this.configWatchers.get(workspaceRootPath)
@@ -1278,14 +1412,33 @@ export class SessionManager implements ISessionManager {
   }
 
   private attachTurnMetrics(managed: ManagedSession, message: Message, usage?: TurnUsage): TurnMetrics {
+    const modelCalls = managed.turnAgent?.getCurrentTurnModelCalls?.()
     const metrics: TurnMetrics = {
       durationMs: Math.max(0, Date.now() - (managed.turnStartedAt ?? message.timestamp)),
       ...(usage && { usage }),
+      ...(modelCalls?.length ? { modelCalls } : {}),
     }
     message.turnMetrics = metrics
     managed.pendingTurnMetrics ??= new Map()
     managed.pendingTurnMetrics.set(message.id, metrics)
     return metrics
+  }
+
+  /** Keep the measurements and stop reason of a turn that settled without a final reply. */
+  private recordUnfinishedTurn(managed: ManagedSession): void {
+    const startedAt = managed.turnStartedAt
+    if (startedAt === undefined) return
+    const messages = managed.messages.filter(message =>
+      message.timestamp >= startedAt && message.role !== 'user' && message.role !== 'status')
+    const last = messages.at(-1)
+    if (!last) return
+    // Sending a queued message now stops the turn without a notice of its own.
+    if (managed.turnInterruptReason && !messages.some(message => message.interruptReason)) {
+      last.interruptReason = managed.turnInterruptReason
+    }
+    if (messages.some(message => message.turnMetrics)) return
+    const target = messages.findLast(message => message.role === 'error' || message.interruptReason) ?? last
+    this.attachTurnMetrics(managed, target, managed.turnAgent?.getCurrentTurnUsage?.())
   }
 
   private async handlePlanSubmitted(managed: ManagedSession, planPath: string): Promise<void> {
@@ -1490,6 +1643,7 @@ export class SessionManager implements ISessionManager {
     for (const managed of sessions) {
       try {
         this.broadcaster.clearSessionDeltas(managed.id)
+        this.browserTakeoverTurns.delete(managed.id)
         this.clearAdminRememberApprovalsForSession(managed.id)
         this.clearPendingPermissionRequestsForSession(managed.id)
         this.cancelPendingUserQuestionsForSession(managed.id)
@@ -3304,6 +3458,7 @@ export class SessionManager implements ISessionManager {
     }
 
     this.broadcaster.clearSessionDeltas(sessionId)
+    this.browserTakeoverTurns.delete(sessionId)
     this.clearAdminRememberApprovalsForSession(sessionId)
     this.clearPendingPermissionRequestsForSession(sessionId)
     this.cancelPendingUserQuestionsForSession(sessionId)
@@ -3426,6 +3581,7 @@ export class SessionManager implements ISessionManager {
     if (!managed) {
       throw new Error(`Session ${sessionId} not found`)
     }
+    if (!options?.hideUserMessage) this.cancelBrowserContinuation(sessionId)
 
     const acceptSpan = perf.span('session.sendMessage.accept', {
       sessionId,
@@ -3712,6 +3868,8 @@ export class SessionManager implements ISessionManager {
     // This prevents the finally block from clobbering state when a follow-up message arrives.
     managed.awaitingPlanDecision = false
     managed.drainingStop = false
+    managed.turnStop = new AbortController()
+    wireBrowserPaneTools(this.browserPaneManager, managed)
     const myGeneration = managed.processingGeneration
     this.queuedReplays.delete(managed)
     const previousTurn = this.turnDrains.get(managed)
@@ -3933,6 +4091,7 @@ export class SessionManager implements ISessionManager {
           : ([...managed.messages].reverse().find(entry => entry.role !== 'status')?.id ?? null),
         ...(userMessage ? { draftText: message } : {}),
       }
+      managed.turnAgent = agent
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, {
         oneTimeContext: [interruptionContext, options?.oneTimeContext, workspaceBrief]
           .map(context => context?.trim())
@@ -3946,7 +4105,7 @@ export class SessionManager implements ISessionManager {
 
       let hasMarkedFirstAgentEvent = false
       for await (const event of chatIterator) {
-        if (!hasMarkedFirstAgentEvent) {
+        if (!hasMarkedFirstAgentEvent && event.type !== 'activity') {
           sendSpan.mark('agent.first_event')
           hasMarkedFirstAgentEvent = true
         }
@@ -3958,8 +4117,8 @@ export class SessionManager implements ISessionManager {
           getSessionLog().info('Dropping stale agent event after newer generation started', { sessionId, eventType: event.type })
           break
         }
-        // Log events (skip noisy text_delta)
-        if (event.type !== 'text_delta') {
+        // Log events (skip noisy text_delta and activity)
+        if (event.type !== 'text_delta' && event.type !== 'activity') {
           if (event.type === 'tool_start') {
             getSessionLog().info(`tool_start: ${event.toolName} (${event.toolUseId})`)
           } else if (event.type === 'tool_result') {
@@ -4159,6 +4318,8 @@ export class SessionManager implements ISessionManager {
 
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    // A continuation being admitted is not processing yet, but Stop must still withdraw it.
+    if (managed?.isProcessing || this.browserTakeoverTurns.get(sessionId)?.returning) this.cancelBrowserContinuation(sessionId)
     if (!managed || (!managed.isProcessing && !this.failedQueueStops.has(managed))) return
     const generation = managed.processingGeneration
     let publication: Promise<void> | undefined
@@ -4175,7 +4336,7 @@ export class SessionManager implements ISessionManager {
     const stopPublication = Promise.withResolvers<void>()
     this.queuedMessagePublications.set(managed, stopPublication.promise)
     try {
-      if (!failedStop) this.requestTurnStop(managed, generation)
+      if (!failedStop) this.requestTurnStop(managed, generation, silent ? AbortReason.Redirect : AbortReason.UserStop)
       await this.commitStop(managed, failedStop?.silent ?? silent)
     } finally {
       this.queuedMessagePublications.delete(managed)
@@ -4215,6 +4376,7 @@ export class SessionManager implements ISessionManager {
       role: 'info',
       content: 'Response interrupted',
       timestamp: this.monotonic(),
+      interruptReason: AbortReason.UserStop,
     }
     const cancelCompaction = !silent && managed.pendingPlanExecution?.awaitingCompaction
     if (cancelCompaction) clearPendingPlanExecution(managed)
@@ -4265,13 +4427,16 @@ export class SessionManager implements ISessionManager {
     }
   }
 
-  private requestTurnStop(managed: ManagedSession, generation: number): void {
+  private requestTurnStop(managed: ManagedSession, generation: number, reason: AbortReason): void {
     const sessionId = managed.id
     // Abort immediately, then let the generator drain its remaining events.
     managed.stopRequested = true
     managed.wasInterrupted = true
+    managed.turnInterruptReason = reason
     this.ensureStopDrainWaiter(managed, generation)
-    managed.agent?.forceAbort(AbortReason.UserStop)
+    this.turnActivity.apply(managed, { type: 'stop_requested' })
+    managed.agent?.forceAbort(reason)
+    this.stopBrowserSteps(managed)
     this.cancelPendingUserQuestionsForSession(sessionId)
 
     // Safety timeout: if event loop doesn't complete within 5 seconds, force cleanup
@@ -4290,6 +4455,16 @@ export class SessionManager implements ISessionManager {
 
     // NOTE: We don't clear isProcessing or send complete event here anymore.
     // The event loop will drain remaining events and call onProcessingStopped when done.
+  }
+
+  /**
+   * Pi settles only after its running tool returns, so end the browser step as well. Call this after the
+   * abort is sent: the step's result must not reach Pi first and start another model call.
+   * A step that cannot be taken back still holds the turn, and the page says that it is stopping.
+   */
+  private stopBrowserSteps(managed: ManagedSession): void {
+    managed.turnStop?.abort()
+    this.browserPaneManager?.markAgentControlStopping(managed.id)
   }
 
   async sendQueuedMessageNow(sessionId: string, messageId: string, desktopClient?: boolean): Promise<void> {
@@ -4324,12 +4499,15 @@ export class SessionManager implements ISessionManager {
 
       managed.stopRequested = true
       managed.wasInterrupted = true
+      managed.turnInterruptReason = AbortReason.Redirect
       const generation = managed.processingGeneration
       this.ensureStopDrainWaiter(managed, generation)
+      this.turnActivity.apply(managed, { type: 'stop_requested' })
 
       if (managed.agent) {
         managed.agent.forceAbort(AbortReason.Redirect)
       }
+      this.stopBrowserSteps(managed)
 
       this.sendEvent({
         type: 'interrupted',
@@ -4405,12 +4583,13 @@ export class SessionManager implements ISessionManager {
    *
    * @param sessionId - The session that stopped processing
    * @param reason - Why processing stopped ('complete' | 'interrupted' | 'error')
+   * @param completed - Whether the turn ended with a complete reply
    */
   private async onProcessingStopped(
     sessionId: string,
     reason: 'complete' | 'interrupted' | 'error' | 'timeout',
     generation: number,
-    suggestFollowUp = false,
+    completed = false,
   ): Promise<boolean | undefined> {
     const managed = this.sessions.get(sessionId)
     if (!managed || !managed.isProcessing || managed.processingGeneration !== generation
@@ -4437,7 +4616,6 @@ export class SessionManager implements ISessionManager {
 
       const turnStartFinalMessageId = managed.turnStartFinalMessageId
       managed.turnStartFinalMessageId = undefined
-      managed.turnStartedAt = undefined
 
       // Clear agent control overlay between turns. The session keeps browser
       // ownership (boundSessionId) — only the visual overlay is removed.
@@ -4490,6 +4668,11 @@ export class SessionManager implements ISessionManager {
           this.applyExternalSessionMetadata(managed, pendingHeader)
         }
         while ((publication = this.queuedMessagePublications.get(managed))) await publication
+        // Stop has published its notice by now, so the record can go on it. On Host
+        // exit the turn usually settles here, before shutdown() can write a notice.
+        if (completed) managed.turnInterruptReason = undefined
+        if (managed.turnInterruptReason === AbortReason.AppExit) this.commitShutdownTranscript(managed)
+        this.recordUnfinishedTurn(managed)
         if (!this.failedQueueStops.has(managed)) {
           this.persistSession(managed)
           await this.flushSession(sessionId)
@@ -4512,6 +4695,9 @@ export class SessionManager implements ISessionManager {
       wasStopped ||= managed.stopRequested
       managed.stopRequested = false
       managed.drainingStop = false
+      managed.turnStartedAt = undefined
+      managed.turnAgent = undefined
+      managed.turnInterruptReason = undefined
       this.setProcessing(managed, false)
       saved &&= !this.unsavedSessionSnapshots.has(managed)
       const failedStop = this.failedQueueStops.has(managed)
@@ -4548,7 +4734,7 @@ export class SessionManager implements ISessionManager {
           }),
         }, managed.workspace.id)
         managed.pendingTurnMetrics = undefined
-        if (saved && suggestFollowUp && !wasStopped && didReceiveNewFinalOutput && isViewing && !managed.hidden) {
+        if (saved && completed && !wasStopped && didReceiveNewFinalOutput && isViewing && !managed.hidden) {
           const reply = managed.messages.findLast(message => message.id === currentFinalMessageId)
           if (reply?.role === 'assistant' && reply.content.trim()) {
             void this.publishNextMessageSuggestion(managed, generation, reply.id)
@@ -4769,6 +4955,7 @@ export class SessionManager implements ISessionManager {
         this.permissionModePreferences.save(managed.workspace, managed, 'allow-all')
       }
       this.pendingPermissionRequests.delete(requestId)
+      this.turnActivity.apply(managed, { type: 'user_replied', requestId, startsTools: true })
 
       if (requestMeta?.type === 'admin_approval') {
         const brokerResult = this.privilegedExecutionBroker.resolveApproval(requestId, allowed, {
@@ -4875,6 +5062,11 @@ export class SessionManager implements ISessionManager {
     changedBy: 'user' | 'system' | 'restore' | 'automation' | 'unknown'
   } | null {
     return this.crudMetadata.getSessionPermissionModeState(sessionId)
+  }
+
+  async updateSessionLabel(sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange): Promise<void> {
+    await this.withSessionOperation(sessionId, undefined, () =>
+      this.crudMetadata.updateSessionLabel(sessionId, change))
   }
 
   /** Set labels for a session (delegates to SessionCrudMetadata). */
@@ -4996,6 +5188,7 @@ export class SessionManager implements ISessionManager {
   private async processEvent(managed: ManagedSession, event: AgentEvent, compactPlan?: ManagedSession['pendingPlanExecution']): Promise<void> {
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
+    this.turnActivity.apply(managed, event)
 
     switch (event.type) {
       case 'text_delta':
@@ -5157,7 +5350,8 @@ export class SessionManager implements ISessionManager {
           formattedToolInput,
         )
 
-        if (this.browserPaneManager && shouldActivateOverlay) {
+        // A tool start that arrives after Stop must not claim that AI is operating the page again.
+        if (this.browserPaneManager && shouldActivateOverlay && !managed.turnStop?.signal.aborted) {
           // Ensure first browser action in a turn gets an instance before overlay activation.
           this.browserPaneManager.getOrCreateForSession(sessionId)
 
@@ -5222,6 +5416,7 @@ export class SessionManager implements ISessionManager {
           existingToolMsg.toolResult = formattedResult
           existingToolMsg.toolStatus = inferredError ? 'error' : 'completed'
           existingToolMsg.isError = inferredError
+          if (event.durationMs !== undefined) existingToolMsg.toolDuration = event.durationMs
           // If message doesn't have parent set, use event's parentToolUseId
           if (!existingToolMsg.parentToolUseId && event.parentToolUseId) {
             existingToolMsg.parentToolUseId = event.parentToolUseId
@@ -5250,6 +5445,7 @@ export class SessionManager implements ISessionManager {
             toolUseId: event.toolUseId,
             toolResult: formattedResult,
             toolStatus: inferredError ? 'error' : 'completed',
+            toolDuration: event.durationMs,
             toolDisplayMeta: fallbackToolDisplayMeta,
             parentToolUseId,
             isError: inferredError,
@@ -5435,6 +5631,14 @@ export class SessionManager implements ISessionManager {
         this.recordTypedError(managed, typedError)
         break
 
+      case 'subagent_progress': {
+        // Kept in memory so a reloaded window shows the current step; messageToStored drops it.
+        const subagentMessage = managed.messages.find(m => m.toolUseId === event.toolUseId)
+        if (subagentMessage) subagentMessage.subagentProgress = event.progress
+        this.sendEvent({ ...event, sessionId }, workspaceId)
+        break
+      }
+
       case 'task_backgrounded':
       case 'task_progress':
         managed.activeBackgroundTasks ??= new Map()
@@ -5557,6 +5761,9 @@ export class SessionManager implements ISessionManager {
 
   private sendEvent(event: SessionEvent, workspaceId?: string): void {
     this.broadcaster.sendEvent(event, workspaceId)
+    const prompt = promptInputFrom(event)
+    const prompted = prompt && this.sessions.get(event.sessionId)
+    if (prompted) this.turnActivity.apply(prompted, prompt)
   }
 
   /**
@@ -5819,6 +6026,7 @@ export class SessionManager implements ISessionManager {
       managed.runtimeEpoch = epoch
       this.ensureStopDrainWaiter(managed, managed.processingGeneration)
       managed.stopRequested = true
+      if (managed.isProcessing) managed.turnInterruptReason ??= AbortReason.AppExit
     }
     const results = await Promise.allSettled([
       Promise.resolve().then(() => this.cleanup()),
@@ -5836,6 +6044,7 @@ export class SessionManager implements ISessionManager {
     }
     results.push(...await Promise.allSettled(shutdownSessions.map(async ({ managed, epoch }) => {
       if (this.sessions.get(managed.id) === managed && managed.runtimeState === 'invalidating' && managed.runtimeEpoch === epoch) {
+        if (this.commitShutdownTranscript(managed)) this.persistence.persistSession(managed)
         // Only persist writes deferred during this drain; leave untouched history on disk.
         this.persistence.enqueueInvalidationSnapshot(managed, true)
       }
@@ -5843,6 +6052,32 @@ export class SessionManager implements ISessionManager {
     await this.flushAllSessions()
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Host runtime cleanup incomplete')
+  }
+
+  /** Make an in-flight turn visible before the host exits. */
+  private commitShutdownTranscript(managed: ManagedSession): boolean {
+    if (!managed.isProcessing && !managed.streamingText) return false
+    if (managed.streamingText) {
+      managed.messages.push({
+        id: generateMessageId(),
+        role: 'assistant',
+        content: managed.streamingText,
+        timestamp: this.monotonic(),
+        isStreaming: false,
+        isPending: false,
+        isIntermediate: false,
+      })
+      managed.streamingText = ''
+    }
+    managed.messages.push({
+      id: generateMessageId(),
+      role: 'info',
+      content: 'Response interrupted',
+      timestamp: this.monotonic(),
+      interruptReason: AbortReason.AppExit,
+    })
+    this.recordUnfinishedTurn(managed)
+    return true
   }
 
   /**
@@ -5879,6 +6114,7 @@ export class SessionManager implements ISessionManager {
 
     // Clear all pending delta flush timers
     this.broadcaster.dispose()
+    this.turnActivity.dispose()
 
     // Clear pending credential resolvers (they won't be resolved, but prevents memory leak)
     this.pendingCredentialResolvers.clear()

@@ -56,6 +56,12 @@ describe('browser-tool-detection', () => {
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'hide' })).toBe(false)
     })
 
+    it('leaves windows and focus to the page they lead to, so no blank sidebar page opens', () => {
+      expect(shouldActivateBrowserOverlay('browser_tool', { command: 'windows' })).toBe(false)
+      expect(shouldActivateBrowserOverlay('browser_tool', { command: 'focus browser-1' })).toBe(false)
+      expect(shouldActivateBrowserOverlay('browser_tool', { command: 'focus browser-1; snapshot' })).toBe(false)
+    })
+
     it('does not activate when browser_tool command is missing', () => {
       expect(shouldActivateBrowserOverlay('browser_tool', {})).toBe(false)
       expect(shouldActivateBrowserOverlay('mcp__session__browser_tool', { command: '   ' })).toBe(false)

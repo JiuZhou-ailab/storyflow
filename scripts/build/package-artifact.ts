@@ -1,9 +1,9 @@
 // input: Native Electron application output, final archives, and reviewed byte budgets
-// output: Verified content inventories, archive hashes, size breakdowns and a failing release gate
+// output: Verified content inventories, binary architectures, archive hashes, size breakdowns and a failing release gate
 // pos: Final desktop artifact boundary before publishing; also supports explicit local measurement
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -118,6 +118,46 @@ export function inspectPackage(appPath: string, platform: Platform, arch: Arch) 
   return { bytes: files.reduce((sum, file) => sum + file.bytes, 0), components, files };
 }
 
+const MACH_O_CPU: Record<number, string> = { 0x0100000c: 'arm64', 0x01000007: 'x64' };
+
+function machOArchitectures(file: string): string[] | null {
+  const header = Buffer.alloc(1024);
+  const fd = openSync(file, 'r');
+  let length: number;
+  try { length = readSync(fd, header, 0, header.length, 0); } finally { closeSync(fd); }
+  if (length < 8) return null;
+  const name = (cpu: number) => MACH_O_CPU[cpu] ?? `cpu-0x${cpu.toString(16)}`;
+  const magic = header.readUInt32BE(0);
+  if (magic === 0xcffaedfe || magic === 0xcefaedfe) return [name(header.readUInt32LE(4))];
+  if (magic !== 0xcafebabe && magic !== 0xcafebabf) return null;
+  // Java class files share the universal magic; their version field is never this small.
+  const count = header.readUInt32BE(4);
+  if (count === 0 || count > 30) return null;
+  const size = magic === 0xcafebabf ? 32 : 20;
+  return Array.from({ length: count }, (_, index) => name(header.readUInt32BE(8 + index * size)));
+}
+
+// Paths and sizes cannot tell a cross-built package that picked up a host binary.
+// Read headers instead of running anything, so an Intel host can check an arm64 app.
+export function verifyMachOArchitectures(appPath: string, arch: Arch): string[] {
+  const binaries: string[] = [];
+  const wrong: string[] = [];
+  for (const { path, link } of inventory(appPath, false)) {
+    if (link) continue;
+    const architectures = machOArchitectures(join(appPath, path));
+    if (!architectures) continue;
+    binaries.push(path);
+    if (architectures.join() !== arch) wrong.push(`${path} (${architectures.join('+')})`);
+  }
+  if (wrong.length) throw new Error(`Wrong-architecture binary, expected ${arch}: ${wrong.join(', ')}`);
+  const app = 'Contents/Resources/app';
+  for (const path of ['Contents/MacOS/Storyflow', `${app}/vendor/bun/bun`, `${app}/dist/resources/pi-agent-server/pi-agent-server`,
+    `${app}/dist/resources/bin/darwin-${arch}/uv`, `${app}/node_modules/@vscode/ripgrep-binary/bin/rg`]) {
+    if (!binaries.includes(path)) throw new Error(`Not a Mach-O executable: ${path}`);
+  }
+  return binaries;
+}
+
 export function checkBudget(bytes: number, limit: number | null | undefined, label: string): void {
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`Invalid measured size: ${label}`);
   if (!Number.isSafeInteger(limit) || limit! <= 0) throw new Error(`Missing or unapproved byte budget: ${label}`);
@@ -200,8 +240,10 @@ async function main() {
   const artifacts: Awaited<ReturnType<typeof verifyArchive>>[] = [];
   const failures: string[] = [];
   let application: ReturnType<typeof inspectPackage> | null = null;
+  let machO: string[] | undefined;
   try {
     application = inspectPackage(appPath, platform, arch);
+    if (platform === 'darwin') machO = verifyMachOArchitectures(appPath, arch);
     for (const format of formats) artifacts.push(await verifyArchive(join(releaseDir, `Storyflow-${arch}.${format}`), appPath, platform, arch));
   } catch (error) {
     failures.push((error as Error).message);
@@ -224,12 +266,13 @@ async function main() {
     toolchain: { bun: process.versions.bun, node: execFileSync('node', ['--version'], { encoding: 'utf8' }).trim(), bundledBun: BUN_VERSION, uv: UV_VERSION,
       electronBuilder: JSON.parse(readFileSync(require.resolve('app-builder-lib/package.json'), 'utf8')).version,
       electron: JSON.parse(readFileSync(join(rootDir, 'node_modules/electron/package.json'), 'utf8')).version },
-    signature: application ? signatureStatus(appPath, platform) : 'not-checked', application, artifacts, contentVerified,
+    signature: application ? signatureStatus(appPath, platform) : 'not-checked', application, machO, artifacts, contentVerified,
     budgetStatus: values['measure-only'] || !contentVerified ? 'not-evaluated' : failures.length ? 'failed' : 'passed', failures,
   };
   const reportPath = join(releaseDir, `package-report-${platform}-${arch}.json`);
   mkdirSync(releaseDir, { recursive: true });
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
+  if (machO) console.log(`Mach-O architecture: ${machO.length} files, all ${arch}`);
   console.log(`Package content: ${contentVerified ? 'verified' : 'failed'}. Budget: ${report.budgetStatus}. Report: ${reportPath}`);
   if (failures.length) throw new Error(failures.join('\n'));
 }

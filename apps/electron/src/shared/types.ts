@@ -105,6 +105,20 @@ export interface FeedbackIssueResult {
   url: string
 }
 
+/** One file of a diagnostic bundle, as listed in the export preview and in manifest.json. */
+export interface DiagnosticBundleEntry {
+  name: 'manifest.json' | 'environment.json' | 'startup.jsonl' | 'diagnostics.jsonl' | 'session.jsonl' | 'session-outline.jsonl'
+  /** `excluded` means the user left it out; `missing` means this machine has no such data. */
+  status: 'included' | 'truncated' | 'excluded' | 'missing'
+  bytes: number
+  /** Oldest lines left out to respect the size limit. */
+  droppedLines?: number
+  /** Lines skipped because they were not valid records. */
+  invalidLines?: number
+}
+
+export type DiagnosticBundleExportResult = { saved: false } | { saved: true; diagnosticId: string }
+
 export interface CreateWorkspaceOptions {
   remoteServer?: CoreRemoteServerConnectionInput;
 }
@@ -385,6 +399,11 @@ export interface ElectronAPI {
   resendClientVerificationEmail(input: ClientAuthEmailVerificationInput): Promise<void>
   signInWithFeishuClient(): Promise<ClientAuthUser>
   submitFeedbackIssue(input: FeedbackIssueInput): Promise<FeedbackIssueResult>
+  /** Without a session ID only app-level records are covered. The preview assumes conversation text is included. */
+  previewDiagnosticBundle(sessionId?: string): Promise<DiagnosticBundleEntry[]>
+  /** Opens the native save dialog and writes a local ZIP; nothing is uploaded. */
+  exportDiagnosticBundle(input: { sessionId?: string; includeContent: boolean }): Promise<DiagnosticBundleExportResult>
+  revealDiagnosticBundle(diagnosticId: string): Promise<void>
   cancelFeishuSignInClient(): Promise<void>
   signOutClient(): Promise<void>
   requestClientWallet: RequestClientWallet
@@ -452,6 +471,8 @@ export interface ElectronAPI {
   readFile(path: string): Promise<string>
   writeFile(path: string, content: string): Promise<void>
   createFile(path: string, content: string): Promise<'created' | 'exists'>
+  /** Create a raster image. Refused unless the bytes are the format the extension names. */
+  createImage(path: string, data: Uint8Array): Promise<'created' | 'exists'>
   readTextDocument(target: TextDocumentTarget): Promise<TextDocumentSnapshot>
   saveTextDocument(request: TextDocumentSave): Promise<TextDocumentSaveResult>
   deleteFile(path: string): Promise<void>
@@ -733,6 +754,8 @@ export interface ElectronAPI {
   // Tools settings
   getBrowserToolEnabled(): Promise<boolean>
   setBrowserToolEnabled(enabled: boolean): Promise<void>
+  getBrowserDiagnosticsEnabled(): Promise<boolean>
+  setBrowserDiagnosticsEnabled(enabled: boolean): Promise<void>
 
   // Prompt caching & context
   getExtendedPromptCache(): Promise<boolean>

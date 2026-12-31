@@ -6,7 +6,7 @@ import * as React from 'react'
 import { useMemo, useEffect, useRef, useCallback, useState } from 'react'
 import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ToolDisplayMeta, AnnotationV1, TurnMetrics } from '@craft-agent/core'
+import type { ToolDisplayMeta, AnnotationV1, SubagentProgress, TurnMetrics } from '@craft-agent/core'
 import {
   isWindowsPath,
   normalizePath,
@@ -47,6 +47,7 @@ import { getDiffStats, getUnifiedDiffStats } from '../code-viewer'
 import { TurnCardActionsMenu } from './TurnCardActionsMenu'
 import { computeLastChildSet, groupActivitiesByParent, isActivityGroup, formatDuration, formatTokens, deriveTurnPhase, shouldShowThinkingIndicator, type ActivityGroup, type AssistantTurn } from './turn-utils'
 import { extractAnnotationSelectedText } from './follow-up-helpers'
+import { SubagentProgressLabel } from './subagent-progress'
 import {
   formatAnnotationFollowUpTooltipText,
   getAnnotationNoteText,
@@ -57,7 +58,6 @@ import {
   clamp,
   hasExistingTextRangeAnnotation,
   createSelectionPreviewAnnotation,
-  createTextSelectionAnnotation,
   getCanonicalText,
   resolveNodeOffset,
   type AnnotationOverlayRect,
@@ -82,6 +82,11 @@ import { useAnnotationInteractionController } from '../annotations/use-annotatio
 import { useAnnotationIslandPresentation } from '../annotations/use-annotation-island-presentation'
 import { useAnnotationIslandEvents } from '../annotations/use-annotation-island-events'
 import { useAnnotationCancelRestore } from '../annotations/use-annotation-cancel-restore'
+import {
+  useAnnotationSave,
+  type AddAnnotationHandler,
+  type UpdateAnnotationHandler,
+} from '../annotations/use-annotation-save'
 import { DocumentFormattedMarkdownOverlay } from '../overlay'
 import { AcceptPlanDropdown } from './AcceptPlanDropdown'
 import {
@@ -246,6 +251,7 @@ export interface ActivityItem {
   shellId?: string        // For background Bash shells
   elapsedSeconds?: number // Live progress updates
   isBackground?: boolean  // Flag for UI differentiation
+  subagentProgress?: SubagentProgress
 }
 
 export interface ResponseContent {
@@ -334,11 +340,11 @@ export interface TurnCardProps {
   /** Callback to branch the session from a specific message */
   onBranch?: (messageId: string, options?: { newPanel?: boolean }) => void
   /** Callback to add an annotation to a response message */
-  onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
+  onAddAnnotation?: AddAnnotationHandler
   /** Callback to remove a persisted annotation from a response message */
   onRemoveAnnotation?: (messageId: string, annotationId: string) => void
   /** Callback to update a persisted annotation */
-  onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
+  onUpdateAnnotation?: UpdateAnnotationHandler
   /** Input send key behavior used by follow-up editor */
   sendMessageKey?: 'enter' | 'cmd-enter'
   /** Callback when follow-up is saved via "Save & Send" action */
@@ -1074,6 +1080,9 @@ function ActivityRow({ activity, isTurnActive, onOpenDetails, isLastChild, sessi
             )}
           </span>
         )}
+        {activity.subagentProgress && activity.status === 'running' && isTurnActive && (
+          <SubagentProgressLabel progress={activity.subagentProgress} />
+        )}
         {/* Background task info (task/shell ID + elapsed time) */}
         {backgroundInfo && (
           <>
@@ -1326,11 +1335,11 @@ export interface ResponseCardProps {
   /** Callback to branch the session from this response */
   onBranch?: (options?: { newPanel?: boolean }) => void
   /** Callback to add annotation from selected text */
-  onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
+  onAddAnnotation?: AddAnnotationHandler
   /** Callback to remove persisted annotation */
   onRemoveAnnotation?: (messageId: string, annotationId: string) => void
   /** Callback to update persisted annotation */
-  onUpdateAnnotation?: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
+  onUpdateAnnotation?: UpdateAnnotationHandler
   /** Input send key behavior used by follow-up editor */
   sendMessageKey?: 'enter' | 'cmd-enter'
   /** Callback when follow-up is saved via "Save & Send" action */
@@ -1515,10 +1524,17 @@ export function ResponseCard({
     requestEdit,
     cancelFollowUp,
     closeAll,
-    markSubmitSuccess,
     markDeleteSuccess,
     consumeExternalOpenRequest,
   } = interaction
+  const { addAnnotation, saveFollowUp, isSaving } = useAnnotationSave({
+    messageId,
+    sessionId,
+    annotations,
+    interaction,
+    onAddAnnotation,
+    onUpdateAnnotation,
+  })
 
   const pendingSelection = interactionState.pendingSelection
   const selectionMenuView = interactionState.selectionMenuView
@@ -1749,113 +1765,19 @@ export function ResponseCard({
     requestEdit()
   }, [requestEdit])
 
-  const saveFollowUp = useCallback(async (note: string): Promise<{
-    messageId: string
-    annotationId: string
-    note: string
-    selectedText: string
-  } | null> => {
-    const normalizedNote = note.trim()
-
-    if (!messageId) return null
-
-    if (activeAnnotationDetail) {
-      if (!onUpdateAnnotation || !activeAnnotation) {
-        closeSelectionMenu()
-        return null
-      }
-
-      const existingOtherBodies = activeAnnotation.body.filter(body => body.type !== 'highlight' && body.type !== 'note')
-      const nextBody: AnnotationV1['body'] = [
-        { type: 'highlight' },
-        ...(normalizedNote.length > 0 ? [{ type: 'note', text: normalizedNote, format: 'plain' } as const] : []),
-        ...existingOtherBodies,
-      ]
-
-      const nextMeta = { ...(activeAnnotation.meta ?? {}) }
-      delete nextMeta.followUp
-
-      try {
-        await Promise.resolve(onUpdateAnnotation(messageId, activeAnnotationDetail.annotationId, {
-          body: nextBody,
-          intent: normalizedNote.length > 0 ? 'comment' : 'highlight',
-          updatedAt: Date.now(),
-          meta: normalizedNote.length > 0
-            ? {
-                ...nextMeta,
-                followUp: {
-                  text: normalizedNote,
-                  updatedAt: Date.now(),
-                },
-              }
-            : (Object.keys(nextMeta).length > 0 ? nextMeta : undefined),
-        }))
-      } catch {
-        return null
-      }
-
-      markSubmitSuccess()
-
-      if (normalizedNote.length === 0) return null
-
-      return {
-        messageId,
-        annotationId: activeAnnotationDetail.annotationId,
-        note: normalizedNote,
-        selectedText: extractAnnotationSelectedText(activeAnnotation, text),
-      }
-    }
-
-    if (!onAddAnnotation || !pendingSelection) return null
-
-    if (hasExistingTextRangeAnnotation(annotations, pendingSelection.start, pendingSelection.end)) {
-      closeSelectionMenu()
-      return null
-    }
-
-    const annotation = createTextSelectionAnnotation(messageId, pendingSelection, normalizedNote, sessionId ?? '')
-
-    try {
-      await Promise.resolve(onAddAnnotation(messageId, annotation))
-    } catch {
-      return null
-    }
-
-    markSubmitSuccess()
-    clearDomSelection()
-
-    if (normalizedNote.length === 0) return null
-
-    return {
-      messageId,
-      annotationId: annotation.id,
-      note: normalizedNote,
-      selectedText: pendingSelection.selectedText,
-    }
-  }, [
-    messageId,
-    activeAnnotationDetail,
-    activeAnnotation,
-    onUpdateAnnotation,
-    onAddAnnotation,
-    pendingSelection,
-    annotations,
-    closeSelectionMenu,
-    sessionId,
-    markSubmitSuccess,
-    text,
-  ])
-
   const handleSubmitFollowUp = useCallback((note: string) => {
     void saveFollowUp(note)
   }, [saveFollowUp])
 
   const handleSubmitAndSendFollowUp = useCallback((note: string) => {
-    void saveFollowUp(note).then((savedFollowUp) => {
-      if (!savedFollowUp) return
-      onSaveAndSendFollowUp?.(savedFollowUp)
+    const selectedText = activeAnnotation
+      ? extractAnnotationSelectedText(activeAnnotation, text)
+      : pendingSelection?.selectedText ?? ''
+    void saveFollowUp(note).then((saved) => {
+      if (!saved?.note || !messageId) return
+      onSaveAndSendFollowUp?.({ messageId, ...saved, selectedText })
     })
-  }, [saveFollowUp, onSaveAndSendFollowUp])
+  }, [activeAnnotation, text, pendingSelection, saveFollowUp, messageId, onSaveAndSendFollowUp])
 
   const handleCancelFollowUp = useAnnotationCancelRestore({
     contentRootRef: contentLayerRef,
@@ -2102,7 +2024,7 @@ export function ResponseCard({
               },
               style: { color: 'yellow' },
             }
-            onAddAnnotation(messageId, annotation)
+            void addAnnotation(annotation)
           }
         }
       }
@@ -2113,7 +2035,7 @@ export function ResponseCard({
 
     selectionStartedInContentRef.current = false
     showSelectionMenuFromCurrentSelection()
-  }, [canAnnotate, onAddAnnotation, messageId, annotations, showSelectionMenuFromCurrentSelection, closeSelectionMenu])
+  }, [addAnnotation, canAnnotate, onAddAnnotation, messageId, annotations, showSelectionMenuFromCurrentSelection, closeSelectionMenu])
 
   useEffect(() => {
     if (!canAnnotate || !onAddAnnotation || !messageId) return
@@ -2174,6 +2096,7 @@ export function ResponseCard({
       activeView={selectionMenuView}
       mode={followUpMode}
       draft={followUpDraft}
+      isSaving={isSaving}
       onDraftChange={setFollowUpDraft}
       onOpenFollowUp={handleOpenFollowUpView}
       onCancel={handleCancelFollowUp}

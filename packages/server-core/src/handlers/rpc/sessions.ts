@@ -65,24 +65,38 @@ export function cleanupSessionFileWatchForClient(clientId: string, consumerId?: 
   if (consumers.size === 0) clientSessionWatches.delete(clientId)
 }
 
-// Each directory is enumerated and sorted eagerly. Share the scan budget across
-// levels, counting non-hidden directories even when their children are empty.
+// Share the scan budget across levels, counting non-hidden directories even when their children are empty.
+// Each directory contributes a bounded prefix, sorted directory-first by name, instead of its full listing.
 async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTree> {
-  const { readdir, stat } = await import('fs/promises')
+  const { opendir, stat } = await import('fs/promises')
   let remaining = SESSION_FILE_TREE_MAX_ENTRIES
   let truncated = false
 
   async function scan(dirPath: string): Promise<SessionFile[]> {
-    const entries = await readdir(dirPath, { withFileTypes: true })
+    // Collect up to budget + 1 visible entries without charging them: how much of the prefix fits
+    // depends on earlier siblings' children, known only after sorting. The extra entry refills a
+    // slot whose entry vanishes before stat. The handle closes before recursion, so deep trees
+    // never hold one handle per level. Node's Dir reads in small batches; Bun 1.4's Dir loads the
+    // whole listing on first read, so on Bun only sorting and stat stay bounded until that changes.
+    const capacity = remaining + 1
+    const entries: import('fs').Dirent[] = []
+    let unread = false
+    for await (const entry of await opendir(dirPath)) {
+      if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
+      if (entries.length === capacity) {
+        unread = true
+        break
+      }
+      entries.push(entry)
+    }
+
     entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
     const files: SessionFile[] = []
     for (const entry of entries) {
-      if (entry.name === 'session.jsonl' || entry.name.startsWith('.')) continue
       if (remaining === 0) {
         truncated = true
         break
       }
-
       const path = join(dirPath, entry.name)
       remaining -= 1
       try {
@@ -94,11 +108,14 @@ async function scanSessionDirectory(sessionPath: string): Promise<SessionFileTre
           files.push({ name: entry.name, path, type: 'file', size, modifiedAt: mtimeMs })
         }
       } catch (error) {
-        // Only a child that vanished after readdir is skippable. Root failures propagate.
+        // Only a child that vanished after enumeration is skippable. Root failures propagate.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         remaining += 1
       }
     }
+    // Entries past the collected prefix are never read back. Several vanished siblings can leave
+    // budget unspent, but the listing is still incomplete, so it must not be reported as whole.
+    if (unread) truncated = true
     return files
   }
 
@@ -405,6 +422,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.updateWorkingDirectory(sessionId, command.dir)
       case 'setSources':
         return sessionManager.setSessionSources(sessionId, command.sourceSlugs)
+      case 'updateLabel':
+        return sessionManager.updateSessionLabel(sessionId, command.change)
       case 'setLabels':
         return sessionManager.setSessionLabels(sessionId, command.labels)
       case 'showInFinder': {

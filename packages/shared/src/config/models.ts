@@ -102,6 +102,14 @@ export type ModelThinkingLevelMap = Partial<Record<
 >>;
 
 /**
+ * Request-body dialect for toggling thinking on an OpenAI-compatible route.
+ * Pi only auto-detects it for DeepSeek's own provider/host, so relayed models must declare it;
+ * without it `off` sends nothing and the upstream default (possibly thinking) applies.
+ */
+export const MODEL_THINKING_FORMATS = ['deepseek'] as const;
+export type ModelThinkingFormat = typeof MODEL_THINKING_FORMATS[number];
+
+/**
  * Full model definition with capabilities and costs.
  * Used throughout the application for model selection and display.
  */
@@ -125,6 +133,8 @@ export interface ModelDefinition {
   supportsThinking?: boolean;
   /** Provider effort mapping; null marks a Pi level unsupported so it is clamped away. */
   thinkingLevelMap?: ModelThinkingLevelMap;
+  /** Thinking request dialect for openai-completions routes; absent means Pi's URL/provider detection. */
+  thinkingFormat?: ModelThinkingFormat;
   /** Explicit per-model image input capability hint, primarily for custom endpoints. */
   supportsImages?: boolean;
   /** Explicitly approved fallback contract; absence is unknown, never inferred from SDK defaults. */
@@ -139,7 +149,7 @@ export interface ModelDefinition {
 
 /** Connection model metadata shared by runtime creation and refresh. */
 export type CustomEndpointModelConfig = string | (Pick<ModelDefinition, 'id'> & Partial<Pick<
-  ModelDefinition, 'contextWindow' | 'supportsImages' | 'supportsThinking' | 'thinkingLevelMap' | 'fallbackCapabilities'
+  ModelDefinition, 'contextWindow' | 'supportsImages' | 'supportsThinking' | 'thinkingLevelMap' | 'thinkingFormat' | 'fallbackCapabilities'
 >>);
 
 // ============================================

@@ -6,6 +6,8 @@
  * Message types for conversations
  */
 
+import type { ActivitySignal } from './activity.ts';
+
 /**
  * Message roles for display (runtime)
  */
@@ -281,10 +283,59 @@ export interface TurnUsage {
   contextWindow?: number;
 }
 
-/** Durable measurements attached to the final assistant message for a turn. */
+/** Provider-reported tokens for one model call. `inputTokens` excludes cache reads and writes. */
+export interface ModelCallUsage {
+  inputTokens: number;
+  outputTokens: number;
+  /** Part of `outputTokens`; absent when the provider does not report it. */
+  reasoningTokens?: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+}
+
+/**
+ * Content-free record of one model call. Retries keep the call's ID and update
+ * the same record, so both timings start at the first attempt. A call cut off by
+ * process exit keeps its ID but has no `stopReason` or `durationMs`.
+ */
+export interface ModelCallRecord {
+  /** Same value as the `x-storyflow-model-call-id` request header. */
+  modelCallId: string;
+  /** Last attempt, counted from 0 like the `x-storyflow-attempt` request header. */
+  attempt: number;
+  model?: string;
+  stopReason?: string;
+  /** Absent when the call ended before the provider reported usage. */
+  usage?: ModelCallUsage;
+  /** Time to the first text, thinking or tool call; absent when nothing arrived. */
+  firstContentMs?: number;
+  durationMs?: number;
+}
+
+/**
+ * Durable measurements for one turn. Attached to its final assistant or plan
+ * message, or to its last error or interruption when it has no final reply.
+ */
 export interface TurnMetrics {
   durationMs: number;
   usage?: TurnUsage;
+  /** Main-session calls in order; subagent, `call_llm` and compaction calls are not included. */
+  modelCalls?: ModelCallRecord[];
+}
+
+/**
+ * Live state of a running Subagent Run. Runtime-only: never written to session.jsonl.
+ * Carries a start time instead of a duration, so a ticking clock is not mistaken for progress.
+ */
+export interface SubagentProgress {
+  /** 1-based step: one model reply plus the tools it calls. Provider retries keep the same step. */
+  step: number;
+  /** Longest-running tool; absent while waiting for the model. */
+  currentTool?: string;
+  /** Distinct files successfully changed by the write/edit tools. Files changed by bash are unknown. */
+  filesWritten: number;
+  /** Epoch milliseconds when the run left the concurrency queue and started. */
+  startedAt: number;
 }
 
 /**
@@ -303,6 +354,7 @@ export interface Message {
   toolInput?: Record<string, unknown>;
   toolResult?: string;
   toolStatus?: ToolStatus;
+  /** Tool execution time in milliseconds, as measured by Pi. */
   toolDuration?: number;
   toolIntent?: string;
   toolDisplayName?: string;
@@ -315,6 +367,8 @@ export interface Message {
   shellId?: string;         // For Bash with run_in_background
   elapsedSeconds?: number;  // Live progress updates
   isBackground?: boolean;   // Flag for UI differentiation
+  /** Runtime-only; dropped by messageToStored. */
+  subagentProgress?: SubagentProgress;
   // Stored attachments for user messages (persistent, no base64)
   attachments?: StoredAttachment[];
   // Content badges for inline display (sources, skills)
@@ -337,8 +391,10 @@ export interface Message {
   turnId?: string;
   // Whether this final assistant message has provider-native metadata required for safe branching
   canBranch?: boolean;
-  /** Elapsed time and provider-reported usage for the completed turn */
+  /** Elapsed time, provider-reported usage and model calls for the turn */
   turnMetrics?: TurnMetrics;
+  /** Why the turn stopped here. Values come from `AbortReason` in `@craft-agent/shared`. */
+  interruptReason?: string;
   // Status type for special status messages (e.g., compacting)
   statusType?: 'compacting' | 'compaction_complete';
   // Info level for info messages (determines icon/color)
@@ -398,6 +454,7 @@ export interface StoredMessage {
   toolInput?: Record<string, unknown>;
   toolResult?: string;
   toolStatus?: ToolStatus;
+  /** Tool execution time in milliseconds, as measured by Pi. */
   toolDuration?: number;
   toolIntent?: string;
   toolDisplayName?: string;
@@ -422,8 +479,10 @@ export interface StoredMessage {
   turnId?: string;
   // Whether this final assistant message has provider-native metadata required for safe branching
   canBranch?: boolean;
-  /** Elapsed time and provider-reported usage for the completed turn */
+  /** Elapsed time, provider-reported usage and model calls for the turn */
   turnMetrics?: TurnMetrics;
+  /** Why the turn stopped here. Values come from `AbortReason` in `@craft-agent/shared`. */
+  interruptReason?: string;
   // Status type for compaction messages (persisted for reload)
   statusType?: 'compacting' | 'compaction_complete';
   // Info level for info messages (persisted for reload)
@@ -591,13 +650,14 @@ export type AgentEventUsage = TurnUsage;
  * turnId: Correlation ID from the API's message.id, groups all events in an assistant turn
  */
 export type AgentEvent =
-  | { type: 'status'; message: string; statusType?: 'compacting' | 'retrying' }
+  | { type: 'status'; message: string; statusType?: 'compacting' }
+  | { type: 'activity'; signal: ActivitySignal }
   | { type: 'info'; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' }
   // Set isIntermediate only when the runtime knows the text is a process step before completion.
   | { type: 'text_delta'; text: string; turnId?: string; parentToolUseId?: string; isIntermediate?: true }
   | { type: 'text_complete'; text: string; model?: string; isIntermediate?: boolean; turnId?: string; parentToolUseId?: string; sdkTurnAnchor?: string }
   | { type: 'tool_start'; toolName: string; toolUseId: string; input: Record<string, unknown>; intent?: string; displayName?: string; turnId?: string; parentToolUseId?: string; toolDisplayMeta?: ToolDisplayMeta }
-  | { type: 'tool_result'; toolUseId: string; toolName?: string; result: string; isError: boolean; input?: Record<string, unknown>; turnId?: string; parentToolUseId?: string }
+  | { type: 'tool_result'; toolUseId: string; toolName?: string; result: string; isError: boolean; durationMs?: number; input?: Record<string, unknown>; turnId?: string; parentToolUseId?: string }
   | {
       type: 'permission_request';
       requestId: string;
@@ -620,6 +680,8 @@ export type AgentEvent =
   | { type: 'task_backgrounded'; toolUseId: string; taskId: string; intent?: string; turnId?: string }
   | { type: 'shell_backgrounded'; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
   | { type: 'task_progress'; toolUseId: string; elapsedSeconds: number; turnId?: string }
+  // Foreground subagent only. task_progress also registers background tasks, which blocks idle reclaim.
+  | { type: 'subagent_progress'; toolUseId: string; progress: SubagentProgress }
   | { type: 'task_completed'; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; shellId: string; turnId?: string }
   | { type: 'usage_update'; usage: { contextTokens: number; contextWindow?: number } }

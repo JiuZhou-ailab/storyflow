@@ -1,15 +1,34 @@
 // input: Source text, edit capability, line wrapping and an optional source Search Hit
 // output: Plain text input with a non-copyable line gutter and source selection
 // pos: File view only; content ownership and persistence belong to its caller
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { locateSourceSearch, type DocumentSearchTarget } from '@craft-agent/ui'
+import { locateSourceSearch, searchNotice, type DocumentSearchLocation, type DocumentSearchTarget } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 
-export function TextSource({ content, onChange, searchTarget, label, wrap = false }: {
+export type DocumentSearchRequest = DocumentSearchTarget & {
+  onResult: (result: DocumentSearchLocation, source?: string) => void
+}
+
+export function useSourceSearch(content: string, target?: DocumentSearchRequest | DocumentSearchTarget) {
+  return useMemo(() => target ? locateSourceSearch(content, target) : undefined, [content, target])
+}
+
+export { searchNotice } from '@craft-agent/ui'
+
+export type SourcePositions = Map<string, {
+  start: number
+  end: number
+  direction: HTMLTextAreaElement['selectionDirection']
+  scrollTop: number
+  scrollLeft: number
+}>
+
+export function TextSource({ positions, content, onChange, searchTarget, label, wrap = false }: {
+  positions?: SourcePositions
   content: string
   onChange?: (content: string) => void
-  searchTarget?: DocumentSearchTarget
+  searchTarget?: DocumentSearchRequest | DocumentSearchTarget
   label: string
   /** Wrap long lines. Meant for prose; code keeps its columns. */
   wrap?: boolean
@@ -17,13 +36,49 @@ export function TextSource({ content, onChange, searchTarget, label, wrap = fals
   const { t } = useTranslation()
   const input = useRef<HTMLTextAreaElement>(null)
   const gutter = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = input.current
+    if (!positions || !element) return
+    const saved = positions.get(label)
+    if (saved) {
+      element.setSelectionRange(saved.start, saved.end, saved.direction)
+      element.scrollTop = saved.scrollTop
+      element.scrollLeft = saved.scrollLeft
+      if (gutter.current) gutter.current.scrollTop = element.scrollTop
+    }
+    return () => {
+      positions.set(label, {
+        start: element.selectionStart,
+        end: element.selectionEnd,
+        direction: element.selectionDirection,
+        scrollTop: element.scrollTop,
+        scrollLeft: element.scrollLeft,
+      })
+    }
+  }, [positions, label])
+
   const lines = useMemo(() => content.split('\n'), [content])
-  const location = useMemo(() => searchTarget ? locateSourceSearch(content, searchTarget) : null, [content, searchTarget])
-  const locatedRequest = useRef<string | undefined>(undefined)
+  const location = useSourceSearch(content, searchTarget) ?? null
+  const handledRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!searchTarget || locatedRequest.current === searchTarget.requestId) return
-    if (!input.current || location?.from === undefined || location.to === undefined) return
-    locatedRequest.current = searchTarget.requestId
+    if (!searchTarget || handledRequest.current === searchTarget.requestId) return
+    if (searchTarget.result?.handled) return
+    if (searchTarget.result && (
+      searchTarget.result.status !== 'not-visible'
+      || (searchTarget.result.source !== undefined && searchTarget.result.source !== content)
+    )) {
+      // The result belongs to this view even when the edited source no longer
+      // matches the snapshot. Consume it now so a later edit cannot re-jump.
+      if (input.current) {
+        handledRequest.current = searchTarget.requestId
+        if ('onResult' in searchTarget) searchTarget.onResult({ ...searchTarget.result, handled: true }, searchTarget.result.source)
+      }
+      return
+    }
+    if (!input.current || !location) return
+    handledRequest.current = searchTarget.requestId
+    if ('onResult' in searchTarget) searchTarget.onResult({ ...location, handled: true }, content)
+    if (location.from === undefined || location.to === undefined) return
     input.current.focus()
     input.current.setSelectionRange(location.from, location.to)
     const before = content.slice(0, location.from).split('\n')
@@ -37,13 +92,14 @@ export function TextSource({ content, onChange, searchTarget, label, wrap = fals
     }
     input.current.scrollTop = Math.max(0, top - input.current.clientHeight / 2)
     if (gutter.current) gutter.current.scrollTop = input.current.scrollTop
-  }, [searchTarget?.requestId, location])
+  }, [content, location, searchTarget, wrap])
   // Wrapped rows have no fixed height, so the wrapping gutter lays the same text out
   // invisibly under the input: equal padding and scrollbars keep both in step.
   const gutterWidth = `calc(${String(lines.length).length}ch + 1.5rem)`
   const rowStyle = { paddingLeft: `calc(${gutterWidth} + 0.75rem)`, paddingRight: '0.75rem' }
-  return <div className="flex h-full min-h-0 flex-col" data-document-search-state={location?.status}>
-    {location && location.status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${location.status}`)}</div>}
+  const status = searchNotice(content, location ?? undefined, searchTarget?.result)
+  return <div className="flex h-full min-h-0 flex-col" data-document-search-state={status}>
+    {status && status !== 'located' && <div role="status" className="px-3 py-1 text-xs text-muted-foreground">{t(`globalSearch.location.${status}`)}</div>}
     <div className="relative flex min-h-0 flex-1 font-mono text-sm leading-6">
       {wrap ? <>
         <div aria-hidden="true" className="absolute inset-y-0 left-0 border-r border-border/40" style={{ width: gutterWidth }} />

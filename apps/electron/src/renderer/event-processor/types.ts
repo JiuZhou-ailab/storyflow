@@ -230,7 +230,7 @@ export interface StatusEvent {
   type: 'status'
   sessionId: string
   message: string
-  statusType?: 'compacting' | 'retrying'
+  statusType?: 'compacting'
   /** Timestamp from main process for consistent ordering */
   timestamp?: number
 }
@@ -367,6 +367,9 @@ export interface TaskProgressEvent {
   elapsedSeconds: number
   turnId?: string
 }
+
+/** Live step of a foreground subagent */
+export type SubagentProgressEvent = Extract<SessionEvent, { type: 'subagent_progress' }>
 
 /**
  * Task completed event - background task finished execution
@@ -519,6 +522,7 @@ export type AgentEvent =
   | TaskBackgroundedEvent
   | ShellBackgroundedEvent
   | TaskProgressEvent
+  | SubagentProgressEvent
   | TaskCompletedEvent
   | UserMessageEvent
   | MessageAnnotationsUpdatedEvent

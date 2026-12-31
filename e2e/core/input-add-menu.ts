@@ -1,6 +1,7 @@
 // input: Built Electron and an offline project containing one skill and one local source
 // output: Hover expansion, keyboard search, skill insertion and source-toggle assertions
 // pos: Desktop composer add-menu regression check without model calls
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -20,6 +21,7 @@ try {
   const sessionId = readdirSync(join(workspace.rootPath, '.craft-agent', 'sessions'))[0]!
   app = await launchApp(fixture)
   const live = app
+  const { t, literal } = await rendererLanguage(live)
   await waitFor(live, `document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/继续使用|Continue/.test(b.textContent))?.click()`)
   const source = await callOn<{ slug: string }>(live, `async function(id, path) {
@@ -47,12 +49,12 @@ try {
   await click(editor)
   await live.cdp.send('Input.insertText', {text:'保留中文草稿'},live.sid)
   await click(plus)
-  await waitFor(live, item('选择技能'))
-  await hover(item('选择技能'))
+  await waitFor(live, item(t('chat.chooseSkills')))
+  await hover(item(t('chat.chooseSkills')))
   const skill = `Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.includes('技能内容预览'))`
   await waitFor(live, skill, 5000, 'Skill list opens on hover without a click')
-  assert.ok(await evalOn(live, `(() => {const menu=document.querySelector('input[aria-label="选择技能"]').closest('[role="menu"]'); return Array.from(menu.querySelectorAll('[role="menuitem"]')).every(item=>item.scrollHeight<=item.clientHeight+1)})()`), 'Long skill descriptions must stay within their menu rows')
-  await click(`document.querySelector('input[aria-label="选择技能"]')`)
+  assert.ok(await evalOn(live, `(() => {const menu=document.querySelector('input[aria-label=${literal('chat.chooseSkills')}]').closest('[role="menu"]'); return Array.from(menu.querySelectorAll('[role="menuitem"]')).every(item=>item.scrollHeight<=item.clientHeight+1)})()`), 'Long skill descriptions must stay within their menu rows')
+  await click(`document.querySelector('input[aria-label=${literal('chat.chooseSkills')}]')`)
   await live.cdp.send('Input.insertText', {text:'悬停'},live.sid)
   await waitFor(live, `(${skill}) && document.querySelectorAll('[role="menuitem"]').length===4`, 5000, 'Skill search narrows the list')
   if (process.env.CRAFT_E2E_SCREENSHOTS) {
@@ -62,7 +64,7 @@ try {
   await click(skill)
   await waitFor(live, `${editor}.textContent.includes('悬停技能') && ${editor}.textContent.includes('保留中文草稿') && document.activeElement===${editor}`, 5000, 'Skill insertion preserves the draft and returns focus to the editor')
   await click(plus)
-  await hover(item('选择数据源'))
+  await hover(item(t('chat.chooseSources')))
   const sourceItem = `Array.from(document.querySelectorAll('[role="menuitemcheckbox"]')).find(e=>e.textContent.includes('悬停数据源'))`
   await waitFor(live, sourceItem, 5000, 'Source list opens on hover without a click')
   if (process.env.CRAFT_E2E_SCREENSHOTS) {
@@ -73,18 +75,18 @@ try {
   await waitFor(live, `(${sourceItem})?.getAttribute('aria-checked')==='true'`, 5000, 'Source toggles without closing the menu')
   const enabled = await callOn<string[]>(live, `async function(id) {return (await window.electronAPI.getSessionMessages(id)).enabledSourceSlugs}`, [sessionId])
   assert.ok(enabled.includes(source.slug))
-  await click(`document.querySelector('input[aria-label="选择数据源"]')`)
+  await click(`document.querySelector('input[aria-label=${literal('chat.chooseSources')}]')`)
   await live.cdp.send('Input.insertText', {text:'不存在的来源'},live.sid)
   await waitFor(live, `!(${sourceItem})`, 5000, 'Source search filters the list')
   await key('Escape')
   await waitFor(live, `!document.querySelector('[role="menu"]') && document.activeElement===${plus}`)
   await key('ArrowDown')
-  await waitFor(live, item('选择数据源'))
+  await waitFor(live, item(t('chat.chooseSources')))
   await key('End')
-  await waitFor(live, `document.activeElement===(${item('选择数据源')})`)
+  await waitFor(live, `document.activeElement===(${item(t('chat.chooseSources'))})`)
   await key('ArrowRight')
   await waitFor(live, sourceItem, 5000, 'Keyboard can reopen the submenu')
-  await click(`document.querySelector('input[aria-label="选择数据源"]')`)
+  await click(`document.querySelector('input[aria-label=${literal('chat.chooseSources')}]')`)
   await live.cdp.send('Input.insertText', {text:'悬停'},live.sid)
   await key('ArrowDown')
   await waitFor(live, `document.activeElement===(${sourceItem})`)

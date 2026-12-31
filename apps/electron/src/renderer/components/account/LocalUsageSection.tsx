@@ -37,33 +37,75 @@ const ACTIVITY_COLORS = {
 const ACTIVITY_CELL_SIZE = 9
 const ACTIVITY_CELL_GAP = 3
 const ACTIVITY_CELL_STEP = ACTIVITY_CELL_SIZE + ACTIVITY_CELL_GAP
-const usageSummaryLoads = new Map<string, Promise<LocalUsageSummary>>()
 
-function loadUsageSummary(
+interface ToolLoadStatus {
+  total: number
+  completed: number
+  failed: number
+}
+
+interface UsageSummaryLoad {
+  promise: Promise<LocalUsageSummary>
+  status: ToolLoadStatus
+  listeners: Set<(status: ToolLoadStatus) => void>
+}
+
+const usageSummaryLoads = new Map<string, UsageSummaryLoad>()
+
+export function loadUsageSummary(
   workspaceId: string,
   sessions: Array<Pick<Session, 'id' | 'tokenUsage'>>,
+  onProgress?: (status: ToolLoadStatus) => void,
 ): Promise<LocalUsageSummary> {
   const existing = usageSummaryLoads.get(workspaceId)
-  if (existing) return existing
+  if (existing) {
+    if (onProgress) {
+      existing.listeners.add(onProgress)
+      onProgress({ ...existing.status })
+    }
+    return existing.promise
+  }
 
+  const status: ToolLoadStatus = { total: sessions.length, completed: 0, failed: 0 }
+  const listeners = new Set<(nextStatus: ToolLoadStatus) => void>()
+  const notifyProgress = () => {
+    const snapshot = { ...status }
+    for (const listener of listeners) listener(snapshot)
+  }
   const load = (async () => {
     const toolMessages: Message[] = []
     for (const session of sessions) {
+      let failed = false
       try {
         const loaded = await window.electronAPI.getSessionMessages(session.id)
         toolMessages.push(...(loaded?.messages ?? []).filter(message => message.role === 'tool'))
       } catch (error) {
+        failed = true
         console.warn(`[LocalUsageSection] Failed to read tools for session ${session.id}:`, error)
       } finally {
         await window.electronAPI.releaseSessionMessages(session.id).catch(() => false)
+        status.completed += 1
+        if (failed) status.failed += 1
+        notifyProgress()
       }
     }
     return summarizeLocalUsage(sessions, toolMessages)
   })()
-  usageSummaryLoads.set(workspaceId, load)
+  const entry: UsageSummaryLoad = { promise: load, status, listeners }
+  usageSummaryLoads.set(workspaceId, entry)
+  if (onProgress) {
+    listeners.add(onProgress)
+    onProgress({ ...status })
+  }
   void load.then(
-    () => usageSummaryLoads.delete(workspaceId),
-    () => usageSummaryLoads.delete(workspaceId),
+    () => {
+      listeners.clear()
+      if (usageSummaryLoads.get(workspaceId) === entry) usageSummaryLoads.delete(workspaceId)
+    },
+    () => {
+      listeners.clear()
+      if (usageSummaryLoads.get(workspaceId) === entry) usageSummaryLoads.delete(workspaceId)
+    },
   )
   return load
 }
@@ -75,7 +117,9 @@ export function LocalUsageSection() {
     workspaceId: string
     summary?: LocalUsageSummary
     error?: true
+    toolLoad?: ToolLoadStatus
   } | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -85,11 +129,23 @@ export function LocalUsageSection() {
     void (async () => {
       try {
         const sessions: Array<Pick<Session, 'id' | 'tokenUsage'>> = await window.electronAPI.listSessionsByWorkspace(workspaceId)
-        if (!cancelled) setResult({ workspaceId, summary: summarizeLocalUsage(sessions) })
-
-        const summary = await loadUsageSummary(workspaceId, sessions)
         if (!cancelled) {
-          setResult({ workspaceId, summary })
+          setResult({
+            workspaceId,
+            summary: summarizeLocalUsage(sessions),
+            toolLoad: { total: sessions.length, completed: 0, failed: 0 },
+          })
+        }
+
+        const summary = await loadUsageSummary(workspaceId, sessions, status => {
+          if (cancelled) return
+          setResult(previous => previous?.workspaceId === workspaceId ? {
+            ...previous,
+            toolLoad: status,
+          } : previous)
+        })
+        if (!cancelled) {
+          setResult(previous => previous?.workspaceId === workspaceId ? { ...previous, summary } : previous)
         }
       } catch (error) {
         console.error('[LocalUsageSection] Failed to load workspace usage:', error)
@@ -100,7 +156,7 @@ export function LocalUsageSection() {
     return () => {
       cancelled = true
     }
-  }, [runtimeWorkspace])
+  }, [runtimeWorkspace, reloadNonce])
 
   const currentResult = result?.workspaceId === runtimeWorkspace?.id ? result : null
 
@@ -108,7 +164,14 @@ export function LocalUsageSection() {
     <SettingsCard divided={false}>
       <SettingsCardContent className="p-5">
         {currentResult?.summary ? (
-          <UsageContent summary={currentResult.summary} />
+          <UsageContent
+            summary={currentResult.summary}
+            toolLoad={currentResult.toolLoad}
+            onRetry={() => {
+              if (runtimeWorkspace) usageSummaryLoads.delete(runtimeWorkspace.id)
+              setReloadNonce(value => value + 1)
+            }}
+          />
         ) : !runtimeWorkspace || currentResult?.error ? (
           <p className="text-sm text-muted-foreground">{t('settings.app.localUsage.unavailable')}</p>
         ) : (
@@ -121,7 +184,15 @@ export function LocalUsageSection() {
   )
 }
 
-function UsageContent({ summary }: { summary: LocalUsageSummary }) {
+function UsageContent({
+  summary,
+  toolLoad,
+  onRetry,
+}: {
+  summary: LocalUsageSummary
+  toolLoad?: ToolLoadStatus
+  onRetry: () => void
+}) {
   const { t, i18n } = useTranslation()
   const [period, setPeriod] = useState<UsagePeriod>('day')
   const [hoveredPeriod, setHoveredPeriod] = useState<{
@@ -180,6 +251,25 @@ function UsageContent({ summary }: { summary: LocalUsageSummary }) {
   )
   return (
     <div className="space-y-8">
+      {toolLoad && toolLoad.completed < toolLoad.total ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t('settings.app.localUsage.toolsLoading', {
+            defaultValue: 'Reading tool calls {{completed}}/{{total}}…',
+            completed: toolLoad.completed,
+            total: toolLoad.total,
+          })}
+        </p>
+      ) : toolLoad && toolLoad.failed > 0 ? (
+        <div role="status" className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+          <span>{t('settings.app.localUsage.toolsPartial', {
+            defaultValue: '{{failed}} session(s) could not be read. Tool totals are incomplete.',
+            failed: toolLoad.failed,
+          })}</span>
+          <button type="button" className="shrink-0 underline underline-offset-2" onClick={onRetry}>
+            {t('settings.app.localUsage.retry', 'Retry')}
+          </button>
+        </div>
+      ) : null}
       <div className="grid grid-cols-2 overflow-hidden rounded-[16px] border border-border/70 sm:grid-cols-5 sm:divide-x sm:divide-border/70">
         <UsageMetric
           label={t('settings.app.localUsage.totalTokens')}

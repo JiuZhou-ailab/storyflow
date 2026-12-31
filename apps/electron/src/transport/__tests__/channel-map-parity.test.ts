@@ -37,6 +37,9 @@ type ApiToChannelMapKeys = Exclude<
   | 'resendClientVerificationEmail' // direct IPC to main process — Neon Auth email OTP resend
   | 'signInWithFeishuClient' // direct IPC to main process — Feishu OAuth login
   | 'submitFeedbackIssue' // direct IPC to main process — feedback endpoint/GitHub token stay out of renderer
+  | 'previewDiagnosticBundle' // direct IPC to main process — reads this machine's logs and transcript
+  | 'exportDiagnosticBundle' // direct IPC to main process — native save dialog and local ZIP
+  | 'revealDiagnosticBundle' // direct IPC to main process — reveals only a bundle it just saved
   | 'listMcpServersFromMarket' // direct IPC to main process — fixed-origin read-only registry request
   | 'listSkillsFromMarket' // direct IPC to main process — authenticated company catalog reads
   | 'getSkillDetailFromMarket' // direct IPC to main process — authenticated Skill detail reads

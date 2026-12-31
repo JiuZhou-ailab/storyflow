@@ -11,9 +11,9 @@ import {
   SystemMessage,
 } from '@craft-agent/ui'
 import { ExternalLink } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
 import { AuthRequestCard } from '@/components/chat/AuthRequestCard'
-import type { Message } from '../../../shared/types'
+import { ProcessingIndicator } from '@/components/app-shell/ProcessingIndicator'
+import type { Message, TurnActivity } from '../../../shared/types'
 
 // ============================================================================
 // Message Components - Demo components for playground preview
@@ -70,149 +70,72 @@ function CompactionDivider({ label = 'Conversation Compacted' }: { label?: strin
   )
 }
 
-/** Processing indicator with cycling messages and elapsed time */
-const PROCESSING_MESSAGES = [
-  'Thinking…',
-  'Pondering…',
-  'Contemplating…',
-  'Reasoning…',
-  'Processing…',
-  'Computing…',
-  'Considering…',
-  'Reflecting…',
-  'Deliberating…',
-  'Cogitating…',
-  'Ruminating…',
-  'Musing…',
-  'Working on it…',
-  'On it…',
-  'Crunching…',
-  'Brewing…',
-  'Connecting dots…',
-  'Mulling it over…',
-  'Deep in thought…',
-  'Hmm…',
-  'Let me see…',
-  'One moment…',
-  'Hold on…',
-  'Bear with me…',
-  'Just a sec…',
-  'Hang tight…',
-  'Getting there…',
-  'Almost…',
-  'Working…',
-  'Busy busy…',
-  'Whirring…',
-  'Churning…',
-  'Percolating…',
-  'Simmering…',
-  'Cooking…',
-  'Baking…',
-  'Stirring…',
-  'Spinning up…',
-  'Warming up…',
-  'Revving…',
-  'Buzzing…',
-  'Humming…',
-  'Ticking…',
-  'Clicking…',
-  'Whizzing…',
-  'Zooming…',
-  'Zipping…',
-  'Chugging…',
-  'Trucking…',
-  'Rolling…',
-]
+const SECOND = 1_000
 
-interface ProcessingIndicatorProps {
-  /** Animation cycle duration in milliseconds */
-  cycleMs?: number
-  /** Whether the elapsed counter should count automatically */
-  counting?: boolean
-  /** Initial elapsed time (only used if counting is false) */
-  elapsed?: number
+/** Each builds an activity whose current step has been running for `elapsedMs`. */
+const TURN_ACTIVITIES = {
+  waiting: (now, elapsedMs) => activityAt(now, elapsedMs),
+  connected: (now, elapsedMs) => activityAt(now, elapsedMs, { model: { phase: 'connected' } }),
+  thinking: (now, elapsedMs) => activityAt(now, elapsedMs, { model: { phase: 'thinking' } }),
+  responding: (now, elapsedMs) => activityAt(now, elapsedMs, { model: { phase: 'responding', hasOutput: true } }),
+  preparingWrite: (now, elapsedMs) =>
+    activityAt(now, elapsedMs, { model: { phase: 'preparing_tool', hasOutput: true, toolName: 'Write' } }),
+  command: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Bash'] }),
+  parallelTools: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Bash', 'Read', 'Grep'] }),
+  read: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Read'] }),
+  write: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['Write'] }),
+  callLlm: (now, elapsedMs) => activityAt(now, elapsedMs, { tools: ['call_llm'] }),
+  subagent: (now, elapsedMs) => {
+    const activity = activityAt(now, elapsedMs, { tools: ['subagent', 'subagent'] })
+    activity.tools[0]!.subtask = { step: 6, currentTool: 'Bash', filesWritten: 3 }
+    return activity
+  },
+  retryWaiting: now => ({
+    ...activityAt(now, 0),
+    retry: { attempt: 1, maxAttempts: 3, resumesAt: now + 5 * SECOND },
+  }),
+  retrying: (now, elapsedMs) => ({
+    ...activityAt(now, elapsedMs),
+    retry: { attempt: 1, maxAttempts: 3, resumesAt: now - elapsedMs },
+  }),
+  compacting: (now, elapsedMs) => ({ ...activityAt(now, elapsedMs), compactingSince: now - elapsedMs }),
+  awaitingUser: (now, elapsedMs) => ({ ...activityAt(now, elapsedMs), awaitingUserSince: now - elapsedMs }),
+  stopping: (now, elapsedMs) => ({ ...activityAt(now, elapsedMs), stoppingSince: now - elapsedMs }),
+} satisfies Record<string, (now: number, elapsedMs: number) => TurnActivity>
+
+function activityAt(
+  now: number,
+  elapsedMs: number,
+  { model, tools = [] }: { model?: Partial<TurnActivity['model']>; tools?: string[] } = {},
+): TurnActivity {
+  const startedAt = now - elapsedMs
+  return {
+    observedAt: now,
+    turnStartedAt: startedAt - 20 * SECOND,
+    silentSince: startedAt,
+    model: { phase: 'waiting', startedAt, hasOutput: false, ...model },
+    tools: tools.map((name, index) => ({ id: `${name}:${index}`, name, startedAt, lastOutputAt: startedAt })),
+  }
 }
 
-function ProcessingIndicator({ cycleMs = 10000, counting = true, elapsed: initialElapsed = 0 }: ProcessingIndicatorProps) {
-  const [elapsed, setElapsed] = React.useState(initialElapsed)
-  const [messageIndex, setMessageIndex] = React.useState(() =>
-    Math.floor(Math.random() * PROCESSING_MESSAGES.length)
+interface ProcessingIndicatorPreviewProps {
+  state?: keyof typeof TURN_ACTIVITIES | 'unreported'
+  elapsedSeconds?: number
+}
+
+function ProcessingIndicatorPreview({ state = 'waiting', elapsedSeconds = 8 }: ProcessingIndicatorPreviewProps) {
+  const [mountedAt] = React.useState(() => Date.now())
+  const elapsedMs = elapsedSeconds * SECOND
+  const activity = React.useMemo(
+    () => state === 'unreported' ? undefined : TURN_ACTIVITIES[state](mountedAt, elapsedMs),
+    [state, elapsedMs, mountedAt],
   )
-  const startTimeRef = React.useRef(Date.now())
-
-  // Update elapsed time every second (only if counting)
-  React.useEffect(() => {
-    if (!counting) return
-    const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startTimeRef.current) / 1000))
-    }, 1000)
-    return () => clearInterval(interval)
-  }, [counting])
-
-  // Cycle through messages based on cycleMs
-  React.useEffect(() => {
-    const interval = setInterval(() => {
-      setMessageIndex(prev => {
-        // Pick a random different message
-        let next = Math.floor(Math.random() * PROCESSING_MESSAGES.length)
-        while (next === prev && PROCESSING_MESSAGES.length > 1) {
-          next = Math.floor(Math.random() * PROCESSING_MESSAGES.length)
-        }
-        return next
-      })
-    }, cycleMs)
-    return () => clearInterval(interval)
-  }, [cycleMs])
-
-  const currentMessage = PROCESSING_MESSAGES[messageIndex]
-
-  const labelRef = React.useRef<HTMLSpanElement>(null)
-  const [labelWidth, setLabelWidth] = React.useState<number | 'auto'>('auto')
-
-  // Measure label width when message changes (not when counter changes)
-  React.useLayoutEffect(() => {
-    if (labelRef.current) {
-      setLabelWidth(labelRef.current.offsetWidth)
-    }
-  }, [currentMessage])
-
   return (
-    <div className="flex items-center gap-2 px-3 py-1 text-[13px] text-muted-foreground">
-      {/* Spinner */}
-      <div className="w-3 h-3 flex items-center justify-center shrink-0">
-        <Spinner className="text-[10px]" />
-      </div>
-      {/* Label container */}
-      <span className="inline-flex items-center h-5">
-        {/* Animated width container - only animates when label changes */}
-        <motion.span
-          className="relative inline-block h-5"
-          animate={{ width: labelWidth }}
-          transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-        >
-          {/* True crossfade for label only */}
-          <AnimatePresence initial={false}>
-            <motion.span
-              ref={labelRef}
-              key={currentMessage}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute left-0 top-0 h-5 flex items-center whitespace-nowrap"
-            >
-              {currentMessage}
-            </motion.span>
-          </AnimatePresence>
-        </motion.span>
-        {/* Counter - no animation, just updates instantly */}
-        {elapsed >= 1 && (
-          <span className="text-muted-foreground/60 ml-1 tabular-nums">
-            {elapsed}s
-          </span>
-        )}
-      </span>
-    </div>
+    <ProcessingIndicator
+      key={`${state}:${elapsedSeconds}`}
+      activity={activity}
+      turnStartedAt={mountedAt - elapsedMs}
+    />
   )
 }
 
@@ -280,7 +203,7 @@ function MessageGallery() {
       <section>
         <h2 className="text-lg font-semibold mb-4 text-foreground/80">Processing States</h2>
         <div className="bg-muted/20 rounded-lg ">
-          <ProcessingIndicator />
+          <ProcessingIndicatorPreview />
         </div>
       </section>
 
@@ -681,33 +604,41 @@ export const messagesComponents: ComponentEntry[] = [
     id: 'processing-indicator',
     name: 'ProcessingIndicator',
     category: 'Chat Messages',
-    description: 'Animated processing indicator with cycling messages and elapsed time counter',
-    component: ProcessingIndicator,
+    description: 'Current step of the running turn with its time and stall hint',
+    component: ProcessingIndicatorPreview,
     props: [
       {
-        name: 'cycleMs',
-        description: 'Message cycle interval in milliseconds',
-        control: { type: 'number', min: 1000, max: 30000, step: 1000 },
-        defaultValue: 10000,
+        name: 'state',
+        description: 'Execution state reported by the Host',
+        control: {
+          type: 'select',
+          options: ['unreported', ...Object.keys(TURN_ACTIVITIES)].map(value => ({ label: value, value })),
+        },
+        defaultValue: 'waiting',
       },
       {
-        name: 'counting',
-        description: 'Whether the elapsed counter auto-increments',
-        control: { type: 'boolean' },
-        defaultValue: true,
-      },
-      {
-        name: 'elapsed',
-        description: 'Initial elapsed time in seconds (only used when counting is false)',
-        control: { type: 'number', min: 0, max: 120, step: 1 },
-        defaultValue: 0,
+        name: 'elapsedSeconds',
+        description: 'How long the step has been running and silent',
+        control: { type: 'number', min: 0, max: 7200, step: 1 },
+        defaultValue: 8,
       },
     ],
     variants: [
-      { name: 'Default (10s cycle, counting)', props: { cycleMs: 10000, counting: true } },
-      { name: 'Fast Cycle (3s)', props: { cycleMs: 3000, counting: true } },
-      { name: 'Static at 5s', props: { cycleMs: 10000, counting: false, elapsed: 5 } },
-      { name: 'Static at 30s', props: { cycleMs: 10000, counting: false, elapsed: 30 } },
+      { name: 'Not reported yet', props: { state: 'unreported', elapsedSeconds: 2 } },
+      { name: 'Waiting for the model', props: { state: 'waiting', elapsedSeconds: 8 } },
+      { name: 'Slow response (30s)', props: { state: 'waiting', elapsedSeconds: 30 } },
+      { name: 'Very slow response (90s)', props: { state: 'connected', elapsedSeconds: 90 } },
+      { name: 'Thinking', props: { state: 'thinking', elapsedSeconds: 12 } },
+      { name: 'Output interrupted (60s)', props: { state: 'responding', elapsedSeconds: 60 } },
+      { name: 'Preparing a file', props: { state: 'preparingWrite', elapsedSeconds: 20 } },
+      { name: 'Parallel tools', props: { state: 'parallelTools', elapsedSeconds: 65 } },
+      { name: 'Silent command (5m)', props: { state: 'command', elapsedSeconds: 300 } },
+      { name: 'Parallel subtasks', props: { state: 'subagent', elapsedSeconds: 65 } },
+      { name: 'Silent subtask (5m)', props: { state: 'subagent', elapsedSeconds: 300 } },
+      { name: 'Retry countdown', props: { state: 'retryWaiting' } },
+      { name: 'Compacting', props: { state: 'compacting', elapsedSeconds: 15 } },
+      { name: 'Waiting for the user', props: { state: 'awaitingUser', elapsedSeconds: 40 } },
+      { name: 'Stopping', props: { state: 'stopping', elapsedSeconds: 2 } },
     ],
     mockData: () => ({}),
   },

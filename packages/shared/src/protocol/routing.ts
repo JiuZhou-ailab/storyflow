@@ -158,6 +158,8 @@ export const CHANNEL_ROUTING = {
 
   'tools:getBrowserToolEnabled': 'LOCAL_ONLY',
   'tools:setBrowserToolEnabled': 'LOCAL_ONLY',
+  'tools:getBrowserDiagnosticsEnabled': 'LOCAL_ONLY',
+  'tools:setBrowserDiagnosticsEnabled': 'LOCAL_ONLY',
 
   'browser-pane:create': 'LOCAL_ONLY',
   'browser-pane:destroy': 'LOCAL_ONLY',
@@ -258,6 +260,7 @@ export const CHANNEL_ROUTING = {
   'file:read': 'REMOTE_ELIGIBLE',
   'file:write': 'REMOTE_ELIGIBLE',
   'file:create': 'REMOTE_ELIGIBLE',
+  'file:createImage': 'REMOTE_ELIGIBLE',
   'file:delete': 'REMOTE_ELIGIBLE',
   'file:createDirectory': 'REMOTE_ELIGIBLE',
   'file:readDataUrl': 'REMOTE_ELIGIBLE',

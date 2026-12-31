@@ -1,11 +1,12 @@
 // Run after electron:build. Exercise AppShell, the real preload and main-process guest registry.
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { openFixtureProjectExpression } from '../perf/navigation'
+import { expandFixtureProjectExpression } from '../perf/navigation'
 import { evalOn, launchApp, waitFor, type LaunchedApp } from '../perf/launch'
 
 const fixture = mkdtempSync(join(tmpdir(), 'storyflow-sidebar-browser-'))
@@ -16,8 +17,9 @@ try {
   app = await launchApp(fixture)
   // Auto-attach also sees webview targets. Keep driving the original app renderer.
   const live = { ...app, sid: app.sid }
+  const { t } = await rendererLanguage(live)
   const click = async (selector: string) => {
-    const button = `document.querySelector('${selector}')`
+    const button = `document.querySelector(${JSON.stringify(selector)})`
     await waitFor(live, `${button} && !${button}.disabled`)
     await evalOn(live, `${button}.click()`)
   }
@@ -27,8 +29,8 @@ try {
   await resize(1280)
   await waitFor(live, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`)
   await evalOn(live, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => /继续使用|Continue/.test(b.textContent))?.click()`)
-  await waitFor(live, `document.querySelector('button[aria-label="展开右侧栏"], [data-panel-role="document"]')`)
-  await evalOn(live, `document.querySelector('button[aria-label="展开右侧栏"]')?.click()`)
+  await waitFor(live, `document.querySelector('button[data-testid="expand-right-workspace"], [data-panel-role="document"]')`)
+  await evalOn(live, `document.querySelector('button[data-testid="expand-right-workspace"]')?.click()`)
   await click('[data-capability="browser"]')
   const guest = 'document.querySelector("[data-capability-panel=browser] webview")'
   await waitFor(live, `${guest}?.getWebContentsId()`)
@@ -51,7 +53,7 @@ try {
   const sessionTarget = () => evalOn<string>(live, `${panes}.create({ bindToSessionId: ${JSON.stringify(sessionId)} })`)
   // This uses the same createForSession resolution as browser_tool.
   assert.equal(await sessionTarget(), instance)
-  await click('[data-capability-panel=browser] button[title="新标签页"]')
+  await click(`[data-capability-panel=browser] button[title=${JSON.stringify(t('browser.newTab'))}]`)
   await waitForVisibility(false)
   const second = await waitForTab(t => t.isVisible && t.id !== instance && t.boundSessionId === sessionId)
   assert.equal(await sessionTarget(), second.id)
@@ -61,14 +63,12 @@ try {
   await waitForVisibility(false)
   await evalOn(live, `${panes}.focus("${instance}")`)
   await waitForVisibility(true)
-  await click('[data-panel-role=right-workspace-header] button[aria-expanded=true]')
+  await click('[data-testid=collapse-right-workspace]')
   await waitForVisibility(false)
-  await click('button[aria-label="展开右侧栏"]')
+  await click('button[data-testid="expand-right-workspace"]')
   await waitForVisibility(true)
   const conversations = '[data-testid="activity-project-conversations"]'
-  if (!await evalOn(live, `document.querySelector('${conversations}') !== null`)) {
-    await evalOn(live, openFixtureProjectExpression('writing'))
-  }
+  await evalOn(live, expandFixtureProjectExpression('writing'))
   await click(`${conversations} [data-session-id]:not([data-session-id="${sessionId}"]) button`)
   await waitForVisibility(false)
   const other = await waitForTab(t => t.isVisible && !!t.boundSessionId && t.boundSessionId !== sessionId)

@@ -2,6 +2,7 @@
 // output: Enter submits a task, opens its bound conversation, receives a reply, and saves configuration
 // pos: Regression guard for the complete scheduled-task creation path without external model calls
 
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -48,6 +49,7 @@ const server = Bun.serve({
 
 async function submitFrom(workspaceId: string, message: string) {
   const app = live!
+  const { literal } = await rendererLanguage(app)
   await evalOn(app, `window.electronAPI.switchWorkspace(${JSON.stringify(workspaceId)})`)
   await evalOn(app, `(() => { const url = new URL(location.href); url.search = new URLSearchParams({workspaceId:${JSON.stringify(workspaceId)},ws:${JSON.stringify(workspaceId)},route:'automations/scheduled'}).toString(); location.href = url.href })()`)
   for (let i = 0; i < 100; i++) {
@@ -123,7 +125,7 @@ async function submitFrom(workspaceId: string, message: string) {
   assert.ok(layout.height <= layout.viewportHeight * 0.85 + 1)
   assert.equal(await evalOn(app, `document.querySelectorAll('[data-testid="scheduled-task-detail"] h2').length > 0`), true)
   assert.equal(await evalOn(app, `document.querySelectorAll('[data-testid="automation-detail-header"] h2').length`), 1)
-  assert.ok(await evalOn(app, `!!document.querySelector('[data-testid="automation-detail-header"] button[aria-label="关闭"], [data-testid="automation-detail-header"] button[aria-label="Close"]')`))
+  assert.ok(await evalOn(app, `!!document.querySelector('[data-testid="automation-detail-header"] button[aria-label=${literal('common.close')}]')`))
   await evalOn(app, `document.querySelector('[data-testid="scheduled-task-detail"] button').focus()`)
   await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, app.sid)
   await pause(600)
@@ -136,11 +138,11 @@ async function submitFrom(workspaceId: string, message: string) {
       await pause(100)
     }
     assert.equal(await evalOn(app, `document.querySelector('[data-automation-id="${firstId}"]')?.getAttribute('aria-current')`), 'true')
-    await evalOn(app, `document.querySelector('[data-testid="automation-detail-header"] button[aria-label="关闭"], [data-testid="automation-detail-header"] button[aria-label="Close"]').click()`)
+    await evalOn(app, `document.querySelector('[data-testid="automation-detail-header"] button[aria-label=${literal('common.close')}]').click()`)
     await pause(600)
     assert.equal(await evalOn(app, `!!document.querySelector('[data-testid="scheduled-task-detail"]')`), false)
   }
-  assert.equal(await evalOn(app, `document.querySelector('[data-session-id="${state.id}"]')?.closest('section')?.getAttribute('aria-label')`), '固定')
+  assert.equal(await evalOn(app, `document.querySelector('[data-session-id="${state.id}"]')?.closest('[data-session-group]')?.getAttribute('data-session-group')`), 'fixed')
 
   // The shared row is used for both project and free conversations. Keyboard
   // focus reveals the same quick actions as hover, without selecting the chat.

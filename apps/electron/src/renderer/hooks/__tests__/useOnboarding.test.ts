@@ -8,6 +8,7 @@ import {
   apiSetupMethodToConnectionSetup,
   BASE_SLUG_FOR_METHOD,
   normalizeCredentialForSetup,
+  isCurrentOnboardingAttempt,
 } from '../useOnboarding'
 import type { CredentialSetupMethod } from '@/components/onboarding'
 
@@ -145,6 +146,17 @@ describe('normalizeCredentialForSetup', () => {
 
   it('preserves real credential values', () => {
     expect(normalizeCredentialForSetup(' sk-ant-real-key ')).toBe('sk-ant-real-key')
+  })
+})
+
+describe('OAuth cancellation attempt gates', () => {
+  it('rejects a completion after reset or cancellation', () => {
+    expect(isCurrentOnboardingAttempt(7, 8)).toBe(false)
+    expect(isCurrentOnboardingAttempt(null, 7)).toBe(false)
+  })
+
+  it('accepts only the still-active OAuth attempt', () => {
+    expect(isCurrentOnboardingAttempt(7, 7)).toBe(true)
   })
 })
 

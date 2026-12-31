@@ -95,6 +95,28 @@ export function extractLabelId(entry: string): string {
   return separatorIndex === -1 ? entry : entry.substring(0, separatorIndex);
 }
 
+export type SessionLabelChange =
+  | { action: 'add' | 'remove' | 'removeById'; entry: string }
+  | { action: 'edit'; original: string; entry: string };
+
+export function applySessionLabelChange(labels: string[], change: SessionLabelChange): string[] {
+  const id = extractLabelId(change.entry);
+  switch (change.action) {
+    case 'add': return labels.some(entry => extractLabelId(entry) === id) ? labels : [...labels, change.entry];
+    // The batch menu toggles the entire label, while badges target a single value.
+    case 'removeById': return labels.filter(entry => extractLabelId(entry) !== id);
+    case 'remove':
+    case 'edit': {
+      const index = labels.indexOf(change.action === 'edit' ? change.original : change.entry);
+      if (index === -1) return labels;
+      const updated = labels.slice();
+      if (change.action === 'edit') updated[index] = change.entry;
+      else updated.splice(index, 1);
+      return updated;
+    }
+  }
+}
+
 /**
  * Check whether `rawValue` is well-formed for the declared `valueType`.
  *

@@ -6,17 +6,20 @@ The release artifact is a Bun compiled binary so Pi's native virtual-module load
 
 - `patches/` — Version-pinned Bun patches for upstream Pi protocol defects.
 - `src/index.ts` — JSONL process boundary and persistent parent AgentSession lifecycle.
+- `src/diagnostics.ts` — Content-free tool, retry and compaction records; the field whitelist lives in `packages/shared/src/agent/backend/pi/diagnostics.ts`.
 - `src/ephemeral-llm-query.ts` — Disposable Pi queries with explicit budgets, deadlines, schema validation and output integrity.
 - `src/primary-session.ts` — Primary Pi AgentSession construction, resources, Extensions, tools, and resume/branch setup.
 - `src/pi-model-runtime.ts` — Pi provider credentials, custom endpoint registration, and model resolution.
 - `src/pi-tool-runtime.ts` — Pi Extension permission hooks, Host capability proxying, large-result handling, and product rewind handshake.
 - `src/subagent-tool.ts` — built-in ephemeral Subagent Run with Host-enforced capability profiles.
+- `src/subagent-run-monitor.ts` — Subagent Run progress updates and the idle/total time limits.
 - `src/project-resource-loader.ts` — Pi-native resource/package discovery plus Storyflow compatibility paths.
 - `src/system-prompt-override.ts` — Stable product prompt policy plus process-local replay of per-user context snapshots through Pi's native hooks.
 - `src/print-system-prompt.ts` — Safe runtime prompt snapshot without executing user Extensions.
 - `src/extension-ui.ts` — Pi Extension dialogs projected onto Storyflow's existing structured-question flow.
 - `src/product-rewind.ts` — Durable Pi user-entry to Storyflow transcript-cut mapping.
 - `src/tool-hooks.ts` — Pi-native permission and result hooks.
+- `src/bash-tool.ts` — Pi's bash with a 300 s default timeout, a 3600 s cap and an explicit timeout reason, for primary and subagent sessions; a user Extension's own `bash` still wins.
 - `src/provider-hooks.ts` — Stable Model Call / transport-attempt correlation and native stream diagnostics; retry remains Pi-owned.
 - `src/encrypted-reasoning-recovery.ts` — Temporary compensation for pooled Responses upstreams: on `invalid_encrypted_content`, omits the failed attempt via an append-only context edit and resends once with earlier Responses history projected as cross-model history (spec #62); `src/prompt-retry.ts` hides the intermediate failure.
 - `src/managed-fallback.ts` — Session-scoped managed model selection within native retry budgets; cooldown survives resource reload and resets with connection/credential generation.

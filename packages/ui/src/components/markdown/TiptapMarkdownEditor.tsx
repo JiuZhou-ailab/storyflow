@@ -5,6 +5,7 @@
 import { locateDocumentSearch, type DocumentSearchTarget, type DocumentSearchLocation } from './document-search'
 import { FOOTNOTE_DEFINITION, joinFrontmatter, splitFrontmatter } from './manuscript-source'
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -15,7 +16,7 @@ import Image from '@tiptap/extension-image'
 import FileHandler from '@tiptap/extension-file-handler'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { Markdown as OfficialMarkdown } from '@tiptap/markdown'
-import { type MarkdownToken } from '@tiptap/core'
+import type { MarkdownToken, NodeViewRenderer } from '@tiptap/core'
 import { Lexer } from 'marked'
 import Paragraph from '@tiptap/extension-paragraph'
 import type { Node as ProseMirrorNode, ResolvedPos } from '@tiptap/pm/model'
@@ -197,6 +198,9 @@ export type IncomingContentSyncAction = 'ignore' | 'record' | 'sync'
 export interface TiptapMarkdownEditorHandle {
   /** Null means the live editor cannot provide a reliable snapshot. */
   getMarkdownSnapshot(): string | null
+  /** Adds blocks after the one holding the caret. False when this file cannot be edited right now. */
+  insertMarkdown(markdown: string): boolean
+  revealCaret(): void
 }
 
 export function getIncomingContentSyncAction({
@@ -229,66 +233,67 @@ function TiptapFixedToolbar({
   editable: boolean
   accessory?: React.ReactNode
 }) {
+  const { t } = useTranslation()
   useEditorToolbarRefresh(editor)
 
   const disabled = !editable
 
   return (
-    <div className="tiptap-toolbar" role="toolbar" aria-label="Markdown formatting toolbar">
+    <div className="tiptap-toolbar" role="toolbar" aria-label={t('editor.toolbar', 'Markdown formatting toolbar')}>
       <div className="tiptap-toolbar-scroll">
         <div className="tiptap-toolbar-group">
-          <ToolbarButton title="Undo" disabled={disabled} onClick={() => editor.chain().focus().undo().run()}>
+          <ToolbarButton title={t('menu.undo', 'Undo')} disabled={disabled} onClick={() => editor.chain().focus().undo().run()}>
             <Undo2 className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Redo" disabled={disabled} onClick={() => editor.chain().focus().redo().run()}>
+          <ToolbarButton title={t('menu.redo', 'Redo')} disabled={disabled} onClick={() => editor.chain().focus().redo().run()}>
             <Redo2 className="h-3.5 w-3.5" />
           </ToolbarButton>
         </div>
         <ToolbarDivider />
         <div className="tiptap-toolbar-group">
-          <ToolbarButton title="Paragraph" disabled={disabled} active={editor.isActive('paragraph')} onClick={() => editor.chain().focus().setParagraph().run()}>
+          <ToolbarButton title={t('editor.paragraph', 'Paragraph')} disabled={disabled} active={editor.isActive('paragraph')} onClick={() => editor.chain().focus().setParagraph().run()}>
             <Pilcrow className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Heading 1" disabled={disabled} active={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
+          <ToolbarButton title={t('editor.heading-1', 'Heading 1')} disabled={disabled} active={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
             <Heading1 className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Heading 2" disabled={disabled} active={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
+          <ToolbarButton title={t('editor.heading-2', 'Heading 2')} disabled={disabled} active={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
             <Heading2 className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Heading 3" disabled={disabled} active={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
+          <ToolbarButton title={t('editor.heading-3', 'Heading 3')} disabled={disabled} active={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
             <Heading3 className="h-3.5 w-3.5" />
           </ToolbarButton>
         </div>
         <ToolbarDivider />
         <div className="tiptap-toolbar-group">
-          <ToolbarButton title="Bold" disabled={disabled} active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
+          <ToolbarButton title={t('editor.bold', 'Bold')} disabled={disabled} active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
             <Bold className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Italic" disabled={disabled} active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
+          <ToolbarButton title={t('editor.italic', 'Italic')} disabled={disabled} active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
             <Italic className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Strikethrough" disabled={disabled} active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
+          <ToolbarButton title={t('editor.strikethrough', 'Strikethrough')} disabled={disabled} active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
             <Strikethrough className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Inline code" disabled={disabled} active={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
+          <ToolbarButton title={t('editor.inlineCode', 'Inline code')} disabled={disabled} active={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
             <Code className="h-3.5 w-3.5" />
           </ToolbarButton>
         </div>
         <ToolbarDivider />
         <div className="tiptap-toolbar-group">
-          <ToolbarButton title="Bullet list" disabled={disabled} active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
+          <ToolbarButton title={t('editor.bullet-list', 'Bullet list')} disabled={disabled} active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
             <List className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Numbered list" disabled={disabled} active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
+          <ToolbarButton title={t('editor.ordered-list', 'Numbered list')} disabled={disabled} active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
             <ListOrdered className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Task list" disabled={disabled} active={editor.isActive('taskList')} onClick={() => editor.chain().focus().toggleTaskList().run()}>
+          <ToolbarButton title={t('editor.task-list', 'Task list')} disabled={disabled} active={editor.isActive('taskList')} onClick={() => editor.chain().focus().toggleTaskList().run()}>
             <ListChecks className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Quote" disabled={disabled} active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
+          <ToolbarButton title={t('editor.blockquote', 'Quote')} disabled={disabled} active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
             <Quote className="h-3.5 w-3.5" />
           </ToolbarButton>
-          <ToolbarButton title="Divider" disabled={disabled} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
+          <ToolbarButton title={t('editor.horizontal-rule', 'Divider')} disabled={disabled} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
             <Minus className="h-3.5 w-3.5" />
           </ToolbarButton>
         </div>
@@ -417,6 +422,39 @@ export const ManuscriptImages = [
   }).configure({ inline: true, allowBase64: true }),
 ]
 
+/**
+ * Shows an image from where the host can load it. Only the screen uses the
+ * resolved address: copying and saving keep the one written in the file.
+ */
+function imageView(resolve: (src: string) => string): NodeViewRenderer {
+  return ({ node }) => {
+    const dom = document.createElement('img')
+    const show = ({ attrs }: ProseMirrorNode) => {
+      dom.dataset.source = attrs.src ?? ''
+      dom.src = resolve(attrs.src ?? '')
+      dom.alt = attrs.alt ?? ''
+      dom.title = attrs.title ?? ''
+    }
+    show(node)
+    return {
+      dom,
+      update(next) {
+        if (next.type !== node.type) return false
+        show(next)
+        return true
+      },
+    }
+  }
+}
+
+// The standard serializer writes these unescaped, so a paragraph that reads
+// "1. 第一步" or "# 话题" would reopen as a list or a heading.
+function escapeBlockMarkers(markdown: string): string {
+  return markdown
+    .replace(/^( {0,3})(#{1,6}(?=\s|$)|[-+](?=\s|$)|-{2,}(?=\s*$)|=+(?=\s*$))/gm, '$1\\$2')
+    .replace(/^( {0,3}\d{1,9})([.)])(?=\s|$)/gm, '$1\\$2')
+}
+
 // Limit relaxed escaping to unmarked prose. Keep the standard serializer for
 // literal escapes, links, emphasis, code, and anything resembling HTML.
 export const ProseParagraph = Paragraph.extend({
@@ -451,7 +489,7 @@ export const ProseParagraph = Paragraph.extend({
           && inline.map(token => token.type === 'text' ? token.text : '\n').join('') === text) return markdown
       }
     }
-    return Paragraph.config.renderMarkdown!(node, helpers, context)
+    return escapeBlockMarkers(Paragraph.config.renderMarkdown!(node, helpers, context))
   },
 })
 
@@ -534,6 +572,29 @@ export function applyMarkdownReload(editor: Editor, markdown: string) {
     tr.setSelection(caretNear(selection.$from))
   }
   if (tr.docChanged) editor.view.dispatch(tr)
+}
+
+/**
+ * Inserts Markdown as blocks of its own after the one holding the caret, as one undo step.
+ * A caret still at the very start was never placed, so the text goes to the end.
+ */
+export function insertManuscriptBlocks(editor: Editor, markdown: string): boolean {
+  const { doc, schema, selection, tr } = editor.state
+  const parsed = parseManuscript(editor, markdown)
+  if (!parsed.content?.length) return false
+  const blocks = schema.nodeFromJSON(parsed).content
+  const { $to } = selection
+  const placed = !selection.empty || !selection.eq(caretNear(doc.resolve(0)))
+  const end = !placed ? doc.content.size : $to.depth ? $to.after(1) : $to.pos
+  const before = doc.resolve(end).nodeBefore
+  const blank = before?.type.name === 'paragraph' && !before.childCount && !before.attrs.blankMarker
+  const start = blank ? end - before.nodeSize : end
+  closeHistory(tr).replaceWith(start, end, blocks)
+  // Behind the inserted text, so that a second insertion follows the first.
+  const caret = tr.doc.resolve(start + blocks.size)
+  tr.setSelection(Selection.findFrom(caret, -1, true) ?? caretNear(caret))
+  editor.view.dispatch(tr.scrollIntoView())
+  return true
 }
 
 const MERMAID_FILE_EXTENSIONS = new Set(['mmd', 'mermaid'])
@@ -647,11 +708,14 @@ async function handleDroppedOrPastedFiles(
 
 export interface TiptapMarkdownEditorProps {
   searchTarget?: DocumentSearchTarget
-  onSearchLocation?: (location: DocumentSearchLocation) => void
+  onSearchLocation?: (location: DocumentSearchLocation, source?: string) => void
   /** Markdown string content */
   content: string
   /** Optional owning document identity for observable content synchronization. */
   contentIdentity?: string
+  ariaLabel?: string
+  loading?: boolean
+  positions?: Map<string, { head: number; scrollTop: number }>
   /** Called when content changes */
   onUpdate?: (markdown: string) => void
   /** Called when the document changes without forcing a Markdown snapshot. */
@@ -676,11 +740,16 @@ export interface TiptapMarkdownEditorProps {
   onAskAiForSelection?: (request: TiptapSelectionAiRequest) => Promise<string | void>
   /** Called when the user adds the current text selection to the chat draft. */
   onAddSelectionToChat?: (request: TiptapSelectionChatRequest) => void
+  /** Where to load an image from, for example one stored next to the file. */
+  resolveImageSrc?: (src: string) => string
 }
 
 export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle, TiptapMarkdownEditorProps>(function TiptapMarkdownEditor({
   content,
   contentIdentity,
+  ariaLabel,
+  loading,
+  positions,
   searchTarget,
   onSearchLocation,
   onUpdate,
@@ -696,7 +765,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
   bottomRightAccessory,
   onAskAiForSelection,
   onAddSelectionToChat,
+  resolveImageSrc,
 }, ref) {
+  const { t } = useTranslation()
+  const resolveImageSrcRef = React.useRef(resolveImageSrc)
+  resolveImageSrcRef.current = resolveImageSrc
+  const translate = React.useRef(t)
+  translate.current = t
   const onUpdateRef = React.useRef(onUpdate)
   onUpdateRef.current = onUpdate
   const onDocumentChangedRef = React.useRef(onDocumentChanged)
@@ -738,7 +813,9 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       MermaidBlock,
       LatexBlock,
       Placeholder.configure({ placeholder }),
-      ...ManuscriptImages,
+      ...ManuscriptImages.map(image => image.extend({
+        addNodeView: () => imageView(src => resolveImageSrcRef.current?.(src) ?? src),
+      })),
       ...createTiptapTableKit(),
       FileHandler.configure({
         onPaste: async (editor, files) => {
@@ -752,7 +829,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       }),
       RichBlockInteractions,
       SelectionAiRangeHighlight,
-      TiptapSlashMenu,
+      TiptapSlashMenu.configure({ translate: (key, fallback) => translate.current(key, fallback) }),
     ]
 
     return [
@@ -796,6 +873,8 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     editorProps: {
       attributes: {
         class: 'tiptap-prose outline-none',
+        role: 'textbox',
+        'aria-multiline': 'true',
       },
       handlePaste: (_view, event) => {
         const activeEditor = editorRef.current
@@ -852,6 +931,25 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     }
   }, [editor, editable])
 
+  useIsomorphicLayoutEffect(() => {
+    if (!editor) return
+    if (ariaLabel) editor.view.dom.setAttribute('aria-label', ariaLabel)
+    else editor.view.dom.removeAttribute('aria-label')
+  }, [editor, ariaLabel])
+
+  // Capture the selection and scroll position before this editor is detached.
+  useIsomorphicLayoutEffect(() => {
+    if (!editor || !positions || !contentIdentity || loading) return
+    const scroller = editor.view.dom.closest<HTMLElement>('.tiptap-editor-content')
+    if (!scroller) return
+    return () => {
+      positions.set(contentIdentity, {
+        head: editor.state.selection.head,
+        scrollTop: scroller.scrollTop,
+      })
+    }
+  }, [editor, positions, contentIdentity, loading])
+
   const prevIdentityRef = React.useRef(contentIdentity)
   const prevContentRef = React.useRef(content)
   const [syncedContent, setSyncedContent] = React.useState<{ identity: string; content: string } | null>(null)
@@ -859,6 +957,13 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     getMarkdownSnapshot() {
       if (!editor || syncedContent?.identity !== contentIdentity) return null
       return getOfficialMarkdown(editor, prevContentRef.current, headerRef.current)
+    },
+    insertMarkdown(markdown) {
+      if (!editor?.isEditable || syncedContent?.identity !== contentIdentity) return false
+      return insertManuscriptBlocks(editor, markdown)
+    },
+    revealCaret() {
+      editor?.chain().focus().scrollIntoView().run()
     },
   }), [editor, contentIdentity, syncedContent?.identity])
 
@@ -928,6 +1033,28 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
     }
   }, [editor, content, contentIdentity, onSyncedText])
 
+  // Two files can name different images alike. The editor keeps the view of an unchanged node.
+  React.useEffect(() => {
+    editor?.view.dom.querySelectorAll<HTMLImageElement>('img[data-source]').forEach(image => {
+      const src = resolveImageSrcRef.current?.(image.dataset.source!) ?? image.dataset.source!
+      if (image.getAttribute('src') !== src) image.src = src
+    })
+  }, [editor, contentIdentity, content])
+
+  // Restore a remembered location after the document has been loaded. Search runs
+  // in the following effect and intentionally takes precedence over this restore.
+  React.useEffect(() => {
+    if (!editor || !positions || !contentIdentity || loading) return
+    const scroller = editor.view.dom.closest<HTMLElement>('.tiptap-editor-content')
+    if (!scroller) return
+    const saved = positions.get(contentIdentity)
+    if (saved) {
+      const position = editor.state.doc.resolve(Math.min(saved.head, editor.state.doc.content.size))
+      editor.view.dispatch(editor.state.tr.setSelection(caretNear(position)).setMeta('addToHistory', false))
+    }
+    scroller.scrollTop = saved?.scrollTop ?? 0
+  }, [editor, positions, contentIdentity, loading])
+
   React.useEffect(() => {
     if (!editor || !searchTarget || handledSearchRef.current === searchTarget.requestId) return
     const source = hasLocalEditsRef.current
@@ -935,7 +1062,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
       : content
     handledSearchRef.current = searchTarget.requestId
     if (source === null) {
-      onSearchLocation?.({ status: 'not-visible' })
+      onSearchLocation?.({ status: 'not-visible' }, source ?? undefined)
       return
     }
     const location = locateDocumentSearch(source, searchTarget, editor.state.doc, value =>
@@ -950,7 +1077,7 @@ export const TiptapMarkdownEditor = React.forwardRef<TiptapMarkdownEditorHandle,
         editor.view.dom.ownerDocument.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
       }
     }
-    onSearchLocation?.(location)
+    onSearchLocation?.(location, source ?? undefined)
   }, [editor, searchTarget, content, onSearchLocation])
 
 

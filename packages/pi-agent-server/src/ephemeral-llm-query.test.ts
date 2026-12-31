@@ -2,8 +2,9 @@
 // output: Output integrity, request budget and cancellation regression coverage
 // pos: call_llm public query boundary for spec #43
 import { expect, test } from 'bun:test';
+import type { LLMQueryRequest } from '../../shared/src/agent/llm-tool.ts';
 import { fixture, protocolCompletion } from './managed-fallback.fixture.ts';
-import { queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
+import { disposeEphemeralLlmSession, queryLlmWithEphemeralPiSession } from './ephemeral-llm-query.ts';
 
 function response(text: string, reason = 'stop', thinkingOnly = false) {
   const chunk = (delta: object, finish_reason: string | null) => ({
@@ -49,9 +50,43 @@ test('small-budget thinking diagnostics identify the request preference, not an 
     expect(f.requests[0]!.body.max_tokens).toBe(1536);
   }, model => protocolCompletion('anthropic-messages', model), undefined, {
     api: 'anthropic-messages', models: ['claude-haiku-4-5'],
-    catalog: [{ id: 'claude-haiku-4-5', name: 'Claude', supportsThinking: true } as never],
+    catalog: [{ id: 'claude-haiku-4-5', name: 'Claude', supportsThinking: true,
+      fallbackCapabilities: { maxOutputTokens: 1536, tools: true, structuredOutput: 'prompt' } } as never],
   });
 });
+
+test('thinking reserve leaves a budget-based provider the full requested answer', async () => {
+  await fixture(async f => {
+    const result = await queryLlmWithEphemeralPiSession({ prompt: 'Reply OK', model: 'claude-haiku-4-5', maxTokens: 1536 }, context(f));
+    expect(result).toMatchObject({ status: 'completed', maxTokens: 1536 + 8192 });
+    expect(f.requests[0]!.body.max_tokens).toBe(1536 + 8192);
+    expect(f.requests[0]!.body.thinking).toMatchObject({ type: 'enabled', budget_tokens: 8192 });
+  }, model => protocolCompletion('anthropic-messages', model), undefined, {
+    api: 'anthropic-messages', models: ['claude-haiku-4-5'],
+    catalog: [{ id: 'claude-haiku-4-5', name: 'Claude', supportsThinking: true,
+      fallbackCapabilities: { maxOutputTokens: 64000, tools: true, structuredOutput: 'prompt' } } as never],
+  });
+});
+
+for (const { name, request, supportsThinking = true, capacity = 345_600, expected } of [
+  { name: 'reserve is capped at the public maximum', request: { maxTokens: 20000, thinkingLevel: 'high' }, expected: 32768 },
+  { name: 'reserve stays within declared model capacity', request: { maxTokens: 4000, thinkingLevel: 'max' }, capacity: 10000, expected: 10000 },
+  { name: 'omitted thinkingLevel reserves for the medium default', request: { maxTokens: 4000 }, expected: 12192 },
+  { name: 'off sends the caller value', request: { maxTokens: 4000, thinkingLevel: 'off' }, expected: 4000 },
+  { name: 'a model without thinking sends the caller value', request: { maxTokens: 4000, thinkingLevel: 'high' }, supportsThinking: false, expected: 4000 },
+  { name: 'the ordinary default is not raised', request: { thinkingLevel: 'high' }, expected: 8192 },
+  { name: 'the longOutput default is not raised', request: { longOutput: true, thinkingLevel: 'high' }, expected: 16384 },
+] as Array<{ name: string; request: Partial<LLMQueryRequest>; supportsThinking?: boolean; capacity?: number; expected: number }>) {
+  test(`query output budget: ${name}`, async () => {
+    await fixture(async f => {
+      const result = await queryLlmWithEphemeralPiSession({ prompt: 'Say OK', ...request }, context(f));
+      expect(result).toMatchObject({ status: 'completed', maxTokens: expected });
+      expect(f.requests).toHaveLength(1);
+      expect(f.requests[0]!.body.max_tokens ?? f.requests[0]!.body.max_completion_tokens).toBe(expected);
+    }, () => response('OK'), undefined, { catalog: [{ id: 'deepseek-v4-flash', name: 'Fixture', contextWindow: 1000000, supportsThinking,
+      fallbackCapabilities: { maxOutputTokens: capacity, tools: true, structuredOutput: 'prompt' } } as never] });
+  });
+}
 
 for (const text of ['not JSON', '{"count":"2"}', '{}']) {
   test(`schema validation rejects without replay: ${text}`, async () => {
@@ -80,6 +115,17 @@ test('explicit long budget is capped by trusted capacity, deadline aborts and di
     expect(activeSessions.size).toBe(0);
     expect(f.requests).toHaveLength(1);
   }, async () => { await Bun.sleep(100); return response('late'); });
+});
+
+test('stalled provider cleanup is bounded after the query deadline', async () => {
+  let disposed = false;
+  const started = performance.now();
+  await disposeEphemeralLlmSession({
+    dispose() { disposed = true; },
+    abort() { return new Promise<void>(() => {}); },
+  } as any, () => {}, 10);
+  expect(disposed).toBe(true);
+  expect(performance.now() - started).toBeLessThan(1000);
 });
 
 test('two episodes have isolated Model Input and independent create-only outputs', async () => {

@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 import { useSetAtom } from 'jotai'
 import { X, ChevronLeft } from 'lucide-react'
 import { parseRouteToNavigationState } from '../../../shared/route-parser'
+import { navigate, routes } from '@/lib/navigate'
 import { closePanelAtom, focusedPanelIdAtom, type PanelStackEntry } from '@/atoms/panel-stack'
 import { SessionPanelChromeProvider } from '@/context/AppShellContext'
 import { PanelHeaderCenterButton } from '@/components/ui/PanelHeaderCenterButton'
@@ -81,18 +82,18 @@ export function PanelSlot({
     )
   }, [handleClose, hideCloseButton, isOnly])
 
-  // Build back button for compact mode — closes the panel to reveal the session list.
+  // Build back button for compact mode — keep the panel and show the list without selecting a session.
   // Same PanelHeaderCenterButton style as X and share, just on the left side.
   const backButton = useMemo(() => {
     if (!isCompact) return undefined
     return (
       <PanelHeaderCenterButton
         icon={<ChevronLeft className="h-4 w-4" />}
-        onClick={handleClose}
+        onClick={() => navigate(routes.view.allSessions(), { skipAutoSelect: true })}
         tooltip={t("common.backToList")}
       />
     )
-  }, [isCompact, handleClose])
+  }, [isCompact, t])
 
   // Override panel chrome so ChatPage/PanelHeader gets our per-panel close button,
   // back button (compact mode), and isFocusedPanel for input field appearance

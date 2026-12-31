@@ -16,6 +16,8 @@ The same check verifies the project header's refresh, system-open, reveal, direc
 
 `next-message-suggestion.ts` drives the desktop composer through a completed turn, verifies the mini model receives the dialogue, and checks that Tab fills the draft without submitting it. A delayed second suggestion verifies that typing preserves the draft and restores ordinary Tab focus navigation. Run `bun e2e/core/next-message-suggestion.ts` after `bun run electron:build`. Both models use a loopback stub.
 
+`turn-activity.ts` holds a loopback model open at each step and checks the state shown below the transcript: model phases, tool input and tools, a failed request with its retry, `call_llm`, a subtask, permission, stopping and compaction. It verifies the retry text disappears once the model answers, each stall hint at its own threshold, and that no live activity reaches `session.jsonl`. The page clock is moved ahead to reach the 30-second to 5-minute thresholds, and the Agent process is paused with SIGSTOP to hold the stopping state, so it needs macOS or Linux. Run `bun e2e/core/turn-activity.ts` after `bun run electron:build`; set `CRAFT_E2E_SCREENSHOTS` to an existing directory to save every state.
+
 `run.ts` drives the built desktop app through its public preload API against a deterministic local model stub.
 It covers migration from the incompatible v0.17.0 server lock, local no-login startup, managed-model login routing, the real Allow All button and subsequent Pi tools, safe Session cleanup, isolated workspace versions, restore, and restart recovery including the Host's renewed-consent policy for Projects.
 Run `bun run e2e:core`; set `CRAFT_E2E_ELECTRON_BIN` to a packaged app executable to test the release artifact.

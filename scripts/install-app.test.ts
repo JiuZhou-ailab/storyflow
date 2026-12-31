@@ -56,6 +56,7 @@ test.skipIf(process.platform === 'win32').each([
     expect(result.stdout).toContain('Download failed');
   } else {
     expect(result.stdout).toContain('Intel Macs are no longer supported');
+    expect(result.stdout).not.toContain('http');
     expect(result.stderr).toBe('');
   }
 });

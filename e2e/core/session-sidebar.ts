@@ -1,6 +1,7 @@
 // input: Isolated Electron fixture and real sidebar drag/button events
 // output: Native bidirectional drag, sidebar cursors, project ownership, and persisted pin/order checks
 // pos: Offline regression for the global conversation rail
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -85,7 +86,9 @@ try {
   await evalOn(app, `window.electronAPI.switchWorkspace(${JSON.stringify(workspaceId)})`)
   await evalOn(app, `(() => { const url=new URL(location.href); url.search=new URLSearchParams({workspaceId:${JSON.stringify(workspaceId)},ws:${JSON.stringify(workspaceId)},route:'allSessions/session/${ids[2]}'}).toString(); location.href=url.href })()`)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[0]}"]')`)
-  await evalOn(app, `Array.from(document.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===${JSON.stringify('项目：'+config.workspaces[0].name)})?.click()`)
+  const projectSelector = `[data-project-id="${workspaceId}"] [data-project-action="toggle"]`
+  const expandProject = `document.querySelector('${projectSelector}[aria-expanded="false"]')?.click()`
+  await evalOn(app, expandProject)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[2]}"]')`)
   await drag(ids[0]!, ids[1]!)
   const orderExpression = `Array.from(document.querySelectorAll('[data-testid="activity-fixed-sessions"] [data-session-id]')).map(e=>e.dataset.sessionId)`
@@ -116,9 +119,8 @@ try {
   const regularOrder = await evalOn<string[]>(app, regularOrderExpression)
   assert.ok(regularOrder.indexOf(ids[0]!) > regularOrder.indexOf(ids[2]!), 'Regular project rows must also move down')
   await evalOn(app, `location.reload()`)
-  const projectSelector = `button[aria-label="项目：${config.workspaces[0].name}"]`
   await waitFor(`!!document.querySelector(${JSON.stringify(projectSelector)})`)
-  await evalOn(app, `(() => {const button=document.querySelector(${JSON.stringify(projectSelector)}); if(button.getAttribute('aria-expanded')==='false') button.click()})()`)
+  await evalOn(app, expandProject)
   await waitFor(`!!document.querySelector('[data-session-id="${ids[0]}"]')`)
   assert.deepEqual(await evalOn(app, regularOrderExpression), regularOrder, 'Manual order must survive reload')
 
@@ -178,7 +180,7 @@ try {
 
   await evalOn(app, `document.querySelector('[data-session-id="${ids[0]}"] [data-session-action="pin"]').click()`)
   await waitFor(`document.querySelector('[data-session-id="${ids[0]}"]')?.dataset.sessionFixed==='true'`)
-  await evalOn(app, `document.querySelector('button[aria-label="新建自由对话"]').click()`)
+  await evalOn(app, `document.querySelector('button[data-testid="activity-new-free"]').click()`)
   await waitFor(`!!document.querySelector('[contenteditable="true"]') && !document.querySelector('[data-testid="chat-project-badge"]')`)
   const freeIds = await evalOn<string[]>(app, `(async () => {
     const ids=[];
@@ -196,12 +198,15 @@ try {
   assert.ok(freeOrder.indexOf(freeIds[0]!) > freeOrder.indexOf(freeIds[1]!), 'Free sessions must also reorder')
   console.log('PASS: native bidirectional drag, persisted order/unpin, default cursors, project badge, and free-chat exclusion')
   // Exercise clipboard success/failure without replacing the user's system clipboard.
+  const { literal } = await rendererLanguage(app)
   for (const fail of [false, true]) {
     await evalOn(app, `navigator.clipboard.writeText=async text=>{window.__inviteLink=text; if(${fail}) throw new Error('Clipboard denied')}`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-profile"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}))`)
     await waitFor(`!!document.querySelector('[data-tutorial="activity-invite-friends"]')`)
     await evalOn(app, `document.querySelector('[data-tutorial="activity-invite-friends"]').click()`)
-    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast]')).some(e=>e.textContent.includes(${JSON.stringify(fail ? '复制失败，请手动复制官网链接' : '邀请链接已复制，粘贴发送给好友即可')}))`)
+    const message = literal(fail ? 'toast.copyFailed' : 'rail.inviteCopied')
+    await waitFor(`Array.from(document.querySelectorAll('[data-sonner-toast][data-type="${fail ? 'error' : 'success'}"]'))
+      .some(e => e.textContent.includes(${message}) && (!${fail} || e.textContent.includes('https://story.zjding.com/')))`)
     assert.equal(await evalOn(app, `window.__inviteLink`), 'https://story.zjding.com/')
   }
   await evalOn(app, `delete navigator.clipboard.writeText`)

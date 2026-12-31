@@ -87,7 +87,7 @@ The wrapper validates commands and returns actionable errors when arguments are 
 It also returns rich execution feedback for most commands, including before/after state where available (scroll positions, active element, URL/title transitions, resize clamping, request/error summaries, and window ownership/visibility details).
 
 You can batch commands with semicolons, for example:
-`fill @e1 user@example.com; fill @e2 password123; click @e3`
+`fill @e1 Alice; fill @e2 "Spring notes"; click @e3`
 
 Batches run left-to-right and stop automatically after navigation commands (`navigate`, `click`, `back`, `forward`) so refs don’t go stale silently.
 
@@ -185,10 +185,29 @@ Debug runtime issues, requests, synchronization points, and download progress.
 ### `focus [windowId]` / `windows`
 Manage and inspect browser window ownership and visibility.
 
+`focus <windowId>` also makes that window the target of the commands that follow, until the turn ends. Focus it again in a later turn.
+
+If the user closes that window during the turn, the commands that follow return an error saying so, and no other page is opened. Do not reopen it just to carry on: continue only if the task still needs a page, with `open` for the sidebar browser or `focus <windowId>` for another page.
+
 ### Lifecycle commands
 - `release` — dismiss agent overlay, keep window visible for user
 - `hide` — hide window but preserve session state
 - `close` — close and destroy window
+
+---
+
+## Steps left to the user
+
+`click`, `click-at`, `drag` and `key` check what they are about to activate. These steps stop before anything happens, and the user is asked to confirm or complete them in the browser:
+
+- publishing, posting or sending
+- paying or placing an order
+- changing account settings, authorizing apps, signing out
+- signing in, requesting codes, human checks
+
+The command returns an error saying the step was not performed, and browser control passes to the user. Prepare everything up to that step, then stop. When control returns, run `snapshot` first and do not repeat the step. Never ask for passwords, codes or card numbers in chat.
+
+`evaluate` is for reading the page. Expressions that submit a form or send data are refused.
 
 ---
 

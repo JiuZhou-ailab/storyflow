@@ -19,6 +19,7 @@ import { atomFamily } from 'jotai-family'
 import type { Session, Message, Workspace } from '../../shared/types'
 import { shouldApplyCreatedSessionSnapshot } from '../lib/session-load'
 import type { SessionDrafts } from '../lib/session-drafts'
+import { withLocalTurnActivity } from '../lib/turn-activity-clock'
 import { restoreUserQuestionsAtom } from './pending-requests'
 
 export const sessionDraftsAtom = atom<SessionDrafts | null>(null)
@@ -109,7 +110,7 @@ export function extractSessionMeta(session: Session): SessionMeta {
   // Destructure fields that don't exist on SessionMeta or need overrides
   const {
     messages: _msgs, sessionFolderPath: _sf, supportsBranching: _sb, pendingUserQuestions: _pq, userQuestionRevision: _qr,
-    workspaceName: _wn, thinkingLevel: _tl, currentStatus: _cs,
+    workspaceName: _wn, thinkingLevel: _tl, currentStatus: _cs, turnActivity: _ta,
     isAsyncOperationOngoing,
     messageCount, lastFinalMessageId: sessionLastFinal,
     ...sessionFields
@@ -332,7 +333,7 @@ export const initializeSessionsAtom = atom(
     // Set individual session atoms
     for (const session of sessions) {
       set(restoreUserQuestionsAtom, session)
-      set(sessionAtomFamily(session.id), session)
+      set(sessionAtomFamily(session.id), withLocalTurnActivity(session))
     }
 
     // Build metadata map
@@ -396,9 +397,10 @@ export const refreshSessionsMetadataAtom = atom(
       set(restoreUserQuestionsAtom, session)
       const currentSession = get(sessionAtomFamily(session.id))
       const shouldPreserveMessages = !!currentSession && loadedSessionIds.has(session.id)
+      const received = withLocalTurnActivity(session)
       let nextSession = shouldPreserveMessages && currentSession
-        ? { ...session, messages: currentSession.messages }
-        : session
+        ? { ...received, messages: currentSession.messages }
+        : received
       if (currentSession && currentSession.messages.length === 0 && nextSession.messages.length === 0) {
         nextSession = { ...nextSession, messages: currentSession.messages }
       }
@@ -556,7 +558,7 @@ export function requestSessionMessages(
   const isCurrentRequest = () => sessionLoadingPromises.get(sessionId) === request
   async function fetchSnapshot() {
     try {
-      const snapshot = await window.electronAPI.getSessionMessages(sessionId)
+      const snapshot = withLocalTurnActivity(await window.electronAPI.getSessionMessages(sessionId))
       if (isCurrentRequest()) request.resolve(apply(snapshot))
     } catch (error) {
       if (isCurrentRequest()) request.reject(error)

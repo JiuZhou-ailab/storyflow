@@ -1,0 +1,5 @@
+# Mutation self-checks for PR #647
+# Each intentional mutation was restored immediately after the test.
+right-sidebar reveal call removed: bun test ./apps/electron/src/renderer/components/app-shell/__tests__/browser-reveal-policy.test.ts -> exit 1
+options.resume === false guard removed: bun test ./packages/server-core/src/sessions/turn-generation.test.ts -> exit 1
+AppShell onStateChanged feature-detection guard removed: bun test ./apps/electron/src/renderer/components/app-shell/__tests__/browser-reveal-policy.test.ts -> exit 1

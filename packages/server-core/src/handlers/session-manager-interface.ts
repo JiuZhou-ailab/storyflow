@@ -94,6 +94,7 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<void>
   updateWorkingDirectory(sessionId: string, path: string): Promise<void>
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
+  updateSessionLabel(sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): Promise<void>
   setSessionConnection(sessionId: string, connectionSlug: string): Promise<void>
   updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string, allowChatGptPlan?: boolean): Promise<void>
@@ -273,7 +274,7 @@ export interface ISessionManager {
   setupConfigWatcher(workspaceRootPath: string, workspaceId: string): void
   /**
    * Manually notify the ConfigWatcher of a file change.
-   * Workaround for Bun's fs.watch on Linux not detecting atomic renames.
+   * Workaround for Bun's fs.watch not detecting atomic renames (Linux; macOS on Bun 1.3.14).
    */
   notifyConfigFileChange(workspaceRootPath: string, relativePath: string): void
 

@@ -12,6 +12,7 @@ import { parseNewApiModelPricing } from './newapi-pricing'
 import { decodeProtectedHeader, jwtVerify, type JWTPayload } from 'jose'
 import {
   getManagedModelCatalogVersion,
+  managedModelsForCatalogVersion,
   isManagedModelAllowed,
   mergeManagedModelCatalog,
 } from '@craft-agent/shared/config/managed-model-catalog'
@@ -302,7 +303,7 @@ export async function handleRequest(
     const catalogVersion = getManagedModelCatalogVersion(request.headers.get('x-storyflow-model-catalog-version'))
     return Response.json({
       object: 'list',
-      data: catalog.filter(model => (model.minimumCatalogVersion ?? 1) <= catalogVersion)
+      data: managedModelsForCatalogVersion(catalog, catalogVersion)
         .filter(model => !policy || policy.models === null || policy.models.includes(model.id)).map(model => ({
         id: model.id,
         name: model.name,
@@ -312,6 +313,7 @@ export async function handleRequest(
         context_window: model.contextWindow,
         supports_thinking: model.supportsThinking,
         thinking_level_map: model.thinkingLevelMap,
+        ...(model.thinkingFormat ? { thinking_format: model.thinkingFormat } : {}),
         supports_images: model.supportsImages,
         api: model.api,
         ...(model.fallbackCapabilities ? { fallback_capabilities: model.fallbackCapabilities } : {}),

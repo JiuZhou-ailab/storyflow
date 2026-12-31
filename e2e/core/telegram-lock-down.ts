@@ -1,6 +1,7 @@
 // input: Built Electron app, isolated messaging files, synthetic Telegram connection status
 // output: Lock-down error and success toasts plus access state after a full restart
 // pos: Offline desktop acceptance for Telegram lock-down persistence
+import { rendererLanguage } from './renderer-language'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
@@ -16,8 +17,6 @@ mkdirSync(scratch, { recursive: true })
 const base = realpathSync(mkdtempSync(join(scratch, 'telegram-lock-down-')))
 const fixture = join(base, 'config')
 const rendererReady = `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`
-const lockDownButton = `Array.from(document.querySelectorAll('button')).find(b => /^(Lock down|锁定)$/.test(b.textContent.trim()))`
-const successMessages = ['Telegram bot locked down to allowed users', 'Telegram 机器人已限定为允许的用户']
 const toastVisible = (type: 'error' | 'success', ...messages: string[]) =>
   `Array.from(document.querySelectorAll('[data-sonner-toast][data-type="${type}"]')).some(t =>
     ${JSON.stringify(messages)}.some(message => t.textContent.includes(message)))`
@@ -50,7 +49,8 @@ async function openMessaging(app: LaunchedApp) {
   }, app.sid)
   assert.equal(result.exceptionDetails, undefined)
   await evalOn(app, `window.dispatchEvent(new CustomEvent('craft-agent-navigate', { detail: { route: 'settings/messaging' } }))`)
-  await waitFor(app, `/Allowed users|允许的用户/.test(document.body.innerText)`)
+  const { literal } = await rendererLanguage(app)
+  await waitFor(app, `document.body.innerText.includes(${literal('settings.messaging.telegram.access.allowedUsersTitle')})`)
 }
 
 let app: LaunchedApp | undefined
@@ -66,6 +66,8 @@ try {
   const launchOptions = { userDataDir: join(base, 'electron-profile'), processLogPath: join(base, 'electron.log') }
   app = await launchApp(fixture, launchOptions)
   await openMessaging(app)
+  const { t, literal } = await rendererLanguage(app)
+  const lockDownButton = `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${literal('settings.messaging.telegram.access.banner.lockDown')})`
   const readMode = `window.electronAPI.getMessagingPlatformAccessMode('telegram')`
   assert.equal(await evalOn(app, readMode), 'open')
 
@@ -80,7 +82,7 @@ try {
     try {
       await evalOn(app, `${lockDownButton}.click()`)
       await waitFor(app, toastVisible('error', message))
-      assert.equal(await evalOn(app, toastVisible('success', ...successMessages)), false)
+      assert.equal(await evalOn(app, toastVisible('success', t('toast.messagingTelegramLockedDown'))), false)
       assert.equal(await evalOn(app, `Boolean(${lockDownButton})`), true)
       assert.equal(await evalOn(app, readMode), 'open')
     } finally {
@@ -90,7 +92,7 @@ try {
   }
 
   await evalOn(app, `${lockDownButton}.click()`)
-  await waitFor(app, toastVisible('success', ...successMessages))
+  await waitFor(app, toastVisible('success', t('toast.messagingTelegramLockedDown')))
   await waitFor(app, `!${lockDownButton}`)
   await app.close()
   app = undefined

@@ -10,6 +10,7 @@ import { setupI18n } from '@craft-agent/shared/i18n'
 import { initReactI18next } from 'react-i18next'
 import { FocusProvider } from '../../apps/electron/src/renderer/context/FocusContext'
 import {
+  expandFixtureProjectExpression,
   expandWritingChapterDirectoryExpression,
   openFixtureProjectExpression,
   openWritingChapterExpression,
@@ -52,7 +53,7 @@ function projectButtonsFrom(html: string, clicked: string[]): FakeButton[] {
         },
       }
     })
-    .filter(button => /^(?:项目：|Project:)/i.test(button.getAttribute('aria-label') ?? ''))
+    .filter(button => button.getAttribute('data-project-action') === 'open')
 }
 
 function selectFromRenderedRail(html: string, project: 'writing' | 'sessions'): {
@@ -96,7 +97,8 @@ function renderCurrentProjectRail(): string {
               createdAt: 2,
             },
           ]}
-          onSelectProject={() => {}}
+          onOpenProject={() => {}}
+          onSelectSession={() => {}}
         />
       </FocusProvider>
     </Provider>
@@ -195,6 +197,25 @@ function executeChapterDirectoryExpand(expanded = false): {
 }
 
 describe('perf ActivityRail navigation contract', () => {
+  it('expands the target with its arrow only when collapsed', () => {
+    let clicks = 0
+    const toggle = {
+      getAttribute: (key: string) => key === 'aria-expanded' ? String(clicks > 0) : null,
+      click: () => { clicks++ },
+    }
+    const root = {
+      querySelector(selector: string) {
+        expect(selector).toBe('[data-project-action="toggle"]')
+        return toggle
+      },
+    }
+    const doc = { querySelector: () => root }
+    const expand = new Function('document', `return ${expandFixtureProjectExpression('writing')}`)
+    expand(doc)
+    expand(doc)
+    expect(clicks).toBe(1)
+  })
+
   it('opens the exact writing fixture through the current accessible project button', () => {
     const result = selectFromRenderedRail(renderCurrentProjectRail(), 'writing')
 

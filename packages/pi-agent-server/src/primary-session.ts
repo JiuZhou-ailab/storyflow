@@ -14,6 +14,7 @@ import type {
   ModelRuntime,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { ModelCallRecord } from "../../core/src/types/index.ts";
 import type { UserQuestionResponse } from "../../session-tools-core/src/types.ts";
 import { getSessionPath } from "../../shared/src/sessions/storage.ts";
 import type {
@@ -26,11 +27,13 @@ import { createSearchTool } from "./tools/search/create-search-tool.ts";
 import { resolveSearchProvider } from "./tools/search/resolve-provider.ts";
 import { createWebFetchTool } from "./tools/web-fetch.ts";
 import { createWebScrapeTool } from "./tools/web-scrape.ts";
+import { createBashTimeoutExtension } from "./bash-tool.ts";
 import { createCreateOnlyWriteToolDefinition } from "./write-tool.ts";
 import { createProjectResourceLoader } from "./project-resource-loader.ts";
 import { createExtensionUIContext } from "./extension-ui.ts";
 import type { createSystemPromptOverride } from "./system-prompt-override.ts";
 import { createProviderHooks } from "./provider-hooks.ts";
+import { createDiagnosticReporter, observeSessionDiagnostics } from "./diagnostics.ts";
 import { findProductRewindBoundary } from "./product-rewind.ts";
 import {
   createSubagentExtension,
@@ -67,6 +70,8 @@ interface PrimaryPiSessionContext {
     boundary: ConversationRewindBoundary,
   ): Promise<Awaited<ReturnType<AgentSession["navigateTree"]>>>;
   handleShutdown(): void;
+  /** Main-session calls only; subagents run in their own sessions. */
+  onModelCall(call: ModelCallRecord): void;
   send(message: PiOutboundMessage): void;
   debug(message: string): void;
 }
@@ -123,7 +128,8 @@ export async function createPrimaryPiSession(
   const webTools = [searchTool, webFetchTool, createWebScrapeTool()];
 
   // Pi owns its built-in tool implementations. Storyflow registers only
-  // product capabilities plus the create-only write safety contract.
+  // product capabilities plus two contracts over native tools: create-only
+  // write, and the bash timeout added as an Extension below (ADR 0018).
   const nativeToolNames = [
     "read",
     "bash",
@@ -151,11 +157,19 @@ export async function createPrimaryPiSession(
     intentByCallId: new Map(),
     toolResultTokens: 0,
   });
-  const makeProviderHooks = (getSession: () => AgentSession | null) => createProviderHooks({
+  const reportMain = createDiagnosticReporter(send, 'main');
+  const reportSubagent = createDiagnosticReporter(send, 'subagent');
+  const makeProviderHooks = (
+    getSession: () => AgentSession | null,
+    report = reportSubagent,
+    onModelCall?: (call: ModelCallRecord) => void,
+  ) => createProviderHooks({
+    report,
     enable1MContext: config.enable1MContext === true,
+    onModelCall,
     fallback: { getSession, getConfig: context.getConfig, notify: modelFallback => send({ type: 'extension_notification', message: '', modelFallback }), diagnostic: data => debugLog(JSON.stringify(data)) },
   });
-  const providerHooks = makeProviderHooks(() => activeSession);
+  const providerHooks = makeProviderHooks(() => activeSession, reportMain, context.onModelCall);
   const subagentExtension = createSubagentExtension({
     cwd,
     agentDir,
@@ -163,7 +177,8 @@ export async function createPrimaryPiSession(
     thinkingLevel: piThinkingLevel,
     toolDefinitions: customTools,
     activeSessions: activeSubagentSessions,
-    createProviderHooks: makeProviderHooks,
+    createProviderHooks: getSession => makeProviderHooks(getSession),
+    observeSession: session => observeSessionDiagnostics(session, reportSubagent),
     createSessionHooks: (context: SubagentHookContext) =>
       createSessionToolHooks({
         getSession: () => context.session,
@@ -203,6 +218,7 @@ export async function createPrimaryPiSession(
         providerHooks,
         toolHooks,
         subagentExtension,
+        createBashTimeoutExtension(cwd),
       ],
     },
   );
@@ -326,6 +342,8 @@ export async function createPrimaryPiSession(
   // Create the session with Pi-native tools plus explicit Product Host capabilities.
   const { session } = await createAgentSession(sessionOptions);
   activeSession = session;
+  // Lives as long as the session: manual compaction runs outside any prompt.
+  observeSessionDiagnostics(session, reportMain);
 
   const notifyExtension = (
     message: string,

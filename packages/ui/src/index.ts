@@ -273,6 +273,7 @@ export {
 
 // Turn utilities (pure functions)
 export * from './components/chat/turn-utils'
+export { describeSubagentProgress } from './components/chat/subagent-progress'
 
 // Icons
 export {
@@ -283,4 +284,4 @@ export {
 } from './components/icons'
 
 export type { DocumentSearchTarget, DocumentSearchLocation } from './components/markdown/document-search'
-export { locateSourceSearch } from './components/markdown/document-search'
+export { locateSourceSearch, searchNotice } from './components/markdown/document-search'

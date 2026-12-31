@@ -76,13 +76,7 @@ import {
 } from "./chat-opening"
 import { findRetryTargetUserMessage } from "./error-message-actions"
 import { ErrorMessage } from "./ErrorMessage"
-import {
-  advanceProcessingProgressTracker,
-  getProcessingProgressSignature,
-  getRemainingProcessingStallMs,
-  isProcessingStalled,
-  type ProcessingProgressTracker,
-} from "./processing-stall"
+import { ProcessingIndicator } from "./ProcessingIndicator"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
 import { loadTurnCommentarySummaries, TurnDetailsOverlay } from "./TurnDetailsOverlay"
 
@@ -152,7 +146,7 @@ interface ChatDisplayProps {
   ) => void
   // Model selection
   currentModel: string
-  onModelChange: (model: string, connection?: string) => void
+  onModelChange: (model: string, connection?: string) => void | Promise<void>
   // Connection selection (locked after first message)
   /** Callback when LLM connection changes (only works when session is empty) */
   onConnectionChange?: (connectionSlug: string) => void
@@ -169,13 +163,13 @@ interface ChatDisplayProps {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('../../../shared/types').PermissionResponseOptions
-  ) => void
+  ) => void | Promise<void>
   /** Pending credential request for this session */
   pendingCredential?: CredentialRequest
   /** Callback to respond to credential request */
-  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void
+  onRespondToCredential?: (sessionId: string, requestId: string, response: CredentialResponse) => void | Promise<void>
   pendingUserQuestion?: UserQuestionRequest
-  onRespondToUserQuestion?: (sessionId: string, requestId: string, response: UserQuestionResponse) => void
+  onRespondToUserQuestion?: (sessionId: string, requestId: string, response: UserQuestionResponse) => void | Promise<void>
   // Thinking level (session-level setting)
   /** Current thinking level ('off', 'think', 'max') */
   thinkingLevel?: ThinkingLevel
@@ -212,7 +206,7 @@ interface ChatDisplayProps {
   /** Available label configs (tree) for label menu and badge display */
   labels?: import('@craft-agent/shared/labels').LabelConfig[]
   /** Callback when labels change */
-  onLabelsChange?: (labels: string[]) => void
+  onLabelsChange?: (change: import('@craft-agent/shared/labels').SessionLabelChange) => void
   // State/status selection for the # command menu.
   /** Available workflow states */
   sessionStatuses?: import('@/config/session-status-config').SessionStatus[]
@@ -292,300 +286,6 @@ export interface ChatDisplayHandle {
   isHighlighting: boolean
 }
 
-/**
- * Processing status messages - cycles through these randomly
- * Inspired by Claude Code's playful status messages
- */
-const PROCESSING_MESSAGE_KEYS = [
-  'chat.processing.thinking',
-  'chat.processing.pondering',
-  'chat.processing.contemplating',
-  'chat.processing.reasoning',
-  'chat.processing.processing',
-  'chat.processing.computing',
-  'chat.processing.considering',
-  'chat.processing.reflecting',
-  'chat.processing.deliberating',
-  'chat.processing.cogitating',
-  'chat.processing.ruminating',
-  'chat.processing.musing',
-  'chat.processing.workingOnIt',
-  'chat.processing.onIt',
-  'chat.processing.crunching',
-  'chat.processing.brewing',
-  'chat.processing.connectingDots',
-  'chat.processing.mullingItOver',
-  'chat.processing.deepInThought',
-  'chat.processing.hmm',
-  'chat.processing.letMeSee',
-  'chat.processing.oneMoment',
-  'chat.processing.holdOn',
-  'chat.processing.bearWithMe',
-  'chat.processing.justASec',
-  'chat.processing.hangTight',
-  'chat.processing.gettingThere',
-  'chat.processing.almost',
-  'chat.processing.working',
-  'chat.processing.busyBusy',
-  'chat.processing.whirring',
-  'chat.processing.churning',
-  'chat.processing.percolating',
-  'chat.processing.simmering',
-  'chat.processing.cooking',
-  'chat.processing.baking',
-  'chat.processing.stirring',
-  'chat.processing.spinningUp',
-  'chat.processing.warmingUp',
-  'chat.processing.revving',
-  'chat.processing.buzzing',
-  'chat.processing.humming',
-  'chat.processing.ticking',
-  'chat.processing.clicking',
-  'chat.processing.whizzing',
-  'chat.processing.zooming',
-  'chat.processing.zipping',
-  'chat.processing.chugging',
-  'chat.processing.trucking',
-  'chat.processing.rolling',
-]
-
-/**
- * Format elapsed time: "45s" under a minute, "1:02" for 1+ minutes
- */
-function formatElapsed(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
-}
-
-interface ProcessingIndicatorProps {
-  /** Start timestamp (persists across remounts) */
-  startTime?: number
-  /** Override cycling messages with explicit status (e.g., "Compacting...") */
-  statusMessage?: string
-  /** Whether no observable turn progress has arrived within the stall threshold */
-  isStalled?: boolean
-}
-
-/**
- * Derive stall state for the active turn using the shared pure tracker
- * so UI timing, pause/resume transitions, and unit tests follow one state machine.
- */
-function useProcessingStalled({
-  session,
-  transcriptMessages,
-  messagesLoading = false,
-  hasStructuredPrompt = false,
-}: {
-  session: Session | null | undefined
-  transcriptMessages: readonly Message[]
-  messagesLoading?: boolean
-  hasStructuredPrompt?: boolean
-}): boolean {
-  const trackerRef = React.useRef<ProcessingProgressTracker | null>(null)
-  const prevStateRef = React.useRef<{
-    sessionId: string | null
-    isProcessing: boolean
-    hasStructuredPrompt: boolean
-    wasIdlePendingResume: boolean
-    wasPromptOpenPendingResume: boolean
-  }>({
-    sessionId: null,
-    isProcessing: false,
-    hasStructuredPrompt: false,
-    wasIdlePendingResume: false,
-    wasPromptOpenPendingResume: false,
-  })
-  const [stalledTracker, setStalledTracker] = React.useState<ProcessingProgressTracker | null>(null)
-  const stalledTrackerRef = React.useRef<ProcessingProgressTracker | null>(null)
-  stalledTrackerRef.current = stalledTracker
-
-  const sessionId = session?.id
-  const isProcessing = session?.isProcessing
-  const lastMessageAt = session?.lastMessageAt
-  const statusType = session?.currentStatus?.statusType
-  const statusMessage = session?.currentStatus?.message
-  const contextTokens = session?.tokenUsage?.contextTokens
-  const stallSession = React.useMemo(() => {
-    if (!sessionId) return null
-    return {
-      id: sessionId,
-      isProcessing: Boolean(isProcessing),
-      lastMessageAt: lastMessageAt ?? 0,
-      currentStatus: statusMessage !== undefined || statusType !== undefined
-        ? { message: statusMessage ?? '', statusType }
-        : undefined,
-      tokenUsage: contextTokens !== undefined
-        ? { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens, costUsd: 0 }
-        : undefined,
-    }
-  }, [sessionId, isProcessing, lastMessageAt, statusType, statusMessage, contextTokens])
-
-  const currentSignature = React.useMemo(() => {
-    if (messagesLoading || hasStructuredPrompt) return null
-    return getProcessingProgressSignature(stallSession, transcriptMessages)
-  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
-
-  React.useEffect(() => {
-    const now = Date.now()
-    const prev = prevStateRef.current
-    const currentSessionId = stallSession?.id ?? null
-    const activeProcessing = Boolean(stallSession?.isProcessing)
-    const isSameSession = currentSessionId !== null && prev.sessionId === currentSessionId
-
-    let wasIdlePendingResume = isSameSession ? prev.wasIdlePendingResume : false
-    let wasPromptOpenPendingResume = isSameSession ? prev.wasPromptOpenPendingResume : false
-
-    if (!activeProcessing) {
-      wasIdlePendingResume = false
-      wasPromptOpenPendingResume = false
-    } else {
-      if (isSameSession && !prev.isProcessing) {
-        wasIdlePendingResume = true
-      }
-      if (isSameSession && prev.hasStructuredPrompt && !hasStructuredPrompt) {
-        wasPromptOpenPendingResume = true
-      }
-    }
-
-    const nextTracker = advanceProcessingProgressTracker(trackerRef.current, {
-      session: stallSession,
-      transcriptMessages,
-      messagesLoading,
-      hasStructuredPrompt,
-      wasIdleOnSameSession: wasIdlePendingResume,
-      wasStructuredPromptOpen: wasPromptOpenPendingResume,
-      now,
-    })
-    trackerRef.current = nextTracker
-
-    prevStateRef.current = {
-      sessionId: currentSessionId,
-      isProcessing: activeProcessing,
-      hasStructuredPrompt,
-      wasIdlePendingResume: nextTracker ? false : wasIdlePendingResume,
-      wasPromptOpenPendingResume: nextTracker ? false : wasPromptOpenPendingResume,
-    }
-
-    if (!nextTracker) {
-      if (stalledTrackerRef.current === null) return
-      const timer = window.setTimeout(() => {
-        setStalledTracker(null)
-      }, 0)
-      return () => window.clearTimeout(timer)
-    }
-
-    const remainingMs = isProcessingStalled(nextTracker, now)
-      ? 0
-      : (getRemainingProcessingStallMs(nextTracker, now) ?? 0)
-    if (remainingMs === 0 && stalledTrackerRef.current === nextTracker) {
-      return
-    }
-
-    const timer = window.setTimeout(() => {
-      setStalledTracker(current => (current === nextTracker ? current : nextTracker))
-    }, remainingMs)
-    return () => window.clearTimeout(timer)
-  }, [stallSession, transcriptMessages, messagesLoading, hasStructuredPrompt])
-
-  return (
-    stalledTracker !== null
-    && stalledTracker === trackerRef.current
-    && currentSignature !== null
-    && stalledTracker.sessionId === sessionId
-    && stalledTracker.signature === currentSignature
-  )
-}
-
-/**
- * ProcessingIndicator - Shows cycling status messages with elapsed time
- * and surfaces a calm stall warning if no observable progress arrives.
- * Matches TurnCard header layout for visual continuity.
- */
-function ProcessingIndicator({
-  startTime,
-  statusMessage,
-  isStalled = false,
-}: ProcessingIndicatorProps) {
-  const { t } = useTranslation()
-  const [elapsed, setElapsed] = React.useState(0)
-  const [messageIndex, setMessageIndex] = React.useState(() =>
-    Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-  )
-
-  // Update elapsed time every second using provided startTime
-  React.useEffect(() => {
-    const start = startTime || Date.now()
-    // Set initial elapsed immediately
-    setElapsed(Math.floor((Date.now() - start) / 1000))
-
-    const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - start) / 1000))
-    }, 1000)
-    return () => clearInterval(interval)
-  }, [startTime])
-
-  // Cycle through messages every 10 seconds (only when not showing status or stall hint)
-  React.useEffect(() => {
-    if (statusMessage || isStalled) return  // Don't cycle when showing status or stall hint
-    const interval = setInterval(() => {
-      setMessageIndex(prev => {
-        // Pick a random different message
-        let next = Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-        while (next === prev && PROCESSING_MESSAGE_KEYS.length > 1) {
-          next = Math.floor(Math.random() * PROCESSING_MESSAGE_KEYS.length)
-        }
-        return next
-      })
-    }, 10000)
-    return () => clearInterval(interval)
-  }, [statusMessage, isStalled])
-
-  const stalledMessage = isStalled
-    ? (statusMessage
-        ? `${statusMessage} · ${t('chat.processing.stalled')}`
-        : t('chat.processing.stalled'))
-    : undefined
-  // Use stall hint or status message if provided, otherwise cycle through default messages
-  const displayMessage = stalledMessage || statusMessage || t(PROCESSING_MESSAGE_KEYS[messageIndex])
-
-  return (
-    <div
-      data-testid="processing-indicator"
-      role={isStalled ? 'status' : undefined}
-      className={cn(
-        'flex items-center gap-2 px-3 py-1 -mb-1 text-[13px]',
-        isStalled ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground',
-      )}
-    >
-      {/* Spinner in same location as TurnCard chevron */}
-      <div className="w-3 h-3 flex items-center justify-center shrink-0">
-        <Spinner className="text-[10px]" />
-      </div>
-      {/* Label with crossfade animation on content change only */}
-      <span className="relative min-h-5 flex flex-wrap items-center">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={displayMessage}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.4, ease: 'easeInOut' }}
-          >
-            {displayMessage}
-          </motion.span>
-        </AnimatePresence>
-        {elapsed >= 1 && (
-          <span className={cn('ml-1 tabular-nums', isStalled ? 'opacity-75' : 'text-muted-foreground/60')}>
-            {formatElapsed(elapsed)}
-          </span>
-        )}
-      </span>
-    </div>
-  )
-}
-
 function scrollViewportToBottom(
   viewport: HTMLDivElement | null,
   behavior: ScrollBehavior = 'auto',
@@ -611,25 +311,22 @@ function scrollElementWithinViewport(
 }
 
 /** Scrolls the owned viewport before browser paint. */
-function ScrollOnMount({
-  viewportRef,
-  onMount,
-  onScroll,
-  skip = false
-}: {
+function ScrollOnMount(props: {
   viewportRef: React.RefObject<HTMLDivElement | null>
   onMount?: () => void
   onScroll?: () => void
   skip?: boolean
 }) {
+  // Search can consume its scroll request immediately. Only the initial
+  // skip value should decide whether this transcript opens at the bottom.
+  const initial = React.useRef(props)
   React.useLayoutEffect(() => {
+    const { viewportRef, onMount, onScroll, skip } = initial.current
     onMount?.()
-  }, [])
-  React.useLayoutEffect(() => {
     if (skip) return
     scrollViewportToBottom(viewportRef.current)
     onScroll?.()
-  }, [skip])
+  }, [])
   return null
 }
 
@@ -822,7 +519,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // User can type during streaming - submitting will stop the stream and send
   const isInputDisabled = disabled
   const scrollViewportRef = React.useRef<HTMLDivElement>(null)
-  const prevSessionIdRef = React.useRef<string | null>(null)
   // Reverse pagination: show last N turns initially, load more on scroll up
   const TURNS_PER_PAGE = 20
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
@@ -1044,9 +740,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   useEffect(() => subscribeSendMessageKey(setSendMessageKey), [])
 
-  // On a session switch the new turns mount only after the old ones have faded out, which is
-  // later than the search effects first run. Counting mounts lets those effects run again.
+  // Lazy-loaded turns can mount after the search effects first run. Count mounts to retry them.
   const [transcriptMounts, noteTranscriptMount] = React.useReducer((count: number) => count + 1, 0)
+
+  // Reset following before search takes control. An already visible hit
+  // doesn't fire a scroll event to turn following off again.
+  useEffect(() => {
+    isStickToBottomRef.current = true
+  }, [session?.id])
 
   // Reset match state when session or search query changes
   useEffect(() => {
@@ -1490,14 +1191,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const viewport = scrollViewportRef.current
     if (!viewport) return
 
-    const isSessionSwitch = prevSessionIdRef.current !== session?.id
-    prevSessionIdRef.current = session?.id ?? null
-
-    // On session switch: reset UI state (scroll handled by ScrollOnMount)
-    if (isSessionSwitch) {
-      isStickToBottomRef.current = true
-    }
-
     const resizeObserver = new ResizeObserver(() => {
       // Unfocused panels: always scroll to bottom instantly (user isn't reading them)
       if (!isFocusedPanelRef.current) {
@@ -1513,9 +1206,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       // Evicting an old turn can fire a scroll event before this runs. Search
       // cancels the timer explicitly so that layout shifts don't cancel following.
       bottomScrollTimerRef.current = window.setTimeout(() => {
-        // Skip smooth scroll if we just did an instant scroll (session switch/lazy load)
-        if (Date.now() < skipSmoothScrollUntilRef.current) return
-        scrollViewportToBottom(viewport, 'smooth')
+        const settling = Date.now() < skipSmoothScrollUntilRef.current
+        if (settling && !isStickToBottomRef.current) return
+        scrollViewportToBottom(viewport, settling ? 'auto' : 'smooth')
       }, 200)
     })
 
@@ -1524,6 +1217,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (content) {
       resizeObserver.observe(content)
     }
+    // A permission prompt shrinks the viewport, which would leave the last row under the bottom fade.
+    resizeObserver.observe(viewport)
 
     return () => {
       resizeObserver.disconnect()
@@ -1574,13 +1269,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Backend handles interruption and queueing if currently processing
   const handleSubmit = async (message: string, attachments?: FileAttachment[], skillSlugs?: string[], receipt?: SendReceipt) => {
     const hasBaseMessage = message.trim().length > 0
-    const followUpSection = formatFollowUpSection(pendingFollowUpAnnotations, {
+    // A manuscript can contain the same heading and examples as a generated section.
+    const followUpSection = normalizeFollowUpsMarkdown(formatFollowUpSection(pendingFollowUpAnnotations, {
       includeTopSeparator: hasBaseMessage,
-    })
+    }))
     const messageWithFollowUps = followUpSection.length > 0
       ? (hasBaseMessage ? `${message}\n\n${followUpSection}` : followUpSection)
       : message
-    const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
 
     // Persist sent marker on follow-up annotations so TurnCard can distinguish
     // sent vs pending follow-ups. If user edits a follow-up later, TurnCard
@@ -1623,7 +1318,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     // Force stick-to-bottom when user sends a message
     isStickToBottomRef.current = true
-    const outcome = await onSendMessage(normalizedMessage, attachments, skillSlugs, {
+    const outcome = await onSendMessage(messageWithFollowUps, attachments, skillSlugs, {
       forceQueuePreview: session?.isProcessing === true,
       draft: receipt?.draft,
       onAccepted: () => {
@@ -1669,9 +1364,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // silent=true when redirecting (sending new message), silent=false when user clicks Stop button
   const handleStop = (silent = false) => {
     if (!session?.isProcessing) return
-    window.electronAPI.cancelProcessing(session.id, silent).catch(error => {
-      console.error('[ChatDisplay] Failed to cancel processing:', error)
-    })
+    return window.electronAPI.cancelProcessing(session.id, silent)
   }
 
   const removeQueuedMessage = useCallback((messageId: string, activeOnly?: true) => {
@@ -1749,18 +1442,17 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if ((response.type === 'permission' || response.type === 'admin_approval') && pendingPermission && onRespondToPermission) {
       if (response.type === 'permission') {
         const permResponse = response as PermissionResponse
-        onRespondToPermission(
+        return onRespondToPermission(
           pendingPermission.sessionId,
           pendingPermission.requestId,
           permResponse.allowed,
           permResponse.alwaysAllow,
           permResponse.options,
         )
-        return
       }
 
       const adminResponse = response as AdminApprovalResponse
-      onRespondToPermission(
+      return onRespondToPermission(
         pendingPermission.sessionId,
         pendingPermission.requestId,
         adminResponse.approved,
@@ -1769,13 +1461,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       )
     } else if (response.type === 'credential' && pendingCredential && onRespondToCredential) {
       const credResponse = response as CredentialResponse
-      onRespondToCredential(
+      return onRespondToCredential(
         pendingCredential.sessionId,
         pendingCredential.requestId,
         credResponse
       )
     } else if (response.type === 'user_question' && pendingUserQuestion && onRespondToUserQuestion) {
-      onRespondToUserQuestion(
+      return onRespondToUserQuestion(
         pendingUserQuestion.sessionId,
         pendingUserQuestion.requestId,
         {
@@ -1793,6 +1485,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         return {
           type: 'admin_approval',
           data: {
+            requestId: pendingPermission.requestId,
             appName: pendingPermission.appName || pendingPermission.toolName || 'System action',
             reason: pendingPermission.reason || pendingPermission.description,
             impact: pendingPermission.impact,
@@ -1812,13 +1505,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
     return undefined
   }, [pendingPermission, pendingCredential, pendingUserQuestion])
-
-  const isTurnStalled = useProcessingStalled({
-    session,
-    transcriptMessages,
-    messagesLoading,
-    hasStructuredPrompt: Boolean(structuredInput),
-  })
 
   const onSendMessageRef = React.useRef(onSendMessage)
   onSendMessageRef.current = onSendMessage
@@ -1909,43 +1595,31 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     return map
   }, [allTurns, pendingFollowUpAnnotations.length])
 
+  // Pagination mounts older turns in a later commit. Focus after refs attach,
+  // even when a background window throttles animation frames.
+  const pendingTurn = React.useRef<string | null>(null)
+  const revealTurn = useCallback((key: string) => {
+    const container = turnRefs.current.get(key)
+    if (!container) return false
+    if (container.hasAttribute('tabindex')) container.focus({ preventScroll: true })
+    scrollElementWithinViewport(scrollViewportRef.current, container, 'smooth')
+    return true
+  }, [])
+
+  React.useLayoutEffect(() => {
+    if (pendingTurn.current && revealTurn(pendingTurn.current)) pendingTurn.current = null
+  }, [turns, revealTurn])
+
   const scrollToTurnIndex = useCallback((targetTurnIndex: number) => {
-    if (targetTurnIndex < 0 || targetTurnIndex >= allTurns.length) return
+    const target = allTurns[targetTurnIndex]
+    if (!target) return
     isStickToBottomRef.current = false
-    const ensureVisibleCount = allTurns.length - targetTurnIndex
-
-    const scrollToTurn = () => {
-      const targetTurn = allTurns[targetTurnIndex]
-      if (!targetTurn) return false
-
-      const turnKey = getTurnKey(targetTurn)
-      const turnContainer = turnRefs.current.get(turnKey)
-      if (!turnContainer) return false
-
-      scrollElementWithinViewport(scrollViewportRef.current, turnContainer, 'smooth')
-      return true
-    }
-
-    if (ensureVisibleCount > visibleTurnCount) {
-      setVisibleTurnCount(ensureVisibleCount)
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (!scrollToTurn()) {
-            setTimeout(() => {
-              void scrollToTurn()
-            }, 80)
-          }
-        })
-      })
-      return
-    }
-
-    if (!scrollToTurn()) {
-      requestAnimationFrame(() => {
-        void scrollToTurn()
-      })
-    }
-  }, [allTurns, visibleTurnCount])
+    const key = getTurnKey(target)
+    pendingTurn.current = null
+    if (revealTurn(key)) return
+    pendingTurn.current = key
+    setVisibleTurnCount(count => Math.max(count, allTurns.length - targetTurnIndex))
+  }, [allTurns, revealTurn])
 
   const scrollToFollowUpTurn = useCallback((item: {
     messageId: string
@@ -1989,7 +1663,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Compute if we should skip scroll-to-bottom (when search is active on session switch)
   // At render time, prevSessionIdForScrollRef still has the OLD session ID, so we can detect the switch
   const isSessionSwitchForScroll = prevSessionIdForScrollRef.current !== null && prevSessionIdForScrollRef.current !== session?.id
-  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive
+  const skipScrollToBottom = isSessionSwitchForScroll && isSearchActive && matchingOccurrences.length > 0
   const hasUnrenderedLoadedMessages = !messagesLoading
     && turns.length === 0
     && queuedUserMessages.length === 0
@@ -2029,17 +1703,15 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                 "mx-auto min-w-0",
                 compactMode ? "px-3 py-4 space-y-2" : [CHAT_LAYOUT.containerPaddingX, "pt-12 pb-8", CHAT_LAYOUT.messageSpacing]
               )}>
-                {/* Session-level AnimatePresence: Prevents layout jump when switching sessions */}
-                <AnimatePresence mode={compactMode ? "sync" : "wait"} initial={false}>
-                  <motion.div
-                    key={compactMode ? 'compact-session' : session?.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
-                  >
-                    {/* Loading/Content AnimatePresence: sync mode avoids stale loading exits masking ready content */}
-                    <AnimatePresence mode="sync" initial={false}>
+                {/* Replace the transcript immediately. Waiting for the previous session's exit
+                    can commit its pending replacement after the user has already switched back. */}
+                <motion.div
+                  key={compactMode ? 'compact-session' : `transcript-${session.id}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={compactMode ? { duration: 0 } : { duration: 0.1, ease: 'easeOut' }}
+                >
+                  <AnimatePresence mode="sync" initial={false}>
                     {messagesLoading ? (
                       /* Loading State: Show spinner while messages are being lazy loaded */
                       <motion.div
@@ -2144,8 +1816,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                       return (
                         <div
                           key={turnKey}
+                          tabIndex={-1}
                           ref={el => { if (el) turnRefs.current.set(turnKey, el); else turnRefs.current.delete(turnKey) }}
                           className={cn(
+                            "focus-visible:outline-2 focus-visible:outline-info",
                             compactMode ? "pt-2 pb-1" : CHAT_LAYOUT.userMessagePadding,
                             "rounded-lg transition-all duration-200",
                             isCurrentMatch && "ring-2 ring-info ring-offset-2 ring-offset-background",
@@ -2415,15 +2089,16 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         footer={turnFileChanges.length > 0 ? (
                           <FileChangesSummary
                             changes={turnFileChanges}
-                            onOpen={() => {
+                            onOpen={focusedChangeId => {
                               if (onOpenFileChanges) {
-                                onOpenFileChanges(turnFileChanges, { consolidated: true })
+                                onOpenFileChanges(turnFileChanges, { consolidated: true, focusedChangeId })
                                 return
                               }
                               setOverlayState({
                                 type: 'multi-diff',
                                 changes: turnFileChanges,
                                 consolidated: true,
+                                focusedChangeId,
                               })
                             }}
                           />
@@ -2434,16 +2109,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                   })}
                     </motion.div>
                     )}
-                    </AnimatePresence>
-                  </motion.div>
-                </AnimatePresence>
-                {/* Processing Indicator - always visible while processing */}
-                {session.isProcessing && (
+                  </AnimatePresence>
+                </motion.div>
+                {/* Visible while processing, and after Stop until the Host settles the turn */}
+                {(session.isProcessing || session.turnActivity?.stoppingSince !== undefined) && (
                   <ProcessingIndicator
                     key={session.id}
-                    startTime={latestUserMessage?.timestamp}
-                    statusMessage={session.currentStatus?.message}
-                    isStalled={isTurnStalled}
+                    activity={session.turnActivity}
+                    turnStartedAt={latestUserMessage?.timestamp}
                   />
                 )}
               </div>
@@ -2573,7 +2246,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
  * - user:      Right-aligned, blue (bg-foreground), white text
  * - assistant: Left-aligned, gray (bg-muted), markdown rendered with clickable links
  * - error:     Left-aligned, red border/bg, warning icon + error message
- * - status:    Centered pill badge with pulsing dot (e.g., t("chat.processing.thinking"))
+ * - status:    Centered pill badge with pulsing dot
  *
  * Note: Tool messages are rendered by TurnCard, not MessageBubble
  */

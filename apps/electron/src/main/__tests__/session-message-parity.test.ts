@@ -56,6 +56,7 @@ function createFullMessage(): Message {
     }],
     isStreaming: false,
     isPending: false,
+    subagentProgress: { step: 2, currentTool: 'Bash', filesWritten: 1, startedAt: 1700000000000 },
     isIntermediate: false,
     turnId: 'turn-abc',
     canBranch: false,
@@ -84,6 +85,16 @@ function createFullMessage(): Message {
     authEmail: 'user@test.com',
     authWorkspace: 'test-workspace',
     isQueued: false,
+    turnMetrics: {
+      durationMs: 9000,
+      usage: { inputTokens: 100, outputTokens: 30, modelCalls: 1 },
+      modelCalls: [{
+        modelCallId: 'call-1', attempt: 1, model: 'model-a', stopReason: 'aborted',
+        usage: { inputTokens: 60, outputTokens: 30, reasoningTokens: 20, cacheReadTokens: 40, cacheCreationTokens: 0 },
+        firstContentMs: 800, durationMs: 4000,
+      }],
+    },
+    interruptReason: 'user_stop',
   }
 }
 
@@ -128,7 +139,7 @@ describe('messageToStored/storedToMessage round-trip', () => {
       'authStatus', 'authCredentialMode', 'authHeaderName', 'authHeaderNames',
       'authLabels', 'authDescription', 'authHint', 'authSourceUrl',
       'authPasswordRequired', 'authError', 'authEmail', 'authWorkspace',
-      'isQueued',
+      'isQueued', 'turnMetrics', 'interruptReason',
     ].sort()
 
     expect(storedKeys).toEqual(expectedKeys)
@@ -151,6 +162,8 @@ describe('messageToStored/storedToMessage round-trip', () => {
     expect(restored.toolResult).toBe(original.toolResult)
     expect(restored.toolStatus).toBe(original.toolStatus)
     expect(restored.toolDuration).toBe(original.toolDuration)
+    expect(restored.turnMetrics).toEqual(original.turnMetrics)
+    expect(restored.interruptReason).toBe(original.interruptReason)
     expect(restored.toolIntent).toBe(original.toolIntent)
     expect(restored.toolDisplayName).toBe(original.toolDisplayName)
     expect(restored.toolDisplayMeta).toEqual(original.toolDisplayMeta)
@@ -213,6 +226,7 @@ describe('messageToStored/storedToMessage round-trip', () => {
     // These are intentionally transient — NOT persisted
     expect(stored).not.toHaveProperty('isStreaming')
     expect(stored).not.toHaveProperty('isPending')
+    expect(stored).not.toHaveProperty('subagentProgress')
 
     // infoLevel IS persisted for info-message severity restoration after reload
     expect(stored.infoLevel).toBe(msg.infoLevel)

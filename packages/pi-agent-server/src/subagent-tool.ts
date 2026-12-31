@@ -15,17 +15,26 @@ import {
   type ModelRuntime,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { withTimeout } from '../../shared/src/utils/with-timeout.ts';
+import {
+  createSubagentRunMonitor,
+  describeSubagentTimeout,
+  type SubagentRunMonitor,
+} from './subagent-run-monitor.ts';
 import {
   PI_SUBAGENT_DETAILS_KIND,
   type PiSubagentDetails,
+  type PiSubagentProgressDetails,
   type PiSubagentTaskResult,
   type PiSubagentUsage,
 } from '../../shared/src/agent/backend/pi/subagent-contract.ts';
+import { createBashTimeoutExtension } from './bash-tool.ts';
 
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'] as const;
 const WORKSPACE_WRITE_TOOLS = [...READ_ONLY_TOOLS, 'edit', 'write', 'bash'] as const;
 const MAX_CONCURRENT_TASKS = 2;
 const MAX_TASKS_PER_TURN = 4;
+const TIMEOUT_ABORT_GRACE_MS = 5_000;
 
 type SubagentCapability = 'read_only' | 'workspace_write';
 
@@ -61,6 +70,8 @@ export interface CreateSubagentExtensionOptions {
   createSessionHooks(context: SubagentHookContext): InlineExtension;
   createProviderHooks?(getSession: () => AgentSession | null): InlineExtension;
   createSession?: (options: CreateAgentSessionOptions) => Promise<AgentSession>;
+  /** Diagnostics only; called once per child session before its prompt. */
+  observeSession?(session: AgentSession): void;
 }
 
 const EMPTY_USAGE: SubagentUsage = {
@@ -168,7 +179,7 @@ export function createSubagentExtension(
     ],
     executionMode: 'parallel',
     parameters: SubagentParameters,
-    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
       callsThisTurn += 1;
       const violatesTaskLimit = callsThisTurn > MAX_TASKS_PER_TURN;
       const mixesWorkspaceWrite = turnCapability !== undefined && (
@@ -202,6 +213,7 @@ export function createSubagentExtension(
         let session: AgentSession | null = null;
         let unsubscribe = () => {};
         let abortSession: (() => void) | undefined;
+        let monitor: SubagentRunMonitor | undefined;
         let providerError = '';
         let stopReason: string | undefined;
 
@@ -217,6 +229,7 @@ export function createSubagentExtension(
             extensionFactories: [
               ...(options.createProviderHooks ? [options.createProviderHooks(() => session)] : []),
               options.createSessionHooks(hookContext),
+              createBashTimeoutExtension(options.cwd),
             ],
             noExtensions: true,
             noSkills: true,
@@ -242,12 +255,27 @@ export function createSubagentExtension(
           });
           hookContext.session = session;
           options.activeSessions?.add(session);
+          options.observeSession?.(session);
           abortSession = () => {
             void session?.abort().catch(() => {});
           };
           signal?.addEventListener('abort', abortSession, { once: true });
+          // Queued calls start their clocks here, after they get a concurrency slot.
+          const runMonitor = createSubagentRunMonitor({
+            cwd: options.cwd,
+            onProgress: progress => {
+              if (signal?.aborted) return;
+              // Empty content keeps progress out of the model-visible result.
+              onUpdate?.({
+                content: [],
+                details: { kind: PI_SUBAGENT_DETAILS_KIND, progress } satisfies PiSubagentProgressDetails,
+              });
+            },
+          });
+          monitor = runMonitor;
           if (typeof session.subscribe === 'function') {
             unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+              runMonitor.observe(event);
               if (event.type !== 'message_end') return;
               const message = event.message as {
                 role?: string;
@@ -266,7 +294,7 @@ export function createSubagentExtension(
             await session.abort();
             throw new Error('Subagent execution aborted');
           }
-          await session.prompt([
+          const prompted = session.prompt([
             'Complete this isolated delegated task.',
             'Use only the available tools. Do not delegate or create sessions.',
             params.capability === 'read_only'
@@ -274,8 +302,29 @@ export function createSubagentExtension(
               : 'Modify only what the task requires and verify the result.',
             `Task: ${params.task}`,
           ].join('\n'));
+          const timeout = await Promise.race([prompted.then(() => undefined), runMonitor.timedOut]);
+          if (timeout) {
+            // Let aborted tools settle so files and usage are final. A tool that
+            // ignores the abort signal must not hold the result any longer.
+            await withTimeout(session.abort(), TIMEOUT_ABORT_GRACE_MS, 'Subagent abort timed out').catch(() => {});
+          }
           if (signal?.aborted) {
             throw new Error('Subagent execution aborted');
+          }
+          if (timeout) {
+            return {
+              task: params.task,
+              capability: params.capability,
+              status: 'incomplete',
+              stopReason: timeout.reason,
+              output: describeSubagentTimeout(timeout, {
+                cwd: options.cwd,
+                canWrite: params.capability === 'workspace_write',
+                filesWritten: runMonitor.filesWritten,
+                lastOutput: session.getLastAssistantText() ?? '',
+              }),
+              usage: getUsage(session),
+            };
           }
           if (providerError) {
             throw new Error(providerError);
@@ -302,6 +351,7 @@ export function createSubagentExtension(
             usage: session ? getUsage(session) : EMPTY_USAGE,
           };
         } finally {
+          monitor?.stop();
           unsubscribe();
           if (abortSession) {
             signal?.removeEventListener('abort', abortSession);

@@ -34,6 +34,11 @@ export function orderSessionMetas(
   })
 }
 
+export function sessionCycleIds(metas: readonly SessionMeta[], persisted: unknown): string[] {
+  const { fixed, regular } = partitionSessionMetas(orderSessionMetas(metas, normalizeSessionOrder(persisted)))
+  return [...fixed, ...regular].map(meta => meta.id)
+}
+
 export function moveSessionId(
   orderedIds: readonly string[],
   draggedId: string,

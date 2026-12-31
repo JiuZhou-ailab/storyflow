@@ -7,7 +7,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeF
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { path7za } from '7zip-bin';
-import { inspectPackage, checkBudget, verifyArchive } from './package-artifact';
+import { inspectPackage, checkBudget, verifyArchive, verifyMachOArchitectures } from './package-artifact';
 
 function fixture(platform: 'darwin' | 'win32' = 'darwin') {
   const windows = platform === 'win32';
@@ -20,7 +20,7 @@ function fixture(platform: 'darwin' | 'win32' = 'darwin') {
     recursive: true,
     filter: source => !/(?:pi-agent-server|darwin-arm64|darwin-x64|win32-x64|linux-x64|linux-arm64|icon\.icon|Assets\.car|icon\.icns|dmg-background[^/]*|__pycache__|\/tests)(?:\/|$|\.)/.test(source),
   });
-  for (const path of ['main.cjs', 'bootstrap-preload.cjs', 'browser-toolbar-preload.cjs', 'renderer/index.html',
+  for (const path of ['main.cjs', 'bootstrap-preload.cjs', 'browser-toolbar-preload.cjs', 'sidebar-guest-preload.cjs', 'renderer/index.html',
     `resources/pi-agent-server/pi-agent-server${windows ? '.exe' : ''}`,
     windows ? 'resources/bin/win32-x64/uv.exe' : 'resources/bin/darwin-arm64/uv',
     'resources/bin/markitdown', 'resources/bin/markitdown.cmd', 'resources/powershell-parser.ps1']) put(join(dist, path));
@@ -65,6 +65,42 @@ test('actual package rejects missing runtime, a second Bun, source maps and wron
     expect(() => checkBudget(20, null, 'zip')).toThrow('unapproved');
     expect(() => checkBudget(20, 20, 'zip')).not.toThrow();
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('Mach-O gate rejects host, universal and missing binaries in a cross-built app', () => {
+  const root = mkdtempSync(join(tmpdir(), 'storyflow-macho-'));
+  const arm64 = 0x0100000c;
+  const x64 = 0x01000007;
+  const thin = (cpu: number) => { const b = Buffer.alloc(32); b.writeUInt32LE(0xfeedfacf, 0); b.writeUInt32LE(cpu, 4); return b; };
+  const universal = (...cpus: number[]) => {
+    const b = Buffer.alloc(8 + cpus.length * 20);
+    b.writeUInt32BE(0xcafebabe, 0); b.writeUInt32BE(cpus.length, 4);
+    cpus.forEach((cpu, index) => b.writeUInt32BE(cpu, 8 + index * 20));
+    return b;
+  };
+  const put = (path: string, bytes: Uint8Array | string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), bytes); };
+  const app = 'Contents/Resources/app';
+  const runtime = ['Contents/MacOS/Storyflow', `${app}/vendor/bun/bun`, `${app}/dist/resources/pi-agent-server/pi-agent-server`,
+    `${app}/dist/resources/bin/darwin-arm64/uv`, `${app}/node_modules/@vscode/ripgrep-binary/bin/rg`];
+  try {
+    for (const path of runtime) put(path, thin(arm64));
+    put(`${app}/dist/main.cjs`, 'text');
+    put(`${app}/dist/Example.class`, Buffer.from('cafebabe00000041', 'hex'));
+    expect(verifyMachOArchitectures(root, 'arm64').sort()).toEqual([...runtime].sort());
+    expect(() => verifyMachOArchitectures(root, 'x64')).toThrow('expected x64');
+
+    const addon = `${app}/dist/native.node`;
+    for (const [bytes, found] of [[thin(x64), 'x64'], [universal(x64, arm64), 'x64+arm64']] as const) {
+      put(addon, bytes);
+      expect(() => verifyMachOArchitectures(root, 'arm64')).toThrow(`${addon} (${found})`);
+    }
+    rmSync(join(root, addon));
+    for (const path of runtime) {
+      put(path, '#!/bin/sh');
+      expect(() => verifyMachOArchitectures(root, 'arm64')).toThrow(`Not a Mach-O executable: ${path}`);
+      put(path, thin(arm64));
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform !== 'darwin')('ZIP gate checks extracted bytes, not just archive size or a listing', async () => {

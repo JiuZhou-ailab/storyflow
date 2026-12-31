@@ -6,7 +6,7 @@ import * as React from 'react'
 import { cn } from '@/lib/utils'
 import { LabelIcon, LabelValueTypeIcon } from '@/components/ui/label-icon'
 import { LabelValuePopover } from '@/components/ui/label-value-popover'
-import type { LabelConfig } from '@craft-agent/shared/labels'
+import type { LabelConfig, SessionLabelChange } from '@craft-agent/shared/labels'
 import { flattenLabels, parseLabelEntry, formatLabelEntry } from '@craft-agent/shared/labels'
 import { resolveEntityColor } from '@craft-agent/shared/colors'
 import { useTheme } from '@/context/ThemeContext'
@@ -22,8 +22,8 @@ export interface ActiveOptionBadgesProps {
   sessionLabels?: string[]
   /** Available label configs (tree structure) for resolving label display */
   labels?: LabelConfig[]
-  /** Callback when session labels array changes (value edits or removals) */
-  onLabelsChange?: (updatedLabels: string[]) => void
+  /** Edit or remove one label without resubmitting other entries */
+  onLabelsChange?: (change: SessionLabelChange) => void
   /** Label ID whose value popover should auto-open (set when a valued label is added via # menu) */
   autoOpenLabelId?: string | null
   /** Called after the auto-open has been consumed, so the parent can clear the signal */
@@ -102,18 +102,14 @@ export function ActiveOptionBadges({
             >
               {resolvedLabels.map(({ config, rawValue, index }) => (
                 <LabelBadge
-                  key={`${config.id}-${index}`}
+                  key={`${sessionId ?? 'session'}-${config.id}-${index}`}
                   label={config}
                   value={rawValue}
                   autoOpen={config.id === autoOpenLabelId}
                   onAutoOpenConsumed={onAutoOpenConsumed}
                   sessionId={sessionId}
-                  onValueChange={(newValue) => {
-                    const updated = [...sessionLabels]
-                    updated[index] = formatLabelEntry(config.id, newValue)
-                    onLabelsChange?.(updated)
-                  }}
-                  onRemove={() => onLabelsChange?.(sessionLabels.filter((_, i) => i !== index))}
+                  onValueChange={value => onLabelsChange?.({ action: 'edit', original: sessionLabels[index]!, entry: formatLabelEntry(config.id, value) })}
+                  onRemove={() => onLabelsChange?.({ action: 'remove', entry: sessionLabels[index]! })}
                 />
               ))}
             </div>

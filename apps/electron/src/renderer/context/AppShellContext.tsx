@@ -86,7 +86,7 @@ export interface AppShellContextType {
   /** All label configs (tree) for label menu and badge display */
   labels?: import('@craft-agent/shared/labels').LabelConfig[]
   /** Callback when session labels change */
-  onSessionLabelsChange?: (sessionId: string, labels: string[]) => void
+  onSessionLabelsChange?: (sessionId: string, change: import('@craft-agent/shared/labels').SessionLabelChange) => void
   /** Enabled permission modes for Shift+Tab cycling */
   enabledModes?: PermissionMode[]
   /** Dynamic todo states from workspace config (provided by AppShell, defaults to empty) */
@@ -116,20 +116,20 @@ export interface AppShellContextType {
     allowed: boolean,
     alwaysAllow: boolean,
     options?: import('../../shared/types').PermissionResponseOptions
-  ) => void
+  ) => void | Promise<void>
 
   // Credential handling
   onRespondToCredential?: (
     sessionId: string,
     requestId: string,
     response: CredentialResponse
-  ) => void
+  ) => void | Promise<void>
 
   onRespondToUserQuestion?: (
     sessionId: string,
     requestId: string,
     response: UserQuestionResponse
-  ) => void
+  ) => void | Promise<void>
 
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: (path: string) => void

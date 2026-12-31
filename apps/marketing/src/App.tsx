@@ -237,7 +237,7 @@ function DownloadMenu({ marked = false }: { marked?: boolean }) {
               </span>
             </a>
           ))}
-          <small className="intel-notice"><a href="https://github.com/JiuZhou-ailab/storyflow/releases/tag/v0.26.13">Intel Mac 不再提供新版本，下载 v0.26.13</a></small>
+          <p className="intel-notice">不再支持 Intel Mac</p>
         </div>
       ) : null}
     </div>
@@ -503,7 +503,7 @@ function LandingPage() {
             </a>
           </div>
           <p className="hero-platforms">
-            macOS 12+ · Apple Silicon · Windows x64
+            macOS 13+ · Apple Silicon · Windows x64
           </p>
         </div>
       </section>

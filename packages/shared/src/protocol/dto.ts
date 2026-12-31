@@ -15,6 +15,7 @@ import type {
   TypedError,
   ContentBadge,
   ToolDisplayMeta,
+  SubagentProgress,
   AnnotationV1,
   AttachmentRepresentation,
   StoredAttachment,
@@ -25,6 +26,7 @@ import type { ThinkingLevel } from '../agent/thinking-levels'
 import type { CustomEndpointConfig } from '../config/llm-connections'
 import type { ModelDefinition } from '../config/models'
 import type { SessionTokenUsage } from '../sessions/types'
+import type { TurnActivity } from './turn-activity'
 import type {
   AuthRequest as SharedAuthRequest,
   CredentialInputMode as SharedCredentialInputMode,
@@ -109,6 +111,8 @@ export interface Session {
     message: string
     statusType?: string
   }
+  /** Live execution state of the running turn; absent when idle, never persisted to disk. */
+  turnActivity?: TurnActivity
   createdAt?: number
   messageCount?: number
   tokenUsage?: SessionTokenUsage
@@ -206,7 +210,8 @@ export type SessionEvent =
       stoppedQueue?: Message[]
       reason?: 'queued_handoff'
     }
-  | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' | 'retrying' }
+  | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' }
+  | { type: 'turn_activity'; sessionId: string; activity: TurnActivity | null }
   | { type: 'info'; sessionId: string; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' | 'success'; timestamp?: number }
   | { type: 'title_generated'; sessionId: string; title: string }
   | { type: 'next_message_suggested'; sessionId: string; suggestion: NextMessageSuggestion }
@@ -224,6 +229,7 @@ export type SessionEvent =
   | { type: 'task_backgrounded'; sessionId: string; toolUseId: string; taskId: string; intent?: string; turnId?: string }
   | { type: 'shell_backgrounded'; sessionId: string; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
   | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
+  | { type: 'subagent_progress'; sessionId: string; toolUseId: string; progress: SubagentProgress }
   | { type: 'task_completed'; sessionId: string; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string }
   | { type: 'shell_killed'; sessionId: string; shellId: string }
   | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; waitingForStop?: boolean; optimisticMessageId?: string }
@@ -323,6 +329,7 @@ export type SessionCommand =
   | { type: 'setThinkingLevel'; level: ThinkingLevel }
   | { type: 'updateWorkingDirectory'; dir: string }
   | { type: 'setSources'; sourceSlugs: string[] }
+  | { type: 'updateLabel'; change: import('../labels/values.ts').SessionLabelChange }
   | { type: 'setLabels'; labels: string[] }
   | { type: 'showInFinder' }
   | { type: 'copyPath' }
@@ -794,8 +801,13 @@ export interface BrowserInstanceInfo {
   boundSessionId: string | null
   ownerType: 'session' | 'manual'
   ownerSessionId: string | null
+  /** Where the page is shown. `ownerType` cannot tell: AI can also claim a separate window. */
+  surface?: 'sidebar' | 'window'
   isVisible: boolean
   agentControlActive: boolean
+  /** The turn was stopped, but its last browser step has not ended yet. */
+  agentControlStopping?: boolean
+  humanTakeoverActive?: boolean
   themeColor: string | null
 }
 

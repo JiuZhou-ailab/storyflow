@@ -10,14 +10,16 @@
  * Settings:
  * - Notifications
  * - Network (proxy)
- * - About (version, updates)
+ * - About (version, updates, diagnostic bundle)
  *
  * Note: AI settings (connections, model, thinking) have been moved to AiSettingsPage.
  * Note: Appearance settings (theme, font) have been moved to AppearanceSettingsPage.
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
+import { diagnosticBundleRequestAtom } from '@/atoms/diagnostic-bundle'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Button } from '@/components/ui/button'
@@ -131,6 +133,7 @@ export default function AppSettingsPage() {
 
   // Tools state
   const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
+  const [browserDiagnosticsEnabled, setBrowserDiagnosticsEnabled] = useState(false)
 
   // Proxy state
   const [proxyForm, setProxyForm] = useState<ProxyFormState>(EMPTY_PROXY_FORM)
@@ -141,6 +144,7 @@ export default function AppSettingsPage() {
   // Auto-update state (Check Now / Update Ready only shown in Electron, not WebUI)
   const isElectron = window.electronAPI.getRuntimeEnvironment() === 'electron'
   const updateChecker = useUpdateChecker()
+  const exportDiagnosticBundle = useSetAtom(diagnosticBundleRequestAtom)
   const [isCheckingForUpdates, setIsCheckingForUpdates] = useState(false)
 
   const handleCheckForUpdates = useCallback(async () => {
@@ -155,6 +159,7 @@ export default function AppSettingsPage() {
   const notifications = useSettingRead(() => window.electronAPI.getNotificationsEnabled(), setNotificationsEnabled)
   const power = useSettingRead(() => window.electronAPI.getKeepAwakeWhileRunning(), setKeepAwakeEnabled)
   const browser = useSettingRead(() => window.electronAPI.getBrowserToolEnabled(), setBrowserToolEnabled)
+  const browserDiagnostics = useSettingRead(() => window.electronAPI.getBrowserDiagnosticsEnabled(), setBrowserDiagnosticsEnabled)
   const proxy = useSettingRead(() => window.electronAPI.getNetworkProxySettings(), settings => {
     const form = toProxyFormState(settings)
     setProxyForm(form)
@@ -174,6 +179,11 @@ export default function AppSettingsPage() {
   const handleBrowserToolEnabledChange = useCallback(async (enabled: boolean) => {
     setBrowserToolEnabled(enabled)
     await window.electronAPI.setBrowserToolEnabled(enabled)
+  }, [])
+
+  const handleBrowserDiagnosticsEnabledChange = useCallback(async (enabled: boolean) => {
+    setBrowserDiagnosticsEnabled(enabled)
+    await window.electronAPI.setBrowserDiagnosticsEnabled(enabled)
   }, [])
 
   // Proxy handlers
@@ -243,6 +253,14 @@ export default function AppSettingsPage() {
                       description={t("settings.tools.builtInBrowserDesc")}
                       checked={browserToolEnabled}
                       onCheckedChange={handleBrowserToolEnabledChange}
+                    />
+                  )}
+                  {browserDiagnostics(t("settings.tools.browserDiagnostics"),
+                    <SettingsToggle
+                      label={t("settings.tools.browserDiagnostics")}
+                      description={t("settings.tools.browserDiagnosticsDesc")}
+                      checked={browserDiagnosticsEnabled}
+                      onCheckedChange={handleBrowserDiagnosticsEnabledChange}
                     />
                   )}
                 </SettingsCard>
@@ -384,6 +402,13 @@ export default function AppSettingsPage() {
                         onClick={updateChecker.installUpdate}
                       >
                         {t("settings.about.restartToUpdate", { version: updateChecker.updateInfo.latestVersion })}
+                      </Button>
+                    </SettingsRow>
+                  )}
+                  {isElectron && (
+                    <SettingsRow label={t("diagnosticBundle.title")} description={t("diagnosticBundle.settingsDescription")}>
+                      <Button variant="outline" size="sm" onClick={() => exportDiagnosticBundle({})}>
+                        {t("diagnosticBundle.open")}
                       </Button>
                     </SettingsRow>
                   )}

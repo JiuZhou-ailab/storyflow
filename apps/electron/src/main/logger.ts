@@ -3,14 +3,14 @@
 // pos: Desktop observability transport; callers own level and message semantics
 
 import log from 'electron-log/main'
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type {
   MessagingLogContext,
   MessagingLogMeta,
   MessagingLogger,
 } from '@craft-agent/messaging-gateway'
+import { appendLogLine, rotateLogIfNeeded } from './rotating-log'
 
 /**
  * Resolve debug mode deterministically across runtimes.
@@ -98,22 +98,11 @@ export const searchLog = log.scope('search')
  * inspected independently at a stable path across debug and production builds.
  */
 export const messagingGatewayLogPath = join(homedir(), '.craft-agent', 'logs', 'messaging-gateway.log')
-const messagingGatewayBackupPath = `${messagingGatewayLogPath}.1`
 const MESSAGING_LOG_MAX_BYTES = 5 * 1024 * 1024 // 5MB
 
-function ensureMessagingLogDir(): void {
-  mkdirSync(dirname(messagingGatewayLogPath), { recursive: true })
-}
-
 function rotateMessagingLogIfNeeded(nextLineBytes: number): void {
-  if (!existsSync(messagingGatewayLogPath)) return
   try {
-    const currentSize = statSync(messagingGatewayLogPath).size
-    if (currentSize + nextLineBytes <= MESSAGING_LOG_MAX_BYTES) return
-    if (existsSync(messagingGatewayBackupPath)) {
-      rmSync(messagingGatewayBackupPath, { force: true })
-    }
-    renameSync(messagingGatewayLogPath, messagingGatewayBackupPath)
+    rotateLogIfNeeded(messagingGatewayLogPath, nextLineBytes, { maxBytes: MESSAGING_LOG_MAX_BYTES, backups: 1 })
   } catch (error) {
     mainLog.warn('[messaging-gateway] failed to rotate dedicated log file', normalizeLogValue(error))
   }
@@ -171,9 +160,8 @@ function writeMessagingGatewayLog(
 
   const line = JSON.stringify(entry) + '\n'
   try {
-    ensureMessagingLogDir()
     rotateMessagingLogIfNeeded(Buffer.byteLength(line))
-    appendFileSync(messagingGatewayLogPath, line, 'utf8')
+    appendLogLine(messagingGatewayLogPath, line)
   } catch (error) {
     mainLog.warn('[messaging-gateway] failed to write dedicated log entry', {
       error: normalizeLogValue(error),

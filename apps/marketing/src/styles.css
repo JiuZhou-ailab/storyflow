@@ -330,6 +330,7 @@ ol {
   min-width: 240px;
   overflow: hidden;
   position: absolute;
+  text-align: left;
   z-index: 20;
 }
 
@@ -342,11 +343,10 @@ ol {
 }
 
 .download-popover .intel-notice {
-  padding: 4px 0 12px;
-}
-
-.download-popover .intel-notice a {
-  text-decoration: underline;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+  padding: 4px 16px 12px;
 }
 
 .download-popover a:hover {

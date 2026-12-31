@@ -264,6 +264,13 @@ export const mockElectronAPI = {
   },
 
   browserPane: {
+    onStateChanged: (callback: (info: { boundSessionId: string | null; agentControlActive: boolean }) => void) => {
+      console.log('[Playground] browserPane.onStateChanged subscribed')
+      void callback
+      return () => {
+        console.log('[Playground] browserPane.onStateChanged unsubscribed')
+      }
+    },
     focus: async (instanceId: string) => {
       console.log('[Playground] browserPane.focus called:', instanceId)
     },

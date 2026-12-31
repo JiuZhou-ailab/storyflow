@@ -434,9 +434,12 @@ export function UserMessageBubble({
             const hasThumbnail = !!att.thumbnailBase64
 
             return (
-              <div
+              <button
+                type="button"
                 key={att.id || i}
-                className="shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
+                aria-label={t('chat.clickToOpen', { name: att.name })}
+                disabled={!att.storedPath || !onFileClick}
+                className="shrink-0 rounded-[8px] text-left enabled:cursor-pointer enabled:hover:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
                 onClick={() => att.storedPath && onFileClick?.(att.storedPath)}
                 title={t('chat.clickToOpen', { name: att.name })}
               >
@@ -479,7 +482,7 @@ export function UserMessageBubble({
                     </div>
                   </div>
                 )}
-              </div>
+              </button>
             )
           })}
         </div>

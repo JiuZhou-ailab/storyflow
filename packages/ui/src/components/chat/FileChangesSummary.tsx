@@ -12,6 +12,7 @@ import { cn } from '../../lib/utils'
 import type { FileChange } from '../overlay/MultiDiffPreviewOverlay'
 
 interface FileSummary {
+  firstChangeId: string
   path: string
   additions: number
   deletions: number
@@ -32,6 +33,7 @@ export function summarizeFileChanges(changes: FileChange[]): FileSummary[] {
     if (change.error) continue
     const stats = getStats(change)
     const current = files.get(change.filePath) ?? {
+      firstChangeId: change.id,
       path: change.filePath,
       additions: 0,
       deletions: 0,
@@ -45,7 +47,7 @@ export function summarizeFileChanges(changes: FileChange[]): FileSummary[] {
 
 export interface FileChangesSummaryProps {
   changes: FileChange[]
-  onOpen: () => void
+  onOpen: (focusedChangeId?: string) => void
   className?: string
 }
 
@@ -69,12 +71,12 @@ export function FileChangesSummary({
   if (files.length === 0) return null
 
   return (
-    <section className={cn('mt-3 overflow-hidden rounded-xl border border-border/60 bg-background', className)}>
+    <section className={cn('mt-3 overflow-hidden rounded-xl border border-border/60 bg-background [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-1 [&_button:focus-visible]:outline-foreground', className)}>
       <div className="flex items-center gap-3 p-3">
         <button
           type="button"
-          onClick={onOpen}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => onOpen()}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
             <Files className="h-4 w-4 text-muted-foreground" />
@@ -95,7 +97,7 @@ export function FileChangesSummary({
         </button>
         <button
           type="button"
-          onClick={onOpen}
+          onClick={() => onOpen()}
           className="h-8 rounded-lg border border-border/60 px-3 text-xs font-medium hover:bg-muted"
         >
           {t('chat.fileChanges.review', '查看')}
@@ -106,7 +108,7 @@ export function FileChangesSummary({
           <button
             type="button"
             key={file.path}
-            onClick={onOpen}
+            onClick={() => onOpen(file.firstChangeId)}
             className="flex w-full items-center gap-3 rounded-md px-1 py-1.5 text-left text-xs hover:bg-muted/50"
           >
             <span className="min-w-0 flex-1 truncate text-muted-foreground">{file.path}</span>

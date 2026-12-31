@@ -4,7 +4,7 @@
 
 import type { PiAgent, AgentEvent, AuthRequest, PermissionMode } from '@craft-agent/shared/agent';
 import { resolveBackendContext } from '@craft-agent/shared/agent/backend';
-import type { ConversationRewindBoundary } from '@craft-agent/shared/agent/backend/types';
+import type { AbortReason, ConversationRewindBoundary } from '@craft-agent/shared/agent/backend/types';
 import { normalizeLlmConnectionSlug, type Workspace } from '@craft-agent/shared/config';
 import type { McpClientPool } from '../mcp';
 import type { FileAttachment, SendMessageOptions, Session } from '@craft-agent/shared/protocol';
@@ -25,6 +25,7 @@ import {
 import { isSourceHostGranted, resolveHostGrantedSourceSlugs, type LoadedSource } from '@craft-agent/shared/sources';
 import { needsPiRuntimeMigrationSeed } from './runtime-config';
 import { getSessionLog } from './session-runtime';
+import { snapshotTurnActivity, type TurnActivityState } from './turn-activity';
 
 export type AgentInstance = PiAgent;
 
@@ -107,6 +108,8 @@ export interface ManagedSession {
   stopRequested?: boolean;
   /** The UI received Stop or timeout feedback. Pi still owns the turn. */
   drainingStop?: boolean;
+  /** Aborted by Stop, send-now and the turn timeout, so browser steps of this turn end instead of being waited for. */
+  turnStop?: AbortController;
   /** A published plan holds older queued messages until the user responds. */
   awaitingPlanDecision?: boolean;
   lastMessageAt: number;
@@ -141,6 +144,12 @@ export interface ManagedSession {
   lastFinalMessageId?: string;
   turnStartFinalMessageId?: string;
   turnStartedAt?: number;
+  /** Runs the current turn. Its measurements stay readable after the runtime is disposed. */
+  turnAgent?: AgentInstance;
+  /** Set when the Host stops the current turn. */
+  turnInterruptReason?: AbortReason;
+  /** Live execution state while a turn runs. Owned by TurnActivityTracker, never persisted. */
+  turnActivity?: TurnActivityState;
   pendingTurnMetrics?: Map<string, TurnMetrics>;
   pendingExternalMetadata?: SessionHeader;
   pendingPlanExecution?: SessionHeader['pendingPlanExecution'];
@@ -361,6 +370,7 @@ export function managedToSession(
     workspaceName: managed.workspace.name,
     messages: [],
     isProcessing: managed.isProcessing && !managed.drainingStop,
+    ...(managed.turnActivity && { turnActivity: snapshotTurnActivity(managed.turnActivity) }),
     sessionFolderPath: getSessionStoragePath(managed.workspace.rootPath, managed.id),
     supportsBranching: resolveSupportsBranching(managed),
     ...overrides,

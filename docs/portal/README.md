@@ -140,7 +140,7 @@ storyflow/
 
 ## 环境要求
 
-- [Bun](https://bun.sh/) 1.2 或更高版本。
+- [Bun](https://bun.sh/) 1.3.14 或更高版本。
 - Node.js 22 或更高版本，用于 Miniflare 原生 Worker/D1 验收。
 - Git。
 - Electron 相关包所需的 Node 兼容原生工具链。
@@ -219,6 +219,11 @@ bun run electron:start
 ```
 
 设置 `CRAFT_APP_NAME` 后，日志目录名会随应用名改变。
+
+正式版不写 `main.log`，只写结构化诊断日志 `logs/diagnostics.jsonl`（位于 Electron userData 目录）。它记录模型调用、
+工具起止、重试、停止、子进程退出和 warn 以上日志的调用点，不含正文、命令、路径和文件名；
+当前文件加 3 个轮转文件，每个最多 5 MB。字段白名单见
+`packages/shared/src/agent/backend/pi/diagnostics.ts`。设置 `CRAFT_DISABLE_FILE_LOG=1` 可关闭。
 
 ## 写作工作区
 
@@ -345,7 +350,7 @@ bun run electron:dist:dev:mac -- --arch=arm64
 bun run electron:dist:dev:win
 ```
 
-当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 仅支持 Apple Silicon，安装包为 `Storyflow-arm64.dmg`，并且 Electron runtime 需要 macOS 12.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
+当前 GitHub release 只发布 macOS `.dmg` 和 Windows `.exe` 产物。macOS 仅支持 Apple Silicon，安装包为 `Storyflow-arm64.dmg`，并且 Electron runtime 需要 macOS 13.0 或更高版本。打开错误架构的 macOS 产物，或在 macOS 11 及更早系统运行，可能会看到系统提示此 Mac 不支持该应用。
 
 ### macOS 安全提示
 

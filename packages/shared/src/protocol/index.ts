@@ -5,3 +5,4 @@ export * from './events'
 export * from './routing'
 
 export * from './text-document'
+export * from './turn-activity'

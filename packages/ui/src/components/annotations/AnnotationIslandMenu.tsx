@@ -24,6 +24,8 @@ export interface AnnotationIslandMenuProps {
   activeView: AnnotationIslandView
   mode: AnnotationIslandMode
   draft: string
+  /** Locks the draft while it is being saved, so late edits cannot be lost */
+  isSaving?: boolean
   onDraftChange: (next: string) => void
   onOpenFollowUp: () => void
   onCancel: () => void
@@ -47,6 +49,7 @@ export function AnnotationIslandMenu({
   activeView,
   mode,
   draft,
+  isSaving = false,
   onDraftChange,
   onOpenFollowUp,
   onCancel,
@@ -133,6 +136,7 @@ export function AnnotationIslandMenu({
           id="confirm-follow-up"
           mode={mode}
           value={draft}
+          isSaving={isSaving}
           onValueChange={onDraftChange}
           onCancel={onCancel}
           onRequestEdit={onRequestEdit}

@@ -2,7 +2,7 @@
 
 状态：Accepted
 日期：2026-08-04
-修订：2026-08-16、2026-08-31、2026-09-23
+修订：2026-08-16、2026-08-31、2026-09-23、2026-12-29
 
 ## 背景
 
@@ -62,8 +62,12 @@ Agent runtime。产品必须投影 Pi 的公共契约，而不是镜像 Pi 的�
 - Storyflow Source 激活只改变下一轮可用 capability。它不得中断当前 Pi turn、发出自动重试
   effect，或重放原始用户消息；当前工具调用按现有授权结果完成或失败。
 - Pi 内置 read/bash/edit/grep/find/ls 使用 SDK 原生实现。Storyflow 工具和权限通过 Pi 官方
-  registry/Extension hooks 注入；唯一内置覆盖是 create-only write 数据安全契约，防止无损恢复
-  之前覆盖已有文件。
+  registry/Extension hooks 注入；内置覆盖只有两项，执行仍委托 SDK 原生实现：
+  - create-only write 数据安全契约，防止无损恢复之前覆盖已有文件。
+  - bash 超时契约（#690）：Pi 的 `timeout` 没有默认值，一条卡住的命令会占住整轮，因此缺省
+    300 秒、上限 3600 秒，并在超时结果里说明原因。它以 inline Extension 注册，主会话与
+    Subagent Run 共用；用户 Extension 自带的 `bash`（沙箱、SSH 等）仍然优先，不经 `customTools`
+    顶替。Pi 提供可配置的默认超时后移除。
 - 工具同名覆盖是 Pi 的职责，不是 Storyflow 的。`createAgentSession` 保证 `customTools`
   对同名 Extension 工具的优先权（0.84.4 起已验证）；Storyflow 不维护保留工具名列表、
   包级 denylist 或加载期冲突断言。全局 Extension 与产品工具重名时静默由产品工具胜出，
@@ -128,6 +132,10 @@ Pi 0.87.1 的原生压缩阈值、近期窗口和摘要预算作为缺省；用�
 仅保留用户已显式设置的上限，不提供产品缺省。主会话和 Subagent Run 使用真实模型能力与 Pi 原生输出策略；call_llm
 保留普通 8,192、longOutput 16,384 及显式最高 32,768 的公开业务预算。
 显式 maxTokens 必须包含 thinking，不能被底层适配器额外放大。
+#682 修订：上游把思考计入输出上限，模型按正文长度传的小值会被思考耗光并返回空文本。
+因此思考开启时，由 call_llm 运行时（不是底层适配器）在显式 maxTokens 之上按请求档位加预留：
+low 4,096、medium 8,192、high/xhigh/max 16,384，总额仍不超过 32,768 和模型真实能力。
+off、不支持思考的模型和未传 maxTokens 的默认预算不加预留；实际发送值通过结果的 maxTokens 返回。
 
 非托管临时查询只在发起请求前选择兼容模型；Provider 拒绝后返回原始失败，
 不再根据错误文本另开会话换模型。托管 fallback 仅由上述原生 retry 入口负责。

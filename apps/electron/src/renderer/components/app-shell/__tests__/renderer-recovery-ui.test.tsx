@@ -50,7 +50,7 @@ it('renders a retryable alert instead of empty text when free conversation loadi
   expect(html).toContain('role="alert"')
   expect(html).toContain('sessions.load.failed')
   expect(html).toContain('common.retry')
-  expect(html).not.toContain('暂无自由对话')
+  expect(html).not.toContain('rail.emptyFree')
 })
 
 const project = { id: 'b', slug: 'b', name: '乙', rootPath: '/tmp/b', createdAt: 0 }
@@ -63,13 +63,13 @@ it('identifies the pinned project and offers a jump only when all conversations 
   }
   const html = renderWithI18n(<ProjectFolderRow {...props} sessions={[pinned]} />)
   expect(html).toContain('sessions.pinnedCount')
-  expect(html).not.toContain('暂无对话')
+  expect(html).not.toContain('rail.empty')
   expect(html).not.toContain(pinned.name)
   const mixed = renderWithI18n(<ProjectFolderRow {...props} sessions={[pinned, { ...pinned, id: 'other', isPinned: false, name: '普通' }]} />)
   expect(mixed).toContain('普通')
   expect(mixed).not.toContain(pinned.name)
   expect(mixed).not.toContain('sessions.pinnedCount')
-  expect(renderWithI18n(<ProjectFolderRow {...props} sessions={[]} />)).toContain('暂无对话')
+  expect(renderWithI18n(<ProjectFolderRow {...props} sessions={[]} />)).toContain('rail.empty')
   const row = renderWithI18n(<RecentConversationRow meta={pinned} workspaceName={project.name}
     active={false} disabled={false} onSelect={() => {}} onRename={() => {}} />)
   expect(row).toContain('另一项目书稿 · 乙')

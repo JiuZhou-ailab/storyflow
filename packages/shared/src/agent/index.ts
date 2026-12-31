@@ -10,6 +10,11 @@ export * from './system-prompt-preset.ts';
 // Export PiAgent for direct use
 export { PiAgent, PiBackend } from './pi-agent.ts';
 export * from './errors.ts';
+export {
+  sanitizeAgentDiagnostic,
+  setAgentDiagnosticSink,
+  type AgentDiagnostic,
+} from './backend/pi/diagnostics.ts';
 
 // Export runtime-neutral session callback and plan state.
 export {
@@ -18,7 +23,7 @@ export {
   mergeSessionScopedToolCallbacks,
   type SessionScopedToolCallbacks,
 } from './session-scoped-tool-callback-registry.ts';
-export type { BrowserPaneFns } from './browser-tools.ts';
+export type { BrowserActionTarget, BrowserPaneFns } from './browser-tools.ts';
 export type {
   AuthRequest,
   AuthRequestType,

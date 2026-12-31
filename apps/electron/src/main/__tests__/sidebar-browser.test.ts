@@ -5,11 +5,11 @@ import { SIDEBAR_BROWSER_PARTITION } from '../../shared/sidebar-browser'
 test('only accepts blank guests in the browser partition and strips unsafe preferences', () => {
   const params = { src: 'about:blank', partition: SIDEBAR_BROWSER_PARTITION }
   for (const override of [{ partition: '' }, { src: 'https://example.org' }, { webpreferences: 'sandbox=no' }, { blinkfeatures: 'WebUSB' }]) {
-    expect(prepareSidebarGuest({}, { ...params, ...override })).toBe(false)
+    expect(prepareSidebarGuest({}, { ...params, ...override }, '/app/guest.cjs')).toBe(false)
   }
-  const prefs = { preload: '/unused', nodeIntegration: true, webSecurity: false }
-  expect(prepareSidebarGuest(prefs, params)).toBe(true)
-  expect(prefs.preload).toBeUndefined()
+  const prefs = { preload: '/from-the-webview', nodeIntegration: true, webSecurity: false }
+  expect(prepareSidebarGuest(prefs, params, '/app/guest.cjs')).toBe(true)
+  expect(prefs.preload).toBe('/app/guest.cjs')
   expect(prefs).toMatchObject({
     sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
     webviewTag: false, partition: SIDEBAR_BROWSER_PARTITION,

@@ -16,6 +16,15 @@ remaining context and explicit caller settings. There is no Storyflow-wide
 | Explicit `longOutput: true` | 16,384 | medium unless specified | 300 seconds |
 | Explicit overrides | `maxTokens` 1–32,768, capped by trusted capacity | off/low/medium/high/xhigh/max | `timeoutMs` 1–300,000 |
 
+While thinking is on, an explicit `maxTokens` gets a reserve for reasoning: low
++4,096, medium +8,192, high/xhigh/max +16,384, still capped at 32,768 and trusted
+capacity. `off`, non-thinking models and the two defaults above get none.
+
+A Subagent Run stops after 10 minutes without progress or 45 minutes in total,
+counted from its concurrency slot. Model output and tool starts or ends count as
+progress. A running tool, including its permission prompt, pauses only the idle
+limit. The incomplete result names the limit, files written and last output.
+
 Registered model capacity is separate from request budget. Unknown custom output
 capacity remains 8,192. Existing explicit user thinking choices remain unchanged.
 Main-session compaction uses Pi 0.87.1 native defaults, including summary capacity.
@@ -26,7 +35,7 @@ explicit summary/call_llm budgets or output-integrity contract.
 Native length recovery uses the caller's output budget, not model capacity: reaching
 8,192 in a long ordinary conversation stays incomplete without summary or replay.
 Budget-based Anthropic/Bedrock thinking is disabled when the final ceiling cannot
-fit its minimum and the SDK answer reserve; the output ceiling is never raised.
+fit its minimum and the SDK answer reserve; the SDK never raises that ceiling.
 Each query has one deadline shared by model fallback and setup. Cleanup completes
 before replying, and no attempt starts inference after that deadline.
 Query results expose `requestedThinkingLevel` as the query preference; it is not
@@ -49,6 +58,7 @@ bun test packages/pi-agent-server/src/thinking-budget.test.ts
 bun test packages/pi-agent-server/src/ephemeral-llm-query.test.ts
 bun test packages/pi-agent-server/src/managed-access-contract.test.ts
 bun test packages/pi-agent-server/src/subagent-tool.test.ts
+bun test packages/pi-agent-server/src/subagent-run-monitor.test.ts
 bun test packages/pi-agent-server/src/exact-tool-output.test.ts
 bun test packages/shared/src/agent/__tests__/llm-output-file.test.ts
 bun test packages/shared/src/agent/__tests__/pi-event-adapter.test.ts

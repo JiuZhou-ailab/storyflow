@@ -16,6 +16,7 @@ import { join } from "node:path";
  */
 const ALLOWED_PI_VALUE_IMPORTS = new Set([
   "createAgentSession",
+  "createBashToolDefinition",
   "createWriteToolDefinition",
   "getAgentDir",
   "DefaultResourceLoader",
@@ -27,6 +28,7 @@ const ALLOWED_PI_TYPE_IMPORTS = new Set([
   "AgentSession",
   "AgentSessionEvent",
   "AgentToolResult",
+  "BashOperations",
   "ContextEvent",
   "CreateAgentSessionOptions",
   "ExtensionUIContext",

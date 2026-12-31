@@ -88,6 +88,10 @@ test.each(['stop', 'length'])('compiled server executes its own subagent with gl
     for (const request of requests) expect(request.max_tokens ?? request.max_completion_tokens).toBe(maxOutputTokens);
     expect(JSON.stringify(requests)).toContain('EXACT SOURCE BYTES');
     expect(events.some(event => event.type === 'event' && event.event.type === 'tool_execution_end' && event.event.toolName === 'subagent' && event.event.isError === (childStopReason === 'length'))).toBe(true);
+    const progress = events
+      .filter(event => event.type === 'event' && event.event.type === 'tool_execution_update' && event.event.toolName === 'subagent')
+      .map(event => event.event.partialResult.details.progress);
+    expect(progress.map(({ step, currentTool }: any) => [step, currentTool])).toEqual([[1, undefined], [1, 'read'], [1, undefined], [2, undefined]]);
     child.kill(); await child.exited; await stderrRead;
     expect(stderr).not.toContain('dark.json');
   } finally { child?.kill(); server.stop(true); await rm(root, { recursive: true, force: true }); }

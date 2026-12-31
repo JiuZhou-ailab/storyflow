@@ -4,6 +4,7 @@
 
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import type { ImageContent as PiImageContent } from '@earendil-works/pi-ai';
+import type { ModelCallRecord } from '@craft-agent/core/types';
 import type { ModelDefinition, CustomEndpointModelConfig } from '../../../config/models.ts';
 
 export type { PiImageContent };
@@ -19,6 +20,7 @@ import type {
   ConversationRewindResult,
 } from '../types.ts';
 import type { ConversationRewindErrorCode } from '../../../protocol/dto.ts';
+import type { AgentDiagnostic } from './diagnostics.ts';
 
 export interface ModelFallbackNotice {
   from: string;
@@ -47,17 +49,18 @@ export type PiCustomEndpointApi =
 /** One projection for initial creation and in-place refresh; capability fields must survive both. */
 export function toPiCustomEndpointModelConfig(model: ModelDefinition | string): CustomEndpointModelConfig {
   if (typeof model === 'string') return model;
-  const { id, contextWindow, thinkingLevelMap, fallbackCapabilities } = model;
+  const { id, contextWindow, thinkingLevelMap, thinkingFormat, fallbackCapabilities } = model;
   const supportsImages = typeof model.supportsImages === 'boolean' ? model.supportsImages : undefined;
   const supportsThinking = typeof model.supportsThinking === 'boolean' ? model.supportsThinking : undefined;
   if (!contextWindow && supportsImages === undefined && supportsThinking === undefined
-    && thinkingLevelMap === undefined && fallbackCapabilities === undefined) return id;
+    && thinkingLevelMap === undefined && thinkingFormat === undefined && fallbackCapabilities === undefined) return id;
   return {
     id,
     ...(contextWindow ? { contextWindow } : {}),
     ...(supportsImages !== undefined ? { supportsImages } : {}),
     ...(supportsThinking !== undefined ? { supportsThinking } : {}),
     ...(thinkingLevelMap !== undefined ? { thinkingLevelMap } : {}),
+    ...(thinkingFormat !== undefined ? { thinkingFormat } : {}),
     ...(fallbackCapabilities !== undefined ? { fallbackCapabilities } : {}),
   };
 }
@@ -143,7 +146,8 @@ export type PiInboundMessage =
       reason?: string;
     }
   | { type: 'abort' }
-  | { type: 'llm_query'; id: string; request: LLMQueryRequest }
+  /** origin only labels diagnostics; it never changes how the query runs. */
+  | { type: 'llm_query'; id: string; request: LLMQueryRequest; origin?: 'call_llm' | 'internal' }
   | { type: 'ensure_session_ready'; id: string }
   | { type: 'set_model'; model: string }
   | { type: 'set_thinking_level'; level: string }
@@ -170,11 +174,21 @@ type EnrichedAssistantMessageEndEvent = Extract<AgentSessionEvent, { type: 'mess
   contextWindow?: number;
 };
 
-export type PiOutboundAgentEvent = AgentSessionEvent | EnrichedAssistantMessageEndEvent;
+/**
+ * Latest state of one model call; replaces earlier ones with the same ID. Sent
+ * apart from `message_end`, which is not forwarded for attempts that Pi retries.
+ */
+export interface PiModelCallEvent {
+  type: 'model_call';
+  call: ModelCallRecord;
+}
+
+export type PiOutboundAgentEvent = AgentSessionEvent | EnrichedAssistantMessageEndEvent | PiModelCallEvent;
 
 export type PiOutboundMessage =
   | { type: 'ready'; sessionId: string | null }
   | { type: 'event'; promptId?: string; event: PiOutboundAgentEvent }
+  | { type: 'diagnostic'; record: AgentDiagnostic }
   | { type: 'prompt_result'; id: string; status: 'completed_without_agent' | 'failed' | 'busy' }
   | {
       type: 'pre_tool_use_request';
