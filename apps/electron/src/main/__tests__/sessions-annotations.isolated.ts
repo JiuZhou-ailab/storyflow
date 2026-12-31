@@ -87,7 +87,7 @@ describe('SessionManager annotation validation', () => {
     expect(h.events).toHaveLength(0)
   })
 
-  it('rejects add for oversized annotation payload', async () => {
+  it('keeps an oversized draft failure and accepts a shortened retry', async () => {
     const h = createHarness([])
     const oversizedMeta = { blob: 'x'.repeat(40 * 1024) }
 
@@ -97,6 +97,10 @@ describe('SessionManager annotation validation', () => {
     expect(h.managed.messages[0].annotations).toHaveLength(0)
     expect(h.persistCalls).toBe(0)
     expect(h.events).toHaveLength(0)
+
+    await h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-short'))
+    expect(h.managed.messages[0].annotations).toHaveLength(1)
+    expect(h.persistCalls).toBe(1)
   })
 
   it('rejects add when the target message no longer exists', async () => {
@@ -143,5 +147,38 @@ describe('SessionManager annotation validation', () => {
 
     expect(h.persistCalls).toBe(0)
     expect(h.events).toHaveLength(0)
+  })
+
+  it('treats removing an already absent annotation as success', async () => {
+    const h = createHarness([])
+
+    await h.manager.removeMessageAnnotation('session-1', 'msg-1', 'ann-already-gone')
+
+    expect(h.persistCalls).toBe(0)
+    expect(h.events).toHaveLength(0)
+  })
+
+  it('still rejects removal when the message is missing', async () => {
+    const h = createHarness([])
+
+    await expect(h.manager.removeMessageAnnotation('session-1', 'missing-message', 'ann-gone'))
+      .rejects.toThrow('ANNOTATION_MESSAGE_NOT_FOUND')
+  })
+
+  it('handles update and delete failures without an unhandled rejection', async () => {
+    const h = createHarness([])
+    let unhandled = 0
+    const onUnhandled = () => { unhandled += 1 }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      await Promise.all([
+        h.manager.updateMessageAnnotation('session-1', 'missing-message', 'ann-gone', {}).catch(() => undefined),
+        h.manager.removeMessageAnnotation('session-1', 'missing-message', 'ann-gone').catch(() => undefined),
+      ])
+      await Promise.resolve()
+      expect(unhandled).toBe(0)
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 })

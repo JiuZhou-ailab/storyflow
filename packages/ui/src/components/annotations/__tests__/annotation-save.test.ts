@@ -33,7 +33,7 @@ const entrySource = `
     const save = (kind, apply) => {
       host.calls.push(kind)
       if (host.next === 'throw') throw new Error('SAVE_THREW')
-      if (host.next === 'fail') return Promise.reject(new Error('SAVE_FAILED'))
+      if (host.next === 'fail') return Promise.reject(new Error('ANNOTATION_TOO_LARGE'))
       if (host.next === 'hold') return new Promise(resolve => host.held.push(() => { apply(); resolve() }))
       apply()
       return Promise.resolve()

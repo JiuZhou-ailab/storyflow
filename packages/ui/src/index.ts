@@ -228,6 +228,7 @@ export {
 
 // Utilities
 export { cn } from './lib/utils'
+export { annotationSaveFailureDescription, type AnnotationSaveErrorTranslator } from './components/annotations/annotation-save-errors'
 export {
   openExternalUrl,
   type OpenExternalUrlResult,

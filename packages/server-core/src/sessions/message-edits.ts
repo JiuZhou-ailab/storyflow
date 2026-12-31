@@ -212,7 +212,7 @@ export class MessageEdits {
     const existing = message.annotations ?? []
     if (!existing.some(a => a.id === annotationId)) {
       getSessionLog().warn(`Cannot remove annotation: annotation ${annotationId} not found on message ${messageId}`)
-      throw annotationSaveError('ANNOTATION_NOT_FOUND')
+      return
     }
 
     message.annotations = existing.filter(a => a.id !== annotationId)
