@@ -9,25 +9,33 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 export interface DocumentRecoveryDialogProps {
   recovery: DocumentRecoveryRecord | null
+  visible?: boolean
   externalChanged?: boolean
   busy?: boolean
   onRestore: () => void
   onRestoreExternal: () => void
   onDiscard: () => void
+  onDismiss: () => void
+}
+
+export function handleDocumentRecoveryDialogOpenChange(nextOpen: boolean, busy: boolean, onDismiss: () => void): void {
+  if (!nextOpen && !busy) onDismiss()
 }
 
 export function DocumentRecoveryDialog({
   recovery,
+  visible = true,
   externalChanged = false,
   busy = false,
   onRestore,
   onRestoreExternal,
   onDiscard,
+  onDismiss,
 }: DocumentRecoveryDialogProps) {
   const { t } = useTranslation()
-  const open = recovery !== null
+  const open = recovery !== null && visible
   return (
-    <Dialog open={open} busy={busy} onOpenChange={next => { if (!next && !busy) onDiscard() }}>
+    <Dialog open={open} busy={busy} onOpenChange={next => handleDocumentRecoveryDialogOpenChange(next, busy, onDismiss)}>
       <DialogContent size="md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t(['documentRecovery', 'title'].join('.'), '恢复未保存稿件')}</DialogTitle>

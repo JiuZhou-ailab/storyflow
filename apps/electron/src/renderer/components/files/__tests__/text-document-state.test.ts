@@ -123,6 +123,22 @@ describe('text document lifecycle', () => {
     }
   })
 
+  it('keeps the draft marked when writing its recovery copy fails', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    installApi({ saveTextDocument: async () => { throw new Error('EACCES') }, saveDocumentRecovery: async () => { throw new Error('ENOSPC') } })
+    const model = await loadedModel('/p/recovery-write-failure.md')
+    try {
+      updateDocument(model, { content: 'draft' })
+
+      expect(await saveDocument(model)).toBe(false)
+      expect(model.state.saveFailure?.content).toBe('draft')
+      expect(model.state.recoveryError).toBe('Error: ENOSPC')
+    } finally {
+      updateDocument(model, { content: model.state.baseline, saveFailure: undefined, recoveryError: undefined })
+      releaseDocument(model)
+    }
+  })
+
   it('keeps the buffer and never overwrites when disk changed under it', async () => {
     disk = { content: 'a', version: 'v0' }
     installApi()
@@ -151,6 +167,22 @@ describe('text document lifecycle', () => {
     expect(disk.content).toBe('mine')
     expect(model.state.conflict).toBe(false)
     expect(dirtyDocument(model)).toBe(false)
+  })
+
+  it('does not autosave a recovery loaded over an externally changed file', async () => {
+    disk = { content: 'external', version: 'v1' }
+    const { saveTextDocument } = installApi()
+    const model = await loadedModel('/p/external-recovery.md')
+    try {
+      updateDocument(model, { content: 'recovered', baseline: 'external', version: 'v1', conflict: true })
+
+      expect(await saveDocument(model)).toBe(false)
+      expect(saveTextDocument).not.toHaveBeenCalled()
+      expect(disk.content).toBe('external')
+    } finally {
+      updateDocument(model, { content: model.state.baseline, conflict: false })
+      releaseDocument(model)
+    }
   })
 
   it.each(['cancel', 'save', 'discard'] as const)('requires a leave decision after undoing a conflict: %s', async choice => {

@@ -74,10 +74,13 @@ export function TextDocumentAlertBanner({ model, state, save }: {
   const { dirty } = getTextDocumentStatus(model, state)
   const reason = state.error ?? state.saveFailure?.message
   const error = state.snapshotError ?? (reason && documentErrorMessage(t, reason, dirty))
-  if (!error) return null
+  const recoveryError = state.recoveryError
+    ? t(['textDocument', 'recoveryFailed'].join('.'), { reason: state.recoveryError })
+    : null
+  if (!error && !recoveryError) return null
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
-      <span role="alert" className="mr-auto min-w-0 break-words">{error}</span>
+      <span role="alert" className="mr-auto min-w-0 break-words">{[error, recoveryError].filter(Boolean).join(' ')}</span>
       {!dirty && state.readOnly && !state.loading && (
         <button type="button" className={barButton} onClick={() => { void reloadDocument(model) }}>{t('common.retry')}</button>
       )}

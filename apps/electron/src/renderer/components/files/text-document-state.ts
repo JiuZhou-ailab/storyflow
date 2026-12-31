@@ -13,6 +13,7 @@ export interface DocumentState {
   saving: boolean
   error: string | null
   saveFailure?: { content: string; message: string }
+  recoveryError?: string
   snapshotError?: string
   conflict: boolean
 }
@@ -129,8 +130,11 @@ async function saveRecoverySnapshot(model: DocumentModel, content: string): Prom
     version: model.state.version,
     format: model.format,
   }
-  try { model.recoveryId = (await saveRecovery(request)).id } catch {
-    // Recovery is best effort. Never replace the original error or expose manuscript content in logs.
+  try {
+    model.recoveryId = (await saveRecovery(request)).id
+    updateDocument(model, { recoveryError: undefined })
+  } catch (error) {
+    updateDocument(model, { recoveryError: String(error) })
   }
 }
 
@@ -184,7 +188,7 @@ export async function saveDocument(model: DocumentModel, { keepConflictDraft = f
         return false
       }
       model.format = format
-      updateDocument(model, { baseline: content, version: result.version, error: null, saveFailure: undefined, conflict: false })
+      updateDocument(model, { baseline: content, version: result.version, error: null, saveFailure: undefined, recoveryError: undefined, conflict: false })
       await deleteRecoverySnapshot(model)
       return true
     } catch (error) {

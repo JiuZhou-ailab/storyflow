@@ -34,7 +34,7 @@ export class CdpClient {
   }
 
   private open(url: string, timeoutMs: number): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.close()
         reject(new Error(`CDP connect ${url}: timeout (${timeoutMs}ms)`))
@@ -55,6 +55,7 @@ export class CdpClient {
       }
       this.ws.onmessage = (ev: MessageEvent) => this.onMessage(String(ev.data))
     })
+    return promise
   }
 
   private onMessage(data: string) {
@@ -84,7 +85,7 @@ export class CdpClient {
     const id = this.nextId++
     const payload: Record<string, any> = { id, method, params }
     if (sessionId) payload.sessionId = sessionId
-    return new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error(`CDP ${method}: timeout (30s)`))
@@ -97,6 +98,10 @@ export class CdpClient {
         reject(new Error(`CDP ${method}: ${error}`))
       }
     })
+    // Forced-termination scenarios intentionally close the socket while commands are in flight.
+    // Keep those harness cleanup rejections from becoming unhandled process errors.
+    promise.catch(() => {})
+    return promise
   }
 
   on(method: string, handler: CdpEventHandler): void {

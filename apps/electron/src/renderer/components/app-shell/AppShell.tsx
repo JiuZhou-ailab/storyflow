@@ -771,6 +771,8 @@ function AppShellContent({
   const [recoveryExternalChanged, setRecoveryExternalChanged] = React.useState(false)
   const [recoveryBusy, setRecoveryBusy] = React.useState(false)
   const [recoveryTarget, setRecoveryTarget] = React.useState<DocumentRecoveryRecord | null>(null)
+  const [recoveryDialogVisible, setRecoveryDialogVisible] = React.useState(true)
+  const previousRecoveryRootRef = React.useRef<string | null>(null)
   const recoveryRefresh = React.useCallback(async () => {
     const list = window.electronAPI?.listDocumentRecoveries
     if (typeof list !== 'function') return
@@ -1805,8 +1807,12 @@ function AppShellContent({
       return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`)
     }) ?? null
     setRecoveryTarget(current => current?.id === next?.id ? current : next)
+    if (next && (previousRecoveryRootRef.current !== root || recoveryTarget?.id !== next.id)) {
+      setRecoveryDialogVisible(true)
+    }
+    previousRecoveryRootRef.current = root
     setRecoveryExternalChanged(false)
-  }, [activeWritingWorkspaceRoot, documentRecoveries])
+  }, [activeWritingWorkspaceRoot, documentRecoveries, recoveryTarget?.id])
 
 
   const latestNovelFileChanges = React.useMemo<FileChange[]>(() => {
@@ -2743,6 +2749,7 @@ function AppShellContent({
       })
       setDocumentRecoveries(current => current.filter(item => item.id !== recovery.id))
       setRecoveryTarget(null)
+      setRecoveryDialogVisible(false)
       setRecoveryExternalChanged(false)
     } catch {
       setRecoveryExternalChanged(true)
@@ -2753,13 +2760,19 @@ function AppShellContent({
   const discardDocumentRecovery = React.useCallback(async () => {
     const recovery = recoveryTarget
     if (!recovery || recoveryBusy) return
+    if (!window.confirm(t(['documentRecovery', 'discardConfirmation'].join('.'), '放弃这份恢复副本？此操作无法撤销。'))) return
     setRecoveryBusy(true)
     try { await window.electronAPI.deleteDocumentRecovery(recovery.id) } catch { /* best effort */ }
     setDocumentRecoveries(current => current.filter(item => item.id !== recovery.id))
     setRecoveryTarget(null)
+    setRecoveryDialogVisible(false)
     setRecoveryExternalChanged(false)
     setRecoveryBusy(false)
-  }, [recoveryBusy, recoveryTarget])
+  }, [recoveryBusy, recoveryTarget, t])
+
+  const dismissDocumentRecovery = React.useCallback(() => {
+    if (!recoveryBusy) setRecoveryDialogVisible(false)
+  }, [recoveryBusy])
 
   React.useEffect(() => {
     if (!selectedNovelDocumentPath || novelDocumentDirty || latestNovelFileChanges.length === 0) return
@@ -5010,11 +5023,13 @@ function AppShellContent({
 
       <DocumentRecoveryDialog
         recovery={recoveryTarget}
+        visible={recoveryDialogVisible}
         externalChanged={recoveryExternalChanged}
         busy={recoveryBusy}
         onRestore={() => { void restoreDocumentRecovery(false) }}
         onRestoreExternal={() => { void restoreDocumentRecovery(true) }}
         onDiscard={() => { void discardDocumentRecovery() }}
+        onDismiss={dismissDocumentRecovery}
       />
 
       {/* Messaging dialogs (pairing-code + WA connect) — driven by messagingDialogAtom.
