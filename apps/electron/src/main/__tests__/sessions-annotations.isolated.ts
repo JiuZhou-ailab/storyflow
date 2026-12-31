@@ -79,7 +79,8 @@ describe('SessionManager annotation validation', () => {
     const existing = Array.from({ length: 200 }, (_, i) => makeAnnotation(`ann-${i}`))
     const h = createHarness(existing)
 
-    await h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-over-limit'))
+    await expect(h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-over-limit')))
+      .rejects.toThrow('ANNOTATION_LIMIT_REACHED')
 
     expect(h.managed.messages[0].annotations).toHaveLength(200)
     expect(h.persistCalls).toBe(0)
@@ -90,9 +91,28 @@ describe('SessionManager annotation validation', () => {
     const h = createHarness([])
     const oversizedMeta = { blob: 'x'.repeat(40 * 1024) }
 
-    await h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-big', oversizedMeta))
+    await expect(h.manager.addMessageAnnotation('session-1', 'msg-1', makeAnnotation('ann-big', oversizedMeta)))
+      .rejects.toThrow('ANNOTATION_TOO_LARGE')
 
     expect(h.managed.messages[0].annotations).toHaveLength(0)
+    expect(h.persistCalls).toBe(0)
+    expect(h.events).toHaveLength(0)
+  })
+
+  it('rejects add when the target message no longer exists', async () => {
+    const h = createHarness([])
+
+    await expect(h.manager.addMessageAnnotation('session-1', 'missing-message', makeAnnotation('ann-missing')))
+      .rejects.toThrow('ANNOTATION_MESSAGE_NOT_FOUND')
+  })
+
+  it('accepts an idempotent duplicate annotation', async () => {
+    const annotation = makeAnnotation('ann-duplicate')
+    const h = createHarness([annotation])
+
+    await h.manager.addMessageAnnotation('session-1', 'msg-1', { ...annotation })
+
+    expect(h.managed.messages[0].annotations).toEqual([annotation])
     expect(h.persistCalls).toBe(0)
     expect(h.events).toHaveLength(0)
   })
@@ -101,15 +121,26 @@ describe('SessionManager annotation validation', () => {
     const existing = [makeAnnotation('ann-1')]
     const h = createHarness(existing)
 
-    await h.manager.updateMessageAnnotation('session-1', 'msg-1', 'ann-1', {
+    await expect(h.manager.updateMessageAnnotation('session-1', 'msg-1', 'ann-1', {
       target: {
         source: { sessionId: 'session-1', messageId: 'msg-1' },
         selectors: [],
       },
-    })
+    })).rejects.toThrow('ANNOTATION_INVALID_PAYLOAD')
 
     expect(h.managed.messages[0].annotations).toHaveLength(1)
     expect(h.managed.messages[0].annotations[0]?.id).toBe('ann-1')
+    expect(h.persistCalls).toBe(0)
+    expect(h.events).toHaveLength(0)
+  })
+
+  it('rejects an oversized annotation update', async () => {
+    const h = createHarness([makeAnnotation('ann-1')])
+
+    await expect(h.manager.updateMessageAnnotation('session-1', 'msg-1', 'ann-1', {
+      meta: { blob: 'x'.repeat(40 * 1024) },
+    })).rejects.toThrow('ANNOTATION_TOO_LARGE')
+
     expect(h.persistCalls).toBe(0)
     expect(h.events).toHaveLength(0)
   })

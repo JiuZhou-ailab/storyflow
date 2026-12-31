@@ -80,6 +80,14 @@ import { ProcessingIndicator } from "./ProcessingIndicator"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
 import { loadTurnCommentarySummaries, TurnDetailsOverlay } from "./TurnDetailsOverlay"
 
+function annotationSaveFailureDescription(error: unknown, translate: (key: string) => string): string {
+  const code = error instanceof Error ? error.message : ''
+  if (code.includes('ANNOTATION_TOO_LARGE')) return translate('toast.annotationTooLong')
+  if (code.includes('ANNOTATION_LIMIT_REACHED')) return translate('toast.annotationLimitReached')
+  if (code.includes('ANNOTATION_MESSAGE_NOT_FOUND')) return translate('toast.annotationMessageMissing')
+  return error instanceof Error ? error.message : translate('toast.unknownError')
+}
+
 // ============================================================================
 // CSS Custom Highlight API helper
 // ============================================================================
@@ -1987,7 +1995,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotSaveHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                             throw error
                           }
@@ -2002,7 +2010,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotRemoveHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                           }
                         }}
@@ -2017,7 +2025,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotUpdateHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                             throw error
                           }

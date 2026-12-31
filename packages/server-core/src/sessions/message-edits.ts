@@ -10,6 +10,10 @@ import { getSessionLog } from './session-runtime'
 const MAX_ANNOTATIONS_PER_MESSAGE = 200
 const MAX_ANNOTATION_JSON_BYTES = 32 * 1024
 
+function annotationSaveError(code: string): Error {
+  return new Error(code)
+}
+
 export interface MessageEditsDeps {
   /** Registry lookup — identity-checked by callers via the shared sessions map. */
   getSession: (sessionId: string) => ManagedSession | undefined
@@ -52,23 +56,23 @@ export class MessageEdits {
     const managed = this.deps.getSession(sessionId)
     if (!managed) {
       getSessionLog().warn(`Cannot add annotation: session ${sessionId} not found`)
-      return
+      throw annotationSaveError('ANNOTATION_SESSION_NOT_FOUND')
     }
 
     const message = managed.messages.find(m => m.id === messageId)
     if (!message) {
       getSessionLog().warn(`Cannot add annotation: message ${messageId} not found in session ${sessionId}`)
-      return
+      throw annotationSaveError('ANNOTATION_MESSAGE_NOT_FOUND')
     }
 
     if (!annotation?.id || !annotation?.target?.selectors?.length) {
       getSessionLog().warn(`Cannot add annotation: invalid annotation payload for message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_INVALID_PAYLOAD')
     }
 
     if (annotation.target.source.messageId !== messageId) {
       getSessionLog().warn(`Cannot add annotation: target source.messageId mismatch (${annotation.target.source.messageId} !== ${messageId})`)
-      return
+      throw annotationSaveError('ANNOTATION_INVALID_PAYLOAD')
     }
 
     const safeAnnotation: NonNullable<Message['annotations']>[number] = {
@@ -87,18 +91,22 @@ export class MessageEdits {
     const annotationBytes = Buffer.byteLength(JSON.stringify(safeAnnotation), 'utf8')
     if (annotationBytes > MAX_ANNOTATION_JSON_BYTES) {
       getSessionLog().warn(`Cannot add annotation: payload too large (${annotationBytes} bytes > ${MAX_ANNOTATION_JSON_BYTES}) on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_TOO_LARGE')
     }
 
     const existing = message.annotations ?? []
-    if (existing.some(a => a.id === safeAnnotation.id)) {
-      getSessionLog().warn(`Cannot add annotation: duplicate annotation id ${safeAnnotation.id} on message ${messageId}`)
+    const duplicate = existing.find(a => a.id === safeAnnotation.id)
+    if (duplicate && JSON.stringify(duplicate) === JSON.stringify(safeAnnotation)) {
       return
+    }
+    if (duplicate) {
+      getSessionLog().warn(`Cannot add annotation: duplicate annotation id ${safeAnnotation.id} on message ${messageId}`)
+      throw annotationSaveError('ANNOTATION_DUPLICATE_ID')
     }
 
     if (existing.length >= MAX_ANNOTATIONS_PER_MESSAGE) {
       getSessionLog().warn(`Cannot add annotation: per-message limit reached (${MAX_ANNOTATIONS_PER_MESSAGE}) on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_LIMIT_REACHED')
     }
 
     message.annotations = [...existing, safeAnnotation]
@@ -118,30 +126,30 @@ export class MessageEdits {
     const managed = this.deps.getSession(sessionId)
     if (!managed) {
       getSessionLog().warn(`Cannot update annotation: session ${sessionId} not found`)
-      return
+      throw annotationSaveError('ANNOTATION_SESSION_NOT_FOUND')
     }
 
     const message = managed.messages.find(m => m.id === messageId)
     if (!message) {
       getSessionLog().warn(`Cannot update annotation: message ${messageId} not found in session ${sessionId}`)
-      return
+      throw annotationSaveError('ANNOTATION_MESSAGE_NOT_FOUND')
     }
 
     const existing = message.annotations ?? []
     const idx = existing.findIndex(a => a.id === annotationId)
     if (idx === -1) {
       getSessionLog().warn(`Cannot update annotation: annotation ${annotationId} not found on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_NOT_FOUND')
     }
 
     if (patch.target?.source?.messageId && patch.target.source.messageId !== messageId) {
       getSessionLog().warn(`Cannot update annotation: target source.messageId mismatch in patch (${patch.target.source.messageId} !== ${messageId})`)
-      return
+      throw annotationSaveError('ANNOTATION_INVALID_PAYLOAD')
     }
 
     if (patch.target?.selectors && patch.target.selectors.length === 0) {
       getSessionLog().warn(`Cannot update annotation: empty selectors patch for annotation ${annotationId} on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_INVALID_PAYLOAD')
     }
 
     const current = existing[idx]!
@@ -175,7 +183,7 @@ export class MessageEdits {
     const updatedBytes = Buffer.byteLength(JSON.stringify(updated), 'utf8')
     if (updatedBytes > MAX_ANNOTATION_JSON_BYTES) {
       getSessionLog().warn(`Cannot update annotation: payload too large (${updatedBytes} bytes > ${MAX_ANNOTATION_JSON_BYTES}) for annotation ${annotationId} on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_TOO_LARGE')
     }
 
     const next = [...existing]
@@ -192,19 +200,19 @@ export class MessageEdits {
     const managed = this.deps.getSession(sessionId)
     if (!managed) {
       getSessionLog().warn(`Cannot remove annotation: session ${sessionId} not found`)
-      return
+      throw annotationSaveError('ANNOTATION_SESSION_NOT_FOUND')
     }
 
     const message = managed.messages.find(m => m.id === messageId)
     if (!message) {
       getSessionLog().warn(`Cannot remove annotation: message ${messageId} not found in session ${sessionId}`)
-      return
+      throw annotationSaveError('ANNOTATION_MESSAGE_NOT_FOUND')
     }
 
     const existing = message.annotations ?? []
     if (!existing.some(a => a.id === annotationId)) {
       getSessionLog().warn(`Cannot remove annotation: annotation ${annotationId} not found on message ${messageId}`)
-      return
+      throw annotationSaveError('ANNOTATION_NOT_FOUND')
     }
 
     message.annotations = existing.filter(a => a.id !== annotationId)
