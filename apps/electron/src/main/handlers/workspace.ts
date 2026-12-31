@@ -5,6 +5,7 @@
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
+import { GUI_HANDLED_CHANNELS as DOCUMENT_RECOVERY_CHANNELS, registerDocumentRecoveryHandlers } from './document-recovery'
 
 export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.remote.TEST_CONNECTION,
@@ -14,6 +15,7 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.window.CONFIRM_CLOSE,
   RPC_CHANNELS.window.CANCEL_CLOSE,
   RPC_CHANNELS.window.SET_TRAFFIC_LIGHTS,
+  ...DOCUMENT_RECOVERY_CHANNELS,
 ] as const
 
 /**
@@ -56,6 +58,7 @@ export async function connectToRemote(url: string, token: string, workspaceId?: 
 }
 
 export function registerWorkspaceGuiHandlers(server: RpcServer, deps: HandlerDeps): void {
+  registerDocumentRecoveryHandlers(server, deps)
   const windowManager = deps.windowManager
 
   // Test connection to a remote Storyflow Server.

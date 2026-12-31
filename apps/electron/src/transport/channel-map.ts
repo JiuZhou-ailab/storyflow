@@ -84,6 +84,9 @@ export const CHANNEL_MAP = {
 
   readTextDocument: invoke(RPC_CHANNELS.file.READ_DOCUMENT),
   saveTextDocument: invoke(RPC_CHANNELS.file.SAVE_DOCUMENT),
+  listDocumentRecoveries: invoke(RPC_CHANNELS.file.LIST_DOCUMENT_RECOVERIES),
+  saveDocumentRecovery: invoke(RPC_CHANNELS.file.SAVE_DOCUMENT_RECOVERY),
+  deleteDocumentRecovery: invoke(RPC_CHANNELS.file.DELETE_DOCUMENT_RECOVERY),
   // File operations
   readFile: invoke(RPC_CHANNELS.file.READ),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),

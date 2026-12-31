@@ -1,4 +1,4 @@
-import type { TextDocumentTarget, TextDocumentSave, TextDocumentSnapshot, TextDocumentSaveResult } from '@craft-agent/shared/protocol'
+import type { TextDocumentTarget, TextDocumentSave, TextDocumentSnapshot, TextDocumentSaveResult, DocumentRecoveryRecord, SaveDocumentRecoveryRequest } from '@craft-agent/shared/protocol'
 import type { ChatGptPlanStatus } from './chatgpt-plan-ipc'
 // input: Shared package DTOs and renderer-facing Electron API contracts
 // output: Re-exported GUI types plus typed preload API and Skills Market surface
@@ -475,6 +475,9 @@ export interface ElectronAPI {
   createImage(path: string, data: Uint8Array): Promise<'created' | 'exists'>
   readTextDocument(target: TextDocumentTarget): Promise<TextDocumentSnapshot>
   saveTextDocument(request: TextDocumentSave): Promise<TextDocumentSaveResult>
+  listDocumentRecoveries(): Promise<DocumentRecoveryRecord[]>
+  saveDocumentRecovery(request: SaveDocumentRecoveryRequest): Promise<DocumentRecoveryRecord>
+  deleteDocumentRecovery(id: string): Promise<void>
   deleteFile(path: string): Promise<void>
   moveWorkspaceEntry(input: MoveWorkspaceEntryInput): Promise<MoveWorkspaceEntryResult>
   deleteWorkspaceEntry(input: DeleteWorkspaceEntryInput): Promise<DeleteWorkspaceEntryResult>

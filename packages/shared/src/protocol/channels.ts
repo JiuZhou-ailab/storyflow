@@ -96,6 +96,9 @@ export const RPC_CHANNELS = {
   file: {
     READ_DOCUMENT: 'file:readDocument',
     SAVE_DOCUMENT: 'file:saveDocument',
+    LIST_DOCUMENT_RECOVERIES: 'file:listDocumentRecoveries',
+    SAVE_DOCUMENT_RECOVERY: 'file:saveDocumentRecovery',
+    DELETE_DOCUMENT_RECOVERY: 'file:deleteDocumentRecovery',
     READ: 'file:read',
     WRITE: 'file:write',
     CREATE: 'file:create',

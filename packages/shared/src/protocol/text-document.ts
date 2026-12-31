@@ -20,3 +20,24 @@ export interface TextDocumentSave extends TextDocumentTarget {
 export type TextDocumentSaveResult =
   | { status: 'saved'; version: string }
   | { status: 'conflict' | 'missing' }
+
+
+export interface DocumentRecoveryRecord {
+  id: string
+  path: string
+  content: string
+  version: string
+  format: { bom: boolean; crlf: boolean }
+  updatedAt: number
+}
+
+export interface SaveDocumentRecoveryRequest {
+  path: string
+  content: string
+  version: string
+  format?: { bom: boolean; crlf: boolean }
+  /** Stable owner for one editor lifetime. A new editor must not replace an older pending copy. */
+  sessionId?: string
+  /** Existing copy being updated after recovery. */
+  recoveryId?: string
+}

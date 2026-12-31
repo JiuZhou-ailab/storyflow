@@ -18,6 +18,7 @@ import {
 const originalWindow = globalThis.window
 let disk: { content: string; version: string }
 let seq = 0
+let recovery: { id: string; path: string; content: string }[] = []
 
 function installApi(overrides: Record<string, unknown> = {}) {
   const saveTextDocument = mock(async (request: { version: string; content: string; path: string }) => {
@@ -29,6 +30,14 @@ function installApi(overrides: Record<string, unknown> = {}) {
     electronAPI: {
       readTextDocument: mock(async () => ({ content: disk.content, version: disk.version, readOnly: false, format: { bom: false, crlf: false } })),
       saveTextDocument,
+      saveDocumentRecovery: mock(async (request: { path: string; content: string; recoveryId?: string; sessionId?: string }) => {
+        const id = request.recoveryId ?? request.sessionId ?? `recovery-${request.path}`
+        const record = { id, path: request.path, content: request.content }
+        recovery = [...recovery.filter(item => item.id !== id), record]
+        return record
+      }),
+      listDocumentRecoveries: mock(async () => recovery),
+      deleteDocumentRecovery: mock(async (id: string) => { recovery = recovery.filter(item => item.id !== id) }),
       ...overrides,
     },
   } as unknown as Window & typeof globalThis
@@ -43,6 +52,7 @@ async function loadedModel(path: string) {
 
 afterEach(async () => {
   globalThis.window = originalWindow
+  recovery = []
 })
 
 describe('text document lifecycle', () => {
@@ -94,6 +104,8 @@ describe('text document lifecycle', () => {
 
       expect(await saving).toBe(false)
       expect(model.state.saveFailure).toEqual({ content: 'first draft', message: 'Error: ENOSPC' })
+      expect(recovery).toHaveLength(1)
+      expect(recovery[0]).toMatchObject({ path: '/p/save-failure.md', content: 'first draft' })
       expect(model.state.content).toBe('newer draft')
       expect(model.state.conflict).toBe(false)
       expect(disk.content).toBe('saved')
@@ -106,8 +118,51 @@ describe('text document lifecycle', () => {
       expect(disk.content).toBe('newer draft')
       expect(model.state.saveFailure).toBeUndefined()
       expect(dirtyDocument(model)).toBe(false)
+      expect(recovery).toEqual([])
     } finally {
       updateDocument(model, { content: model.state.baseline })
+      releaseDocument(model)
+    }
+  })
+
+  it('keeps an older pending copy when a later editor fails, and each successful save deletes only its own copy', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    const { saveTextDocument } = installApi()
+    const first = await loadedModel('/p/session-recovery.md')
+    updateDocument(first, { content: 'first editor draft' })
+    saveTextDocument.mockImplementationOnce(async () => { throw new Error('ENOSPC') })
+    expect(await saveDocument(first)).toBe(false)
+    const firstRecovery = recovery[0]
+
+    const second = documentModel('ws-new', { path: '/p/session-recovery.md' })
+    await reloadDocument(second)
+    updateDocument(second, { content: 'second editor draft' })
+    saveTextDocument.mockImplementationOnce(async () => { throw new Error('ENOSPC') })
+    expect(await saveDocument(second)).toBe(false)
+    expect(recovery.map(item => item.content).sort()).toEqual(['first editor draft', 'second editor draft'])
+
+    expect(await saveDocument(first)).toBe(true)
+    expect(recovery).toHaveLength(1)
+    expect(recovery[0].content).toBe('second editor draft')
+    expect(recovery[0].id).not.toBe(firstRecovery.id)
+
+    updateDocument(second, { content: second.state.baseline })
+    releaseDocument(first)
+    releaseDocument(second)
+  })
+
+  it('keeps the draft marked when writing its recovery copy fails', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    installApi({ saveTextDocument: async () => { throw new Error('EACCES') }, saveDocumentRecovery: async () => { throw new Error('ENOSPC') } })
+    const model = await loadedModel('/p/recovery-write-failure.md')
+    try {
+      updateDocument(model, { content: 'draft' })
+
+      expect(await saveDocument(model)).toBe(false)
+      expect(model.state.saveFailure?.content).toBe('draft')
+      expect(model.state.recoveryError).toBe('Error: ENOSPC')
+    } finally {
+      updateDocument(model, { content: model.state.baseline, saveFailure: undefined, recoveryError: undefined })
       releaseDocument(model)
     }
   })
@@ -140,6 +195,22 @@ describe('text document lifecycle', () => {
     expect(disk.content).toBe('mine')
     expect(model.state.conflict).toBe(false)
     expect(dirtyDocument(model)).toBe(false)
+  })
+
+  it('does not autosave a recovery loaded over an externally changed file', async () => {
+    disk = { content: 'external', version: 'v1' }
+    const { saveTextDocument } = installApi()
+    const model = await loadedModel('/p/external-recovery.md')
+    try {
+      updateDocument(model, { content: 'recovered', baseline: 'external', version: 'v1', conflict: true })
+
+      expect(await saveDocument(model)).toBe(false)
+      expect(saveTextDocument).not.toHaveBeenCalled()
+      expect(disk.content).toBe('external')
+    } finally {
+      updateDocument(model, { content: model.state.baseline, conflict: false })
+      releaseDocument(model)
+    }
   })
 
   it.each(['cancel', 'save', 'discard'] as const)('requires a leave decision after undoing a conflict: %s', async choice => {
