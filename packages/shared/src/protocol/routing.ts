@@ -22,6 +22,9 @@ type RoutingClass = 'LOCAL_ONLY' | 'REMOTE_ELIGIBLE'
 export const CHANNEL_ROUTING = {
   'file:readDocument': 'REMOTE_ELIGIBLE',
   'file:saveDocument': 'REMOTE_ELIGIBLE',
+  'file:listDocumentRecoveries': 'LOCAL_ONLY',
+  'file:saveDocumentRecovery': 'LOCAL_ONLY',
+  'file:deleteDocumentRecovery': 'LOCAL_ONLY',
   // ---------------------------------------------------------------------------
   // LOCAL_ONLY — fundamentally requires local OS / Electron
   // ---------------------------------------------------------------------------

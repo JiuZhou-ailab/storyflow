@@ -9,7 +9,7 @@ import { classifyFile } from '@craft-agent/ui/file-classification'
 import { cn } from '@/lib/utils'
 import { TextSource, type DocumentSearchRequest, type SourcePositions } from './TextSource'
 import { countMarkdownTextCharacters, countTextCharacters, DocumentStatus } from './DocumentStatus'
-import { documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
+import { discardDocumentDraft, documentModel, dirtyDocument, flushDocument, keepDraft, releaseDocument, retainDocument, reloadDocument, saveDocument, updateDocument, type DocumentModel, type DocumentState } from './text-document-state'
 
 export function useDocumentState(model: DocumentModel): DocumentState {
   const subscribe = useMemo(() => (listener: () => void) => {
@@ -85,7 +85,7 @@ export function TextDocumentAlertBanner({ model, state, save }: {
         <button type="button" className={barButton} disabled={state.saving} onClick={() => { void keepDraft(model) }}>{t('textDocument.keepDraft')}</button>
         <button type="button" className={barButton} disabled={state.saving} onClick={() => {
           if (window.confirm(t('textDocument.discardQuestion')) && flushDocument(model)) {
-            updateDocument(model, { content: model.state.baseline }); void reloadDocument(model, { discardConflict: true })
+            void discardDocumentDraft(model)
           }
         }}>{t('textDocument.reload')}</button>
       </>}

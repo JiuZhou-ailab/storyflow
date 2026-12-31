@@ -1,0 +1,57 @@
+// input: An app-owned failed-save manuscript copy and explicit user choice
+// output: Restore/discard prompt with external-change warning and a content preview
+// pos: Startup recovery surface. It never writes the project file by itself.
+
+import { useTranslation } from 'react-i18next'
+import type { DocumentRecoveryRecord } from '@craft-agent/shared/protocol'
+import { Button } from '../ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
+
+export interface DocumentRecoveryDialogProps {
+  recovery: DocumentRecoveryRecord | null
+  externalChanged?: boolean
+  busy?: boolean
+  onRestore: () => void
+  onRestoreExternal: () => void
+  onDiscard: () => void
+}
+
+export function DocumentRecoveryDialog({
+  recovery,
+  externalChanged = false,
+  busy = false,
+  onRestore,
+  onRestoreExternal,
+  onDiscard,
+}: DocumentRecoveryDialogProps) {
+  const { t } = useTranslation()
+  const open = recovery !== null
+  return (
+    <Dialog open={open} busy={busy} onOpenChange={next => { if (!next && !busy) onDiscard() }}>
+      <DialogContent size="md" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>{t(['documentRecovery', 'title'].join('.'), '恢复未保存稿件')}</DialogTitle>
+          <DialogDescription className="break-all">
+            {externalChanged
+              ? t(['documentRecovery', 'externalChanged'].join('.'), '原文件在保存失败后已被其他程序修改。恢复副本不会自动覆盖它。')
+              : t(['documentRecovery', 'description'].join('.'), '上次保存失败，Storyflow 找到一份未保存的稿件副本。请选择如何处理。')}
+          </DialogDescription>
+        </DialogHeader>
+        {recovery ? (
+          <div className="min-w-0 rounded-md border border-foreground/[0.08] bg-foreground/[0.03] p-3">
+            <div className="mb-2 truncate text-xs font-medium text-foreground/75">{recovery.path.split(/[\\/]/).pop()}</div>
+            <pre data-testid="document-recovery-preview" className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-foreground/80">{recovery.content}</pre>
+          </div>
+        ) : null}
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={busy} onClick={onDiscard}>{t(['documentRecovery', 'discard'].join('.'), '放弃副本')}</Button>
+          {externalChanged ? (
+            <Button type="button" disabled={busy} onClick={onRestoreExternal}>{t(['documentRecovery', 'loadExternal'].join('.'), '载入副本并保留外部修改')}</Button>
+          ) : (
+            <Button type="button" disabled={busy} onClick={onRestore}>{t(['documentRecovery', 'restore'].join('.'), '恢复稿件')}</Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

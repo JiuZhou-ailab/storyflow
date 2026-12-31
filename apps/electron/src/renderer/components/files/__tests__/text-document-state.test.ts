@@ -18,6 +18,7 @@ import {
 const originalWindow = globalThis.window
 let disk: { content: string; version: string }
 let seq = 0
+let recovery: { id: string; path: string; content: string }[] = []
 
 function installApi(overrides: Record<string, unknown> = {}) {
   const saveTextDocument = mock(async (request: { version: string; content: string; path: string }) => {
@@ -29,6 +30,13 @@ function installApi(overrides: Record<string, unknown> = {}) {
     electronAPI: {
       readTextDocument: mock(async () => ({ content: disk.content, version: disk.version, readOnly: false, format: { bom: false, crlf: false } })),
       saveTextDocument,
+      saveDocumentRecovery: mock(async (request: { path: string; content: string }) => {
+        const record = { id: `recovery-${request.path}`, path: request.path, content: request.content }
+        recovery = [record]
+        return record
+      }),
+      listDocumentRecoveries: mock(async () => recovery),
+      deleteDocumentRecovery: mock(async (id: string) => { recovery = recovery.filter(item => item.id !== id) }),
       ...overrides,
     },
   } as unknown as Window & typeof globalThis
@@ -43,6 +51,7 @@ async function loadedModel(path: string) {
 
 afterEach(async () => {
   globalThis.window = originalWindow
+  recovery = []
 })
 
 describe('text document lifecycle', () => {
@@ -94,6 +103,7 @@ describe('text document lifecycle', () => {
 
       expect(await saving).toBe(false)
       expect(model.state.saveFailure).toEqual({ content: 'first draft', message: 'Error: ENOSPC' })
+      expect(recovery).toEqual([{ id: 'recovery-/p/save-failure.md', path: '/p/save-failure.md', content: 'first draft' }])
       expect(model.state.content).toBe('newer draft')
       expect(model.state.conflict).toBe(false)
       expect(disk.content).toBe('saved')
@@ -106,6 +116,7 @@ describe('text document lifecycle', () => {
       expect(disk.content).toBe('newer draft')
       expect(model.state.saveFailure).toBeUndefined()
       expect(dirtyDocument(model)).toBe(false)
+      expect(recovery).toEqual([])
     } finally {
       updateDocument(model, { content: model.state.baseline })
       releaseDocument(model)

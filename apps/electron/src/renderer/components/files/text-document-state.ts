@@ -1,7 +1,7 @@
 // input: Runtime-scoped file identities, user edits and file RPC results
 // output: Stable drafts, autosaved versioned state, conflict resolution and a shared leave decision
 // pos: Renderer-owned text document lifecycle across view remounts
-import type { TextDocumentTarget, TextDocumentSnapshot } from '@craft-agent/shared/protocol'
+import type { TextDocumentTarget, TextDocumentSnapshot, SaveDocumentRecoveryRequest } from '@craft-agent/shared/protocol'
 
 export interface DocumentState {
   page?: TextDocumentSnapshot['page']
@@ -25,6 +25,7 @@ export interface DocumentModel {
   listeners: Set<() => void>
   generation: number
   savePromise?: Promise<boolean>
+  recoveryId?: string
   /** The view saves on its own cadence; leaving saves instead of asking. */
   autosave?: boolean
   /** Present while the view holds edits. Clears itself once it pushes them into `state.content`. */
@@ -119,6 +120,32 @@ export async function reloadDocument(model: DocumentModel, { discardConflict = f
     if (generation === model.generation) updateDocument(model, { loading: false, readOnly: dirtyDocument(model) ? model.state.readOnly : true, error: String(error).includes('ENOENT') ? 'missing' : String(error) })
   }
 }
+async function saveRecoverySnapshot(model: DocumentModel, content: string): Promise<void> {
+  const saveRecovery = window.electronAPI?.saveDocumentRecovery
+  if (typeof saveRecovery !== 'function') return
+  const request: SaveDocumentRecoveryRequest = {
+    path: model.target.path,
+    content,
+    version: model.state.version,
+    format: model.format,
+  }
+  try { model.recoveryId = (await saveRecovery(request)).id } catch {
+    // Recovery is best effort. Never replace the original error or expose manuscript content in logs.
+  }
+}
+
+async function deleteRecoverySnapshot(model: DocumentModel): Promise<void> {
+  const deleteRecovery = window.electronAPI?.deleteDocumentRecovery
+  if (typeof deleteRecovery !== 'function') return
+  try {
+    if (!model.recoveryId) return
+    await deleteRecovery(model.recoveryId)
+    model.recoveryId = undefined
+  } catch {
+    // Cleanup is best effort. A later startup can offer the still-valid copy again.
+  }
+}
+
 export async function saveDocument(model: DocumentModel, { keepConflictDraft = false } = {}): Promise<boolean> {
   if (model.savePromise) {
     if (keepConflictDraft) return model.savePromise
@@ -153,14 +180,19 @@ export async function saveDocument(model: DocumentModel, { keepConflictDraft = f
       const result = await window.electronAPI.saveTextDocument({ ...model.target, version, content, format })
       if (result.status !== 'saved') {
         updateDocument(model, { conflict: true, error: result.status })
+        await saveRecoverySnapshot(model, content)
         return false
       }
       model.format = format
       updateDocument(model, { baseline: content, version: result.version, error: null, saveFailure: undefined, conflict: false })
+      await deleteRecoverySnapshot(model)
       return true
     } catch (error) {
       if (keepConflictDraft) updateDocument(model, { error: String(error) })
-      else if (dirtyDocument(model)) updateDocument(model, { saveFailure: { content, message: String(error) } })
+      else if (dirtyDocument(model)) {
+        updateDocument(model, { saveFailure: { content, message: String(error) } })
+        await saveRecoverySnapshot(model, content)
+      }
       return false
     }
   })().finally(() => {
@@ -177,6 +209,12 @@ export async function saveDocument(model: DocumentModel, { keepConflictDraft = f
  */
 export function keepDraft(model: DocumentModel): Promise<boolean> {
   return saveDocument(model, { keepConflictDraft: true })
+}
+
+export async function discardDocumentDraft(model: DocumentModel): Promise<void> {
+  updateDocument(model, { content: model.state.baseline, conflict: false, error: null, saveFailure: undefined })
+  await deleteRecoverySnapshot(model)
+  await reloadDocument(model)
 }
 
 let leavePromise: Promise<boolean> | undefined
@@ -207,8 +245,7 @@ export function requestDocumentLeave(): Promise<boolean> {
       if (choice === 'cancel') return false
       if (choice === 'save' && (!await (model.state.conflict ? keepDraft(model) : saveDocument(model)) || dirtyDocument(model))) return false
       if (choice === 'discard') {
-        updateDocument(model, { content: model.state.baseline, conflict: false, error: null, saveFailure: undefined })
-        void reloadDocument(model)
+        await discardDocumentDraft(model)
       }
       releaseDocument(model)
     }

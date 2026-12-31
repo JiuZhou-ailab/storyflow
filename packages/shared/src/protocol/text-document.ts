@@ -20,3 +20,20 @@ export interface TextDocumentSave extends TextDocumentTarget {
 export type TextDocumentSaveResult =
   | { status: 'saved'; version: string }
   | { status: 'conflict' | 'missing' }
+
+
+export interface DocumentRecoveryRecord {
+  id: string
+  path: string
+  content: string
+  version: string
+  format: { bom: boolean; crlf: boolean }
+  updatedAt: number
+}
+
+export interface SaveDocumentRecoveryRequest {
+  path: string
+  content: string
+  version: string
+  format?: { bom: boolean; crlf: boolean }
+}

@@ -80,6 +80,9 @@ import { NovelDocumentTabStrip } from "@/components/writing/NovelDocumentTabStri
 import { FileViewer } from "@/components/files/FileViewer"
 import type { DocumentSearchRequest, SourcePositions } from "@/components/files/TextSource"
 import { documentErrorMessage, SourceDocumentStatus, TextDocumentAlertBanner, TextDocumentSource, getTextDocumentStatus } from "@/components/files/TextDocument"
+import { DocumentRecoveryDialog } from '@/components/files/DocumentRecoveryDialog'
+import { documentModel, reloadDocument, updateDocument, type DocumentModel } from '@/components/files/text-document-state'
+import type { DocumentRecoveryRecord } from '@craft-agent/shared/protocol'
 import { canWriteInRichText, isTextDocumentPath, useWritingDocument, type WritingDocumentView } from "@/components/writing/useWritingDocument"
 import { SettingsSegmentedControl } from "@/components/settings/SettingsSegmentedControl"
 import { ConversationFilesPanel } from "../right-sidebar/ConversationFilesPanel"
@@ -764,6 +767,21 @@ function AppShellContent({
   const projectWorkspaceId = isProjectRuntime ? activeWorkspaceId : null
   const remoteWorkspaceId = runtimeWorkspace?.remoteServer?.remoteWorkspaceId
 
+  const [documentRecoveries, setDocumentRecoveries] = React.useState<DocumentRecoveryRecord[]>([])
+  const [recoveryExternalChanged, setRecoveryExternalChanged] = React.useState(false)
+  const [recoveryBusy, setRecoveryBusy] = React.useState(false)
+  const [recoveryTarget, setRecoveryTarget] = React.useState<DocumentRecoveryRecord | null>(null)
+  const recoveryRefresh = React.useCallback(async () => {
+    const list = window.electronAPI?.listDocumentRecoveries
+    if (typeof list !== 'function') return
+    try {
+      const records = await list()
+      setDocumentRecoveries(records)
+    } catch {
+      setDocumentRecoveries([])
+    }
+  }, [])
+  React.useEffect(() => { void recoveryRefresh() }, [recoveryRefresh])
   const { t } = useTranslation()
   const updateChecker = useUpdateChecker()
   const updateIndicator = getUpdateIndicatorState(updateChecker.updateInfo)
@@ -1779,6 +1797,18 @@ function AppShellContent({
     ? normalizeRootPath(activeWorkspace.rootPath)
     : null
 
+  React.useEffect(() => {
+    if (!activeWritingWorkspaceRoot) { setRecoveryTarget(null); return }
+    const root = activeWritingWorkspaceRoot.replace(/[\\/]+$/, '')
+    const next = documentRecoveries.find(record => {
+      const path = record.path.replace(/[\\/]+$/, '')
+      return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`)
+    }) ?? null
+    setRecoveryTarget(current => current?.id === next?.id ? current : next)
+    setRecoveryExternalChanged(false)
+  }, [activeWritingWorkspaceRoot, documentRecoveries])
+
+
   const latestNovelFileChanges = React.useMemo<FileChange[]>(() => {
     const effectiveSession = store.get(effectiveSessionAtom)
     if (!effectiveSession?.messages?.length) return []
@@ -2665,6 +2695,71 @@ function AppShellContent({
     }
     setNovelDocumentTabs(nextTabs)
   }, [ensureNovelDocumentSaved, novelDocumentTabs, selectedNovelFilePath, setNovelDocumentTabs])
+
+  const waitForRecoveryDocument = React.useCallback(async (model: DocumentModel): Promise<boolean> => {
+    const deadline = Date.now() + 5000
+    while (model.state.loading && Date.now() < deadline) await new Promise(resolve => window.setTimeout(resolve, 25))
+    return !model.state.loading
+  }, [])
+  const restoreDocumentRecovery = React.useCallback(async (allowExternal: boolean) => {
+    const recovery = recoveryTarget
+    if (!recovery || recoveryBusy) return
+    setRecoveryBusy(true)
+    try {
+      let disk: Awaited<ReturnType<typeof window.electronAPI.readTextDocument>>
+      let externalChanged = false
+      try {
+        disk = await window.electronAPI.readTextDocument({ path: recovery.path })
+        externalChanged = disk.version !== recovery.version
+      } catch (error) {
+        if (!String(error).includes('ENOENT')) throw error
+        disk = { content: '', version: '', format: recovery.format, readOnly: false }
+        externalChanged = true
+      }
+      if (externalChanged && !allowExternal) {
+        setRecoveryExternalChanged(true)
+        return
+      }
+      const root = activeWritingWorkspaceRoot
+      if (!root) return
+      const file: NovelWorkspaceFile = novelWorkspaceFileByPath.get(recovery.path)
+        ?? { path: recovery.path, relativePath: getNovelWorkspaceRelativePath(recovery.path, root) }
+      if (!await handleSelectNovelFile(file)) return
+      if (!activeWorkspaceId) return
+      const recoveryModel = documentModel(activeWorkspaceId, { path: recovery.path })
+      await reloadDocument(recoveryModel)
+      if (!await waitForRecoveryDocument(recoveryModel)) return
+      recoveryModel.recoveryId = recovery.id
+      recoveryModel.format = disk.format
+      updateDocument(recoveryModel, {
+        content: recovery.content,
+        baseline: disk.content,
+        version: disk.version,
+        readOnly: disk.readOnly,
+        loading: false,
+        error: externalChanged ? 'conflict' : null,
+        conflict: externalChanged,
+        saveFailure: undefined,
+      })
+      setDocumentRecoveries(current => current.filter(item => item.id !== recovery.id))
+      setRecoveryTarget(null)
+      setRecoveryExternalChanged(false)
+    } catch {
+      setRecoveryExternalChanged(true)
+    } finally {
+      setRecoveryBusy(false)
+    }
+  }, [activeWorkspaceId, activeWritingWorkspaceRoot, handleSelectNovelFile, novelWorkspaceFileByPath, recoveryBusy, recoveryTarget, waitForRecoveryDocument])
+  const discardDocumentRecovery = React.useCallback(async () => {
+    const recovery = recoveryTarget
+    if (!recovery || recoveryBusy) return
+    setRecoveryBusy(true)
+    try { await window.electronAPI.deleteDocumentRecovery(recovery.id) } catch { /* best effort */ }
+    setDocumentRecoveries(current => current.filter(item => item.id !== recovery.id))
+    setRecoveryTarget(null)
+    setRecoveryExternalChanged(false)
+    setRecoveryBusy(false)
+  }, [recoveryBusy, recoveryTarget])
 
   React.useEffect(() => {
     if (!selectedNovelDocumentPath || novelDocumentDirty || latestNovelFileChanges.length === 0) return
@@ -4911,6 +5006,15 @@ function AppShellContent({
         value={novelProjectRenameValue}
         onValueChange={setNovelProjectRenameValue}
         onSubmit={handleSubmitNovelProjectRename}
+      />
+
+      <DocumentRecoveryDialog
+        recovery={recoveryTarget}
+        externalChanged={recoveryExternalChanged}
+        busy={recoveryBusy}
+        onRestore={() => { void restoreDocumentRecovery(false) }}
+        onRestoreExternal={() => { void restoreDocumentRecovery(true) }}
+        onDiscard={() => { void discardDocumentRecovery() }}
       />
 
       {/* Messaging dialogs (pairing-code + WA connect) — driven by messagingDialogAtom.
