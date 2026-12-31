@@ -769,10 +769,15 @@ function AppShellContent({
 
   const [documentRecoveries, setDocumentRecoveries] = React.useState<DocumentRecoveryRecord[]>([])
   const [recoveryExternalChanged, setRecoveryExternalChanged] = React.useState(false)
+  const [recoveryMissing, setRecoveryMissing] = React.useState(false)
+  const [recoveryError, setRecoveryError] = React.useState<string | null>(null)
   const [recoveryBusy, setRecoveryBusy] = React.useState(false)
   const [recoveryTarget, setRecoveryTarget] = React.useState<DocumentRecoveryRecord | null>(null)
   const [recoveryDialogVisible, setRecoveryDialogVisible] = React.useState(true)
+  const [deferredRecoveryIds, setDeferredRecoveryIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [recoverySelectedPath, setRecoverySelectedPath] = React.useState<string | null>(null)
   const previousRecoveryRootRef = React.useRef<string | null>(null)
+  const previousRecoverySelectedPathRef = React.useRef<string | null>(null)
   const recoveryRefresh = React.useCallback(async () => {
     const list = window.electronAPI?.listDocumentRecoveries
     if (typeof list !== 'function') return
@@ -1802,17 +1807,30 @@ function AppShellContent({
   React.useEffect(() => {
     if (!activeWritingWorkspaceRoot) { setRecoveryTarget(null); return }
     const root = activeWritingWorkspaceRoot.replace(/[\\/]+$/, '')
-    const next = documentRecoveries.find(record => {
+    const records = documentRecoveries.filter(record => {
       const path = record.path.replace(/[\\/]+$/, '')
       return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`)
-    }) ?? null
+    })
+    const rootChanged = previousRecoveryRootRef.current !== root
+    const selectedPathChanged = previousRecoverySelectedPathRef.current !== recoverySelectedPath
+    const selectedDeferred = selectedPathChanged
+      ? records.find(record => record.path === recoverySelectedPath && deferredRecoveryIds.has(record.id))
+      : undefined
+    const next = selectedDeferred ?? records.find(record => !deferredRecoveryIds.has(record.id)) ?? null
     setRecoveryTarget(current => current?.id === next?.id ? current : next)
-    if (next && (previousRecoveryRootRef.current !== root || recoveryTarget?.id !== next.id)) {
-      setRecoveryDialogVisible(true)
-    }
+    if (next && (rootChanged || selectedDeferred || recoveryTarget?.id !== next.id)) setRecoveryDialogVisible(true)
+    if (!next) setRecoveryDialogVisible(false)
+    if (selectedDeferred) setDeferredRecoveryIds(current => {
+      const nextIds = new Set(current)
+      nextIds.delete(selectedDeferred.id)
+      return nextIds
+    })
     previousRecoveryRootRef.current = root
+    previousRecoverySelectedPathRef.current = recoverySelectedPath
     setRecoveryExternalChanged(false)
-  }, [activeWritingWorkspaceRoot, documentRecoveries, recoveryTarget?.id])
+    setRecoveryMissing(false)
+    setRecoveryError(null)
+  }, [activeWritingWorkspaceRoot, deferredRecoveryIds, documentRecoveries, recoverySelectedPath, recoveryTarget?.id])
 
 
   const latestNovelFileChanges = React.useMemo<FileChange[]>(() => {
@@ -2444,6 +2462,9 @@ function AppShellContent({
   const selectedNovelDocumentPath = selectedNovelFile && isTextDocumentPath(selectedNovelFile.path)
     ? selectedNovelFile.path
     : null
+  React.useEffect(() => {
+    setRecoverySelectedPath(selectedNovelDocumentPath)
+  }, [selectedNovelDocumentPath])
   const selectedNovelDocumentView: WritingDocumentView = selectedNovelDocumentPath
     && canWriteInRichText(selectedNovelDocumentPath)
     && !novelSourceViewPaths.has(selectedNovelDocumentPath)
@@ -2711,30 +2732,36 @@ function AppShellContent({
     const recovery = recoveryTarget
     if (!recovery || recoveryBusy) return
     setRecoveryBusy(true)
+    setRecoveryError(null)
     try {
       let disk: Awaited<ReturnType<typeof window.electronAPI.readTextDocument>>
       let externalChanged = false
+      let missingOriginal = false
       try {
         disk = await window.electronAPI.readTextDocument({ path: recovery.path })
         externalChanged = disk.version !== recovery.version
       } catch (error) {
         if (!String(error).includes('ENOENT')) throw error
         disk = { content: '', version: '', format: recovery.format, readOnly: false }
-        externalChanged = true
+        missingOriginal = true
       }
       if (externalChanged && !allowExternal) {
         setRecoveryExternalChanged(true)
         return
       }
       const root = activeWritingWorkspaceRoot
-      if (!root) return
+      if (!root) throw new Error('No active writing project for recovery')
       const file: NovelWorkspaceFile = novelWorkspaceFileByPath.get(recovery.path)
         ?? { path: recovery.path, relativePath: getNovelWorkspaceRelativePath(recovery.path, root) }
-      if (!await handleSelectNovelFile(file)) return
-      if (!activeWorkspaceId) return
+      if (!await handleSelectNovelFile(file)) throw new Error('Could not open the recovered document')
+      if (!activeWorkspaceId) throw new Error('No active workspace for recovery')
       const recoveryModel = documentModel(activeWorkspaceId, { path: recovery.path })
-      await reloadDocument(recoveryModel)
-      if (!await waitForRecoveryDocument(recoveryModel)) return
+      const reloadFinished = await Promise.race([
+        reloadDocument(recoveryModel).then(() => true),
+        new Promise<boolean>(resolve => window.setTimeout(() => resolve(false), 5000)),
+      ])
+      if (!reloadFinished) throw new Error('Recovered document read timed out')
+      if (!await waitForRecoveryDocument(recoveryModel)) throw new Error('Recovered document load timed out')
       recoveryModel.recoveryId = recovery.id
       recoveryModel.format = disk.format
       updateDocument(recoveryModel, {
@@ -2751,8 +2778,12 @@ function AppShellContent({
       setRecoveryTarget(null)
       setRecoveryDialogVisible(false)
       setRecoveryExternalChanged(false)
-    } catch {
-      setRecoveryExternalChanged(true)
+      setRecoveryMissing(missingOriginal)
+      setRecoveryError(null)
+    } catch (error) {
+      setRecoveryExternalChanged(false)
+      setRecoveryError(String(error))
+      setRecoveryDialogVisible(true)
     } finally {
       setRecoveryBusy(false)
     }
@@ -2762,17 +2793,30 @@ function AppShellContent({
     if (!recovery || recoveryBusy) return
     if (!window.confirm(t(['documentRecovery', 'discardConfirmation'].join('.'), '放弃这份恢复副本？此操作无法撤销。'))) return
     setRecoveryBusy(true)
-    try { await window.electronAPI.deleteDocumentRecovery(recovery.id) } catch { /* best effort */ }
+    setRecoveryError(null)
+    try {
+      await window.electronAPI.deleteDocumentRecovery(recovery.id)
+    } catch (error) {
+      setRecoveryError(String(error))
+      setRecoveryBusy(false)
+      return
+    }
     setDocumentRecoveries(current => current.filter(item => item.id !== recovery.id))
     setRecoveryTarget(null)
     setRecoveryDialogVisible(false)
     setRecoveryExternalChanged(false)
+    setRecoveryMissing(false)
     setRecoveryBusy(false)
   }, [recoveryBusy, recoveryTarget, t])
 
   const dismissDocumentRecovery = React.useCallback(() => {
-    if (!recoveryBusy) setRecoveryDialogVisible(false)
-  }, [recoveryBusy])
+    if (recoveryBusy) return
+    if (recoveryTarget) {
+      setDeferredRecoveryIds(current => new Set(current).add(recoveryTarget.id))
+      setRecoveryTarget(null)
+    }
+    setRecoveryDialogVisible(false)
+  }, [recoveryBusy, recoveryTarget])
 
   React.useEffect(() => {
     if (!selectedNovelDocumentPath || novelDocumentDirty || latestNovelFileChanges.length === 0) return
@@ -5025,6 +5069,8 @@ function AppShellContent({
         recovery={recoveryTarget}
         visible={recoveryDialogVisible}
         externalChanged={recoveryExternalChanged}
+        missingOriginal={recoveryMissing}
+        error={recoveryError}
         busy={recoveryBusy}
         onRestore={() => { void restoreDocumentRecovery(false) }}
         onRestoreExternal={() => { void restoreDocumentRecovery(true) }}

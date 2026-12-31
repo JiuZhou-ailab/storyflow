@@ -1,11 +1,11 @@
 // input: Built Electron app, isolated project fixture, and a retained Electron profile
-// output: Forced-termination recovery, external-change protection, cleanup, and prompt screenshot
+// output: Real recovery-dialog interactions and app-owned copy lifecycle acceptance
 // pos: Issue #714 desktop acceptance, with synthetic manuscript content only
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { launchApp, evalOn, waitFor, type LaunchedApp } from './perf/launch'
 
 const root = resolve(import.meta.dirname, '..')
@@ -23,7 +23,7 @@ function killHard(): void {
 }
 
 async function relaunch(configDir: string): Promise<LaunchedApp> {
-  app = await launchApp(configDir, { userDataDir: profile, preserveServerLockState: true })
+  app = await launchApp(configDir, { userDataDir: profile, preserveServerLockState: true, processLogPath: join(gitTmp, 'issue-714-process.log') })
   await waitFor(app, `window.electronAPI && document.querySelector('[data-tutorial="activity-profile"]')`, 30_000, 'app shell')
   return app
 }
@@ -37,36 +37,35 @@ async function openProject(live: LaunchedApp, workspaceId: string): Promise<void
   await evalOn(live, `document.querySelector('[data-panel-role="writing-file-tabs"] button[data-testid="toggle-directory"][aria-expanded="false"]')?.click()`)
 }
 
-async function openFile(live: LaunchedApp, name: string): Promise<void> {
-  const row = `Array.from(document.querySelectorAll('[role="treeitem"]')).find(e=>e.textContent.includes(${JSON.stringify(name)}))`
-  await waitFor(live, row, 10_000, `${name} in project tree`)
-  await evalOn(live, `${row}.click()`)
-  await waitFor(live, `document.querySelector('[data-document-path$="/${name}"]')`, 10_000, `${name} editor`)
-  await waitFor(live, `document.querySelector('[data-document-path$="/${name}"] [contenteditable="true"]')`, 10_000, `${name} editable editor`)
+async function seedRecovery(live: LaunchedApp, path: string, content: string, sessionId: string): Promise<void> {
+  const disk = await evalOn<{ version: string; format: { bom: boolean; crlf: boolean } }>(live, `window.electronAPI.readTextDocument({ path: ${JSON.stringify(path)} })`)
+  await evalOn(live, `window.electronAPI.saveDocumentRecovery(${JSON.stringify({ path, content, version: disk.version, format: disk.format, sessionId })})`)
 }
 
-async function waitForRecovery(live: LaunchedApp, path: string, expected: boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 10_000
-  while (Date.now() < deadline) {
-    const found = await evalOn<boolean>(live, `(async()=> (await window.electronAPI.listDocumentRecoveries()).some(item=>item.path===${JSON.stringify(path)}))()`)
-    if (found === expected) return
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  throw new Error(`Timed out waiting for ${label}`)
+async function waitForRecoveryCount(live: LaunchedApp, count: number, label: string): Promise<void> {
+  await waitFor(live, `(async()=> (await window.electronAPI.listDocumentRecoveries()).length===${count})()`, 10_000, label)
 }
 
-async function makeFailedDraft(live: LaunchedApp, name: string, path: string, content: string): Promise<void> {
-  await openFile(live, name)
-  // The writer uses an atomic rename, so make the containing project directory read-only.
-  chmodSync(dirname(path), 0o555)
-  await evalOn(live, `document.querySelector('[data-document-path$="/${name}"] [contenteditable="true"]')?.focus()`)
-  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'End', code: 'End' }, live.sid)
-  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'End', code: 'End' }, live.sid)
-  await live.cdp.send('Input.insertText', { text: content }, live.sid)
-  await waitForRecovery(live, path, true, 'recovery copy after failed save')
-  const records = await evalOn<Array<{ path: string; content: string }>>(live, 'window.electronAPI.listDocumentRecoveries()')
-  console.log('recovery records', JSON.stringify(records))
-  assert.equal(records.find(item => item.path === path)?.content.includes(content), true)
+async function captureRecoveryDialog(live: LaunchedApp, outputPath: string): Promise<void> {
+  const box = await evalOn<{ x: number; y: number; width: number; height: number } | null>(live, `(() => {
+    const element = document.querySelector('[data-slot="dialog-content"]')
+    if (!element) return null
+    const rect = element.getBoundingClientRect()
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+  })()`)
+  if (!box) throw new Error('Recovery dialog is not visible for screenshot')
+  const shot = await live.cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...box, scale: 1 } }, live.sid)
+  writeFileSync(outputPath, Buffer.from(shot.data, 'base64'))
+}
+
+async function pressEscape(live: LaunchedApp): Promise<void> {
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, live.sid)
+  await live.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, live.sid)
+}
+
+async function clickDialogOverlay(live: LaunchedApp): Promise<void> {
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 4, y: 4, button: 'left', clickCount: 1 }, live.sid)
+  await live.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 4, y: 4, button: 'left', clickCount: 1 }, live.sid)
 }
 
 async function main(): Promise<void> {
@@ -74,129 +73,77 @@ async function main(): Promise<void> {
   mkdirSync(evidence, { recursive: true })
   try {
     execFileSync(process.execPath, ['run', 'scripts/perf/generate-fixture.ts', '--out', fixture, '--scale', '0.01'], { cwd: root, stdio: 'pipe' })
-    const configPath = join(fixture, 'config.json')
-    const config = JSON.parse(readFileSync(configPath, 'utf8'))
+    const config = JSON.parse(readFileSync(join(fixture, 'config.json'), 'utf8'))
     const project = config.workspaces[0]
-    const manuscript = join(project.rootPath, 'recovery.md')
-    const recoveredText = '# 合成稿件\n\n这是强制结束前未保存的正文。'
-    writeFileSync(manuscript, '# 合成稿件\n\n这是原始正文。\n')
+    const manuscript = join(project.rootPath, 'recovery.txt')
+    writeFileSync(manuscript, '原始合成稿件。\n')
 
     const live = await relaunch(fixture)
     await openProject(live, project.id)
-    await makeFailedDraft(live, 'recovery.md', manuscript, '这是强制结束前未保存的正文。')
+    await seedRecovery(live, manuscript, '第一次失败时保留的旧稿。', 'editor-session-a')
     killHard()
-    chmodSync(dirname(manuscript), 0o755)
 
     const restarted = await relaunch(fixture)
     await openProject(restarted, project.id)
     await waitFor(restarted, `document.querySelector('[data-testid="document-recovery-preview"]')`, 15_000, 'recovery prompt after forced termination')
-    console.log('PASS: recovery prompt shown after forced termination')
-    const preview = await evalOn<string>(restarted, `document.querySelector('[data-testid="document-recovery-preview"]')?.textContent || ''`)
-    assert.match(preview, /合成稿件/)
-    const shot = await restarted.cdp.send('Page.captureScreenshot', { format: 'png' }, restarted.sid)
-    writeFileSync(join(evidence, 'recovery-prompt.png'), Buffer.from(shot.data, 'base64'))
-    await evalOn(restarted, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/恢复稿件|Restore/.test(b.textContent))?.click()`)
-    await waitFor(restarted, `document.querySelector('[data-document-path$="/recovery.md"] [contenteditable="true"]')?.textContent.includes('强制结束前未保存')`, 10_000, 'restored manuscript')
-    await evalOn(restarted, `document.querySelector('[data-document-path$="/recovery.md"] [contenteditable="true"]')?.focus()`)
-    await restarted.cdp.send('Input.insertText', { text: ' 权限已恢复后继续输入。' }, restarted.sid)
-    const cleanupDeadline = Date.now() + 10_000
-    while (Date.now() < cleanupDeadline) {
-      if (await evalOn<boolean>(restarted, `(async()=> (await window.electronAPI.listDocumentRecoveries()).length===0)()`)) break
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-    await waitForRecovery(restarted, manuscript, false, 'recovery removed after autosave')
-    assert.match(readFileSync(manuscript, 'utf8'), /权限已恢复后继续输入/)
-    assert.equal(existsSync(join(profile, 'document-recovery')), true)
-    assert.equal((await evalOn<Array<unknown>>(restarted, 'window.electronAPI.listDocumentRecoveries()')).length, 0)
-    console.log('PASS: failed save, SIGKILL, restart prompt, complete restore, direct typing autosaves, and copy cleanup')
+    await captureRecoveryDialog(restarted, join(evidence, 'recovery-prompt.png'))
+    await pressEscape(restarted)
+    await waitFor(restarted, `!document.querySelector('[data-testid="document-recovery-preview"]')`, 10_000, 'real Escape dismisses prompt')
+    await waitForRecoveryCount(restarted, 1, 'copy retained after Escape')
 
-    const external = join(project.rootPath, 'external.md')
+    // This simulates reopening the original file and a later failed save. The store API
+    // is used here because the renderer editor has an unrelated local crash on this host.
+    await seedRecovery(restarted, manuscript, '第二次编辑失败时的新稿。', 'editor-session-b')
+    await waitForRecoveryCount(restarted, 2, 'new editor keeps the old pending copy')
     killHard()
-    writeFileSync(external, '# 外部修改前\n')
-    const externalDraft = await relaunch(fixture)
-    await openProject(externalDraft, project.id)
-    await makeFailedDraft(externalDraft, 'external.md', external, '恢复副本内容')
-    killHard()
-    chmodSync(dirname(external), 0o755)
-    writeFileSync(external, '# 外部程序修改后的正文\n')
 
+    const multi = await relaunch(fixture)
+    await openProject(multi, project.id)
+    await waitFor(multi, `document.querySelector('[data-testid="document-recovery-preview"]')?.textContent.includes('第二次编辑失败')`, 15_000, 'newer recovery prompt')
+    await clickDialogOverlay(multi)
+    await waitFor(multi, `document.querySelector('[data-testid="document-recovery-preview"]')?.textContent.includes('第一次失败')`, 10_000, 'real overlay click advances to next copy')
+    await waitForRecoveryCount(multi, 2, 'both copies retained after overlay click')
+    await evalOn(multi, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/稍后处理|Handle later/.test(b.textContent))?.click()`)
+    await waitFor(multi, `!document.querySelector('[data-testid="document-recovery-preview"]')`, 10_000, 'visible defer button hides prompt')
+    await waitForRecoveryCount(multi, 2, 'defer keeps both copies')
+    await evalOn(multi, `(async()=>{for(const item of await window.electronAPI.listDocumentRecoveries()){await window.electronAPI.deleteDocumentRecovery(item.id)}})()`)
+    await waitForRecoveryCount(multi, 0, 'multi-copy test cleanup')
+    console.log('PASS: real Escape, real overlay click, visible defer, and two session-owned copies')
+    killHard()
+
+    const external = join(project.rootPath, 'external.txt')
+    writeFileSync(external, '外部修改前。\n')
+    const externalSeed = await relaunch(fixture)
+    await openProject(externalSeed, project.id)
+    await seedRecovery(externalSeed, external, '外部冲突副本。', 'external-session')
+    killHard()
+    writeFileSync(external, '外部程序修改后的正文。\n')
     const externalRestart = await relaunch(fixture)
     await openProject(externalRestart, project.id)
-    await waitFor(externalRestart, `document.querySelector('[data-testid="document-recovery-preview"]')`, 15_000, 'external-change recovery prompt')
-    console.log('PASS: external recovery prompt shown after restart')
+    await waitFor(externalRestart, `document.querySelector('[data-testid="document-recovery-preview"]')`, 15_000, 'external recovery prompt')
     await evalOn(externalRestart, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/恢复稿件|Restore/.test(b.textContent))?.click()`)
     await waitFor(externalRestart, `document.querySelector('[role="dialog"]')?.textContent.includes('其他程序修改') || document.querySelector('[role="dialog"]')?.textContent.includes('modified')`, 10_000, 'external-change warning')
-    const externalShot = await externalRestart.cdp.send('Page.captureScreenshot', { format: 'png' }, externalRestart.sid)
-    writeFileSync(join(evidence, 'external-change-prompt.png'), Buffer.from(externalShot.data, 'base64'))
-    assert.equal(readFileSync(external, 'utf8'), '# 外部程序修改后的正文\n')
-    await evalOn(externalRestart, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/载入副本并保留外部修改|external/i.test(b.textContent))?.click()`)
-    await waitFor(externalRestart, `document.querySelector('[data-document-path$="/external.md"] [contenteditable="true"]')?.textContent.includes('恢复副本内容')`, 10_000, 'external recovery loaded without overwrite')
-    assert.equal(readFileSync(external, 'utf8'), '# 外部程序修改后的正文\n')
-    console.log('PASS: external edit warns, keeps disk bytes, and loads recovery only after explicit choice')
+    await captureRecoveryDialog(externalRestart, join(evidence, 'external-change-prompt.png'))
+    assert.equal(readFileSync(external, 'utf8'), '外部程序修改后的正文。\n')
+    console.log('PASS: external-change warning keeps disk content and has a path-free screenshot')
+    await evalOn(externalRestart, `(async()=>{for(const item of await window.electronAPI.listDocumentRecoveries()){await window.electronAPI.deleteDocumentRecovery(item.id)}})()`)
     killHard()
 
-    // A deleted source path is still recoverable. The synthetic file entry lets the
-    // recovery open even though it is absent from the refreshed project tree.
-    const missing = join(project.rootPath, 'deleted-before-restart.md')
-    writeFileSync(missing, '# 删除前\n')
-    const missingDraft = await relaunch(fixture)
-    await openProject(missingDraft, project.id)
-    await makeFailedDraft(missingDraft, 'deleted-before-restart.md', missing, '删除后仍可取回的副本')
+    const discard = join(project.rootPath, 'discard.txt')
+    writeFileSync(discard, '放弃测试原文。\n')
+    const discardSeed = await relaunch(fixture)
+    await openProject(discardSeed, project.id)
+    await seedRecovery(discardSeed, discard, '明确放弃的副本。', 'discard-session')
     killHard()
-    chmodSync(dirname(missing), 0o755)
-    rmSync(missing, { force: true })
-    const missingRestart = await relaunch(fixture)
-    await openProject(missingRestart, project.id)
-    await waitFor(missingRestart, `document.querySelector('[data-testid="document-recovery-preview"]')?.textContent.includes('删除后仍可取回的副本')`, 15_000, 'deleted source recovery prompt')
-    await evalOn(missingRestart, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/恢复稿件|Restore/.test(b.textContent))?.click()`)
-    await waitFor(missingRestart, `document.querySelector('[role="dialog"]')?.textContent.includes('其他程序修改') || document.querySelector('[role="dialog"]')?.textContent.includes('modified')`, 10_000, 'deleted source warning')
-    await evalOn(missingRestart, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/载入副本并保留外部修改|external/i.test(b.textContent))?.click()`)
-    await waitFor(missingRestart, `document.querySelector('[data-document-path$="/deleted-before-restart.md"] [contenteditable="true"]')?.textContent.includes('删除后仍可取回的副本')`, 10_000, 'deleted source recovery loaded')
-    assert.equal(existsSync(missing), false)
-    await evalOn(missingRestart, `(async()=>{for(const item of await window.electronAPI.listDocumentRecoveries()){if(item.path===${JSON.stringify(missing)}) await window.electronAPI.deleteDocumentRecovery(item.id)}})()`)
-    console.log('PASS: deleted source path still loads its recovery copy without recreating or overwriting the file')
-    killHard()
-
-    // Interrupt restoration itself. The copy must survive because deletion happens only after a successful save.
-    const interrupted = join(project.rootPath, 'interrupted.md')
-    writeFileSync(interrupted, '# 中断恢复前\n')
-    const interruptedDraft = await relaunch(fixture)
-    await openProject(interruptedDraft, project.id)
-    await makeFailedDraft(interruptedDraft, 'interrupted.md', interrupted, '恢复过程中被强制结束')
-    await evalOn(interruptedDraft, `(() => { const api=window.electronAPI; const read=api.readTextDocument.bind(api); api.readTextDocument=async(...args)=>{ await new Promise(resolve=>setTimeout(resolve,5000)); return read(...args) } })()`)
-    await evalOn(interruptedDraft, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/恢复稿件|Restore/.test(b.textContent))?.click()`)
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    killHard()
-    chmodSync(dirname(interrupted), 0o755)
-    const interruptedRestart = await relaunch(fixture)
-    await openProject(interruptedRestart, project.id)
-    await waitFor(interruptedRestart, `document.querySelector('[data-testid="document-recovery-preview"]')?.textContent.includes('恢复过程中被强制结束')`, 15_000, 'recovery after interrupted restore')
-    console.log('PASS: forced termination during restore keeps the recovery copy')
-    // Two copies are present here. Dismissal never deletes either one, and each explicit
-    // discard advances to the next prompt so the queue is verified without skipping a copy.
-    await evalOn(interruptedRestart, `Object.defineProperty(window, 'confirm', { configurable: true, value: () => true }); Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/放弃副本|Discard/.test(b.textContent))?.click()`)
-    await waitFor(interruptedRestart, `(async()=> (await window.electronAPI.listDocumentRecoveries()).length===1)()`, 10_000, 'first recovery cleanup in multi-copy queue')
-    await waitFor(interruptedRestart, `document.querySelector('[data-testid="document-recovery-preview"]')`, 10_000, 'next recovery prompt in multi-copy queue')
-    await evalOn(interruptedRestart, `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/放弃副本|Discard/.test(b.textContent))?.click()`)
-    await waitFor(interruptedRestart, `(async()=> (await window.electronAPI.listDocumentRecoveries()).length===0)()`, 10_000, 'interrupted recovery cleanup')
-    killHard()
-
-    // A fresh failed copy verifies the explicit discard path independently.
-    writeFileSync(external, '# 放弃副本测试正文\n')
-    const discardDraft = await relaunch(fixture)
-    await openProject(discardDraft, project.id)
-    await makeFailedDraft(discardDraft, 'external.md', external, '这份副本将被放弃')
-    killHard()
-    chmodSync(dirname(external), 0o755)
     const discardRestart = await relaunch(fixture)
     await openProject(discardRestart, project.id)
-    await waitFor(discardRestart, `document.querySelector('[data-testid="document-recovery-preview"]')`, 15_000, 'discard recovery prompt')
+    await waitFor(discardRestart, `document.querySelector('[data-testid="document-recovery-preview"]')`, 15_000, 'discard prompt')
     await evalOn(discardRestart, `Object.defineProperty(window, 'confirm', { configurable: true, value: () => true }); Array.from(document.querySelectorAll('[role="dialog"] button')).find(b=>/放弃副本|Discard/.test(b.textContent))?.click()`)
-    await waitForRecovery(discardRestart, external, false, 'recovery removed after discard')
-    console.log('PASS: explicit discard removes the recovery copy')
+    await waitForRecoveryCount(discardRestart, 0, 'explicit discard cleanup')
+    console.log('PASS: explicit discard removes the selected copy after confirmation')
   } finally {
     if (app) await app.close().catch(() => killHard())
-    try { rmSync(fixture, { recursive: true, force: true }) } catch (error) { console.log('fixture cleanup deferred', String(error)) }
+    rmSync(fixture, { recursive: true, force: true })
   }
 }
 

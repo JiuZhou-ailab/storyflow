@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('document recovery store', () => {
-  it('keeps content in an app-owned directory and replaces one record per path', async () => {
+  it('keeps content private and preserves older pending copies across editor sessions', async () => {
     const root = await mkdtemp(join(tmpdir(), 'storyflow-recovery-'))
     roots.push(root)
     const first = await saveDocumentRecovery(root, {
@@ -37,6 +37,21 @@ describe('document recovery store', () => {
     expect((await stat(root)).mode & 0o777).toBe(0o700)
     expect((await stat(join(root, `${first.id}.json`))).mode & 0o777).toBe(0o600)
     expect((await readFile(join(root, `${first.id}.json`), 'utf8'))).not.toContain('diagnostic')
+
+    const sessionA = await saveDocumentRecovery(root, {
+      path: '/project/第二章.md', content: '编辑器 A 的旧稿', version: 'a1', sessionId: 'editor-a', format: { bom: false, crlf: false },
+    })
+    const sessionB = await saveDocumentRecovery(root, {
+      path: '/project/第二章.md', content: '编辑器 B 的新稿', version: 'b1', sessionId: 'editor-b', format: { bom: false, crlf: false },
+    })
+    expect(sessionB.id).not.toBe(sessionA.id)
+    expect((await listDocumentRecoveries(root)).filter(item => item.path.endsWith('第二章.md')).map(item => item.content).sort()).toEqual(['编辑器 A 的旧稿', '编辑器 B 的新稿'])
+
+    const sessionAUpdate = await saveDocumentRecovery(root, {
+      path: '/project/第二章.md', content: '编辑器 A 的更新稿', version: 'a2', recoveryId: sessionA.id, format: { bom: false, crlf: false },
+    })
+    expect(sessionAUpdate.id).toBe(sessionA.id)
+    expect((await listDocumentRecoveries(root)).filter(item => item.path.endsWith('第二章.md')).map(item => item.content).sort()).toEqual(['编辑器 A 的更新稿', '编辑器 B 的新稿'])
   })
 
   it('ignores corrupt entries and deletes only the selected copy', async () => {

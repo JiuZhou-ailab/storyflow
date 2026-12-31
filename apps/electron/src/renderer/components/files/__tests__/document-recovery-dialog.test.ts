@@ -11,10 +11,10 @@ describe('document recovery dialog dismissal', () => {
     expect(dismissed).toBe(1)
   })
 
-  it('uses the same retain-only close path for an outside click', () => {
+  it('does not dismiss when the dialog is opened', () => {
     let dismissed = 0
-    handleDocumentRecoveryDialogOpenChange(false, false, () => { dismissed += 1 })
-    expect(dismissed).toBe(1)
+    handleDocumentRecoveryDialogOpenChange(true, false, () => { dismissed += 1 })
+    expect(dismissed).toBe(0)
   })
 
   it('does not dismiss while recovery is in progress', () => {

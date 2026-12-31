@@ -36,4 +36,8 @@ export interface SaveDocumentRecoveryRequest {
   content: string
   version: string
   format?: { bom: boolean; crlf: boolean }
+  /** Stable owner for one editor lifetime. A new editor must not replace an older pending copy. */
+  sessionId?: string
+  /** Existing copy being updated after recovery. */
+  recoveryId?: string
 }

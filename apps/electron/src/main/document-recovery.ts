@@ -10,8 +10,8 @@ import type { DocumentRecoveryRecord, SaveDocumentRecoveryRequest } from '@craft
 const RECOVERY_FILE_SUFFIX = '.json'
 const MAX_RECOVERY_BYTES = 5 * 1024 * 1024
 
-function recoveryId(path: string): string {
-  return createHash('sha256').update(path).digest('hex')
+function recoveryId(path: string, sessionId?: string): string {
+  return createHash('sha256').update(sessionId ? `${path}\0${sessionId}` : path).digest('hex')
 }
 
 function recoveryPath(directory: string, id: string): string {
@@ -58,9 +58,10 @@ export async function saveDocumentRecovery(directory: string, request: SaveDocum
   if (!request || typeof request.path !== 'string' || request.path.length === 0) throw new Error('Invalid recovery target')
   if (typeof request.content !== 'string' || Buffer.byteLength(request.content) > MAX_RECOVERY_BYTES) throw new Error('Recovery content exceeds the text editing limit')
   if (typeof request.version !== 'string') throw new Error('Invalid recovery version')
+  if (request.recoveryId !== undefined && !/^[a-f0-9]{64}$/.test(request.recoveryId)) throw new Error('Invalid recovery id')
   const format = { bom: request.format?.bom === true, crlf: request.format?.crlf === true }
   const record: DocumentRecoveryRecord = {
-    id: recoveryId(request.path),
+    id: request.recoveryId ?? recoveryId(request.path, request.sessionId),
     path: request.path,
     content: request.content,
     version: request.version,

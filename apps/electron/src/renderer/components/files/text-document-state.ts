@@ -25,6 +25,8 @@ export interface DocumentModel {
   state: DocumentState
   listeners: Set<() => void>
   generation: number
+  /** Identifies one editor lifetime so a later app session cannot replace its pending copy. */
+  recoverySessionId: string
   savePromise?: Promise<boolean>
   recoveryId?: string
   /** The view saves on its own cadence; leaving saves instead of asking. */
@@ -79,11 +81,16 @@ export function subscribeDocumentStore(listener: () => void): () => void {
 }
 
 export const flushDocument = (model: DocumentModel) => model.flush?.() ?? true
+function newRecoverySessionId(): string {
+  const random = globalThis.crypto?.randomUUID?.()
+  if (random) return random
+  return `${Date.now()}-${Math.random()}-${Math.random()}`
+}
 export function documentModel(workspaceId: string, target: TextDocumentTarget): DocumentModel {
   const key = JSON.stringify([workspaceId, target.sessionId, target.path])
   let model = documents.get(key)
   if (!model) {
-    model = { key, workspaceId, target, listeners: new Set(), generation: 0, state: { content: '', baseline: '', version: '', loading: true, readOnly: true, saving: false, error: null, conflict: false } }
+    model = { key, workspaceId, target, listeners: new Set(), generation: 0, recoverySessionId: newRecoverySessionId(), state: { content: '', baseline: '', version: '', loading: true, readOnly: true, saving: false, error: null, conflict: false } }
     documents.set(key, model)
   }
   return model
@@ -129,6 +136,8 @@ async function saveRecoverySnapshot(model: DocumentModel, content: string): Prom
     content,
     version: model.state.version,
     format: model.format,
+    sessionId: model.recoveryId ? undefined : model.recoverySessionId,
+    recoveryId: model.recoveryId,
   }
   try {
     model.recoveryId = (await saveRecovery(request)).id

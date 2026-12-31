@@ -30,9 +30,10 @@ function installApi(overrides: Record<string, unknown> = {}) {
     electronAPI: {
       readTextDocument: mock(async () => ({ content: disk.content, version: disk.version, readOnly: false, format: { bom: false, crlf: false } })),
       saveTextDocument,
-      saveDocumentRecovery: mock(async (request: { path: string; content: string }) => {
-        const record = { id: `recovery-${request.path}`, path: request.path, content: request.content }
-        recovery = [record]
+      saveDocumentRecovery: mock(async (request: { path: string; content: string; recoveryId?: string; sessionId?: string }) => {
+        const id = request.recoveryId ?? request.sessionId ?? `recovery-${request.path}`
+        const record = { id, path: request.path, content: request.content }
+        recovery = [...recovery.filter(item => item.id !== id), record]
         return record
       }),
       listDocumentRecoveries: mock(async () => recovery),
@@ -103,7 +104,8 @@ describe('text document lifecycle', () => {
 
       expect(await saving).toBe(false)
       expect(model.state.saveFailure).toEqual({ content: 'first draft', message: 'Error: ENOSPC' })
-      expect(recovery).toEqual([{ id: 'recovery-/p/save-failure.md', path: '/p/save-failure.md', content: 'first draft' }])
+      expect(recovery).toHaveLength(1)
+      expect(recovery[0]).toMatchObject({ path: '/p/save-failure.md', content: 'first draft' })
       expect(model.state.content).toBe('newer draft')
       expect(model.state.conflict).toBe(false)
       expect(disk.content).toBe('saved')
@@ -121,6 +123,32 @@ describe('text document lifecycle', () => {
       updateDocument(model, { content: model.state.baseline })
       releaseDocument(model)
     }
+  })
+
+  it('keeps an older pending copy when a later editor fails, and each successful save deletes only its own copy', async () => {
+    disk = { content: 'saved', version: 'v0' }
+    const { saveTextDocument } = installApi()
+    const first = await loadedModel('/p/session-recovery.md')
+    updateDocument(first, { content: 'first editor draft' })
+    saveTextDocument.mockImplementationOnce(async () => { throw new Error('ENOSPC') })
+    expect(await saveDocument(first)).toBe(false)
+    const firstRecovery = recovery[0]
+
+    const second = documentModel('ws-new', { path: '/p/session-recovery.md' })
+    await reloadDocument(second)
+    updateDocument(second, { content: 'second editor draft' })
+    saveTextDocument.mockImplementationOnce(async () => { throw new Error('ENOSPC') })
+    expect(await saveDocument(second)).toBe(false)
+    expect(recovery.map(item => item.content).sort()).toEqual(['first editor draft', 'second editor draft'])
+
+    expect(await saveDocument(first)).toBe(true)
+    expect(recovery).toHaveLength(1)
+    expect(recovery[0].content).toBe('second editor draft')
+    expect(recovery[0].id).not.toBe(firstRecovery.id)
+
+    updateDocument(second, { content: second.state.baseline })
+    releaseDocument(first)
+    releaseDocument(second)
   })
 
   it('keeps the draft marked when writing its recovery copy fails', async () => {
