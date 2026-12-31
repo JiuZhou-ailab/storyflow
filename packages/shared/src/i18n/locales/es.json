@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "Se agotó el tiempo de espera de la respuesta del modelo. Se detuvieron los reintentos automáticos.",
   "errors.piSubprocessWindowsHint": "Comprueba si el Control inteligente de aplicaciones o tu antivirus ha bloqueado este programa.",
   "errors.pleaseReload": "Por favor recarga la página. El error ha sido reportado.",
+  "errors.providerRequestRejected": "El servicio del modelo rechazó esta solicitud. Vuelve a intentarlo o cambia de modelo para continuar.",
+  "errors.providerRequestRejectedTitle": "Solicitud del modelo rechazada",
   "errors.restartAppReported": "Reinicia la app. El error ha sido reportado.",
   "errors.retryLoadingSessions": "Reintentar cargar sesiones",
   "errors.sessionNotFound": "Sesión no encontrada",

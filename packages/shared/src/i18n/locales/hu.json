@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "Lejárt a modell válaszára való várakozási idő. Az automatikus újrapróbálkozás leállt.",
   "errors.piSubprocessWindowsHint": "Ellenőrizd, hogy az intelligens alkalmazásvezérlés vagy a víruskereső letiltotta-e ezt a programot.",
   "errors.pleaseReload": "Kérjük, töltsd újra az oldalt. A hiba jelentve lett.",
+  "errors.providerRequestRejected": "A modell szolgáltatása elutasította ezt a kérést. Próbáld újra, vagy válts modellt a folytatáshoz.",
+  "errors.providerRequestRejectedTitle": "A modellkérés elutasítva",
   "errors.restartAppReported": "Indítsd újra az alkalmazást. A hibát jelentettük.",
   "errors.retryLoadingSessions": "Munkamenetek újratöltése",
   "errors.sessionNotFound": "A munkamenet nem található",

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, jest } from 'bun:test'
 import type { TypedError } from '@craft-agent/core/types'
 import { ManagedAccessRefreshError, type ManagedAccessRecovery } from '@craft-agent/shared/auth/managed-access'
 import { setupI18n } from '@craft-agent/shared/i18n'
+import { parseError } from '@craft-agent/shared/agent/errors'
 import { FREE_CONVERSATION_WORKSPACE_ID } from '@craft-agent/shared/protocol'
 import { createManagedSession, SessionManager, setSessionRuntimeHooks } from './SessionManager.ts'
 import { normalizeManagedDefaultGatewayAuthError, presentManagedAccessRecovery, type ManagedAccessRenewal } from './managed-gateway-auth-error'
@@ -93,6 +94,45 @@ it('presents 402 wallet denials with Open Wallet and 503 wallet_unavailable with
   const quota = { ...baseInvalidApiKeyError, code: 'billing_error' as const, originalError: '402 {"error":{"code":"insufficient_quota"}}' }
   expect(await normalizeManagedDefaultGatewayAuthError(quota, 'storyflow-managed', renew)).toBe(quota)
   expect(renew).not.toHaveBeenCalled()
+})
+
+it('persists the real Gemini 400 as one localized error with expandable technical details', async () => {
+  const i18n = setupI18n()
+  const previousLanguage = i18n.language
+  await i18n.changeLanguage('zh-Hans')
+  try {
+  const sm = new SessionManager((_workspaceId, managed) => managed.workspace)
+  const managed = managedSession('gemini-request-body-invalid')
+  managed.agent = { isProcessing: () => false }
+  managed.isProcessing = true
+  managed.messages = [{ id: 'user-1', role: 'user', content: 'hello', timestamp: 1 }]
+  ;(sm as any).sessions.set(managed.id, managed)
+
+  const raw = JSON.stringify({
+    error: {
+      message: 'Request contains an invalid argument.',
+      type: 'invalid_request_error',
+      code: 'request_body_invalid',
+      upstream_status: 400,
+      scope: 'upstream_request',
+      retryable: false,
+    },
+  })
+  const error = parseError(new Error(raw))
+
+  await (sm as any).processEvent(managed, { type: 'typed_error', error })
+
+  expect(managed.messages.at(-1)).toMatchObject({
+    role: 'error',
+    content: '模型服务拒绝了这次请求。请重试，或切换模型后继续。',
+    errorCode: 'invalid_request',
+    errorTitle: '模型请求被拒绝',
+    errorDetails: [raw],
+    errorOriginal: raw,
+  })
+  } finally {
+    await i18n.changeLanguage(previousLanguage)
+  }
 })
 
 it('persists manual retry action on wallet_unavailable without replaying the turn', async () => {

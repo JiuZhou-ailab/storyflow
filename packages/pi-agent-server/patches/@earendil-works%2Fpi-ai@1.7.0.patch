@@ -47,10 +47,7 @@ index 127be2f..423685c 100644
          });
      }
 diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
-index 47af0d3..681460e 100644
---- a/dist/api/google-generative-ai.js
-+++ b/dist/api/google-generative-ai.js
-@@ -43,7 +43,14 @@ export const stream = (model, context, options) => {
+@@ -43,9 +43,23 @@
              if (nextParams !== undefined) {
                  params = nextParams;
              }
@@ -65,12 +62,144 @@ index 47af0d3..681460e 100644
 +            });
              stream.push({ type: "start", partial: output });
              let currentBlock = null;
++            let pendingToolCall = null;
++            const finishPendingToolCall = () => {
++                if (!pendingToolCall)
++                    return;
++                stream.push({ type: "toolcall_end", contentIndex: blockIndex(), toolCall: pendingToolCall, partial: output });
++                pendingToolCall = null;
++            };
              let receivedChunkCount = 0;
+             let promptBlockError;
+             const blocks = output.content;
+@@ -63,6 +77,7 @@
+                 if (candidate?.content?.parts) {
+                     for (const part of candidate.content.parts) {
+                         if (part.text !== undefined) {
++                            finishPendingToolCall();
+                             const isThinking = isThinkingPart(part);
+                             if (!currentBlock ||
+                                 (isThinking && currentBlock.type !== "thinking") ||
+@@ -118,6 +133,45 @@
+                             }
+                         }
+                         if (part.functionCall) {
++                            const incomingName = part.functionCall.name || "";
++                            const incomingArgs = part.functionCall.args && typeof part.functionCall.args === "object"
++                                ? part.functionCall.args
++                                : {};
++                            const sameId = typeof part.functionCall.id === "string" &&
++                                pendingToolCall?.id === part.functionCall.id;
++                            const declarations = params.config?.tools?.flatMap((tool) => tool.functionDeclarations ?? []) ?? [];
++                            const declaration = pendingToolCall?.name
++                                ? declarations.find((candidate) => candidate.name === pendingToolCall.name)
++                                : undefined;
++                            const schema = declaration?.parametersJsonSchema ?? declaration?.parameters;
++                            const incomingKeys = Object.keys(incomingArgs);
++                            const canMergeArguments = sameId && !!schema &&
++                                Object.keys(pendingToolCall?.arguments ?? {}).length === 0 &&
++                                (incomingKeys.length === 0 || incomingKeys.every((key) =>
++                                    !!schema.properties && Object.prototype.hasOwnProperty.call(schema.properties, key)));
++                            if (pendingToolCall && canMergeArguments) {
++                                pendingToolCall.arguments = { ...pendingToolCall.arguments, ...incomingArgs };
++                                if (part.thoughtSignature && !pendingToolCall.thoughtSignature) {
++                                    pendingToolCall.thoughtSignature = part.thoughtSignature;
++                                }
++                                stream.push({
++                                    type: "toolcall_delta",
++                                    contentIndex: output.content.indexOf(pendingToolCall),
++                                    delta: JSON.stringify(incomingArgs),
++                                    partial: output,
++                                });
++                                continue;
++                            }
++                            if (!incomingName) {
++                                // A stream without a matching ID or declared parameter schema cannot
++                                // prove that this fragment belongs to the previous call. Drop it without
++                                // logging arguments, since tool definitions are unavailable at this seam.
++                                console.warn("[pi-ai] dropped unassociated Gemini empty-name functionCall fragment", {
++                                    id: typeof part.functionCall.id === "string" ? part.functionCall.id : undefined,
++                                });
++                                continue;
++                            }
++                            finishPendingToolCall();
+                             if (currentBlock) {
+                                 if (currentBlock.type === "text") {
+                                     stream.push({
+@@ -146,11 +200,12 @@
+                             const toolCall = {
+                                 type: "toolCall",
+                                 id: toolCallId,
+-                                name: part.functionCall.name || "",
+-                                arguments: part.functionCall.args ?? {},
++                                name: incomingName,
++                                arguments: incomingArgs,
+                                 ...(part.thoughtSignature && { thoughtSignature: part.thoughtSignature }),
+                             };
+                             output.content.push(toolCall);
++                            pendingToolCall = toolCall;
+                             stream.push({ type: "toolcall_start", contentIndex: blockIndex(), partial: output });
+                             stream.push({
+                                 type: "toolcall_delta",
+@@ -158,7 +213,6 @@
+                                 delta: JSON.stringify(toolCall.arguments),
+                                 partial: output,
+                             });
+-                            stream.push({ type: "toolcall_end", contentIndex: blockIndex(), toolCall, partial: output });
+                         }
+                     }
+                 }
+@@ -206,6 +260,7 @@
+                     });
+                 }
+             }
++            finishPendingToolCall();
+             if (options?.signal?.aborted) {
+                 throw new Error("Request was aborted");
+             }
 diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
-index c57270a..109612c 100644
---- a/dist/api/google-shared.js
-+++ b/dist/api/google-shared.js
-@@ -227,6 +227,7 @@ export function convertMessages(model, context) {
+@@ -188,13 +188,39 @@
+ export function convertMessages(model, context) {
+     // Gemini has no mid-conversation system messages; the leading prompt is sent as systemInstruction.
+     const conversation = withoutInitialSystemMessage(collapseSystemMessages(context).messages);
++    const malformedToolCallIds = new Set();
++    const validToolCallIds = new Set();
++    for (const message of conversation) {
++        if (message.role !== "assistant" || !Array.isArray(message.content))
++            continue;
++        for (const block of message.content) {
++            if (block.type !== "toolCall" || typeof block.id !== "string")
++                continue;
++            if (block.name && block.name.trim() !== "")
++                validToolCallIds.add(block.id);
++            else
++                malformedToolCallIds.add(block.id);
++        }
++    }
++    const removableToolCallIds = new Set([...malformedToolCallIds].filter((id) => !validToolCallIds.has(id)));
++    const sanitizedConversation = conversation.flatMap((message) => {
++        if (message.role === "toolResult" && removableToolCallIds.has(message.toolCallId))
++            return [];
++        if (message.role === "assistant" && Array.isArray(message.content)) {
++            return [{
++                    ...message,
++                    content: message.content.filter((block) => block.type !== "toolCall" || (block.name && block.name.trim() !== "")),
++                }];
++        }
++        return [message];
++    });
+     const contents = [];
+     const normalizeToolCallId = (id) => {
+         if (!requiresToolCallId(model.id))
+             return id;
+         return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+     };
+-    const transformedMessages = transformMessages(conversation, model, normalizeToolCallId);
++    const transformedMessages = transformMessages(sanitizedConversation, model, normalizeToolCallId);
+     for (const msg of transformedMessages) {
+         if (msg.role === "user") {
+             if (typeof msg.content === "string") {
+@@ -227,6 +253,7 @@
          }
          else if (msg.role === "assistant") {
              const parts = [];
@@ -78,7 +207,7 @@ index c57270a..109612c 100644
              // Check if message is from same provider and model - only then keep thinking blocks
              const isSameProviderAndModel = msg.provider === model.provider && msg.model === model.id;
              for (const block of msg.content) {
-@@ -268,7 +269,10 @@ export function convertMessages(model, context) {
+@@ -268,7 +295,10 @@
                      }
                  }
                  else if (block.type === "toolCall") {
@@ -90,7 +219,7 @@ index c57270a..109612c 100644
                      const part = {
                          functionCall: {
                              name: block.name,
-@@ -552,6 +556,7 @@ export function retryGoogleRequest(request, model, options) {
+@@ -552,6 +582,7 @@
              throw error;
          }
      }, {

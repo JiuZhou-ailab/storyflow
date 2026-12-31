@@ -4171,13 +4171,19 @@ export class SessionManager implements ISessionManager {
           if (lastUserMsg && (!lastReply || lastUserMsg.timestamp > lastReply.timestamp)) {
             getSessionLog().warn(`Session ${sessionId} completed without assistant response - possible context overflow or API issue`)
 
+            // A provider failure is already persisted by the typed/plain error
+            // event. Do not append the status-only diagnostic a second time.
+            const hasTurnError = managed.messages.some(message =>
+              message.role === 'error' && message.timestamp >= lastUserMsg.timestamp,
+            )
+
             // Check if there's a captured API error that explains the silent failure.
             // Pass explicit session path to avoid reading from the wrong session
             // (_sessionDir singleton can be clobbered by concurrent sessions).
             const sessionErrorPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
             const apiError = getLastApiError(sessionErrorPath)
 
-            if (apiError && apiError.status === 400) {
+            if (!hasTurnError && apiError && apiError.status === 400) {
               const isImageError = apiError.message?.includes('image exceeds')
 
               const errorMessage: Message = {
