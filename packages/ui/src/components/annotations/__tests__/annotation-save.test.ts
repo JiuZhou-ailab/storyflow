@@ -21,6 +21,7 @@ const entrySource = `
   import en from './packages/shared/src/i18n/locales/en.json'
   import { PlatformProvider } from './packages/ui/src/context/PlatformContext'
   import { TooltipProvider } from './packages/ui/src/components/tooltip'
+  import { annotationSaveFailureDescription } from './packages/ui/src/components/annotations/annotation-save-errors'
   import { ResponseCard } from './packages/ui/src/components/chat/TurnCard'
 
   const host = { next: 'ok', calls: [], held: [], sent: [], unhandled: [] }
@@ -29,16 +30,24 @@ const entrySource = `
 
   function App({ initial }) {
     const [annotations, setAnnotations] = React.useState(initial)
+    const [saveError, setSaveError] = React.useState('')
     // Mirrors ChatDisplay: async callbacks that reject after reporting the failure.
     const save = (kind, apply) => {
       host.calls.push(kind)
       if (host.next === 'throw') throw new Error('SAVE_THREW')
-      if (host.next === 'fail') return Promise.reject(new Error('SAVE_FAILED'))
+      if (host.next === 'fail') {
+        const error = new Error('ANNOTATION_TOO_LARGE')
+        setSaveError(annotationSaveFailureDescription(error, key => testI18n.t(key)))
+        return Promise.reject(error)
+      }
+      setSaveError('')
       if (host.next === 'hold') return new Promise(resolve => host.held.push(() => { apply(); resolve() }))
       apply()
       return Promise.resolve()
     }
     return (
+      <>
+      {saveError && <div role="alert">{saveError}</div>}
       <ResponseCard
         text={'Alpha paragraph for annotations.\\n\\nBravo paragraph for annotations.\\n\\n\`\`\`ts\\nconst block = 1\\n\`\`\`'}
         isStreaming={false}
@@ -51,6 +60,7 @@ const entrySource = `
         onRemoveAnnotation={() => {}}
         onSaveAndSendFollowUp={target => host.sent.push(target)}
       />
+      </>
     )
   }
 
@@ -152,12 +162,13 @@ const scenarios = `async () => {
     await ui.save();
     await afterIslandExit();
     const draftAfterFailure = ui.draft();
+    const promptAfterFailure = await wait('save failure prompt', () => document.querySelector('[role="alert"]')?.textContent || null);
     host.next = 'ok';
     if (draftAfterFailure !== null) {
       await ui.save();
       await ui.closed();
     }
-    return { draftAfterFailure, calls: [...host.calls], unhandled: [...host.unhandled], notes: ui.notes() };
+    return { draftAfterFailure, promptAfterFailure, calls: [...host.calls], unhandled: [...host.unhandled], notes: ui.notes() };
   };
 
   const run = async surface => {
@@ -302,11 +313,11 @@ afterAll(async () => {
 
 describe.each(['card', 'fullscreen'] as const)('annotation save from the %s surface', surface => {
   it('keeps a new note after a failed save and saves it on retry', () => {
-    expect(result[surface].add).toEqual({ draftAfterFailure: 'My note', calls: ['add', 'add'], unhandled: [], notes: 1 })
+    expect(result[surface].add).toEqual({ draftAfterFailure: 'My note', promptAfterFailure: 'This annotation is too long to save. Shorten it and try again.', calls: ['add', 'add'], unhandled: [], notes: 1 })
   })
 
   it('keeps an edited note after a failed save and saves it on retry', () => {
-    expect(result[surface].update).toEqual({ draftAfterFailure: 'New note', calls: ['update', 'update'], unhandled: [], notes: 1 })
+    expect(result[surface].update).toEqual({ draftAfterFailure: 'New note', promptAfterFailure: 'This annotation is too long to save. Shorten it and try again.', calls: ['update', 'update'], unhandled: [], notes: 1 })
   })
 
   it('locks the note while saving and submits it once', () => {

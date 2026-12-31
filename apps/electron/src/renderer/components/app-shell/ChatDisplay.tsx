@@ -25,6 +25,7 @@ import {
   extractOverlayCards,
   ActivityCardsOverlay,
   MultiDiffPreviewOverlay,
+  annotationSaveFailureDescription,
   type ActivityItem,
   type FileChange,
   type DiffViewerSettings,
@@ -1987,7 +1988,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotSaveHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                             throw error
                           }
@@ -2002,7 +2003,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotRemoveHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                           }
                         }}
@@ -2017,7 +2018,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             })
                           } catch (error) {
                             toast.error(t('toast.couldNotUpdateHighlight'), {
-                              description: error instanceof Error ? error.message : t('toast.unknownError'),
+                              description: annotationSaveFailureDescription(error, t),
                             })
                             throw error
                           }

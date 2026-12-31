@@ -2853,6 +2853,24 @@ export class SessionManager implements ISessionManager {
     }
   }
 
+  /** Annotation writes must reject when the session is unavailable instead of resolving as a no-op. */
+  private async withRequiredAnnotationOperation<T>(
+    sessionId: string,
+    work: (managed: ManagedSession) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.withRequiredSessionOperation(sessionId, async managed => {
+        if (managed.runtimeState) throw new Error('ANNOTATION_SESSION_NOT_FOUND')
+        return work(managed)
+      })
+    } catch (error) {
+      if (error instanceof Error && (error.message === `Session ${sessionId} not found` || error.message === `Session ${sessionId} is closing`)) {
+        throw new Error('ANNOTATION_SESSION_NOT_FOUND')
+      }
+      throw error
+    }
+  }
+
   /** Serialize exclusive control-plane mutations per session. (Delegates to AgentRuntimeLease.) */
   private async withAgentRuntimeLock<T>(
     managed: ManagedSession,
@@ -3332,7 +3350,7 @@ export class SessionManager implements ISessionManager {
 
   /** Add an annotation to a message (delegates to MessageEdits). */
   async addMessageAnnotation(sessionId: string, messageId: string, annotation: NonNullable<Message['annotations']>[number]): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, async () => {
+    await this.withRequiredAnnotationOperation(sessionId, async () => {
       this.messageEdits.addMessageAnnotation(sessionId, messageId, annotation)
     })
   }
@@ -3344,14 +3362,14 @@ export class SessionManager implements ISessionManager {
     annotationId: string,
     patch: Partial<NonNullable<Message['annotations']>[number]>
   ): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, async () => {
+    await this.withRequiredAnnotationOperation(sessionId, async () => {
       this.messageEdits.updateMessageAnnotation(sessionId, messageId, annotationId, patch)
     })
   }
 
   /** Remove an annotation from a message (delegates to MessageEdits). */
   async removeMessageAnnotation(sessionId: string, messageId: string, annotationId: string): Promise<void> {
-    await this.withSessionOperation(sessionId, undefined, async () => {
+    await this.withRequiredAnnotationOperation(sessionId, async () => {
       this.messageEdits.removeMessageAnnotation(sessionId, messageId, annotationId)
     })
   }
