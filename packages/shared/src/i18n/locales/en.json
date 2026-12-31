@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "Timed out waiting for the model. Automatic retries have stopped.",
   "errors.piSubprocessWindowsHint": "Check whether Smart App Control or your antivirus software blocked this program.",
   "errors.pleaseReload": "Please reload the page. The error has been reported.",
+  "errors.providerRequestRejected": "The model service rejected this request. Retry, or switch models and continue.",
+  "errors.providerRequestRejectedTitle": "Model request rejected",
   "errors.restartAppReported": "Please restart the app. The error has been reported.",
   "errors.retryLoadingSessions": "Retry loading sessions",
   "errors.sessionNotFound": "Session not found",

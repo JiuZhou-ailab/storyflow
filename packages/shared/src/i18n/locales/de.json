@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "Zeitüberschreitung beim Warten auf das Modell. Automatische Wiederholungen wurden gestoppt.",
   "errors.piSubprocessWindowsHint": "Prüfe, ob die intelligente App-Steuerung oder deine Antivirensoftware dieses Programm blockiert hat.",
   "errors.pleaseReload": "Bitte lade die Seite neu. Der Fehler wurde gemeldet.",
+  "errors.providerRequestRejected": "Der Modelldienst hat diese Anfrage abgelehnt. Versuche es erneut oder wechsle zum Fortfahren das Modell.",
+  "errors.providerRequestRejectedTitle": "Modellanfrage abgelehnt",
   "errors.restartAppReported": "Bitte starten Sie die App neu. Der Fehler wurde gemeldet.",
   "errors.retryLoadingSessions": "Sitzungen erneut laden",
   "errors.sessionNotFound": "Sitzung nicht gefunden",

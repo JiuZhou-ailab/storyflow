@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "等待模型响应超时，已停止自动重试",
   "errors.piSubprocessWindowsHint": "请检查 Windows 智能应用控制或杀毒软件是否拦截了该程序。",
   "errors.pleaseReload": "请重新加载页面。错误已被报告。",
+  "errors.providerRequestRejected": "模型服务拒绝了这次请求。请重试，或切换模型后继续。",
+  "errors.providerRequestRejectedTitle": "模型请求被拒绝",
   "errors.restartAppReported": "请重启应用。错误已被报告。",
   "errors.retryLoadingSessions": "重试加载会话",
   "errors.sessionNotFound": "未找到会话",

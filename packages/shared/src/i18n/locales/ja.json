@@ -792,6 +792,8 @@
   "errors.modelResponseTimeoutTitle": "モデルの応答待ちがタイムアウトしたため、自動再試行を停止しました",
   "errors.piSubprocessWindowsHint": "スマート アプリ コントロールやウイルス対策ソフトがこのプログラムをブロックしていないか確認してください。",
   "errors.pleaseReload": "ページを再読み込みしてください。エラーは報告されました。",
+  "errors.providerRequestRejected": "モデルサービスがこのリクエストを拒否しました。再試行するか、モデルを切り替えて続行してください。",
+  "errors.providerRequestRejectedTitle": "モデルのリクエストが拒否されました",
   "errors.restartAppReported": "アプリを再起動してください。エラーは報告されました。",
   "errors.retryLoadingSessions": "セッション一覧を再読み込み",
   "errors.sessionNotFound": "セッションが見つかりません",

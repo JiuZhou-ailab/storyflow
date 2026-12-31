@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { Context, Model } from "@earendil-works/pi-ai";
+import { stream } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/google-shared";
 
 const usage = {
@@ -91,6 +92,24 @@ function firstFunctionCallThoughtSignature(
   return firstFunctionCallPart(model, context)?.thoughtSignature;
 }
 
+async function runGeminiChunks(chunks: Record<string, unknown>[]) {
+  const body = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("");
+  const fetch = (async () => new Response(body, {
+    headers: { "content-type": "text/event-stream" },
+  })) as unknown as typeof globalThis.fetch;
+  const events = [];
+  for await (const event of stream(
+    googleModel("gemini-3.8-flash"),
+    { messages: [{ role: "user", content: "Inspect the active session.", timestamp: 1 }] } as Context,
+    { apiKey: "fixture", maxRetries: 0, fetch },
+  )) {
+    events.push(event);
+  }
+  const terminal = events.find((event) => event.type === "done" || event.type === "error");
+  if (!terminal) throw new Error("Gemini stream produced no terminal event");
+  return terminal.type === "error" ? terminal.error : terminal.message;
+}
+
 describe("Gemini thought-signature compatibility", () => {
   it("supplies the missing first signature at each step of a Gemini 3.8 tool loop", () => {
     const model = googleModel("gemini-3.8-flash", "custom-endpoint");
@@ -153,5 +172,90 @@ describe("Gemini thought-signature compatibility", () => {
         foreignContext,
       ),
     ).toBeUndefined();
+  });
+
+  it("keeps a split tool call as one call instead of creating an empty-name sibling", async () => {
+    const message = await runGeminiChunks([
+      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: {} } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: "", args: { path: "synthetic.md" } } }] } }] },
+      { candidates: [{ finishReason: "STOP" }] },
+    ]);
+
+    expect(message.content).toEqual([
+      expect.objectContaining({
+        type: "toolCall",
+        name: "read",
+        arguments: { path: "synthetic.md" },
+      }),
+    ]);
+  });
+
+  it("keeps independently streamed tool calls independent", async () => {
+    const message = await runGeminiChunks([
+      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: { path: "one.md" } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: { path: "two.md" } } }] } }] },
+      { candidates: [{ finishReason: "STOP" }] },
+    ]);
+
+    expect(message.content).toEqual([
+      expect.objectContaining({ type: "toolCall", name: "read", arguments: { path: "one.md" } }),
+      expect.objectContaining({ type: "toolCall", name: "read", arguments: { path: "two.md" } }),
+    ]);
+  });
+
+  it("does not let an invalid empty-name fragment rewrite a completed call", async () => {
+    const message = await runGeminiChunks([
+      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: { path: "one.md" } } }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: "", args: { path: "invalid.md" } } }] } }] },
+      { candidates: [{ finishReason: "STOP" }] },
+    ]);
+
+    expect(message.content).toEqual([
+      expect.objectContaining({ type: "toolCall", name: "read", arguments: { path: "one.md" } }),
+    ]);
+  });
+
+  it("removes malformed empty-name calls and their results while preserving valid calls", () => {
+    const model = googleModel("gemini-3.8-flash", "custom-endpoint");
+    const context: Context = {
+      messages: [
+        { role: "user", content: "Continue.", timestamp: 1 },
+        {
+          role: "assistant",
+          provider: "deepseek",
+          api: "openai-completions",
+          model: "deepseek-v4-flash",
+          content: [
+            { type: "toolCall", id: "good", name: "read", arguments: {} },
+            { type: "toolCall", id: "bad", name: "", arguments: { path: "synthetic.md" } },
+          ],
+          usage,
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "good",
+          toolName: "read",
+          content: [{ type: "text", text: "OK" }],
+          isError: false,
+          timestamp: 3,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "bad",
+          toolName: "",
+          content: [{ type: "text", text: "should not be replayed" }],
+          isError: false,
+          timestamp: 4,
+        },
+      ],
+    };
+
+    const contents = convertMessages(model, context);
+    expect(contents.flatMap((content) => content.parts ?? []).filter((part) => part.functionCall))
+      .toEqual([{ functionCall: { name: "read", args: {}, id: "good" }, thoughtSignature: "skip_thought_signature_validator" }]);
+    expect(contents.flatMap((content) => content.parts ?? []).filter((part) => part.functionResponse))
+      .toEqual([{ functionResponse: { name: "read", response: { output: "OK" }, id: "good" } }]);
   });
 });

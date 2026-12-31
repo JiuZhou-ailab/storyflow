@@ -794,6 +794,8 @@
   "errors.modelResponseTimeoutTitle": "Upłynął czas oczekiwania na odpowiedź modelu. Automatyczne próby zostały wstrzymane.",
   "errors.piSubprocessWindowsHint": "Sprawdź, czy inteligentna kontrola aplikacji lub oprogramowanie antywirusowe zablokowały ten program.",
   "errors.pleaseReload": "Odśwież stronę. Błąd został zgłoszony.",
+  "errors.providerRequestRejected": "Usługa modelu odrzuciła to żądanie. Spróbuj ponownie lub zmień model, aby kontynuować.",
+  "errors.providerRequestRejectedTitle": "Żądanie modelu odrzucone",
   "errors.restartAppReported": "Uruchom aplikację ponownie. Błąd został zgłoszony.",
   "errors.retryLoadingSessions": "Spróbuj ponownie załadować sesje",
   "errors.sessionNotFound": "Sesja nie została znaleziona",

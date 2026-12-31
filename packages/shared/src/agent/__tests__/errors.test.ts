@@ -124,6 +124,30 @@ describe('parseError', () => {
     expect(parsed.message.toLowerCase()).toContain('stream')
   })
 
+  it('turns a generic provider HTTP 400 into one localized, expandable error', async () => {
+    const i18n = setupI18n()
+    const previous = i18n.language
+    await i18n.changeLanguage('zh-Hans')
+    try {
+      for (const raw of [
+        'Provider returned HTTP 400 Bad Request',
+        'custom-endpoint API error (400): {"message":"invalid argument"}',
+      ]) {
+        const parsed = parseError(new Error(raw))
+        expect(parsed).toMatchObject({
+          code: 'invalid_request',
+          title: '模型请求被拒绝',
+          message: '模型服务拒绝了这次请求。请重试，或切换模型后继续。',
+          actions: [{ action: 'retry' }],
+          canRetry: true,
+          details: [raw],
+        })
+      }
+    } finally {
+      await i18n.changeLanguage(previous)
+    }
+  })
+
   it('maps provider content filtering to non-retryable content_filtered', () => {
     const parsed = parseError(new Error('Provider finish_reason: content_filtered'))
 

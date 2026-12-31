@@ -346,6 +346,9 @@ export function parseError(
   const fullErrorText = extractErrorMessages(error);
   const errorMessage = error instanceof Error ? error.message : String(error);
   const lowerMessage = fullErrorText.toLowerCase();
+  const isProviderHttp400 = /\b(?:http(?:\s+status)?\s*)?400\b/.test(lowerMessage) &&
+    (lowerMessage.includes('api error') || lowerMessage.includes('bad request') || lowerMessage.includes('provider returned')) &&
+    !lowerMessage.includes('image exceeds');
   const hasExplicitAuthExpiry =
     lowerMessage.includes('token is expired') ||
     lowerMessage.includes('token expired') ||
@@ -413,6 +416,8 @@ export function parseError(
   } else if (lowerMessage.includes('upstream_auth_failed')) {
     code = 'service_error';
   } else if (lowerMessage.includes('convert_request_failed')) {
+    code = 'invalid_request';
+  } else if (isProviderHttp400) {
     code = 'invalid_request';
   } else if (
     lowerMessage.includes('401') ||
@@ -513,6 +518,21 @@ export function parseError(
       ],
       canRetry: false,
       originalError: errorMessage,
+      providerInfo,
+    };
+  }
+
+  if (code === 'invalid_request' && isProviderHttp400) {
+    const i18n = setupI18n();
+    return {
+      code,
+      ...definition,
+      title: i18n.t('errors.providerRequestRejectedTitle'),
+      message: i18n.t('errors.providerRequestRejected'),
+      actions: [{ key: 'r', label: i18n.t('common.retry'), action: 'retry' }],
+      canRetry: true,
+      originalError: errorMessage,
+      details: [errorMessage],
       providerInfo,
     };
   }
