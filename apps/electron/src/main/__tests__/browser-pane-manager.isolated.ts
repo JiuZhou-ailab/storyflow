@@ -1828,6 +1828,27 @@ describe('BrowserPaneManager', () => {
       expect(await opened).toBe('sidebar-83')
     })
 
+    it('applies the first control overlay when AI opens the sidebar after the close notice', async () => {
+      closeAsUser()
+      await expect(target()).rejects.toThrow('closed by the user')
+      manager.getOrCreateForSession(sessionId)
+      manager.setAgentControl(sessionId, { displayName: 'Navigate', intent: 'Opening a page' })
+      expect((manager as any).pendingAgentControls.get(sessionId)).toMatchObject({ active: true, sessionId })
+
+      const opening = target(true)
+      const { attach, sync } = setupSidebar()
+      attach(84)
+      await sync(84, true, sessionId)
+
+      expect(await opening).toBe('sidebar-84')
+      expect(manager.getInstance('sidebar-84')?.agentControl).toMatchObject({
+        active: true,
+        sessionId,
+        displayName: 'Navigate',
+        intent: 'Opening a page',
+      })
+    })
+
     it('is over when AI focuses another window or the turn ends', async () => {
       closeAsUser()
       await expect(target()).rejects.toThrow('closed by the user')

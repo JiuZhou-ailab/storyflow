@@ -2868,7 +2868,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   setAgentControl(sessionId: string, meta: { displayName?: string; intent?: string }): void {
     const target = this.getBoundForSession(sessionId)
     const instance = target && this.instances.get(target)
-    if (this.closedWindowSessions.has(sessionId)) return
+    // A closed separate window still blocks commands on an already-mounted page.
+    // Keep a pending overlay when the next command is opening the first replacement
+    // sidebar page so its initial frame is protected as soon as it is attached.
+    if (this.closedWindowSessions.has(sessionId) && instance) return
     if (!instance) {
       this.pendingAgentControls.set(sessionId, { active: true, sessionId, ...meta })
       this.requestSidebarForSession(sessionId)
