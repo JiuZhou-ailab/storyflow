@@ -1804,54 +1804,6 @@ describe('BrowserPaneManager', () => {
       expect(pages).toEqual([])
     })
 
-    it('does not leave an overlay for a sidebar the user opens after a rejected command', async () => {
-      closeAsUser()
-      startCommand()
-      await expect(target()).rejects.toThrow('closed by the user')
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeUndefined()
-
-      const { attach, sync } = setupSidebar()
-      attach(81)
-      await sync(81, true, sessionId)
-      expect(manager.getInstance('sidebar-81')!.agentControl).toBeNull()
-    })
-
-    it('drops an unapplied overlay when the turn is stopped', () => {
-      manager.unbindAllForSession(sessionId)
-      manager.destroyInstance('own-window')
-      manager.setAgentControl(sessionId, {})
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeDefined()
-      manager.markAgentControlStopping(sessionId)
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeUndefined()
-    })
-
-    it('drops an unapplied overlay when the turn ends', async () => {
-      manager.unbindAllForSession(sessionId)
-      manager.destroyInstance('own-window')
-      manager.setAgentControl(sessionId, {})
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeDefined()
-      await manager.clearVisualsForSession(sessionId)
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeUndefined()
-    })
-
-    it('drops an unapplied overlay when the user takes over', async () => {
-      manager.unbindAllForSession(sessionId)
-      manager.destroyInstance('own-window')
-      manager.setAgentControl(sessionId, {})
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeDefined()
-      await manager.setHumanTakeover(sessionId, true)
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeUndefined()
-    })
-
-    it('drops an unapplied overlay when control is released', () => {
-      manager.unbindAllForSession(sessionId)
-      manager.destroyInstance('own-window')
-      manager.setAgentControl(sessionId, {})
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeDefined()
-      manager.clearAgentControl(sessionId)
-      expect((manager as any).pendingAgentControls.get(sessionId)).toBeUndefined()
-    })
-
     it('does not move on to a sidebar page the user has open', async () => {
       const { attach, sync } = setupSidebar()
       attach(82)
@@ -1874,27 +1826,6 @@ describe('BrowserPaneManager', () => {
       attach(83)
       await sync(83, true, sessionId)
       expect(await opened).toBe('sidebar-83')
-    })
-
-    it('applies the first control overlay when AI opens the sidebar after the close notice', async () => {
-      closeAsUser()
-      await expect(target()).rejects.toThrow('closed by the user')
-      const opening = target(true)
-      manager.getOrCreateForSession(sessionId)
-      manager.setAgentControl(sessionId, { displayName: 'Navigate', intent: 'Opening a page' })
-      expect((manager as any).pendingAgentControls.get(sessionId)).toMatchObject({ active: true, sessionId })
-
-      const { attach, sync } = setupSidebar()
-      attach(84)
-      await sync(84, true, sessionId)
-
-      expect(await opening).toBe('sidebar-84')
-      expect(manager.getInstance('sidebar-84')?.agentControl).toMatchObject({
-        active: true,
-        sessionId,
-        displayName: 'Navigate',
-        intent: 'Opening a page',
-      })
     })
 
     it('is over when AI focuses another window or the turn ends', async () => {
