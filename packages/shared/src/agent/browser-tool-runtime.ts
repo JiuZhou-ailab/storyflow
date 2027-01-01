@@ -802,7 +802,6 @@ async function executeSingleCommand(args: {
     const url = parts.slice(1).join(' ').trim();
     if (!url) throw new Error('navigate requires a URL. Example: navigate https://example.com');
 
-    const before = await getPageMetrics(fns);
     const started = Date.now();
     const result = await fns.navigate(url);
     const elapsedMs = Date.now() - started;
@@ -835,7 +834,6 @@ async function executeSingleCommand(args: {
       `Navigated to: ${result.url}`,
       `Title: ${result.title}`,
       `Elapsed: ${elapsedMs}ms`,
-      `URL changed: ${before ? before.url !== result.url : 'unknown'}`,
       `Recent failed requests: ${failed.length}`,
     ];
     if (after) {

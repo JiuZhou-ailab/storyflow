@@ -279,6 +279,28 @@ describe('executeBrowserToolCommand', () => {
       expect(result.appendReleaseHint).toBe(true)
     })
 
+    it('dispatches navigate while the old page metrics request is still pending', async () => {
+      const calls: string[] = []
+      let releaseMetrics!: () => void
+      const metricsPending = new Promise<void>(resolve => { releaseMetrics = resolve })
+      mockFns.evaluate = async () => {
+        calls.push('metrics')
+        await metricsPending
+        return null
+      }
+      mockFns.navigate = async (url) => {
+        calls.push('navigate')
+        releaseMetrics()
+        return { url, title: 'New page' }
+      }
+
+      const result = await executeTool(mockFns, { command: 'navigate https://new.example' })
+
+      expect(calls).toEqual(['navigate', 'metrics'])
+      expect(result.isError).not.toBe(true)
+      expect(result.output).toContain('Navigated to')
+    })
+
     it('releases control when navigate lands on a security challenge', async () => {
       let releaseCalls = 0
       mockFns.detectChallenge = async () => ({
