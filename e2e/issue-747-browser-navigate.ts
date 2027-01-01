@@ -330,6 +330,7 @@ const cases: Array<[string, () => Promise<void>]> = [
       const answer = results.get(name)?.at(-1) ?? ''
       console.log(`  answer=${answer.split('\n').slice(0, 6).join(' / ')}`)
       assert.match(answer, /Title: New page/)
+      assert.match(answer, new RegExp(`n=${name}-0`))
       const sample = timingSamples.shift()
       if (sample !== undefined) samples.push(sample)
     }

@@ -2873,6 +2873,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // sidebar page so its initial frame is protected as soon as it is attached.
     if (this.closedWindowSessions.has(sessionId) && instance) return
     if (!instance) {
+      // A command rejected because the user closed AI's window must not reserve
+      // an overlay for a page the user may open or select later. `open` clears
+      // the close marker before the replacement page is requested.
+      if (this.closedWindowSessions.has(sessionId)) return
       this.pendingAgentControls.set(sessionId, { active: true, sessionId, ...meta })
       this.requestSidebarForSession(sessionId)
       return
@@ -2893,6 +2897,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   async setHumanTakeover(sessionId: string, active: boolean, options?: HumanTakeoverChangeOptions): Promise<void> {
+    if (active) this.pendingAgentControls.delete(sessionId)
     const affected = Array.from(this.instances.values()).filter(instance =>
       instance.ownerSessionId === sessionId || instance.boundSessionId === sessionId,
     )
@@ -2944,6 +2949,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * Called on explicit browser_tool release and session/window teardown.
    */
   clearAgentControl(sessionId: string): void {
+    this.pendingAgentControls.delete(sessionId)
     for (const instance of this.instances.values()) {
       if (instance.agentControl?.sessionId === sessionId && instance.agentControl.active) {
         instance.agentControl = null

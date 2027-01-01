@@ -57,6 +57,7 @@ describe('loadPage while another page is loading', () => {
   it('does not wait for an old page that never finishes once the new page is shown', async () => {
     const { next, open } = page()
     const result = open()
+    // The old loadURL promise remains unresolved for the whole test.
     next.start()
     next.show()
     next.finish()
