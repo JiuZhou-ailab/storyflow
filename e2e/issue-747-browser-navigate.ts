@@ -1,6 +1,6 @@
 // input: Built Electron app, a temporary fixture, local pages, and a local scripted model
 // output: Pass/fail for opening an address while the previous page still loads, and for AI after the user closed its window (#747)
-// pos: Real Electron flow; prerequisite `bun run electron:build`. ROUNDS sets the repeats per overlap (default 25). Set EVIDENCE_DIR to keep screenshots.
+// pos: Real Electron flow; prerequisite `bun run electron:build`. ROUNDS sets repeats. Set OLD_PAGE_MODE=25s|never and run `ai-navigate-while-body-pending` for the old-response regression probe. Set EVIDENCE_DIR to keep screenshots.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,10 +19,12 @@ const PANEL_SHOWN = `document.querySelector('[data-capability-panel=browser]')?.
 const DONE = 'Browser steps finished.'
 const CLOSED = /closed by the user/i
 
-type Plan = 'overlap' | 'closed'
+type Plan = 'overlap' | 'closed' | 'single'
 /** What each browser command returned to AI, in order. */
 const results = new Map<string, string[]>()
 const requestWaiters = new Set<{ prefix: string; done: () => void }>()
+const timingStarts = new Map<string, number>()
+const timingSamples: number[] = []
 /** Settles the moment a page asks for an address that starts with `prefix`. */
 const nextRequest = (prefix: string) => new Promise<void>(done => requestWaiters.add({ prefix, done }))
 let windowId = ''
@@ -35,12 +37,34 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async
   const { pathname, searchParams, search } = new URL(request.url)
   const number = (name: string) => Number(searchParams.get(name) ?? 0)
   if (request.method === 'GET') {
+    const n = searchParams.get('n') ?? ''
+    if (pathname === '/new' && timingStarts.has(n)) timingSamples.push(Date.now() - timingStarts.get(n)!)
     for (const waiter of requestWaiters) if ((pathname + search).startsWith(waiter.prefix)) { requestWaiters.delete(waiter); waiter.done() }
   }
-  // Old pages keep loading until their picture arrives. `n` keeps every address unique.
-  if (pathname === '/old') return html('Old page', `<img src="/picture?wait=${number('picture')}&n=${searchParams.get('n')}">`)
+  // The delayed response keeps the old document in loading state. This is the regression fixture.
+  if (pathname === '/old') {
+    const mode = searchParams.get('body') ?? 'picture'
+    console.log(`fixture old request mode=${mode} n=${searchParams.get('n')}`)
+    if (mode === '25s' || mode === 'never') {
+      const encoder = new TextEncoder()
+      let cancelled = false
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('<!doctype html><html><head><title>Old page</title></head><body><h1>Old page</h1>'))
+          if (mode === '25s') setTimeout(() => {
+            if (cancelled) return
+            controller.enqueue(encoder.encode('</body></html>'))
+            controller.close()
+          }, 25_000)
+        },
+        cancel() { cancelled = true },
+      })
+      return new Response(stream, { headers: { 'content-type': 'text/html' } })
+    }
+    return html('Old page', `<img src="/picture?wait=${number('picture')}&n=${searchParams.get('n')}">`)
+  }
   if (pathname === '/picture') { await Bun.sleep(number('wait')); return new Response('') }
-  if (pathname === '/new') { await Bun.sleep(number('wait')); return html('New page', `<a href="/old?picture=1200&n=${searchParams.get('n')}">Slow link</a>`) }
+  if (pathname === '/new') { await Bun.sleep(number('wait')); return html('New page', `<a href="/old?body=${process.env.OLD_PAGE_MODE ?? 'picture'}&picture=1200&n=${searchParams.get('n')}">Slow link</a>`) }
   if (pathname === '/moved') return Response.redirect(`/new?wait=100&n=${searchParams.get('n')}`, 302)
   if (pathname === '/nothing') return new Response(null, { status: 204 })
   if (!pathname.endsWith('/chat/completions')) return new Response('not found', { status: 404 })
@@ -53,7 +77,12 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async
   const sse = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: 'browser', object: 'chat.completion.chunk', model: connection, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   const reply = (chunks: string[]) => new Response([sse({ role: 'assistant' }), ...chunks, 'data: [DONE]\n\n'].join(''), { headers: { 'content-type': 'text/event-stream' } })
   const say = (text: string) => reply([sse({ content: text }), sse({}, 'stop')])
-  const call = (tool: string, args: object) => reply([sse({ tool_calls: [{ index: 0, id: `call_${crypto.randomUUID().slice(0, 8)}`, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] }), sse({}, 'tool_calls')])
+  const call = (tool: string, args: object) => {
+    const command = (args as { command?: string }).command
+    const match = command?.match(/navigate .*?[?&]n=([^&\s]+)/)
+    if (match) timingStarts.set(match[1], Date.now())
+    return reply([sse({ tool_calls: [{ index: 0, id: `call_${crypto.randomUUID().slice(0, 8)}`, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] }), sse({}, 'tool_calls')])
+  }
   if (!name || !body.tools?.length) return say('Fixture')
 
   const seen = results.get(name) ?? []
@@ -75,6 +104,7 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async
       () => 'windows', () => 'snapshot',
       () => 'open', () => `navigate ${page(2)}`,
     ],
+    single: [() => `focus ${windowId}`, () => `navigate ${page(0)}`],
   }
   const command = commands[plan as Plan][step - 1]?.()
   // The user closes the window while AI is thinking about its next command.
@@ -110,6 +140,7 @@ type Opened = { url?: string; title?: string; error?: string }
 /** Open an address and report what navigate() answered. */
 const open = (url: string) => callOn<Opened>(live, `async (id, url) =>
   window.electronAPI.browserPane.navigate(id, url).then(({ url, title }) => ({ url, title }), error => ({ error: String(error?.message ?? error) }))`, [windowId, url])
+const startOpen = (url: string) => callOn(live, `(id, url) => { void window.electronAPI.browserPane.navigate(id, url).catch(() => {}) }`, [windowId, url])
 const createWindow = async () => { windowId = await callOn<string>(live, `async () => window.electronAPI.browserPane.create({ show: true })`) }
 async function createSettledWindow() {
   await createWindow()
@@ -271,13 +302,39 @@ const cases: Array<[string, () => Promise<void>]> = [
     const name = 'overlap'
     const id = await startConversation(name, 'overlap')
     const total = 2 + rounds * 3
-    await until(async () => (results.get(name)?.length ?? 0) >= total && !await isProcessing(id), 30_000 + rounds * 6_000, `${name}: AI finishes`)
+    await until(async () => (results.get(name)?.length ?? 0) >= total && !await isProcessing(id), Number(process.env.AI_TIMEOUT_MS ?? (30_000 + rounds * 6_000)), `${name}: AI finishes`)
     const answers = results.get(name)!.filter((_, i) => i > 1 && (i - 1) % 3 === 0)
     const wrong = answers.filter((text, i) => !text.includes(`n=${name}-${i + 1}\n`) || !text.includes('Title: New page'))
     console.log(`  AI: ${wrong.length}/${answers.length} wrong${wrong[0] ? `, for example ${wrong[0].slice(0, 200)}` : ''}`)
     console.log(`  AI: ${answers.at(-1)?.split('\n').slice(0, 4).join(' / ')}`)
+    console.log(`  navigate-to-request: ${timingSamples.join(', ')}ms`)
     assert.equal(answers.length, rounds)
     assert.equal(wrong.length, 0)
+  }],
+  ['ai-navigate-while-body-pending', async () => {
+    const mode = process.env.OLD_PAGE_MODE ?? '25s'
+    const samples: number[] = []
+    for (let i = 0; i < rounds; i++) {
+      const n = `body-${mode}-${i}`
+      const oldUrl = `${origin}/old?body=${mode}&n=${n}`
+      console.log(`body probe ${i}: starting old request`)
+      const requested = nextRequest(`/old?body=${mode}&n=${n}`)
+      await startOpen(oldUrl)
+      console.log(`body probe ${i}: navigation dispatched`)
+      await requested
+      console.log(`body probe ${i}: old request arrived`)
+      await until(async () => (await pageState())?.url.includes('/old') === true, 5_000, `body-${mode}-${i}: old URL appears`)
+      const name = `body-${mode}-${i}`
+      const id = await startConversation(name, 'single')
+      await until(async () => (results.get(name)?.length ?? 0) >= 3 && !await isProcessing(id), Number(process.env.AI_TIMEOUT_MS ?? 60_000), `${name}: AI finishes`)
+      const answer = results.get(name)?.at(-1) ?? ''
+      console.log(`  answer=${answer.split('\n').slice(0, 6).join(' / ')}`)
+      assert.match(answer, /Title: New page/)
+      const sample = timingSamples.shift()
+      if (sample !== undefined) samples.push(sample)
+    }
+    console.log(`  body=${mode} navigate-to-request: ${samples.join(', ')}ms`)
+    assert.equal(samples.length, rounds)
   }],
   closedByUser('snapshot'),
   closedByUser('navigate'),

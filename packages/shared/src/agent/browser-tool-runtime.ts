@@ -834,10 +834,6 @@ async function executeSingleCommand(args: {
       `Navigated to: ${result.url}`,
       `Title: ${result.title}`,
       `Elapsed: ${elapsedMs}ms`,
-      // Reading the old document here would reintroduce the navigation race. The
-      // navigation result is authoritative for the new document, so this field
-      // is intentionally unknown when no pre-navigation snapshot exists.
-      'URL changed: unknown',
       `Recent failed requests: ${failed.length}`,
     ];
     if (after) {
