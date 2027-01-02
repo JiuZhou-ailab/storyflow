@@ -367,6 +367,29 @@ describe('executeBrowserToolCommand', () => {
       expect(calls).toEqual(['open'])
     })
 
+    it('activates control before the first actionable command after excluded batch commands', async () => {
+      const calls: string[] = []
+      mockFns.openPanel = async () => {
+        calls.push('open')
+        return { instanceId: 'browser-test-1' }
+      }
+      mockFns.listWindows = async () => {
+        calls.push('windows')
+        return []
+      }
+      mockFns.activateAgentControl = async () => { calls.push('activate') }
+      mockFns.navigate = async url => {
+        calls.push('navigate')
+        return { url, title: 'New page' }
+      }
+
+      const result = await executeTool(mockFns, { command: 'open; windows; navigate https://example.com' })
+
+      expect(result.isError).toBeUndefined()
+      expect(calls.at(-1)).toBe('navigate')
+      expect(calls.indexOf('activate')).toBeGreaterThan(calls.lastIndexOf('windows'))
+    })
+
     it('does not run the next batched command when control activation is stopped', async () => {
       let navigated = false
       mockFns.activateAgentControl = async () => { throw new Error('aborted') }

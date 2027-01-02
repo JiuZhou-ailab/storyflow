@@ -8,6 +8,7 @@ import type {
   BrowserScreenshotRegionArgs,
   BrowserWaitArgs,
 } from './browser-tools.ts';
+import { BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS } from './browser-tools.ts';
 import { setupI18n } from '../i18n';
 import { scriptWritesToSite } from '../browser/sensitive-action.ts';
 
@@ -395,18 +396,6 @@ const SENSITIVE_PAGE_COMMANDS = new Set([
   'key', 'evaluate',
 ]);
 
-const OVERLAY_EXCLUDED_COMMANDS = new Set([
-  '--help',
-  '-h',
-  'help',
-  'open',
-  'windows',
-  'focus',
-  'release',
-  'close',
-  'hide',
-]);
-
 function decodeEscapes(input: string): string {
   return input.replace(/\\(.)/g, (_match, ch: string) => {
     if (ch === 'n') return '\n';
@@ -723,21 +712,23 @@ async function executeBatchCommands(args: {
   const outputs: string[] = [];
   let lastImage: BrowserCommandImage | undefined;
   let appendReleaseHint = false;
+  let activateBeforeNextAction = false;
 
   for (let i = 0; i < args.commands.length; i++) {
     const command = args.commands[i]!;
+    const batchCmd = tokenizeCommand(command)[0]?.toLowerCase();
+    if (activateBeforeNextAction && batchCmd && !BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS.has(batchCmd)) {
+      await args.fns.activateAgentControl?.();
+      activateBeforeNextAction = false;
+    }
+
     const result = await executeSingleCommand({ ...args, command });
 
     outputs.push(result.output);
     if (result.image) lastImage = result.image;
     if (result.appendReleaseHint) appendReleaseHint = true;
 
-    const batchCmd = tokenizeCommand(command)[0]?.toLowerCase();
-    const nextCmd = args.commands[i + 1];
-    const nextVerb = nextCmd ? tokenizeCommand(nextCmd)[0]?.toLowerCase() : undefined;
-    if (batchCmd === 'open' && nextVerb && !OVERLAY_EXCLUDED_COMMANDS.has(nextVerb)) {
-      await args.fns.activateAgentControl?.();
-    }
+    if (batchCmd === 'open') activateBeforeNextAction = true;
 
     if (batchCmd && NAVIGATION_COMMANDS.has(batchCmd) && i < args.commands.length - 1) {
       outputs.push(`(stopped batch after "${batchCmd}" — page may have changed, re-snapshot before continuing)`);

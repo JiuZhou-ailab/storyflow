@@ -4,6 +4,18 @@
 
 import type { SensitiveActionKind } from '../browser/sensitive-action.ts'
 
+export const BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
+  '--help',
+  '-h',
+  'help',
+  'open',
+  'windows',
+  'focus',
+  'release',
+  'close',
+  'hide',
+])
+
 // ============================================================================
 // Browser Pane Function Interface
 // ============================================================================
