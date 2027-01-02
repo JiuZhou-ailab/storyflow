@@ -113,7 +113,11 @@ describe('ChatDisplay scroll layout', () => {
     expect(freeFormInputSource).not.toContain('<div className="min-w-1 flex-1" />')
     expect(freeFormInputSource).toContain('flex min-w-0 max-w-[52%] items-center justify-end shrink-0')
     expect(freeFormInputSource).toContain('input-toolbar-btn inline-flex !h-7 min-w-0 max-w-[240px]')
-    expect(freeFormInputSource).toContain('<span className="min-w-0 truncate">{currentModelDisplayName}</span>')
+    expect(freeFormInputSource).toMatch(/<span className="min-w-0 truncate">\s*<span className="font-medium">\{currentModelNameParts\.family\}/)
+    // The separate thinking button must not take its width from the model name.
+    expect(freeFormInputSource).toContain("const NARROW_PANEL_HIDDEN = '@max-[580px]/panel:hidden'")
+    expect(freeFormInputSource.match(/<ChevronDown className=\{cn\([^)]*NARROW_PANEL_HIDDEN\)\}/g)).toHaveLength(2)
+    expect(freeFormInputSource.match(/^\s+NARROW_PANEL_BUTTON,$/gm)).toHaveLength(2)
   })
 
   it('centers and advances the three opening tips every ten seconds', () => {
