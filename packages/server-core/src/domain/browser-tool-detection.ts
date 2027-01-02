@@ -6,21 +6,7 @@
  * (`mcp__session__browser_tool`).
  */
 
-import { normalizeCanonicalBrowserToolName } from '@craft-agent/shared/agent'
-
-// `windows` only lists pages. `focus` may switch to a separate window, which takes control once it is
-// bound; activating earlier would open a blank sidebar page.
-const BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS = new Set([
-  '--help',
-  '-h',
-  'help',
-  'open',
-  'windows',
-  'focus',
-  'release',
-  'close',
-  'hide',
-])
+import { BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS, normalizeCanonicalBrowserToolName } from '@craft-agent/shared/agent'
 
 export function normalizeBrowserToolName(toolName: string): string | null {
   return normalizeCanonicalBrowserToolName(toolName)
@@ -30,6 +16,10 @@ export function getBrowserToolCommandVerb(toolInput: unknown): string {
   if (!toolInput || typeof toolInput !== 'object') return ''
 
   const command = (toolInput as { command?: unknown }).command
+  if (Array.isArray(command)) {
+    const first = command[0]
+    return typeof first === 'string' ? first.trim().toLowerCase() : ''
+  }
   if (typeof command !== 'string') return ''
 
   return command.trim().toLowerCase().split(/\s+/)[0] || ''

@@ -23,7 +23,7 @@ export {
   mergeSessionScopedToolCallbacks,
   type SessionScopedToolCallbacks,
 } from './session-scoped-tool-callback-registry.ts';
-export type { BrowserActionTarget, BrowserPaneFns } from './browser-tools.ts';
+export { BROWSER_TOOL_OVERLAY_EXCLUDED_COMMANDS, type BrowserActionTarget, type BrowserPaneFns } from './browser-tools.ts';
 export type {
   AuthRequest,
   AuthRequestType,

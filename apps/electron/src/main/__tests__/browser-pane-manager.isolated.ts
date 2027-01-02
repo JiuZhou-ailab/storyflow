@@ -1802,6 +1802,7 @@ describe('BrowserPaneManager', () => {
         await expect(target()).rejects.toThrow('closed by the user')
       }
       expect(pages).toEqual([])
+      expect((manager as any).pendingAgentControls.has(sessionId)).toBe(false)
     })
 
     it('does not move on to a sidebar page the user has open', async () => {

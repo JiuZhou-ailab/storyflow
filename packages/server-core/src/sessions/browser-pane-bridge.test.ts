@@ -66,6 +66,39 @@ describe('browser pane turn and window rules', () => {
     expect(calls).toEqual(['clear', 'unbind', 'bind browser-2', 'control', 'focus browser-2'])
   })
 
+  it('activates control for a batched command after the page is opened', async () => {
+    const calls: string[] = []
+    const bpm: any = {
+      isHumanTakeoverActive: () => false,
+      setAgentControl: () => calls.push('control'),
+    }
+    wireBrowserPaneTools(bpm, { id: sessionId, turnStop: new AbortController() } as any)
+
+    await fns().activateAgentControl?.()
+
+    expect(calls).toEqual(['control'])
+  })
+
+  it('does not activate batched control after Stop or takeover', async () => {
+    const calls: string[] = []
+    const managed: any = { id: sessionId, turnStop: new AbortController() }
+    const bpm: any = {
+      isHumanTakeoverActive: () => false,
+      setAgentControl: () => calls.push('control'),
+    }
+    wireBrowserPaneTools(bpm, managed)
+
+    await fns().activateAgentControl?.()
+    managed.turnStop.abort()
+    await expect(fns().activateAgentControl?.()).rejects.toThrow('aborted')
+    managed.turnStop = new AbortController()
+    bpm.isHumanTakeoverActive = () => true
+    wireBrowserPaneTools(bpm, managed)
+    await expect(fns().activateAgentControl?.()).rejects.toThrow('paused')
+
+    expect(calls).toEqual(['control'])
+  })
+
   it('lets go of a window before closing it, so that it does not count as closed by the user', async () => {
     const calls: string[] = []
     const bpm: any = {
