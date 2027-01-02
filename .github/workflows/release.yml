@@ -231,15 +231,30 @@ jobs:
         with:
           bun-version: "1.3.14"
 
+      - name: Check for reusable macOS package receipt
+        id: reuse
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' }}
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bun scripts/release-receipt.ts reuse --platform=darwin-arm64
+
       - name: Install uv
+        if: steps.reuse.outputs.reused != 'true'
         uses: astral-sh/setup-uv@v7
 
       - name: Install dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: bun install --frozen-lockfile --ignore-scripts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate What's New
+        if: steps.reuse.outputs.reused != 'true'
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
@@ -249,6 +264,7 @@ jobs:
             --curated-notes="apps/electron/resources/release-notes/$version.md"
 
       - name: Build macOS artifacts
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           sw_vers
           xcodebuild -version
@@ -276,6 +292,7 @@ jobs:
       # Intel cannot run arm64 programs; verify-arm64 runs packaged core E2E and the Pi Extension
       # loader check on the signed DMG.
       - name: Verify macOS signing and notarization
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           app_dir="apps/electron/release/mac-arm64/Storyflow.app"
@@ -288,6 +305,7 @@ jobs:
           test -f "$zip_file"
 
       - name: Annotate macOS update manifest
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           manifest="apps/electron/release/latest-mac.yml"
@@ -295,10 +313,11 @@ jobs:
           cp "$manifest" "apps/electron/release/latest-mac-arm64.yml"
 
       - name: Verify macOS package content and size budgets
+        if: steps.reuse.outputs.reused != 'true'
         run: bun run electron:package:verify -- --platform=darwin --arch=arm64
 
       - name: Save macOS package evidence
-        if: always()
+        if: ${{ always() && steps.reuse.outputs.reused != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: package-evidence-darwin-arm64
@@ -312,7 +331,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
+          REUSED: ${{ steps.reuse.outputs.reused }}
         run: |
+          if [[ "$REUSED" == true ]]; then
+            echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           shopt -s nullglob
           files=(
             apps/electron/release/Storyflow-arm64.dmg
@@ -325,6 +349,16 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Write macOS package receipt
+        if: ${{ success() && steps.reuse.outputs.reused != 'true' }}
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bun scripts/release-receipt.ts write --platform=darwin-arm64 --assets-dir=apps/electron/release
 
   build-windows:
     needs: create-release
@@ -345,15 +379,30 @@ jobs:
         with:
           bun-version: "1.3.14"
 
+      - name: Check for reusable Windows package receipt
+        id: reuse
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' }}
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bun scripts/release-receipt.ts reuse --platform=win32-x64
+
       - name: Install uv
+        if: steps.reuse.outputs.reused != 'true'
         uses: astral-sh/setup-uv@v7
 
       - name: Install dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: bun install --frozen-lockfile --linker=hoisted --ignore-scripts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate What's New
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
@@ -364,9 +413,11 @@ jobs:
             --curated-notes="apps/electron/resources/release-notes/$version.md"
 
       - name: Verify storage migration and interrupted recovery
+        if: steps.reuse.outputs.reused != 'true'
         run: bun test packages/shared/src/workspaces/free-conversation-storage.test.ts
 
       - name: Build Windows artifacts
+        if: steps.reuse.outputs.reused != 'true'
         run: bun run electron:dist:win
         env:
           CRAFT_SKIP_INSTALL: "1"
@@ -378,21 +429,25 @@ jobs:
           CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
 
       - name: Run packaged core E2E
+        if: steps.reuse.outputs.reused != 'true'
         run: bun run e2e:core
         env:
           CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}\apps\electron\release\win-unpacked\Storyflow.exe
 
       - name: Verify packaged Pi Extension loader
+        if: steps.reuse.outputs.reused != 'true'
         run: bun test packages/pi-agent-server/src/compiled-subagent.test.ts
         env:
           CRAFT_E2E_PI_SERVER_BIN: ${{ github.workspace }}\apps\electron\release\win-unpacked\resources\app\dist\resources\pi-agent-server\pi-agent-server.exe
 
       - name: Verify packaged storage relocation
+        if: steps.reuse.outputs.reused != 'true'
         run: bun e2e/core/free-conversation-storage.ts
         env:
           CRAFT_E2E_ELECTRON_BIN: ${{ github.workspace }}\apps\electron\release\win-unpacked\Storyflow.exe
 
       - name: Verify Windows installer startup and upgrade
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
         env:
           GH_REPO: ${{ github.repository }}
@@ -408,7 +463,7 @@ jobs:
           ./scripts/verify-windows-startup.ps1 -Installer apps/electron/release/Storyflow-x64.exe -BaselineInstaller (Join-Path $baselineDir 'Storyflow-x64.exe')
 
       - name: Save Windows startup evidence
-        if: always()
+        if: ${{ always() && steps.reuse.outputs.reused != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-startup-evidence
@@ -416,10 +471,11 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify Windows package content and size budgets
+        if: steps.reuse.outputs.reused != 'true'
         run: bun run electron:package:verify -- --platform=win32 --arch=x64
 
       - name: Save Windows package evidence
-        if: always()
+        if: ${{ always() && steps.reuse.outputs.reused != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: package-evidence-win32-x64
@@ -434,7 +490,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
+          REUSED: ${{ steps.reuse.outputs.reused }}
         run: |
+          if [[ "$REUSED" == true ]]; then
+            echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           shopt -s nullglob
           exe_files=(apps/electron/release/Storyflow-*.exe)
           files=(
@@ -449,6 +510,16 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
           gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Write Windows package receipt
+        if: ${{ success() && steps.reuse.outputs.reused != 'true' }}
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bun scripts/release-receipt.ts write --platform=win32-x64 --assets-dir=apps/electron/release
 
   create-release:
     needs: preflight-release-secrets
@@ -494,6 +565,26 @@ jobs:
           set -euo pipefail
           notes_file=".release-metadata/release-notes/${RELEASE_TAG#v}.md"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; then
+              tag_ref=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha') || {
+                echo "::error::Cannot resolve $RELEASE_TAG before rerunning its draft release."
+                exit 1
+              }
+              tag_type=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type') || {
+                echo "::error::Cannot inspect $RELEASE_TAG before rerunning its draft release."
+                exit 1
+              }
+              if [ "$tag_type" = tag ]; then
+                tag_ref=$(gh api "repos/$GH_REPO/git/tags/$tag_ref" --jq '.object.sha') || {
+                  echo "::error::Cannot dereference annotated tag $RELEASE_TAG."
+                  exit 1
+                }
+              fi
+              if [ "$tag_ref" != "$GITHUB_SHA" ]; then
+                echo "::error::$RELEASE_TAG points to $tag_ref, expected $GITHUB_SHA. Refusing to reuse or overwrite it."
+                exit 1
+              fi
+            fi
             bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
             gh release edit "$RELEASE_TAG" --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file"
           elif [ "$RELEASE_PROFILE" != "full" ]; then

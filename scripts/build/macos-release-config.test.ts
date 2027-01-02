@@ -154,8 +154,11 @@ describe('macOS release configuration', () => {
     expect(commands).toContain('electron:dist:mac -- --arch=arm64');
     expect(commands).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
     for (const check of ['codesign --verify', 'spctl --assess', 'stapler validate']) expect(commands).toContain(check);
-    // Only the checks that must run the app are left out of the cross-build.
-    expect(build.steps!.filter(step => step.if && step.if !== 'always()')).toEqual([]);
+    // Package work is skipped only after a matching draft receipt has been verified.
+    const conditional = build.steps!.filter(step => step.if && step.if !== 'always()');
+    expect(conditional.map(step => step.name)).toContain('Check for reusable macOS package receipt');
+    expect(conditional.filter(step => step.name !== 'Check for reusable macOS package receipt')
+      .every(step => step.if!.includes('steps.reuse.outputs.reused'))).toBe(true);
     for (const check of checks) expect(build.steps!.map(step => step.name)).not.toContain(check);
     for (const name of ['verify-arm64-1', 'verify-arm64-2', 'verify-arm64-3']) {
       expect(jobs[name]['runs-on']).toBe('macos-latest');

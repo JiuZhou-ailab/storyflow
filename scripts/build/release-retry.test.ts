@@ -425,3 +425,22 @@ test('R2 recovery republishes the verified files without rebuilding', () => {
     }
   }
 });
+
+test('full draft package jobs consult real receipts while hotfix jobs bypass reuse', () => {
+  for (const [name, platform] of [['build-arm64', 'darwin-arm64'], ['build-windows', 'win32-x64']] as const) {
+    const job = jobs[name];
+    const reuse = job.steps.find(step => step.name === `Check for reusable ${name === 'build-arm64' ? 'macOS' : 'Windows'} package receipt`)!;
+    expect(reuse.run).toBe(`bun scripts/release-receipt.ts reuse --platform=${platform}`);
+    expect(reuse.if).toContain("inputs.release_profile == 'full'");
+    const upload = job.steps.find(step => step.id === 'upload')!;
+    expect(upload.run).toContain('REUSED');
+    expect(job.steps.some(step => step.run?.includes(`bun scripts/release-receipt.ts write --platform=${platform}`))).toBe(true);
+  }
+  for (const profile of ['macos-hotfix', 'windows-hotfix']) {
+    for (const name of ['build-arm64', 'build-windows']) {
+      const reuse = jobs[name].steps.find(step => step.name?.startsWith('Check for reusable'))!;
+      expect(reuse.if).toContain("inputs.release_profile == 'full'");
+      expect(enabled(reuse as Job, {}, false, false, profile)).toBe(false);
+    }
+  }
+});

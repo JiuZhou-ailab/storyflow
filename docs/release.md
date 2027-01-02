@@ -42,9 +42,20 @@ gh pr checks "$PR" --repo JiuZhou-ailab/storyflow --watch
 4. 从 `apps/electron/release/` 的 DMG/EXE 安装后启动，确认 About 中版本。使用隔离测试用户/数据，验证干净安装和上一稳定版升级两条路径。逐项操作本次 issue 的用户场景，记录平台、架构、候选 SHA、包名和 SHA256、操作、结果及截图/录屏。模型改动须在真实登录/连接后打开模型选择器，确认预期 Gemini/GPT/Claude **完整列表**、选择并实际发起会话；不能只 grep 源码或看预置模型测试。还要验证重启后配置保留及基础对话可用。任一场景失败则停止发版。
 5. Release workflow **没有人工暂停点**，会自动从草稿发布到公网。不要先触发它再等人验包。正式产物生成后还需下载复核同一场景；若与候选不同或失败，立即按下文撤回，不能继续宣称发布成功。
 
+## 发布分支
+
+以下命令片段中的 `RELEASE_BRANCH` 必须先设定，再用于 canary 或 Release。普通发版使用 `main`，范围补丁使用对应的 `release/X.Y.Z` 分支。
+
+```bash
+RELEASE_BRANCH=main # 范围补丁则为 release/X.Y.Z
+```
+
+旧的补丁分支若还没有 `probe-arm64.yml` 或 `model-canary.yml`，不能把缺少工作流当作通过。先把工作流随本次授权的提交合入补丁分支，再按下文运行；不需要这项时由发布负责人明确记录豁免。
+
 ## 打标签前模型检查
 
 在打标签或 dispatch Release 前，手动运行 [Live model canary](../.github/workflows/model-canary.yml)，检查当前部署的模型目录、原生模型注册和逐模型生成。Gemini 的 `x-goog-api-key` 正向鉴权由其中的 Gemini 逐模型生成覆盖，Release 不跑这一项。每个模型的日志都带 `finishReason` 和 token 用量，没有文本时先看这两项。Release 中保留的登录、授权、网关契约、目录兼容性和工具/市场检查仍是确定性门禁。
+发版流程不再覆盖 Gemini 的这条正向鉴权路径。
 
 ```bash
 gh workflow run model-canary.yml --repo JiuZhou-ailab/storyflow --ref "$RELEASE_BRANCH"
@@ -54,6 +65,7 @@ gh run watch "$CANARY_ID" --repo JiuZhou-ailab/storyflow --exit-status
 ```
 
 若 canary 失败，先按日志区分模型上游即时响应、Gemini 鉴权或网络故障与目录、原生注册、登录授权、网关契约等确定性故障。前一类不会改变 Release 的确定性门禁结果，但在确认受影响模型不会进入本次版本并得到发布负责人判断前不要继续发版。后一类表示发布依赖的服务或契约异常，必须修复后再跑 Release。canary 失败本身不要求重跑已经通过的 Release 验证。
+网关拒绝有效的 Gemini 令牌属于契约故障，必须修复后再跑 Release。
 
 ## 触发正式发布
 
@@ -96,9 +108,16 @@ gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,j
 2. `verify-release` 核对草稿里的全部文件，记下 `Storyflow-arm64.dmg` 的 SHA256。
 3. `verify-arm64-1` 在苹果芯片机器（`macos-latest`）上从草稿下载这个 DMG，核对 SHA256，安装并验签，再跑 core E2E 和 Pi loader。
 4. 排队 15 分钟仍没有机器时，GitHub 会取消任务，`verify-arm64-2`、`verify-arm64-3` 依次接着排。它们只读草稿，不重新打包。检查失败或卡死算失败，不会再排。
+   排队期间不会产生 PASS 或 FAIL，任务的 `timeout-minutes` 也不覆盖排队时间。排队超过 15 分钟仍未获得机器时手动取消，并按未通过处理。
 5. 有一次通过，`publish-r2` 才会发布，发布前再核对一遍全部文件的 SHA256。三次都没分到机器时，版本停在草稿，按下表单独重跑即可。
 
 **`macos-15-intel` 由 GitHub 提供到 [2027 年 8 月](https://github.com/actions/runner-images/issues/13045)，这是最后一个 Intel 镜像。** 到期前要把 `build-arm64` 换到当时可用的 macOS 机器。
+
+### 草稿重跑时复用已验收包
+
+full 模式重跑仍为草稿的版本时，`build-arm64` 和 `build-windows` 会先读取各自平台的收据。收据必须同时匹配标签、提交、平台、构建配置哈希和平台文件的逐文件 SHA-256。收据缺失、残缺、下载失败、文件缺失或字节变化都会只让对应平台重新构建，不能等待人工删除旧文件。两种 hotfix 不读取收据，行为保持主线规则。
+
+复用路径只重新下载并校验草稿中的文件，随后继续 `check-packages`、`verify-release` 和发布前逐字节复核。按当前 CI 任务预算推算，两个平台都复用时可省去约 7 小时的构建上限，实际耗时取决于 runner 排队和下载速度；只复用一个平台时只省去该平台的构建上限。这些是估算值，不能替代本轮日志。平台上传或收据写入中途失败时，下一次 full 草稿重跑会把该平台视为无收据并重新构建，已成功写入收据的平台仍可复用。
 
 ### hotfix
 
