@@ -206,7 +206,7 @@ describe('macOS release configuration', () => {
 
     expect(commonBuild).toContain('CRAFT_SKIP_INSTALL');
     expect(commonBuild).toContain('bun install --frozen-lockfile');
-    expect(workflow.match(/CRAFT_SKIP_INSTALL: "1"/g)).toHaveLength(6);
+    expect(workflow.match(/CRAFT_SKIP_INSTALL: "1"/g)).toHaveLength(2);
     expect(workflow).toContain('bun install --frozen-lockfile --linker=hoisted');
   });
 

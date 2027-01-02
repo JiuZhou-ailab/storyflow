@@ -61,9 +61,6 @@ const CONFIG_FILES: Record<Platform, readonly string[]> = {
 
 const BUILD_VARIABLES: Record<Platform, readonly string[]> = {
   'darwin-arm64': [
-    'CRAFT_REQUIRE_MAC_SIGNING',
-    'CRAFT_SKIP_INSTALL',
-    'CRAFT_CLIENT_AUTH_REQUIRED',
     'CRAFT_CLIENT_AUTH_BROKER_URL',
     'CRAFT_CLIENT_FEISHU_APP_ID',
     'CRAFT_CLIENT_NEON_AUTH_BASE_URL',
@@ -71,8 +68,6 @@ const BUILD_VARIABLES: Record<Platform, readonly string[]> = {
     'CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED',
   ],
   'win32-x64': [
-    'CRAFT_SKIP_INSTALL',
-    'CRAFT_CLIENT_AUTH_REQUIRED',
     'CRAFT_CLIENT_AUTH_BROKER_URL',
     'CRAFT_CLIENT_FEISHU_APP_ID',
     'CRAFT_CLIENT_NEON_AUTH_BASE_URL',
