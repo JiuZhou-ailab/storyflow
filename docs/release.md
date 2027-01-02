@@ -107,8 +107,7 @@ gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,j
 1. `build-arm64` 在 `macos-15-intel` 上打包一次，签名、公证后上传到草稿。苹果芯片机器经常分不到，所以不用它打包。这台 Intel 机器只负责打包，不产出 Intel 版。
 2. `verify-release` 核对草稿里的全部文件，记下 `Storyflow-arm64.dmg` 的 SHA256。
 3. `verify-arm64-1` 在苹果芯片机器（`macos-latest`）上从草稿下载这个 DMG，核对 SHA256，安装并验签，再跑 core E2E 和 Pi loader。
-4. 排队 15 分钟仍没有机器时，GitHub 会取消任务，`verify-arm64-2`、`verify-arm64-3` 依次接着排。它们只读草稿，不重新打包。检查失败或卡死算失败，不会再排。
-   排队期间不会产生 PASS 或 FAIL，任务的 `timeout-minutes` 也不覆盖排队时间。排队超过 15 分钟仍未获得机器时手动取消，并按未通过处理。
+4. 排队 15 分钟仍没有机器时，GitHub 会取消任务，`verify-arm64-2`、`verify-arm64-3` 依次接着排。它们只读草稿，不重新打包。检查失败或卡死算失败，不会再排。排队期间不会产生 PASS 或 FAIL，任务的 `timeout-minutes` 也不覆盖排队时间。
 5. 有一次通过，`publish-r2` 才会发布，发布前再核对一遍全部文件的 SHA256。三次都没分到机器时，版本停在草稿，按下表单独重跑即可。
 
 **`macos-15-intel` 由 GitHub 提供到 [2027 年 8 月](https://github.com/actions/runner-images/issues/13045)，这是最后一个 Intel 镜像。** 到期前要把 `build-arm64` 换到当时可用的 macOS 机器。
@@ -116,6 +115,8 @@ gh run view "$RUN_ID" --repo JiuZhou-ailab/storyflow --json headSha,conclusion,j
 ### 草稿重跑时复用已验收包
 
 full 模式重跑仍为草稿的版本时，`build-arm64` 和 `build-windows` 会先读取各自平台的收据。收据必须同时匹配标签、提交、平台、构建配置哈希和平台文件的逐文件 SHA-256。收据缺失、残缺、下载失败、文件缺失或字节变化都会只让对应平台重新构建，不能等待人工删除旧文件。两种 hotfix 不读取收据，行为保持主线规则。
+
+收据作为内部资产留在 GitHub Release 页面，不上传到 Cloudflare R2。`upload-r2-release-assets.ts` 会过滤收据文件名，因此不会出现在官网或更新器的公开路径。`verify-release` 仍会把 GitHub Release 中的全部资产（包含收据）纳入发布前的 SHA-256 指纹复核，收据不会削弱这轮校验。
 
 复用路径只重新下载并校验草稿中的文件，随后继续 `check-packages`、`verify-release` 和发布前逐字节复核。按当前 CI 任务预算推算，两个平台都复用时可省去约 7 小时的构建上限，实际耗时取决于 runner 排队和下载速度；只复用一个平台时只省去该平台的构建上限。这些是估算值，不能替代本轮日志。平台上传或收据写入中途失败时，下一次 full 草稿重跑会把该平台视为无收据并重新构建，已成功写入收据的平台仍可复用。
 

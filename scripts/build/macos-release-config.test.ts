@@ -155,10 +155,28 @@ describe('macOS release configuration', () => {
     expect(commands).toContain('electron:package:verify -- --platform=darwin --arch=arm64');
     for (const check of ['codesign --verify', 'spctl --assess', 'stapler validate']) expect(commands).toContain(check);
     // Package work is skipped only after a matching draft receipt has been verified.
-    const conditional = build.steps!.filter(step => step.if && step.if !== 'always()');
-    expect(conditional.map(step => step.name)).toContain('Check for reusable macOS package receipt');
-    expect(conditional.filter(step => step.name !== 'Check for reusable macOS package receipt')
-      .every(step => step.if!.includes('steps.reuse.outputs.reused'))).toBe(true);
+    const reuse = build.steps!.find(step => step.name === 'Check for reusable macOS package receipt')!;
+    expect(reuse.if).toBe("${{ github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full' }}");
+    const packageSteps = [
+      'Install uv', 'Install dependencies', "Generate What's New", 'Build macOS artifacts',
+      'Verify macOS signing and notarization', 'Annotate macOS update manifest',
+      'Verify macOS package content and size budgets',
+    ];
+    for (const name of packageSteps) {
+      expect(build.steps!.find(step => step.name === name)?.if).toBe("steps.reuse.outputs.reused != 'true'");
+    }
+    expect(build.steps!.find(step => step.name === 'Save macOS package evidence')?.if)
+      .toBe("${{ always() && steps.reuse.outputs.reused != 'true' }}");
+    const writer = build.steps!.find(step => step.name === 'Write macOS package receipt')!;
+    expect(writer.if).toContain('success()');
+    expect(writer.if).toContain("inputs.release_profile == 'full'");
+    expect(writer.if).toContain("steps.reuse.outputs.reused != 'true'");
+    expect((writer as { 'continue-on-error'?: boolean })['continue-on-error']).toBe(true);
+    const conditionalNames = build.steps!.filter(step => step.if).map(step => step.name);
+    expect(conditionalNames).toEqual([
+      'Check for reusable macOS package receipt', ...packageSteps,
+      'Save macOS package evidence', 'Write macOS package receipt',
+    ]);
     for (const check of checks) expect(build.steps!.map(step => step.name)).not.toContain(check);
     for (const name of ['verify-arm64-1', 'verify-arm64-2', 'verify-arm64-3']) {
       expect(jobs[name]['runs-on']).toBe('macos-latest');
@@ -188,7 +206,7 @@ describe('macOS release configuration', () => {
 
     expect(commonBuild).toContain('CRAFT_SKIP_INSTALL');
     expect(commonBuild).toContain('bun install --frozen-lockfile');
-    expect(workflow.match(/CRAFT_SKIP_INSTALL: "1"/g)).toHaveLength(2);
+    expect(workflow.match(/CRAFT_SKIP_INSTALL: "1"/g)).toHaveLength(6);
     expect(workflow).toContain('bun install --frozen-lockfile --linker=hoisted');
   });
 

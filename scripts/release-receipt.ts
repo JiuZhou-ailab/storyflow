@@ -59,6 +59,28 @@ const CONFIG_FILES: Record<Platform, readonly string[]> = {
   ],
 };
 
+const BUILD_VARIABLES: Record<Platform, readonly string[]> = {
+  'darwin-arm64': [
+    'CRAFT_REQUIRE_MAC_SIGNING',
+    'CRAFT_SKIP_INSTALL',
+    'CRAFT_CLIENT_AUTH_REQUIRED',
+    'CRAFT_CLIENT_AUTH_BROKER_URL',
+    'CRAFT_CLIENT_FEISHU_APP_ID',
+    'CRAFT_CLIENT_NEON_AUTH_BASE_URL',
+    'CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN',
+    'CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED',
+  ],
+  'win32-x64': [
+    'CRAFT_SKIP_INSTALL',
+    'CRAFT_CLIENT_AUTH_REQUIRED',
+    'CRAFT_CLIENT_AUTH_BROKER_URL',
+    'CRAFT_CLIENT_FEISHU_APP_ID',
+    'CRAFT_CLIENT_NEON_AUTH_BASE_URL',
+    'CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN',
+    'CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED',
+  ],
+};
+
 function usage(): string {
   return [
     'Usage: bun scripts/release-receipt.ts <write|reuse> --platform=darwin-arm64|win32-x64',
@@ -106,7 +128,11 @@ function sha256(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-export function buildConfigHash(platform: Platform, cwd = process.cwd()): string {
+export function buildConfigHash(
+  platform: Platform,
+  cwd = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const hash = createHash('sha256');
   for (const file of CONFIG_FILES[platform]) {
     const path = join(cwd, file);
@@ -114,6 +140,9 @@ export function buildConfigHash(platform: Platform, cwd = process.cwd()): string
     hash.update('\0');
     hash.update(readFileSync(path));
     hash.update('\0');
+  }
+  for (const name of BUILD_VARIABLES[platform]) {
+    hash.update(`env:${name}\0${env[name] ?? ''}\0`);
   }
   return hash.digest('hex');
 }
@@ -259,8 +288,15 @@ async function reuseReceipt(options: ReturnType<typeof parseCommand>): Promise<v
 
 async function main(): Promise<void> {
   const options = parseCommand(Bun.argv.slice(2));
-  if (options.command === 'write') await writeReceipt(options);
-  else await reuseReceipt(options);
+  if (options.command === 'write') {
+    try {
+      await writeReceipt(options);
+    } catch (error) {
+      console.warn(`::warning::Release receipt was not written: ${error instanceof Error ? error.message : error}`);
+    }
+    return;
+  }
+  await reuseReceipt(options);
 }
 
 if (import.meta.main) {

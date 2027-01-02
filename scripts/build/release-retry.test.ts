@@ -4,7 +4,7 @@
 
 import { afterAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
@@ -28,6 +28,30 @@ const { jobs } = yaml.load(readFileSync(new URL('../../.github/workflows/release
 setDefaultTimeout(30_000);
 const tmp = mkdtempSync(join(tmpdir(), 'release-retry-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+const root = join(import.meta.dir, '../..');
+const workflowWorkspace = root;
+const simulationRoot = join(tmp, 'simulation');
+const simulationWorkspace = join(simulationRoot, 'workspace');
+const simulationStore = join(simulationRoot, 'release-store');
+mkdirSync(simulationRoot, { recursive: true });
+mkdirSync(join(simulationWorkspace, 'scripts'), { recursive: true });
+mkdirSync(join(simulationWorkspace, '.github', 'workflows'), { recursive: true });
+mkdirSync(join(simulationWorkspace, 'apps', 'electron'), { recursive: true });
+mkdirSync(join(simulationWorkspace, 'scripts', 'build'), { recursive: true });
+for (const file of [
+  'scripts/release-receipt.ts', 'scripts/require-draft-release.sh',
+  '.github/workflows/release.yml', 'apps/electron/electron-builder.yml',
+  'scripts/build.ts', 'scripts/build/common.ts', 'scripts/build/darwin.ts',
+  'scripts/build/win32.ts', 'scripts/build/package-artifact.ts', 'package.json', 'bun.lock',
+]) {
+  const target = join(simulationWorkspace, file);
+  mkdirSync(join(target, '..'), { recursive: true });
+  symlinkSync(join(root, file), target);
+}
+mkdirSync(join(simulationWorkspace, 'apps/electron/release'));
+const receiptStore = join(tmp, 'release-store');
+mkdirSync(receiptStore);
+mkdirSync(simulationStore);
 const gate = jobs['check-packages'];
 const stamp = '123/2/abc';
 const success = { result: 'success', outputs: { build: stamp } };
@@ -36,15 +60,17 @@ const cancelled = { result: 'cancelled' };
 // Queue attempts for the Apple silicon launch check.
 const LAUNCHES = ['verify-arm64-1', 'verify-arm64-2', 'verify-arm64-3'];
 
-function run(script: string, env: Record<string, string>) {
+function run(script: string, env: Record<string, string>, cwd = tmp, workspace = workflowWorkspace) {
   return spawnSync('bash', ['-ec', script], {
     encoding: 'utf8',
-    cwd: tmp,
+    cwd,
     env: {
       PATH: tmp + ':' + process.env.PATH,
-      RUNNER_TEMP: tmp, GITHUB_WORKSPACE: join(import.meta.dir, '../..'),
+      RUNNER_TEMP: tmp, GITHUB_WORKSPACE: workspace,
       GITHUB_OUTPUT: join(tmp, 'output'), RELEASE_TAG: 'v1', RELEASE_PROFILE: 'full',
       GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'abc',
+      RECEIPT_STORE: receiptStore,
+      GH_LOG: join(tmp, 'gh.log'),
       ...env,
     },
   });
@@ -53,6 +79,22 @@ function run(script: string, env: Record<string, string>) {
 // Last value a step script wrote to GITHUB_OUTPUT.
 function output(name: string) {
   return readFileSync(join(tmp, 'output'), 'utf8').trim().split('\n').filter(line => line.startsWith(name + '=')).pop()?.slice(name.length + 1);
+}
+
+function simulationRun(script: string, env: Record<string, string>) {
+  return run(script, {
+    ...env,
+    PATH: simulationRoot + ':' + process.env.PATH,
+    GITHUB_OUTPUT: join(simulationRoot, 'output'),
+    RECEIPT_STORE: simulationStore,
+    GH_LOG: join(simulationRoot, 'gh.log'),
+  }, simulationWorkspace, simulationWorkspace);
+}
+
+function simulationOutput(name: string) {
+  const path = join(simulationRoot, 'output');
+  if (!existsSync(path)) return undefined;
+  return readFileSync(path, 'utf8').trim().split('\n').filter(line => line.startsWith(name + '=')).pop()?.slice(name.length + 1);
 }
 
 function packages(overrides = {}, profile = 'full') {
@@ -94,17 +136,60 @@ test('hotfixes only require their own platform', () => {
 
 // Run the actual write steps with a local gh substitute. Any attempted write is observable.
 writeFileSync(join(tmp, 'gh'), `#!/bin/bash
-case "$2" in
-  view)
-    if [[ "$5" == assets ]]; then echo "$ASSETS"
-    elif [[ "$DRAFT" == unavailable ]]; then exit 1
-    else echo "$DRAFT"; fi ;;
-  download)
-    if [[ "$4" == --dir ]]; then cp fixtures/* "$5/"
-    elif [[ "$6" == --dir ]]; then cp "fixtures/$5" "$7/"; fi ;;
-  *) echo "WRITE $2" ;;
-esac
+set -euo pipefail
+command=$1
+subcommand=$2
+if [[ "$command $subcommand" == "release view" ]]; then
+  [[ "\${DRAFT:-true}" == unavailable ]] && exit 1
+  if printf '%s\n' "$@" | grep -q -- '--json'; then
+    if printf '%s\n' "$@" | grep -q 'assets'; then
+      if [[ -n "\${ASSETS:-}" ]]; then printf '%s\n' "\$ASSETS"; else printf '%s\n' '{"assets":[]}'; fi
+    else echo "\${DRAFT:-true}"; fi
+  fi
+  exit 0
+fi
+if [[ "$command $subcommand" == "release download" ]]; then
+  shift 2
+  tag=$1
+  shift
+  dir=''
+  had_pattern=0
+  while (($#)); do
+    case "$1" in
+      --dir) dir=$2; shift 2 ;;
+      --pattern)
+        pattern=$2
+        had_pattern=1
+        if compgen -G "$RECEIPT_STORE/$pattern" >/dev/null; then
+          cp "$RECEIPT_STORE"/$pattern "$dir/"
+        elif compgen -G "fixtures/$pattern" >/dev/null; then
+          cp fixtures/$pattern "\${RUNNER_TEMP:-.}/"
+        else
+          exit 1
+        fi
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  dir=\${dir:-.}
+  if ((had_pattern == 0)); then cp fixtures/* "$dir/"; fi
+  exit 0
+fi
+if [[ "$command $subcommand" == "release upload" ]]; then
+  tag=$3
+  for arg in "\${@:4}"; do
+    [[ "$arg" == --* ]] && continue
+    [[ "\${GH_UPLOAD_FAIL:-}" == 1 ]] && exit 1
+    [[ "\${GH_RECEIPT_UPLOAD_FAIL:-}" == 1 && "$(basename "$arg")" == storyflow-release-receipt-*.json ]] && exit 1
+    if [[ -f "$arg" ]]; then cp "$arg" "\$RECEIPT_STORE/$(basename "$arg")"; fi
+    printf 'UPLOAD %s %s\n' "$tag" "$(basename "$arg")" >> "$GH_LOG"
+  done
+  printf 'WRITE upload\n'
+  exit 0
+fi
+printf 'WRITE %s\n' "$subcommand"
 `, { mode: 0o755 });
+writeFileSync(join(simulationRoot, 'gh'), readFileSync(join(tmp, 'gh')), { mode: 0o755 });
 
 const writers = Object.entries(jobs).flatMap(([name, job]) =>
   (job.steps ?? []).filter(step => /--clobber|gh release edit .*--title/.test(step.run)).map(step => ({ name, step })),
@@ -252,10 +337,10 @@ function enabled(job: Job, needs: Results, failed: boolean, stopped: boolean, pr
 
 // missed: how many launch attempts get no Apple silicon runner.
 function attempt({
-  previous, only, fault, missed = 0, published = false, profile = 'full', stopped = false,
+  previous, only, fault, missed = 0, published = false, profile = 'full', stopped = false, executeSteps = false,
 }: {
   previous?: Results; only?: string; fault?: string; missed?: number;
-  published?: boolean; profile?: string; stopped?: boolean;
+  published?: boolean; profile?: string; stopped?: boolean; executeSteps?: boolean;
 }) {
   const round = previous ? '2' : '1';
   const results: Results = {};
@@ -289,7 +374,13 @@ function attempt({
       }
     }
     const outputs: NonNullable<Outcome['outputs']> = {};
-    if (name.startsWith('build-')) outputs.build = '123/' + round + '/abc';
+    if (name.startsWith('build-')) {
+      if (executeSteps && (name === 'build-arm64' || name === 'build-windows')) {
+        const packageRun = executePackageJob(name, profile, { GITHUB_RUN_ATTEMPT: round });
+        if (packageRun.uploadResult.status !== 0) return fail();
+      }
+      outputs.build = '123/' + round + '/abc';
+    }
     if (name === 'check-packages') {
       const result = run(gate.steps[0].run, {
         GITHUB_RUN_ATTEMPT: round, BUILDS: JSON.stringify(needs), PROFILE: profile,
@@ -319,6 +410,20 @@ function attempt({
   for (const name of Object.keys(jobs)) visit(name);
   return results;
 }
+
+test('the full attempt simulator runs the workflow package scripts and reuses both receipts on rerun', () => {
+  clearWorkflowWorkspace(true);
+  const first = attempt({ executeSteps: true });
+  expect(first['build-arm64'].result).toBe('success');
+  expect(first['build-windows'].result).toBe('success');
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-darwin-arm64.json'))).toBe(true);
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'))).toBe(true);
+
+  const rerun = attempt({ previous: first, executeSteps: true });
+  expect(rerun['publish-r2'].result).toBe('success');
+  expect(rerun['build-arm64'].result).toBe('success');
+  expect(rerun['build-windows'].result).toBe('success');
+});
 
 for (const fault of Object.keys(jobs)) {
   test('rerun failed jobs and all jobs after failure of ' + fault, () => {
@@ -442,5 +547,129 @@ test('full draft package jobs consult real receipts while hotfix jobs bypass reu
       expect(reuse.if).toContain("inputs.release_profile == 'full'");
       expect(enabled(reuse as Job, {}, false, false, profile)).toBe(false);
     }
+  }
+});
+
+const packageFiles = {
+  'build-arm64': [
+    'Storyflow-arm64.dmg', 'Storyflow-arm64.zip', 'Storyflow-arm64.dmg.blockmap',
+    'Storyflow-arm64.zip.blockmap', 'latest-mac.yml', 'latest-mac-arm64.yml',
+  ],
+  'build-windows': ['Storyflow-x64.exe', 'Storyflow-x64.exe.blockmap', 'latest.yml'],
+} as const;
+
+function clearWorkflowWorkspace(clearStore = false) {
+  rmSync(join(simulationWorkspace, 'apps/electron/release'), { recursive: true, force: true });
+  mkdirSync(join(simulationWorkspace, 'apps/electron/release'), { recursive: true });
+  rmSync(join(simulationRoot, 'output'), { force: true });
+  rmSync(join(simulationRoot, 'gh.log'), { force: true });
+  if (clearStore) {
+    rmSync(simulationStore, { recursive: true, force: true });
+    mkdirSync(simulationStore);
+  }
+}
+
+function packageEnvironment(platform: keyof typeof packageFiles, profile: string, extra: Record<string, string> = {}) {
+  return {
+    DRAFT: 'true', RELEASE_PROFILE: profile, RELEASE_TAG: 'v1.2.3', GITHUB_SHA: 'abc',
+    GH_LOG: join(tmp, 'gh.log'), GITHUB_EVENT_NAME: 'workflow_dispatch',
+    CRAFT_REQUIRE_MAC_SIGNING: platform === 'build-arm64' ? '1' : '',
+    CRAFT_SKIP_INSTALL: '1', CRAFT_CLIENT_AUTH_REQUIRED: 'true',
+    CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-a', CRAFT_CLIENT_FEISHU_APP_ID: 'feishu-a',
+    CRAFT_CLIENT_NEON_AUTH_BASE_URL: 'neon-a',
+    CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: 'example-a.test',
+    CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: 'false',
+    ...extra,
+  };
+}
+
+function executePackageJob(name: keyof typeof packageFiles, profile = 'full', extra: Record<string, string> = {}, expectUpload = true) {
+  clearWorkflowWorkspace();
+  for (const file of packageFiles[name]) {
+    writeFileSync(join(simulationWorkspace, 'apps/electron/release', file), `${name}:${file}`);
+  }
+  const job = jobs[name];
+  const platform = name === 'build-arm64' ? 'darwin-arm64' : 'win32-x64';
+  const reuse = job.steps.find(step => step.name?.startsWith('Check for reusable'))!;
+  const upload = job.steps.find(step => step.id === 'upload')!;
+  const writer = job.steps.find(step => step.name?.startsWith('Write '))!;
+  const env = packageEnvironment(name, profile, extra);
+  let reused = 'false';
+  if (profile === 'full') {
+    const reusedResult = simulationRun(reuse.run, env);
+    expect(reusedResult.status).toBe(0);
+    reused = simulationOutput('reused') ?? 'false';
+  }
+  const uploadResult = simulationRun(upload.run, { ...env, REUSED: reused });
+  if (expectUpload) expect(uploadResult.status).toBe(0);
+  if (profile === 'full' && reused !== 'true' && uploadResult.status === 0) {
+    const receiptResult = simulationRun(writer.run, env);
+    expect(receiptResult.status).toBe(0);
+  }
+  return { reused, platform, uploadResult };
+}
+
+test('a full draft round executes the real reuse, upload, and receipt steps for one or both platforms', () => {
+  clearWorkflowWorkspace(true);
+  const firstMac = executePackageJob('build-arm64');
+  const firstWindows = executePackageJob('build-windows');
+  expect(firstMac.reused).toBe('false');
+  expect(firstWindows.reused).toBe('false');
+  expect(readFileSync(join(simulationStore, 'storyflow-release-receipt-darwin-arm64.json'), 'utf8')).toContain('darwin-arm64');
+  expect(readFileSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'), 'utf8')).toContain('win32-x64');
+
+  const secondMac = executePackageJob('build-arm64');
+  const secondWindows = executePackageJob('build-windows');
+  expect(secondMac.reused).toBe('true');
+  expect(secondWindows.reused).toBe('true');
+  expect(existsSync(join(simulationRoot, 'gh.log')) ? readFileSync(join(simulationRoot, 'gh.log'), 'utf8') : '')
+    .not.toContain('storyflow-release-receipt-');
+});
+
+test('a changed build variable rebuilds only that platform and a failed upload has no receipt to reuse', () => {
+  clearWorkflowWorkspace(true);
+  executePackageJob('build-arm64');
+  executePackageJob('build-windows');
+  expect(executePackageJob('build-arm64', 'full', { CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-b' }).reused).toBe('false');
+  expect(executePackageJob('build-windows').reused).toBe('true');
+
+  clearWorkflowWorkspace(true);
+  const failedUpload = executePackageJob('build-windows', 'full', { GH_UPLOAD_FAIL: '1' }, false);
+  expect(failedUpload.uploadResult.status).not.toBe(0);
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'))).toBe(false);
+});
+
+test('hotfix and public reruns bypass receipt writers while a receipt write failure stays non-blocking', () => {
+  clearWorkflowWorkspace(true);
+  const hotfix = executePackageJob('build-windows', 'windows-hotfix');
+  expect(hotfix.reused).toBe('false');
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'))).toBe(false);
+
+  clearWorkflowWorkspace(true);
+  const writeFailure = executePackageJob('build-windows', 'full', { GH_RECEIPT_UPLOAD_FAIL: '1' });
+  expect(writeFailure.uploadResult.status).toBe(0);
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'))).toBe(false);
+
+  clearWorkflowWorkspace(true);
+  const publicRerun = executePackageJob('build-windows', 'full', { DRAFT: 'false' }, false);
+  expect(publicRerun.uploadResult.status).not.toBe(0);
+  expect(existsSync(join(simulationStore, 'storyflow-release-receipt-win32-x64.json'))).toBe(false);
+});
+
+test('manual draft and hotfix updates do not require a tag API lookup', () => {
+  const create = jobs['create-release'].steps.find(step => step.name === 'Create GitHub Release')!;
+  for (const profile of ['full', 'windows-hotfix', 'macos-hotfix']) {
+    const result = run(create.run, {
+      GITHUB_EVENT_NAME: 'workflow_dispatch', RELEASE_PROFILE: profile, DRAFT: 'true',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('WRITE edit');
+  }
+});
+
+test('receipt writers are limited to full release runs', () => {
+  for (const name of ['build-arm64', 'build-windows']) {
+    const step = jobs[name].steps.find(step => step.name?.startsWith('Write '))!;
+    expect(step.if).toContain("inputs.release_profile == 'full'");
   }
 });

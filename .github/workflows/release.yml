@@ -241,6 +241,14 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
           GITHUB_SHA: ${{ github.sha }}
+          CRAFT_REQUIRE_MAC_SIGNING: "1"
+          CRAFT_SKIP_INSTALL: "1"
+          CRAFT_CLIENT_AUTH_REQUIRED: "true"
+          CRAFT_CLIENT_AUTH_BROKER_URL: ${{ vars.CRAFT_CLIENT_AUTH_BROKER_URL }}
+          CRAFT_CLIENT_FEISHU_APP_ID: ${{ vars.CRAFT_CLIENT_FEISHU_APP_ID }}
+          CRAFT_CLIENT_NEON_AUTH_BASE_URL: ${{ vars.CRAFT_CLIENT_NEON_AUTH_BASE_URL }}
+          CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
+          CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
         run: bun scripts/release-receipt.ts reuse --platform=darwin-arm64
 
       - name: Install uv
@@ -351,13 +359,26 @@ jobs:
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Write macOS package receipt
-        if: ${{ success() && steps.reuse.outputs.reused != 'true' }}
+        if: >-
+          ${{ success() &&
+              (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') &&
+              steps.reuse.outputs.reused != 'true' }}
+        continue-on-error: true
         shell: bash
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
           GITHUB_SHA: ${{ github.sha }}
+          CRAFT_REQUIRE_MAC_SIGNING: "1"
+          CRAFT_SKIP_INSTALL: "1"
+          CRAFT_CLIENT_AUTH_REQUIRED: "true"
+          CRAFT_CLIENT_AUTH_BROKER_URL: ${{ vars.CRAFT_CLIENT_AUTH_BROKER_URL }}
+          CRAFT_CLIENT_FEISHU_APP_ID: ${{ vars.CRAFT_CLIENT_FEISHU_APP_ID }}
+          CRAFT_CLIENT_NEON_AUTH_BASE_URL: ${{ vars.CRAFT_CLIENT_NEON_AUTH_BASE_URL }}
+          CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
+          CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
         run: bun scripts/release-receipt.ts write --platform=darwin-arm64 --assets-dir=apps/electron/release
 
   build-windows:
@@ -389,6 +410,13 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
           GITHUB_SHA: ${{ github.sha }}
+          CRAFT_SKIP_INSTALL: "1"
+          CRAFT_CLIENT_AUTH_REQUIRED: "true"
+          CRAFT_CLIENT_AUTH_BROKER_URL: ${{ vars.CRAFT_CLIENT_AUTH_BROKER_URL }}
+          CRAFT_CLIENT_FEISHU_APP_ID: ${{ vars.CRAFT_CLIENT_FEISHU_APP_ID }}
+          CRAFT_CLIENT_NEON_AUTH_BASE_URL: ${{ vars.CRAFT_CLIENT_NEON_AUTH_BASE_URL }}
+          CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
+          CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
         run: bun scripts/release-receipt.ts reuse --platform=win32-x64
 
       - name: Install uv
@@ -512,13 +540,25 @@ jobs:
           echo "build=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Write Windows package receipt
-        if: ${{ success() && steps.reuse.outputs.reused != 'true' }}
+        if: >-
+          ${{ success() &&
+              (github.event_name != 'workflow_dispatch' || inputs.release_profile == 'full') &&
+              steps.reuse.outputs.reused != 'true' }}
+        continue-on-error: true
         shell: bash
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_profile || 'full' }}
           GITHUB_SHA: ${{ github.sha }}
+          CRAFT_SKIP_INSTALL: "1"
+          CRAFT_CLIENT_AUTH_REQUIRED: "true"
+          CRAFT_CLIENT_AUTH_BROKER_URL: ${{ vars.CRAFT_CLIENT_AUTH_BROKER_URL }}
+          CRAFT_CLIENT_FEISHU_APP_ID: ${{ vars.CRAFT_CLIENT_FEISHU_APP_ID }}
+          CRAFT_CLIENT_NEON_AUTH_BASE_URL: ${{ vars.CRAFT_CLIENT_NEON_AUTH_BASE_URL }}
+          CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: ${{ vars.CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN }}
+          CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: ${{ vars.CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED }}
         run: bun scripts/release-receipt.ts write --platform=win32-x64 --assets-dir=apps/electron/release
 
   create-release:
@@ -565,26 +605,6 @@ jobs:
           set -euo pipefail
           notes_file=".release-metadata/release-notes/${RELEASE_TAG#v}.md"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; then
-              tag_ref=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha') || {
-                echo "::error::Cannot resolve $RELEASE_TAG before rerunning its draft release."
-                exit 1
-              }
-              tag_type=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type') || {
-                echo "::error::Cannot inspect $RELEASE_TAG before rerunning its draft release."
-                exit 1
-              }
-              if [ "$tag_type" = tag ]; then
-                tag_ref=$(gh api "repos/$GH_REPO/git/tags/$tag_ref" --jq '.object.sha') || {
-                  echo "::error::Cannot dereference annotated tag $RELEASE_TAG."
-                  exit 1
-                }
-              fi
-              if [ "$tag_ref" != "$GITHUB_SHA" ]; then
-                echo "::error::$RELEASE_TAG points to $tag_ref, expected $GITHUB_SHA. Refusing to reuse or overwrite it."
-                exit 1
-              fi
-            fi
             bash "$GITHUB_WORKSPACE/scripts/require-draft-release.sh"
             gh release edit "$RELEASE_TAG" --title "Storyflow $RELEASE_TAG" --notes-file "$notes_file"
           elif [ "$RELEASE_PROFILE" != "full" ]; then

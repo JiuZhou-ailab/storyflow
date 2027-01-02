@@ -6,6 +6,7 @@ import { afterAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildConfigHash } from '../release-receipt';
 
 const root = join(import.meta.dir, '..', '..');
 const temp = mkdtempSync(join(tmpdir(), 'storyflow-release-receipt-'));
@@ -66,6 +67,11 @@ const env = () => ({
   GH_REPO: 'owner/storyflow',
   RELEASE_TAG: 'v1.2.3',
   GITHUB_SHA: 'commit-1',
+  CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-a',
+  CRAFT_CLIENT_FEISHU_APP_ID: 'feishu-a',
+  CRAFT_CLIENT_NEON_AUTH_BASE_URL: 'neon-a',
+  CRAFT_CLIENT_NEON_AUTH_USERNAME_EMAIL_DOMAIN: 'example-a.test',
+  CRAFT_CLIENT_NEON_AUTH_SIGN_UP_ENABLED: 'false',
 });
 
 function seedPackageStore() {
@@ -108,12 +114,12 @@ beforeEach(() => {
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 test('writes a complete receipt and reuses the exact downloaded files', () => {
-  const written = run(['write', '--platform=darwin-arm64', '--assets-dir', assets, '--config-hash=cfg-1']);
+  const written = run(['write', '--platform=darwin-arm64', '--assets-dir', assets]);
   expect(written.exitCode).toBe(0);
   expect(readFileSync(join(temp, 'gh.log'), 'utf8')).toContain('UPLOAD v1.2.3 storyflow-release-receipt-darwin-arm64.json');
   seedPackageStore();
 
-  const reused = run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1']);
+  const reused = run(['reuse', '--platform=darwin-arm64']);
   expect(reused.exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('true');
 });
@@ -128,57 +134,63 @@ test('records and reuses the Windows package independently', () => {
     ['Storyflow-x64.exe.blockmap', 'exe-map'],
     ['latest.yml', 'windows'],
   ]) writeFileSync(join(assets, name), body);
-  expect(run(['write', '--platform=win32-x64', '--assets-dir', assets, '--config-hash=cfg-win']).exitCode).toBe(0);
+  expect(run(['write', '--platform=win32-x64', '--assets-dir', assets]).exitCode).toBe(0);
   for (const file of ['Storyflow-x64.exe', 'Storyflow-x64.exe.blockmap', 'latest.yml']) {
     writeFileSync(join(store, file), readFileSync(join(assets, file)));
   }
-  expect(run(['reuse', '--platform=win32-x64', '--config-hash=cfg-win']).exitCode).toBe(0);
+  expect(run(['reuse', '--platform=win32-x64']).exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('true');
 });
 
 test('a full draft rerun can reuse one or both platform receipts without package writes', () => {
-  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets, '--config-hash=cfg-1']).exitCode).toBe(0);
+  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets]).exitCode).toBe(0);
   seedPackageStore();
   rmSync(assets, { recursive: true, force: true });
   mkdirSync(assets);
   for (const [name, body] of [['Storyflow-x64.exe', 'exe'], ['Storyflow-x64.exe.blockmap', 'exe-map'], ['latest.yml', 'windows']]) {
     writeFileSync(join(assets, name), body);
   }
-  expect(run(['write', '--platform=win32-x64', '--assets-dir', assets, '--config-hash=cfg-win']).exitCode).toBe(0);
+  expect(run(['write', '--platform=win32-x64', '--assets-dir', assets]).exitCode).toBe(0);
   for (const file of ['Storyflow-x64.exe', 'Storyflow-x64.exe.blockmap', 'latest.yml']) {
     writeFileSync(join(store, file), readFileSync(join(assets, file)));
   }
 
-  expect(run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1']).exitCode).toBe(0);
+  expect(run(['reuse', '--platform=darwin-arm64']).exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('true');
-  expect(run(['reuse', '--platform=win32-x64', '--config-hash=cfg-win']).exitCode).toBe(0);
+  expect(run(['reuse', '--platform=win32-x64']).exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('true');
   expect(readFileSync(join(temp, 'gh.log'), 'utf8').match(/^UPLOAD /gm)).toHaveLength(2);
 });
 
 test('treats changed config, changed bytes, and incomplete receipts as no receipt', () => {
-  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets, '--config-hash=cfg-1']).exitCode).toBe(0);
+  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets]).exitCode).toBe(0);
   seedPackageStore();
 
-  const changedConfig = run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-2']);
+  const changedConfig = run(['reuse', '--platform=darwin-arm64'], { CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-b' });
   expect(changedConfig.exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('false');
 
   writeFileSync(join(store, 'Storyflow-arm64.dmg'), 'changed');
-  const changedBytes = run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1']);
+  const changedBytes = run(['reuse', '--platform=darwin-arm64']);
   expect(changedBytes.exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('false');
 
   rmSync(join(store, 'Storyflow-arm64.zip'), { force: true });
-  const missing = run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1']);
+  const missing = run(['reuse', '--platform=darwin-arm64']);
   expect(missing.exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('false');
 });
 
 test('does not block a rebuild when the draft or receipt cannot be read', () => {
-  expect(run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1'], { GH_UNAVAILABLE: '1' }).exitCode).toBe(0);
+  expect(run(['reuse', '--platform=darwin-arm64'], { GH_UNAVAILABLE: '1' }).exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('false');
-  expect(run(['reuse', '--platform=darwin-arm64', '--config-hash=cfg-1'], { GH_PUBLIC: '1' }).exitCode).toBe(0);
+  expect(run(['reuse', '--platform=darwin-arm64'], { GH_PUBLIC: '1' }).exitCode).toBe(0);
   expect(writeOutput('reused')).toBe('false');
-  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets, '--config-hash=cfg-1'], { GH_UPLOAD_FAIL: '1' }).exitCode).not.toBe(0);
+  expect(run(['write', '--platform=darwin-arm64', '--assets-dir', assets], { GH_UPLOAD_FAIL: '1' }).exitCode).toBe(0);
+});
+
+test('includes non-secret build variables in the platform configuration hash', () => {
+  const base = { ...process.env, CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-a' };
+  const changed = { ...base, CRAFT_CLIENT_AUTH_BROKER_URL: 'broker-b' };
+  expect(buildConfigHash('win32-x64', root, base)).not.toBe(buildConfigHash('win32-x64', root, changed));
 });
