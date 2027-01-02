@@ -395,6 +395,18 @@ const SENSITIVE_PAGE_COMMANDS = new Set([
   'key', 'evaluate',
 ]);
 
+const OVERLAY_EXCLUDED_COMMANDS = new Set([
+  '--help',
+  '-h',
+  'help',
+  'open',
+  'windows',
+  'focus',
+  'release',
+  'close',
+  'hide',
+]);
+
 function decodeEscapes(input: string): string {
   return input.replace(/\\(.)/g, (_match, ch: string) => {
     if (ch === 'n') return '\n';
@@ -721,6 +733,12 @@ async function executeBatchCommands(args: {
     if (result.appendReleaseHint) appendReleaseHint = true;
 
     const batchCmd = tokenizeCommand(command)[0]?.toLowerCase();
+    const nextCmd = args.commands[i + 1];
+    const nextVerb = nextCmd ? tokenizeCommand(nextCmd)[0]?.toLowerCase() : undefined;
+    if (batchCmd === 'open' && nextVerb && !OVERLAY_EXCLUDED_COMMANDS.has(nextVerb)) {
+      await args.fns.activateAgentControl?.();
+    }
+
     if (batchCmd && NAVIGATION_COMMANDS.has(batchCmd) && i < args.commands.length - 1) {
       outputs.push(`(stopped batch after "${batchCmd}" — page may have changed, re-snapshot before continuing)`);
       break;

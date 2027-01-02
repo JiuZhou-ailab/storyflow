@@ -29,6 +29,7 @@ describe('browser-tool-detection', () => {
       expect(getBrowserToolCommandVerb({ command: '  SNAPSHOT   ' })).toBe('snapshot')
       expect(getBrowserToolCommandVerb({ command: '--help' })).toBe('--help')
       expect(getBrowserToolCommandVerb({ command: 'navigate https://example.com' })).toBe('navigate')
+      expect(getBrowserToolCommandVerb({ command: ['navigate', 'https://example.com'] })).toBe('navigate')
     })
 
     it('returns empty string for invalid inputs', () => {
@@ -51,6 +52,8 @@ describe('browser-tool-detection', () => {
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'help' })).toBe(false)
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'open' })).toBe(false)
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'open --foreground' })).toBe(false)
+      expect(shouldActivateBrowserOverlay('browser_tool', { command: ['open'] })).toBe(false)
+      expect(shouldActivateBrowserOverlay('browser_tool', { command: ['navigate', 'https://example.com'] })).toBe(true)
       expect(shouldActivateBrowserOverlay('mcp__session__browser_tool', { command: 'release' })).toBe(false)
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'close' })).toBe(false)
       expect(shouldActivateBrowserOverlay('browser_tool', { command: 'hide' })).toBe(false)

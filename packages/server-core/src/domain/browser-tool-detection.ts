@@ -30,6 +30,10 @@ export function getBrowserToolCommandVerb(toolInput: unknown): string {
   if (!toolInput || typeof toolInput !== 'object') return ''
 
   const command = (toolInput as { command?: unknown }).command
+  if (Array.isArray(command)) {
+    const first = command[0]
+    return typeof first === 'string' ? first.trim().toLowerCase() : ''
+  }
   if (typeof command !== 'string') return ''
 
   return command.trim().toLowerCase().split(/\s+/)[0] || ''

@@ -93,6 +93,10 @@ export function wireBrowserPaneTools(
 
   mergeSessionScopedToolCallbacks(sid, {
     browserPaneFns: {
+      activateAgentControl: async () => {
+        assertBrowserControlAvailable()
+        bpm.setAgentControl(sid, {})
+      },
       openPanel: async (options) => {
         const instanceId = await resolveSessionBrowserInstance('browser_open', { opening: true })
         if (!options?.background) bpm.focus(instanceId)

@@ -332,6 +332,56 @@ describe('executeBrowserToolCommand', () => {
       expect(result.output).toContain('browser-test-1')
     })
 
+    it('activates control after opening before the next actionable batched command', async () => {
+      const calls: string[] = []
+      mockFns.openPanel = async () => {
+        calls.push('open')
+        return { instanceId: 'browser-test-1' }
+      }
+      mockFns.activateAgentControl = async () => { calls.push('activate') }
+      mockFns.navigate = async url => {
+        calls.push('navigate')
+        return { url, title: 'New page' }
+      }
+
+      const result = await executeTool(mockFns, { command: 'open; navigate https://example.com' })
+
+      expect(result.isError).toBeUndefined()
+      expect(calls).toEqual(['open', 'activate', 'navigate'])
+    })
+
+    it('does not activate control after an open followed by an excluded command', async () => {
+      const calls: string[] = []
+      mockFns.openPanel = async () => {
+        calls.push('open')
+        return { instanceId: 'browser-test-1' }
+      }
+      mockFns.activateAgentControl = async () => { calls.push('activate') }
+      mockFns.listWindows = async () => {
+        return []
+      }
+
+      const result = await executeTool(mockFns, { command: 'open; windows' })
+
+      expect(result.isError).toBeUndefined()
+      expect(calls).toEqual(['open'])
+    })
+
+    it('does not run the next batched command when control activation is stopped', async () => {
+      let navigated = false
+      mockFns.activateAgentControl = async () => { throw new Error('aborted') }
+      mockFns.navigate = async url => {
+        navigated = true
+        return { url, title: 'New page' }
+      }
+
+      const result = await executeTool(mockFns, { command: 'open; navigate https://example.com' })
+
+      expect(result.isError).toBe(true)
+      expect(result.output).toContain('aborted')
+      expect(navigated).toBe(false)
+    })
+
     it('routes open command with --foreground flag and reports settled visibility', async () => {
       let openOptions: { background?: boolean } | undefined
       let listCalls = 0
