@@ -4,6 +4,8 @@
 
 `activity-rail-resize.ts` samples every animation frame during native rapid sidebar expansion/contraction and rejects any rail/container width gap. It also checks collapse/reopen and width persistence across reload. Run `bun e2e/core/activity-rail-resize.ts` after building Electron; optionally set `CRAFT_E2E_SCREENSHOTS` to an existing directory. The fixture is offline and temporary.
 
+`activity-rail-states.ts` measures the sidebar at rest, on hover and on keyboard focus: the logo and wordmark line up with the navigation without crowding each other, the free and project group headers share style, indent and spacing (also below a collapsed group), a folder shows unread only while collapsed, row actions always end at the same right edge without moving the title, unread dots give way to them, and running, waiting, failed and unavailable marks stay visible beside them. Run `bun e2e/core/activity-rail-states.ts` after `bun run electron:build`. The fixture is temporary; a loopback model holds one reply open.
+
 `input-add-menu.ts` checks desktop plus-menu skill/source hover expansion and descriptions, search, draft-preserving skill insertion, persistent source selection, and keyboard navigation. Run `bun e2e/core/input-add-menu.ts` after building Electron; optionally set `CRAFT_E2E_SCREENSHOTS` to an existing directory. It uses a temporary offline project and makes no model calls.
 
 `queued-message-edit.ts` drops images into the desktop composer while a loopback model holds a turn open. It checks attachment-only edit and byte-identical resend, text-and-attachment edit, and queue retention when an original is missing or its checksum changes. Run `bun e2e/core/queued-message-edit.ts` after building Electron.

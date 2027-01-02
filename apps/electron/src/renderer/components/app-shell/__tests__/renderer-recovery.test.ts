@@ -573,3 +573,62 @@ it('surfaces startup failure on the hub instead of silently dropping it', async 
   expect(hub).toContain('setStartupAttempt(attempt => attempt + 1)')
   expect(hub).toContain('activateRuntimeWorkspace(target.id, target.route, target.options)')
 })
+
+describe('last-conversation replacement', () => {
+  it('reuses an existing renderable session and dedupes concurrent creation', async () => {
+    const createSessionOnServer = mock(async () => ({ id: 'created', permissionModeVersion: 1 }))
+    const context = {
+      sessionMetaMapAtom: 'sessionMetaMapAtom',
+      store: { get: () => new Map([['existing', { id: 'existing', workspaceId: 'w' }]]) },
+      baseSessionCreationRef: { current: new Map<string, Promise<string>>() },
+      handleCreateSession: createSessionOnServer,
+    }
+    const ensure = callback(app, 'ensureBaseSessionId', context)
+    expect(await ensure('w')).toBe('existing')
+    expect(createSessionOnServer).not.toHaveBeenCalled()
+
+    const emptyContext = {
+      ...context,
+      store: { get: () => new Map() },
+      handleCreateSession: mock(async () => ({ id: 'fresh', permissionModeVersion: 1 })),
+    }
+    const ensureEmpty = callback(app, 'ensureBaseSessionId', emptyContext)
+    const [first, second] = await Promise.all([ensureEmpty('w'), ensureEmpty('w')])
+    expect(first).toBe('fresh')
+    expect(second).toBe('fresh')
+    expect(emptyContext.handleCreateSession).toHaveBeenCalledTimes(1)
+    expect(emptyContext.baseSessionCreationRef.current.size).toBe(0)
+  })
+
+  it('leaves an emptied workspace to the landing route so the next composer is created there', async () => {
+    const removed: string[] = []
+    const navigated: string[] = []
+    const context = {
+      sessionMetaMapAtom: 'sessionMetaMapAtom',
+      removeSession: (id: string) => { removed.push(id) },
+      windowWorkspaceId: 'w',
+      windowRemoteWorkspaceId: null,
+      store: { get: () => new Map() },
+      navigate: (route: string) => { navigated.push(route) },
+      routes: { view: { allSessions: (id: string) => `allSessions/${id}`, writing: () => 'writing' } },
+    }
+    const maintain = callback(app, 'maintainBaseSessionAfterRemoval', context)
+    await maintain({ sessionId: 'last', sessionWorkspaceId: 'w', focusReplacement: true })
+    expect(removed).toEqual(['last'])
+    expect(navigated).toEqual(['writing'])
+
+    navigated.length = 0
+    const withReplacement = {
+      ...context,
+      store: { get: () => new Map([['next', { id: 'next', workspaceId: 'w' }]]) },
+    }
+    const maintainWithNext = callback(app, 'maintainBaseSessionAfterRemoval', withReplacement)
+    await maintainWithNext({ sessionId: 'last', sessionWorkspaceId: 'w', focusReplacement: true })
+    expect(navigated).toEqual(['allSessions/next'])
+
+    navigated.length = 0
+    await maintain({ sessionId: 'last', sessionWorkspaceId: 'w', focusReplacement: false })
+    expect(navigated).toEqual([])
+    expect(removed).toEqual(['last', 'last', 'last'])
+  })
+})
