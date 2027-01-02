@@ -149,6 +149,15 @@ describe('ensureDefaultPermissions migration', () => {
     });
   }
 
+  it('retires ForEach-Object without removing previously re-added help or custom patterns', async () => {
+    const custom = ['--help\\b', '^custom-review\\b'];
+    const merged = await migratePatterns(
+      { version: '2026-10-12', mcp: [], bash: [{ pattern: '^ForEach-Object\\b' }, ...custom] },
+      { version: '2026-12-22', mcp: [] },
+    );
+    expect(merged.allowedBashPatterns).toEqual(custom);
+  });
+
   for (const bundledVersion of ['2026-10-12', '2026-12-01']) {
     it(`keeps user-readded Bash help patterns with bundle ${bundledVersion}`, async () => {
       const bash = [{ pattern: '--help\\b', comment: 'User re-added' }, '-h\\b$', '^custom-review\\b'];

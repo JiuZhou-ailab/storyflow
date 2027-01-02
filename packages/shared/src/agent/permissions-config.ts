@@ -137,13 +137,15 @@ export function ensureDefaultPermissions(): void {
  * installed copies. "query" (2026-10-10): query tools often accept arbitrary
  * statements that can write; Sources that need it declare it themselves.
  */
-const RETIRED_DEFAULT_MCP_PATTERNS = new Set(['query']);
-/** Installed copies older than this still carry the retired bundled entries. */
-const RETIRED_DEFAULT_MCP_PATTERNS_SINCE = '2026-10-10';
+const RETIRED_DEFAULT_MCP_PATTERNS = new Map([['query', '2026-10-10']]);
 
-// Unanchored help flags could allow arbitrary execution before the flag.
-const RETIRED_DEFAULT_BASH_PATTERNS = new Set(['--help\\b', '-h\\b$']);
-const RETIRED_DEFAULT_BASH_PATTERNS_SINCE = '2026-10-12';
+const RETIRED_DEFAULT_BASH_PATTERNS = new Map([
+  // Unanchored help flags could allow arbitrary execution before the flag.
+  ['--help\\b', '2026-10-12'],
+  ['-h\\b$', '2026-10-12'],
+  // Member invocation is unsafe even when the native parser is unavailable.
+  ['^ForEach-Object\\b', '2026-12-22'],
+]);
 
 /**
  * Merge new patterns from bundled config into existing installed config.
@@ -185,10 +187,11 @@ function migratePermissions(
   // Keep patterns users re-add after their respective retirement upgrades.
   const keepPattern = (
     pattern: string | { pattern: string },
-    retired: Set<string>,
-    since: string,
-  ): boolean => (installed.version || '2000-01-01') >= since
-    || !retired.has(getPatternString(pattern));
+    retired: ReadonlyMap<string, string>,
+  ): boolean => {
+    const since = retired.get(getPatternString(pattern));
+    return !since || (installed.version || '2000-01-01') >= since;
+  };
 
   debug('[Permissions] Adding', newBashPatterns.length, 'new bash patterns');
   debug('[Permissions] Adding', newMcpPatterns.length, 'new MCP patterns');
@@ -199,13 +202,13 @@ function migratePermissions(
     version: bundled.version,
     allowedBashPatterns: [
       ...(installed.allowedBashPatterns || []).filter(
-        p => keepPattern(p, RETIRED_DEFAULT_BASH_PATTERNS, RETIRED_DEFAULT_BASH_PATTERNS_SINCE)
+        p => keepPattern(p, RETIRED_DEFAULT_BASH_PATTERNS)
       ),
       ...newBashPatterns,
     ],
     allowedMcpPatterns: [
       ...(installed.allowedMcpPatterns || []).filter(
-        p => keepPattern(p, RETIRED_DEFAULT_MCP_PATTERNS, RETIRED_DEFAULT_MCP_PATTERNS_SINCE)
+        p => keepPattern(p, RETIRED_DEFAULT_MCP_PATTERNS)
       ),
       ...newMcpPatterns,
     ],

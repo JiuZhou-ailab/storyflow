@@ -1816,6 +1816,60 @@ describe('validatePowerShellCommand', () => {
       expect(result.allowed).toBe(false);
     });
 
+    describe.skipIf(!psAvailable)('PowerShell control flow', () => {
+      const config = { ...TEST_MODE_CONFIG, readOnlyBashPatterns: psPatterns };
+
+      it.each([
+        'if ($true) { Get-Process; Remove-Item file.txt }',
+        'if (Test-Path (Remove-Item file.txt)) { Get-Process }',
+        'if ($false) { Get-Process } elseif (Remove-Item file.txt) { Get-Service }',
+        'if ($false) { Get-Process } else { Remove-Item file.txt }',
+        'foreach ($item in Get-ChildItem) { Remove-Item file.txt }',
+        'foreach ($item in Remove-Item file.txt) { Get-Process }',
+        'while ($true) { Remove-Item file.txt }',
+        'while (Remove-Item file.txt) { Get-Process }',
+      ])('rejects the nested write in %s', (command) => {
+        expect(validatePowerShellCommand(command, psPatterns)).toMatchObject({
+          allowed: false,
+          reason: { type: 'unsafe_command', command: 'Remove-Item file.txt' },
+        });
+      });
+
+      it.each([
+        'for (;;) { Remove-Item file.txt }',
+        'do { Remove-Item file.txt } while ($false)',
+        'do { Remove-Item file.txt } until ($true)',
+        'switch (1) { 1 { Remove-Item file.txt } }',
+        'try { Remove-Item file.txt } catch {}',
+        'try { Get-Process } finally {}',
+        'if ($true) { trap { Remove-Item file.txt }; Get-Process }',
+      ])('denies read-only access to unexpanded statements: %s', (command) => {
+        expect(isReadOnlyBashCommandWithConfig(command, config)).toBe(false);
+      });
+
+      it('denies read-only access when nesting exceeds the parser depth limit', () => {
+        const command = 'while ($true) { '.repeat(10) + 'Remove-Item file.txt' + ' }'.repeat(10);
+        expect(isReadOnlyBashCommandWithConfig(command, config)).toBe(false);
+      });
+
+      it('checks expression redirections inside a branch', () => {
+        const command = 'if (Test-Path file.txt) { "updated" > file.txt }';
+        expect(validatePowerShellCommand(command, psPatterns)).toMatchObject({
+          allowed: false,
+          reason: { type: 'redirect', target: 'file.txt' },
+        });
+      });
+
+      it('allows nested read-only branches and loops', () => {
+        const command = [
+          'if ((Test-Path file.txt) -eq $true) {',
+          '  foreach ($file in @("one", "two")) { Get-Content $file }',
+          '} else { while ($false) { Get-Process } }',
+        ].join(' ');
+        expect(isReadOnlyBashCommandWithConfig(command, config)).toBe(true);
+      });
+    });
+
     it('should handle pipelines with safe cmdlets', () => {
       if (!psAvailable) {
         return; // Skip if PowerShell not available
