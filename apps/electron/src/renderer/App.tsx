@@ -524,8 +524,8 @@ function AppContent() {
     return session
   }, [addSession, createSessionOnServer, syncSessionOptionsFromSession])
 
-  // Free Conversation always owns one renderable conversation. Deduplicate
-  // replacement creation across optimistic deletion and session lifecycle events.
+  // Every open workspace owns one renderable conversation. Deduplicate replacement
+  // creation across optimistic deletion, session lifecycle events and auto-selection.
   const ensureBaseSessionId = useCallback((
     workspaceId: string,
     workspaceAliases: readonly string[] = [],
@@ -569,20 +569,18 @@ function AppContent() {
     const workspaceAliases = windowRemoteWorkspaceId ? [windowRemoteWorkspaceId] : []
     if (sessionWorkspaceId !== activeWorkspaceId && !workspaceAliases.includes(sessionWorkspaceId)) return
 
+    if (!focusReplacement) return
+
     const acceptedWorkspaceIds = new Set([activeWorkspaceId, ...workspaceAliases])
     const replacementId = [...store.get(sessionMetaMapAtom).values()].find(meta => (
       acceptedWorkspaceIds.has(meta.workspaceId ?? '')
       && !meta.hidden
       && !meta.isArchived
-    ))?.id ?? (
-      activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID
-        ? await ensureBaseSessionId(activeWorkspaceId, workspaceAliases)
-        : null
-    )
-    if (focusReplacement) {
-      navigate(replacementId ? routes.view.allSessions(replacementId) : routes.view.writing())
-    }
-  }, [ensureBaseSessionId, removeSession, store, windowRemoteWorkspaceId, windowWorkspaceId])
+    ))?.id
+    // With nothing left, the landing route makes NavigationProvider create the replacement,
+    // so a creation failure is reported as such instead of as a failed deletion.
+    navigate(replacementId ? routes.view.allSessions(replacementId) : routes.view.writing())
+  }, [removeSession, store, windowRemoteWorkspaceId, windowWorkspaceId])
 
   const refreshSessionFromServer = useCallback(async (sessionId: string): Promise<SessionRefreshResult> => {
     const inFlight = sessionRefreshInFlightRef.current.get(sessionId)
@@ -2883,6 +2881,7 @@ function AppContent() {
           onSwitchWorkspaceByRouteKey={handleSwitchWorkspaceByRouteKey}
           onActivateWorkspace={activateRuntimeWorkspace}
           onCreateSession={handleCreateSession}
+          onEnsureBaseSession={ensureBaseSessionId}
           onSendMessage={handleSendMessage}
           onInputChange={handleInputChange}
           getDraft={getDraft}

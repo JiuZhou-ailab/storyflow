@@ -231,7 +231,7 @@ export function themeToCSS(theme: ThemeOverrides, isDark: boolean = false): stri
  */
 export const BACKGROUND_HEX = {
   light: '#f7f6f2', // matches oklch(0.973 0.005 95)
-  dark: '#302f33', // matches oklch(0.2 0.005 270)
+  dark: '#121419', // matches oklch(0.19 0.012 270)
 } as const;
 
 /**
@@ -245,7 +245,7 @@ export const DEFAULT_THEME: ThemeOverrides = {
   success: 'oklch(0.55 0.17 145)',
   destructive: 'oklch(0.58 0.24 28)',
   dark: {
-    background: 'oklch(0.145 0.015 270)',
+    background: 'oklch(0.19 0.012 270)',
     foreground: 'oklch(0.95 0.01 270)',
     accent: 'oklch(0.65 0.22 293)',
     info: 'oklch(0.78 0.14 70)',

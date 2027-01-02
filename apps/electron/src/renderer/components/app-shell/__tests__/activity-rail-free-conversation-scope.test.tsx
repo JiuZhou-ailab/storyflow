@@ -161,7 +161,7 @@ describe('ActivityRail free-conversation scope', () => {
 
     expect(html).not.toContain('data-session-id="draft"')
     expect(html).toContain('data-session-id="sent"')
-    expect(html).toContain('自由<span class="ml-1 font-normal">(1)</span>')
+    expect(html).toContain('自由对话<span class="ml-1 font-normal">(1)</span>')
   })
 
   it('projects active remote metadata under its catalog owner before session actions', () => {
@@ -212,7 +212,7 @@ describe('ActivityRail free-conversation scope', () => {
     )
 
     const fixedSection = html.match(/<section aria-label="固定">([\s\S]*?)<\/section>/)?.[1]
-    const freeSection = html.match(/<section aria-label="自由">([\s\S]*?)<\/section>/)?.[1]
+    const freeSection = html.match(/<section aria-label="自由对话">([\s\S]*?)<\/section>/)?.[1]
     expect(fixedSection).toContain('data-session-id="fixed"')
     expect(freeSection).toContain('data-session-id="regular"')
     expect(freeSection).not.toContain('data-session-id="fixed"')
@@ -240,7 +240,7 @@ describe('ActivityRail free-conversation scope', () => {
       </Provider>,
     )
     expect(html.match(/<section aria-label="固定">([\s\S]*?)<\/section>/)?.[1]).toContain('data-session-id="project-pin"')
-    expect(html.match(/<section aria-label="自由">([\s\S]*?)<\/section>/)?.[1]).not.toContain('data-session-id="project-pin"')
+    expect(html.match(/<section aria-label="自由对话">([\s\S]*?)<\/section>/)?.[1]).not.toContain('data-session-id="project-pin"')
     expect(html.match(/data-session-id="project-pin"/g)).toHaveLength(1)
   })
 
@@ -369,7 +369,7 @@ describe('ActivityRail free-conversation scope', () => {
       </Provider>
     )
 
-    const sectionStart = html.indexOf('<section aria-label="自由">')
+    const sectionStart = html.indexOf('<section aria-label="自由对话">')
     const sectionHtml = html.slice(sectionStart, html.indexOf('</section>', sectionStart))
     expect(sectionHtml).toContain('aria-label="新建自由对话"')
   })
@@ -484,5 +484,110 @@ describe('ActivityRail free-conversation scope', () => {
     expect(html).toContain('飞')
     expect(appSource).toContain('avatarUrl: user?.avatarUrl')
     expect(appSource).toContain('onClientAuthStateChanged(setClientAuthState)')
+  })
+})
+
+describe('ActivityRail reduced distraction', () => {
+  it('keeps the new-task shortcut hidden until hover or keyboard focus without shifting the label', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" newTaskShortcut="⌘N" onCreateConversationInProject={() => {}} onOpenFreeConversations={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    const createStart = html.indexOf('aria-label="新建任务"')
+    const createButton = html.slice(createStart, html.indexOf('</button>', createStart))
+    expect(createButton).toContain('group/new-task')
+    expect(createButton).toMatch(/<kbd[^>]*class="[^"]*opacity-0[^"]*group-hover\/new-task:opacity-100[^"]*group-focus-visible\/new-task:opacity-100/)
+    expect(createButton).not.toMatch(/class="[^"]*\bhidden\b/)
+    expect(createButton).toContain('⌘N')
+  })
+
+  it('drops the permanent timestamp and keeps a fixed status slot', () => {
+    installElectronApi()
+    const store = createStore()
+    store.set(sessionMetaMapAtom, new Map([
+      ['running', { ...meta('running', FREE_CONVERSATION_WORKSPACE_ID, '运行中对话'), messageCount: 1, isProcessing: true, lastMessageAt: Date.now() }],
+      ['idle', { ...meta('idle', FREE_CONVERSATION_WORKSPACE_ID, '空闲对话'), messageCount: 1, lastMessageAt: Date.now() }],
+    ]))
+    store.set(sessionMetadataReadyAtom, true)
+
+    const html = renderToStaticMarkup(
+      <Provider store={store}>
+        <FocusProvider>
+          <ActivityRail
+            activeItem="recent"
+            runtimeWorkspaceId={FREE_CONVERSATION_WORKSPACE_ID}
+            onSelectSession={() => {}}
+            sessionActions={{
+              onPin: async () => true,
+              onArchive: () => {},
+              onDelete: async () => {},
+              onRename: () => {},
+            }}
+          />
+        </FocusProvider>
+      </Provider>
+    )
+
+    const runningStart = html.indexOf('data-session-id="running"')
+    const runningRow = html.slice(runningStart, html.indexOf('data-session-id="idle"', runningStart))
+    expect(runningRow).toContain('data-rail-status')
+    expect(runningRow).toContain('right-[26px]')
+    const idleStart = html.indexOf('data-session-id="idle"')
+    const idleRow = html.slice(idleStart, html.indexOf('</section>', idleStart))
+    expect(idleRow).not.toContain('data-rail-status')
+    expect(idleRow).toContain('right-1')
+    expect(html).not.toMatch(/\d+\s*(分钟前|小时前|天前)/)
+  })
+
+  it('shows group descriptions on demand and offers a separate add-project entry', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" onOpenFreeConversations={() => {}} onAddLocalProject={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    const freeSection = html.slice(html.indexOf('<section aria-label="自由对话">'), html.indexOf('<section aria-label="项目">'))
+    expect(freeSection).toContain('不绑定文件夹，每个对话各自存放文件。')
+    expect(freeSection).toContain('opacity-0 transition-opacity group-hover:opacity-100')
+    expect(freeSection).toContain('aria-label="新建自由对话"')
+    expect(html).toContain('每个项目对应你选的一个文件夹，对话默认在其中工作。')
+    expect(html).toContain('data-testid="activity-empty-add-project"')
+    expect(html).toContain('添加本地项目')
+    expect(html).toContain('lucide-folder-plus')
+  })
+
+  it('enlarges the logo without moving the wordmark start', () => {
+    installElectronApi()
+    const html = renderToStaticMarkup(
+      <Provider store={createStore()}>
+        <FocusProvider>
+          <ActivityRail activeItem="recent" onOpenFreeConversations={() => {}} />
+        </FocusProvider>
+      </Provider>
+    )
+
+    expect(html).toContain('-mx-[3px] size-[22px] shrink-0 rounded-[25%] object-cover')
+    expect(html).toContain('Storyflow')
+  })
+})
+
+describe('empty workspace composer', () => {
+  it('lets NavigationProvider create the replacement only after metadata proves the list is empty', () => {
+    const navigationSource = readFileSync(new URL('../../../contexts/NavigationContext.tsx', import.meta.url), 'utf8')
+    expect(appSource).toContain('onEnsureBaseSession={ensureBaseSessionId}')
+    expect(appSource).toContain('navigate(replacementId ? routes.view.allSessions(replacementId) : routes.view.writing())')
+    expect(appSource).not.toContain('activeWorkspaceId === FREE_CONVERSATION_WORKSPACE_ID\n        ? await ensureBaseSessionId')
+    expect(navigationSource).toContain('if (baseSessionRequestedForRef.current === navigationState) return')
+    expect(navigationSource).toContain('if (!store.get(sessionMetadataReadyAtom)) return')
+    expect(navigationSource).toContain("if (currentState.filter.kind !== 'allSessions' || !onEnsureBaseSession) return")
+    expect(navigationSource).toContain('dispatchFocusInputEvent({ sessionId })')
   })
 })
