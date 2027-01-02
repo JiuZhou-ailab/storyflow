@@ -65,6 +65,14 @@ describe("upload-r2-release-assets", () => {
     expect(latestManifest).toBeGreaterThan(latestInstaller);
   });
 
+  test("keeps internal release receipts out of R2 uploads", () => {
+    const assetsDir = makeAssetsDir([...requiredPublicReleaseAssets, "storyflow-release-receipt-darwin-arm64.json"]);
+    const result = runUpload(["--dry-run"], assetsDir);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toContain("storyflow-release-receipt");
+  });
+
   test.each(["full", "macos"])("excludes stale Intel artifacts from %s uploads", profile => {
     const assetsDir = makeAssetsDir([
       ...requiredPublicReleaseAssets, "latest-mac-arm64.yml", "Storyflow-arm64.zip.blockmap",

@@ -1,6 +1,7 @@
 // input: Broker-issued catalog and release model capabilities.
-// output: Native per-model generation checks for the current catalog plus v1–v3 compatibility checks.
-// pos: Real-call deployment gate shared by the existing managed-auth workflow.
+// output: Native per-model registration checks, optional generation checks, and v1–v3 compatibility checks.
+// pos: Real-call deployment gate shared by the existing managed-auth workflow. Registration-only mode
+// intentionally skips generation while preserving catalog and native model registration checks.
 import { getSupportedThinkingLevels, type AssistantMessage } from '@earendil-works/pi-ai'
 import {
   MANAGED_MODEL_CATALOG,
