@@ -22,6 +22,7 @@ import { normalizePath } from '@craft-agent/shared/utils/path-compare'
 import { cn } from '../../lib/utils'
 import { Markdown } from '../markdown'
 import { CopyButton } from '../overlay/CopyButton'
+import { MESSAGE_ACTION_BUTTON, MessageActions } from './MessageActions'
 import { FileTypeIcon, getFileTypeLabel } from './attachment-helpers'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../tooltip'
 import { useTranslation } from 'react-i18next'
@@ -60,7 +61,7 @@ function EditRequestBadge({ badge }: { badge: ContentBadge }) {
 function InlineBadge({ badge }: { badge: ContentBadge }) {
   return (
     <span
-      className="inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[5px] bg-background shadow-minimal text-[12px] align-middle"
+      className="inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[6px] bg-background shadow-minimal text-[12px] align-middle"
       style={{ verticalAlign: 'middle', transform: 'translateY(-1px)' }}
     >
       {badge.iconDataUrl ? (
@@ -86,7 +87,7 @@ function InlineBadge({ badge }: { badge: ContentBadge }) {
 function CommandBadge({ badge }: { badge: ContentBadge }) {
   return (
     <span
-      className="inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[5px] bg-background shadow-minimal text-[12px] align-middle"
+      className="inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[6px] bg-background shadow-minimal text-[12px] align-middle"
       style={{ verticalAlign: 'middle', transform: 'translateY(-1px)' }}
     >
       <span className="h-[12px] w-[12px] rounded-[2px] bg-foreground/5 flex items-center justify-center text-foreground/50 shrink-0 text-[10px] font-medium">
@@ -108,7 +109,7 @@ function ContextBadge({ badge }: { badge: ContentBadge }) {
 
   return (
     <span
-      className="inline-flex items-center gap-1 h-[22px] px-1.5 mr-1 rounded-[5px] bg-background shadow-minimal text-[12px] align-middle"
+      className="inline-flex items-center gap-1 h-[22px] px-1.5 mr-1 rounded-[6px] bg-background shadow-minimal text-[12px] align-middle"
       style={{ verticalAlign: 'middle', transform: 'translateY(-1px)' }}
       title={t('chat.contextBadge')}
     >
@@ -186,7 +187,7 @@ function InlineFileBadge({
       role={isClickable ? 'button' : undefined}
       onClick={() => isClickable && onFileClick!(badge.filePath!)}
       className={cn(
-        "inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[5px] bg-background shadow-minimal text-[12px] align-middle",
+        "inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[6px] bg-background shadow-minimal text-[12px] align-middle",
         isClickable && "hover:bg-[color-mix(in_srgb,var(--foreground)_5%,var(--background))] transition-colors cursor-pointer"
       )}
       style={{ verticalAlign: 'middle', transform: 'translateY(-1px)' }}
@@ -425,7 +426,7 @@ export function UserMessageBubble({
   }
 
   return (
-    <div className={cn("group flex flex-col items-end gap-3 w-full", className)}>
+    <div className={cn("group/message flex flex-col items-end gap-3 w-full", className)}>
       {/* Attachment preview row - stored attachments with thumbnails */}
       {hasAttachments && (
         <div className="flex gap-2 justify-end max-w-[80%] flex-wrap">
@@ -502,10 +503,10 @@ export function UserMessageBubble({
           separate pill below — keeps the chat to one bubble per message
           while the chip and pulsing icon make the waiting state obvious
           (#616 follow-up). */}
-      <div className="flex w-full flex-col items-end gap-1">
+      <div className="flex w-full flex-col items-end">
         <div
           className={cn(
-            "user-message-bubble max-w-[80%] bg-user-message-bubble rounded-[12px] break-words min-w-0 select-text [&_p]:m-0 [&_p]:leading-5",
+            "user-message-bubble max-w-[80%] bg-user-message-bubble rounded-[16px] break-words min-w-0 select-text [&_p]:m-0 [&_p]:leading-[22px]",
             compactMode ? "px-4 py-2" : "px-5 py-2"
           )}
         >
@@ -526,35 +527,27 @@ export function UserMessageBubble({
                 mode="minimal"
                 onUrlClick={onUrlClick}
                 onFileClick={onFileClick}
-                className="text-sm leading-5 [&_a]:underline [&_code]:bg-foreground/10 [&_p]:whitespace-pre-wrap"
+                className="text-[14px] leading-[22px] [&_a]:underline [&_code]:bg-foreground/10 [&_p]:whitespace-pre-wrap"
               >
                 {displayContent}
               </Markdown>
             )
           }
         </div>
-        <div className="flex items-center justify-end gap-0.5">
+        <MessageActions className="justify-end">
           <CopyButton content={displayContent} />
           {onEdit && !showQueued && (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={onEdit}
-                    aria-label={t('chat.editAndRegenerate', 'Edit and regenerate')}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    <PencilLine className="h-3.5 w-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {t('chat.editAndRegenerate', 'Edit and regenerate')}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={t('chat.editAndRegenerate', 'Edit and regenerate')}
+              title={t('chat.editAndRegenerate', 'Edit and regenerate')}
+              className={MESSAGE_ACTION_BUTTON}
+            >
+              <PencilLine className="h-3.5 w-3.5" />
+            </button>
           )}
-        </div>
+        </MessageActions>
       </div>
     </div>
   )

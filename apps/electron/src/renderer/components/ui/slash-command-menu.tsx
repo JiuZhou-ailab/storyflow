@@ -161,12 +161,12 @@ export function replaceSlashSkillSelection(
 // Shared Styles
 // ============================================================================
 
-const MENU_CONTAINER_STYLE = 'min-w-[200px] overflow-hidden rounded-[8px] bg-foreground-5 text-foreground shadow-modal-small ring-1 ring-foreground/10'
+const MENU_CONTAINER_STYLE = 'min-w-[200px] overflow-hidden rounded-[12px] bg-popover text-foreground'
 const MENU_LIST_STYLE = 'max-h-[260px] overflow-y-auto py-1'
-const MENU_ITEM_STYLE = 'flex cursor-pointer select-none items-center gap-2 rounded-[6px] mx-1 px-2 py-1.5 text-[13px]'
-const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[16px] border border-border/70 bg-foreground-5 text-foreground shadow-modal-small'
-const INLINE_MENU_LIST_STYLE = 'min-h-0 overflow-y-auto p-2'
-const INLINE_MENU_ITEM_STYLE = 'flex min-h-9 cursor-pointer select-none items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] leading-5 outline-none'
+const MENU_ITEM_STYLE = 'flex cursor-pointer select-none items-center gap-2 rounded-[8px] mx-1 px-2 py-1.5 text-[13px]'
+const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[12px] border border-border/70 bg-popover text-foreground shadow-modal-small'
+const INLINE_MENU_LIST_STYLE = 'min-h-0 overflow-y-auto p-1'
+const INLINE_MENU_ITEM_STYLE = 'flex min-h-9 cursor-pointer select-none items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] leading-5 outline-none'
 const INLINE_MENU_ITEM_SELECTED = 'bg-foreground/[0.06]'
 
 // ============================================================================
@@ -258,9 +258,7 @@ function CommandItemContent({
         )}
       </div>
       {isActive && (
-        <div className="shrink-0 size-3 rounded-full bg-blue-500 flex items-center justify-center">
-          <Check className="size-2 text-white" strokeWidth={3} />
-        </div>
+        <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
       )}
     </>
   )

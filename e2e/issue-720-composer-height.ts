@@ -197,6 +197,13 @@ const cases: Array<[string, (width: number) => Promise<void>]> = [
       await until(() => measure().then(box => box !== null && box.height < box.natural), 10_000, `${name}: the composer collapses while working`)
     }
     await Bun.sleep(500)
+    // Narrow windows enlarge the button, so the collapsed bar must still fit it.
+    const inset = await evalOn<{ top: number; bottom: number; right: number }>(live, `(() => {
+      const button = ${STOP}.getBoundingClientRect(), frame = ${CONTAINER}.getBoundingClientRect()
+      return { top: button.top - frame.top, bottom: frame.bottom - button.bottom, right: frame.right - button.right }
+    })()`)
+    assert.ok(inset.top >= 4 && inset.bottom >= 4, `${name}: Stop is not clipped: ${JSON.stringify(inset)}`)
+    assert.ok(inset.right <= 16, `${name}: Stop sits at the right edge: ${JSON.stringify(inset)}`)
     await mouseClick(STOP, `${name}: Stop`)
     await until(async () => !await isProcessing(id), 10_000, `${name}: Stop ends the turn`)
     await until(() => measure().then(box => box !== null && box.height === box.natural), 10_000, `${name}: the composer expands`)

@@ -217,7 +217,8 @@ export function SettingsDialog({
       >
         <DialogTitle className="sr-only">{t('sidebar.settings')}</DialogTitle>
         <DialogDescription className="sr-only">配置 Storyflow 应用与工作区偏好</DialogDescription>
-        <div className="flex h-full min-h-0">
+        {/* A grid item keeps its content width by default, which pushed the close button off narrow windows. */}
+        <div className="flex h-full min-h-0 min-w-0">
           <aside className="flex w-[160px] shrink-0 flex-col border-r border-border/60 bg-foreground-1.5 max-[640px]:w-14">
             <div className="flex h-12 shrink-0 items-center border-b border-border/60 px-4">
               <h2 className="text-[14px] font-semibold text-foreground max-[640px]:sr-only">{t('sidebar.settings')}</h2>

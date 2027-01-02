@@ -182,7 +182,7 @@ describe('slash skill commands', () => {
       source.indexOf('// Hook for managing inline slash command state'),
     )
 
-    expect(source).toContain("const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[16px] border border-border/70 bg-foreground-5")
+    expect(source).toContain("const INLINE_MENU_CONTAINER_STYLE = 'overflow-hidden rounded-[12px] border border-border/70 bg-popover")
     expect(inlineSource).toContain('INLINE_MENU_CONTAINER_STYLE')
     expect(inlineSource).toContain('flatItems.map')
     expect(inlineSource).not.toContain('section.label')
@@ -192,8 +192,8 @@ describe('slash skill commands', () => {
     expect(inputSource).toContain('aria-controls={inlineSlash.isOpen ? slashListboxId : undefined}')
     expect(inputSource).toContain('aria-activedescendant={activeSlashOptionId}')
     expect(source).toContain('id={`${listboxId}-option-${itemIndex}`}')
-    expect(source).toContain('shrink-0 size-3 rounded-full bg-blue-500')
-    expect(source).toContain('Check className="size-2 text-white"')
+    // Same plain check as the model, thinking and permission menus.
+    expect(source).toContain('<Check className="h-3.5 w-3.5 shrink-0 text-foreground" />')
     expect(source).not.toContain('rounded-full bg-current')
   })
 })

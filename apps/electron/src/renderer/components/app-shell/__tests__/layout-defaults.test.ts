@@ -316,7 +316,7 @@ describe('app shell layout defaults', () => {
     expect(activityRailControlsSource).toContain('style={{ width: activityRailControlsWidth, height: WINDOW_TITLE_BAR_HEIGHT }}')
     expect(activityRailControlsSource).not.toContain('left-[84px]')
     expect(activityRailControlsSource.match(/titlebar-no-drag pointer-events-auto/g)).toHaveLength(2)
-    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2.5 pb-2"')
+    expect(activityRailSource).toContain('className="flex items-center gap-2 px-2 pb-[8px]"')
     expect(appShellSource).toContain('{showActivityRail ? activityRailControls : null}')
     expect(appShellSource.indexOf('{showActivityRail ? activityRailControls : null}')).toBeGreaterThan(
       appShellSource.indexOf('data-testid="panel-stack-inset"'),
@@ -369,10 +369,32 @@ describe('app shell layout defaults', () => {
   })
 
   it('keeps the shell edge flat while preserving the composer boundary', () => {
-    expect(inputContainerSource).toContain('border border-foreground/[0.07]')
-    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.12]')
-    expect(inputContainerSource).toContain('bg-foreground/[0.025]')
+    expect(inputContainerSource).toContain('border border-foreground/[0.09]')
+    expect(inputContainerSource).toContain('focus-within:border-foreground/[0.16]')
+    expect(inputContainerSource).toContain('bg-(--composer) shadow-modal-small')
     expect(inputContainerSource).not.toContain('isFocusedPanel ? "shadow-middle" : "shadow-minimal"')
+  })
+
+  it('lets a focus ring replace the tinted shadow in dark mode', () => {
+    // Both are box-shadows: a `.dark .shadow-tinted` selector would outrank the ring and hide it.
+    const sharedCssSource = readFileSync(new URL('../../../../../../../packages/ui/src/styles/index.css', import.meta.url), 'utf8')
+    for (const source of [rendererCssSource, sharedCssSource]) {
+      expect(source).toContain(':where(.dark) .shadow-tinted {')
+      expect(source).not.toMatch(/^\s*\.dark \.shadow-tinted/m)
+    }
+  })
+
+  it('raises the composer above the page and menus above the composer in both themes', () => {
+    // The share of background left in the mix with white: less means brighter, so higher.
+    const share = (token: string) => [...rendererCssSource.matchAll(
+      new RegExp(`--${token}: color-mix\\(in oklab, var\\(--background\\) (\\d+)%, white\\)`, 'g'),
+    )].map(match => Number(match[1]))
+    const composer = share('composer')
+    const popover = share('popover')
+    expect(composer).toHaveLength(2)
+    expect(popover).toHaveLength(2)
+    popover.forEach((value, index) => expect(value).toBeLessThan(composer[index]!))
+    expect(rendererCssSource).toMatch(/\.popover-styled \{\s*background: var\(--popover\);/)
   })
 
   it('hosts project files and right-edge directory inside the unified RightWorkspaceHost', () => {

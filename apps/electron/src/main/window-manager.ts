@@ -45,8 +45,13 @@ function resolveInitialWindowSize(): { width: number, height: number } {
   }
 }
 
+/**
+ * Native window color behind the renderer. It shows through during startup, resize
+ * and any translucent surface, so it has to be the same surface color the app paints
+ * itself — a darker or lighter native tone reads as a black or washed-out window (#729).
+ */
 function getNativeWindowBackgroundColor(): string {
-  return nativeTheme.shouldUseDarkColors ? '#2b292e' : '#fafafb'
+  return nativeTheme.shouldUseDarkColors ? '#14121a' : '#f7f6f2'
 }
 
 function watchRendererResponsiveness(
@@ -424,9 +429,13 @@ export class WindowManager {
       })
     }
 
-    // Listen for system theme changes and notify this window's renderer
+    // Listen for system theme changes and notify this window's renderer. The native
+    // color follows too: it is the base under the app-painted surface, so leaving it on
+    // the old appearance makes the light/dark switch look unfinished (#729).
     const themeHandler = () => {
-      this.pushToWindow(window, RPC_CHANNELS.theme.SYSTEM_CHANGED, nativeTheme.shouldUseDarkColors)
+      const dark = nativeTheme.shouldUseDarkColors
+      if (!window.isDestroyed()) window.setBackgroundColor(getNativeWindowBackgroundColor())
+      this.pushToWindow(window, RPC_CHANNELS.theme.SYSTEM_CHANGED, dark)
     }
     nativeTheme.on('updated', themeHandler)
 

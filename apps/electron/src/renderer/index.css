@@ -4,6 +4,7 @@
  */
 
 @import "tailwindcss" source(none);
+@import "../../../../packages/ui/src/styles/scale.css";
 @plugin "@tailwindcss/typography";
 
 /* Tell Tailwind where to scan for utility classes */
@@ -94,6 +95,10 @@
   --foreground-rgb: 38, 36, 42;             /* RGB for shadow borders */
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
+  /* Elevation: page < composer < popover, brighter as it rises, in both themes.
+     Opaque, so the page never shows through. */
+  --composer: color-mix(in oklab, var(--background) 40%, white);
+  --popover: color-mix(in oklab, var(--background) 20%, white);
   --accent: oklch(0.62 0.13 293);           /* purple - brand, Auto mode */
   --accent-rgb: 104, 78, 133;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.75 0.16 70);              /* amber - warnings, Ask mode */
@@ -149,7 +154,6 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.06);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -228,12 +232,16 @@
 /* Dark Mode */
 .dark {
   /* === 6 BASE COLORS (must match DEFAULT_THEME.dark in theme.ts) === */
-  --background: oklch(0.145 0.015 270);
+  /* Lifted off near-black so the surface reads as a dark panel rather than a void,
+     while text stays at 15.9:1 on it (#729). */
+  --background: oklch(0.19 0.012 270);
   --foreground: oklch(0.95 0.01 270);
   --foreground-dimmed: color-mix(in srgb, var(--foreground) 80%, var(--background)); /* unfocused panel text */
   --foreground-rgb: 237, 236, 240;           /* RGB for shadow borders */
   --user-message-bubble: oklch(from var(--foreground) l c h / 0.05);
   --user-message-bubble-dimmed: oklch(from var(--foreground) l c h / 0.03);
+  --composer: color-mix(in oklab, var(--background) 94%, white);
+  --popover: color-mix(in oklab, var(--background) 91%, white);
   --accent: oklch(0.65 0.22 293);            /* brighter purple in dark */
   --accent-rgb: 130, 75, 185;               /* darkened RGB for shadow-tinted (70% of accent) */
   --info: oklch(0.78 0.14 70);               /* amber */
@@ -276,9 +284,8 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
   --popover-foreground: var(--foreground);
-  --border: oklch(from var(--foreground) l c h / 0.06);
+  --border: oklch(from var(--foreground) l c h / 0.04);
   --input: oklch(from var(--foreground) l c h / 0.1);
   --ring: oklch(from var(--foreground) l c h / 0.25);
 
@@ -287,25 +294,30 @@
   --md-counters: var(--foreground-50);
 }
 
-/* Theme Override - Semi-transparent background to allow vibrancy through */
+/* Theme Override - Painted background layer so the window surface is defined by
+   the app's own colors instead of whatever native material sits behind it.
+   The old 50% mix let desktop vibrancy through: the shell then took its surface
+   color from the desktop, and the 6% divider had almost no separation above it
+   (#729). Scenic themes opt back into translucency further down. */
 html[data-theme-override]::before {
   content: '';
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--background) 50%, transparent);
+  background: var(--background);
   z-index: -1;
   pointer-events: none;
 }
 
-/* Theme Mismatch - Solid background when theme doesn't support current mode
-   e.g. dark-only theme in light mode. Uses foreground-10 for subtle contrast. */
-html[data-theme-mismatch]::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background: var(--foreground-10);
-  z-index: -1;
-  pointer-events: none;
+/* Scenic mode paints the wallpaper below and keeps translucent panels above,
+   so the base layer must stay clear instead of covering it. Only the fill is
+   cleared: the `background` shorthand would reset background-image to none and
+   erase the wallpaper (#729), so every wallpaper property is restated here. */
+html[data-scenic][data-theme-override]::before {
+  background-color: transparent;
+  background-image: var(--background-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 /* Complement the native macOS shadow with one quiet inside edge so the
@@ -355,20 +367,20 @@ html.dark[data-scenic]::after {
   pointer-events: none;
 }
 
-/* Override the theme-override background for scenic mode
-   We don't want the semi-transparent background layer on top of the image */
-html[data-scenic][data-theme-override]::before {
-  background: transparent;
-  background-image: var(--background-image);
-  background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
-}
+/* Scenic mode paints its wallpaper on html[data-scenic]::before and keeps the
+   base layer clear (see the theme-override block above), so nothing is repeated here. */
 
 /* Scenic mode: Make background color semi-transparent for glass effect
    Panels with bg-background will become translucent glass */
 html[data-scenic] {
   --background: oklch(0.2 0.005 270 / 0.55);
+  /* Menus carry small text, so they stay opaque instead of showing the wallpaper through. */
+  --popover: var(--popover-solid, oklch(0.27 0.005 270));
+}
+
+/* Reversed text sits on a solid light fill; the translucent background color would grey it out. */
+html[data-scenic] :is(.text-background, .user-message-bubble) {
+  color: oklch(from var(--background) l c h / 1);
 }
 
 /* Inter Font - Opt-in via data-font="inter" attribute
@@ -605,8 +617,9 @@ html[data-font="inter"] {
   }
 
   /* Dark mode: outline only, no blur glow
-     Uses uniform lightness (0.5) for consistent border visibility across all colors */
-  .dark .shadow-tinted {
+     Uses uniform lightness (0.5) for consistent border visibility across all colors
+     :where() keeps the specificity of the light rule, so a focus ring can still replace the shadow. */
+  :where(.dark) .shadow-tinted {
     box-shadow:
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
@@ -640,16 +653,21 @@ html[data-font="inter"] {
      Use this class for all dropdowns, popovers, dialogs, and floating menus
      to ensure consistent appearance across the app:
      - Theme-aware background and foreground
-     - 8px corner radius
+     - 12px corner radius (8px items + 4px padding)
      - Short contact shadow plus soft elevation (shadow-modal-small)
      - Subtle theme-aware border
   ============================================================================= */
   .popover-styled {
-    background: var(--background);
+    background: var(--popover);
     color: var(--foreground);
-    border-radius: 8px;
+    border-radius: 12px;
     border: 1px solid var(--border);
     box-shadow: var(--shadow-modal-small);
+  }
+
+  /* The raised dark surface costs secondary text about 0.8 of contrast; one step up restores it. */
+  .dark :is(.popover-styled, .bg-popover):not([data-slot="dialog-content"]) {
+    --muted-foreground: var(--foreground-60);
   }
 
   /* User text reverses the theme; embedded badges and code retain their own surfaces. */
@@ -722,12 +740,6 @@ html[data-scenic] .shadow-strong {
    Uses a much lighter overlay to let the blurred background image show through */
 html[data-scenic] .input-container {
   background: rgba(0, 0, 0, 0.15);
-}
-
-/* Scenic mode: Popovers get glass effect too */
-html[data-scenic] .popover-styled {
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
 }
 
 /* Scenic mode: Fullscreen overlay background gets glass effect
@@ -1321,13 +1333,6 @@ html.dark[data-scenic] .fullscreen-overlay-background {
     width: 36px;
     height: 36px;
   }
-}
-
-/* TurnCard action buttons — outside @container/shell,
-   scaled via data-compact attribute passed from the renderer */
-[data-compact] .turn-action-btn {
-  min-height: 31px;
-  padding: 6px 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

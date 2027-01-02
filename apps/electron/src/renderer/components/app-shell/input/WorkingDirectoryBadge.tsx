@@ -125,9 +125,9 @@ export function WorkingDirectoryBadge({
   const hasFolder = !!workingDirectory && workingDirectory !== sessionFolderPath
   const folderName = hasFolder ? (getPathBasename(workingDirectory) || 'Folder') : 'Work in Folder'
   const showReset = hasFolder && sessionFolderPath && sessionFolderPath !== workingDirectory
-  const menuContainerClass = 'min-w-[200px] max-w-[400px] overflow-hidden rounded-[8px] bg-background text-foreground shadow-modal-small p-0'
+  const menuContainerClass = 'min-w-[200px] max-w-[400px] overflow-hidden rounded-[12px] bg-popover text-foreground shadow-modal-small p-0'
   const menuListClass = 'max-h-[200px] overflow-y-auto p-1 [&_[cmdk-list-sizer]]:space-y-px'
-  const menuItemClass = 'flex cursor-pointer select-none items-center gap-2 rounded-[6px] px-3 py-1.5 text-[13px] outline-none'
+  const menuItemClass = 'flex cursor-pointer select-none items-center gap-2 rounded-[8px] px-3 py-1.5 text-[13px] outline-none'
 
   return (
     <>
@@ -202,7 +202,7 @@ export function WorkingDirectoryBadge({
                     type="button"
                     aria-label={`移除最近目录 ${recentFolderName}`}
                     onClick={(event) => handleRemoveRecent(event, path)}
-                    className="flex h-3 w-3 shrink-0 items-center justify-center rounded-[3px] text-muted-foreground opacity-0 transition-all hover:bg-foreground/10 hover:text-foreground group-hover/item:opacity-100 focus-visible:opacity-100"
+                    className="flex h-3 w-3 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground opacity-0 transition-all hover:bg-foreground/10 hover:text-foreground group-hover/item:opacity-100 focus-visible:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>

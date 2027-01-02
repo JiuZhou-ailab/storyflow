@@ -73,7 +73,7 @@ export function ToolbarStatusSlot({
           transition={{ duration: 0.15 }}
           className={cn(
             "absolute inset-0 z-10",
-            "rounded-b-[12px]",
+            "rounded-b-[19px]",
             "shadow-tinted",
             "flex items-center justify-center",
             "pointer-events-auto",
@@ -139,9 +139,10 @@ function BrowserStatusBar({
   const isDarkTheme = themeLuminance !== null && themeLuminance < 0.42
 
   // Compute styles based on whether we have a theme color
+  // The row lies on the composer, which is brighter than the page, so tint the composer and not the page color.
   const backgroundStyle = themeColor
     ? { backgroundColor: themeColor }
-    : { backgroundColor: 'color-mix(in srgb, var(--accent) 15%, var(--background))' }
+    : { backgroundColor: 'color-mix(in srgb, var(--accent) 15%, transparent)' }
 
   const textColorClass = themeColor
     ? (isDarkTheme ? 'text-white/90' : 'text-black/80')
@@ -187,7 +188,7 @@ function BrowserStatusBar({
           <Spinner className="text-[10px] leading-none" />
         ) : instance.favicon && !faviconFailed ? (
           isDarkTheme ? (
-            <span className="inline-flex h-4 w-4 items-center justify-center rounded-[5px] bg-white/90 p-[1px] leading-none">
+            <span className="inline-flex h-4 w-4 items-center justify-center rounded-[4px] bg-white/90 p-[1px] leading-none">
               <img
                 src={instance.favicon}
                 alt=""

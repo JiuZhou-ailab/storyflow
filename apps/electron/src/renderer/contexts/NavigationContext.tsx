@@ -57,7 +57,9 @@ import {
   DEFAULT_NAVIGATION_STATE,
 } from '../../shared/types'
 import { isValidSettingsSubpage, type SettingsSubpage } from '../../shared/settings-registry'
-import { sessionMetaMapAtom, updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
+import { sessionMetadataReadyAtom, sessionMetaMapAtom, updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
+import { createConversationWithFeedback } from '@/components/app-shell/ActivityRailRows'
+import { dispatchFocusInputEvent } from '@/components/app-shell/input/focus-input-events'
 import type { AppShellContextType } from '@/context/AppShellContext'
 import { commitCreatedSessionSend } from './session-creation-transaction'
 import {
@@ -115,6 +117,8 @@ interface NavigationProviderProps {
   onActivateWorkspace?: (workspaceId: string, landingRoute?: Route, options?: NavigateOptions) => Promise<void>
   /** Session creation handler */
   onCreateSession: (workspaceId: string, options?: import('../../shared/types').CreateSessionOptions) => Promise<Session>
+  /** Return a visible session of the workspace, creating at most one when none is left. */
+  onEnsureBaseSession?: (workspaceId: string, workspaceAliases?: readonly string[]) => Promise<string>
   /** Canonical send path, including optimistic user-message projection. */
   onSendMessage: AppShellContextType['onSendMessage']
   /** Input change handler for pre-filling chat input */
@@ -140,6 +144,7 @@ export function NavigationProvider({
   onSwitchWorkspaceByRouteKey,
   onActivateWorkspace,
   onCreateSession,
+  onEnsureBaseSession,
   onSendMessage,
   onInputChange,
   getDraft,
@@ -1256,6 +1261,9 @@ export function NavigationProvider({
   // AUTO-SELECT ON SESSION LOAD
   // =========================================================================
 
+  // One attempt per arrival at an empty list: a failed creation offers a retry instead of looping.
+  const baseSessionRequestedForRef = useRef<NavigationState | null>(null)
+
   useEffect(() => {
     if (suppressAutoSelectRef.current) return
     if (!isReady || !isSessionsReady || !workspaceId) return
@@ -1272,13 +1280,37 @@ export function NavigationProvider({
 
     const lastSelectedSessionId = getLastSelectedSessionId(currentState.filter)
     const fallbackSessionId = lastSelectedSessionId ?? getFirstSessionId(currentState.filter)
-    if (!fallbackSessionId) return
+    if (fallbackSessionId) {
+      navigateToSession(fallbackSessionId)
+      return
+    }
 
-    navigateToSession(fallbackSessionId)
+    // Deleting the last conversation leaves nothing to select; open a composer
+    // instead of the placeholder. A failed load also reports ready with an empty
+    // list, so only loaded metadata proves that no conversation is left.
+    if (currentState.filter.kind !== 'allSessions' || !onEnsureBaseSession) return
+    if (!store.get(sessionMetadataReadyAtom)) return
+    if (baseSessionRequestedForRef.current === navigationState) return
+    baseSessionRequestedForRef.current = navigationState
+
+    void createConversationWithFeedback(async () => {
+      const sessionId = await onEnsureBaseSession(workspaceId, remoteWorkspaceId ? [remoteWorkspaceId] : [])
+      // The user may have moved on while the session was being created.
+      if (runtimeWorkspaceRouteRef.current !== workspaceId) return
+      const latestRoute = store.get(focusedPanelRouteAtom)
+      const latestState = latestRoute ? parseRouteToNavigationState(latestRoute) : null
+      if (!latestState || !isSessionsNavigation(latestState)) return
+      if (latestState.filter.kind !== 'allSessions' || latestState.details) return
+      void navigate(routes.view.allSessions(sessionId))
+      dispatchFocusInputEvent({ sessionId })
+    }, t)
   }, [
     isReady,
     isSessionsReady,
     workspaceId,
+    remoteWorkspaceId,
+    onEnsureBaseSession,
+    t,
     navigationState,
     getLastSelectedSessionId,
     getFirstSessionId,

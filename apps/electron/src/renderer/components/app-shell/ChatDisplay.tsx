@@ -76,6 +76,7 @@ import {
   type ChatOpeningPrompt,
 } from "./chat-opening"
 import { findRetryTargetUserMessage } from "./error-message-actions"
+import { handleMessageActionKey } from "./message-action-keys"
 import { ErrorMessage } from "./ErrorMessage"
 import { ProcessingIndicator } from "./ProcessingIndicator"
 import { PromptTableOfContents, buildPromptTocItems } from "./PromptTableOfContents"
@@ -387,7 +388,7 @@ function ChatOpeningEmptyState({
                       type="button"
                       onClick={() => onAction(action)}
                       title={t(action.descriptionKey)}
-                      className="min-h-10 rounded-[7px] border border-border/60 bg-background px-2.5 py-1.5 text-left shadow-minimal outline-none transition-[background-color,border-color,transform] hover:border-foreground/20 hover:bg-foreground/[0.03] active:translate-y-px focus-visible:ring-1 focus-visible:ring-ring"
+                      className="min-h-10 rounded-[8px] border border-border/60 bg-background px-2.5 py-1.5 text-left shadow-minimal outline-none transition-[background-color,border-color,transform] hover:border-foreground/20 hover:bg-foreground/[0.03] active:translate-y-px focus-visible:ring-1 focus-visible:ring-ring"
                     >
                       <span className="block text-[12px] font-medium leading-4 text-foreground/85">
                         {t(action.labelKey)}
@@ -1671,7 +1672,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     && (transcriptMessages.length > 0 || (session?.messageCount ?? 0) > 0)
 
   return (
-    <div ref={zoneRef} className="flex h-full flex-col min-w-0" data-focus-zone="chat">
+    <div
+      ref={zoneRef}
+      className="flex h-full flex-col min-w-0"
+      data-focus-zone="chat"
+      onKeyDown={event => handleMessageActionKey(event, () => textareaRef.current?.focus())}
+    >
       {session ? (
         <div className="flex flex-1 flex-col min-h-0 min-w-0 relative">
           {/* Content layer */}
@@ -1922,7 +1928,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                         key={turnKey}
                         ref={el => { if (el) turnRefs.current.set(turnKey, el); else turnRefs.current.delete(turnKey) }}
                         className={cn(
-                          "pt-2",
+                          // No top padding: the hidden action row above already is the gap
                           "rounded-lg transition-all duration-200",
                           isCurrentMatch && "ring-2 ring-info ring-offset-2 ring-offset-background",
                           isAnyMatch && !isCurrentMatch && "ring-1 ring-info/30"

@@ -243,7 +243,7 @@ export function ClientSignInForm({
         >
           <header className={cn(isSettingsPresentation ? 'text-left max-[760px]:text-center' : 'mb-7 text-center')}>
             <div className={cn(
-              'flex size-11 items-center justify-center rounded-[10px] bg-foreground-2 shadow-minimal',
+              'flex size-11 items-center justify-center rounded-[12px] bg-foreground-2 shadow-minimal',
               !isSettingsPresentation && 'mx-auto',
               isSettingsPresentation && 'max-[760px]:mx-auto',
             )}>

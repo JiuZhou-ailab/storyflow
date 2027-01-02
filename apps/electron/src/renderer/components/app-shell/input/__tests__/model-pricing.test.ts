@@ -124,8 +124,8 @@ describe('formatManagedModelPrice', () => {
 
   it('wires pricing through FreeFormInput model menu items without nesting tooltips on locked rows', () => {
     const source = readFileSync(new URL('../FreeFormInput.tsx', import.meta.url), 'utf-8')
-    expect(source).toContain('formatManagedModelPrice({ modelId, pricing, t, locale: i18n.language })')
+    expect(source).toContain('formatManagedModelPrice({ modelId: option.id, pricing: option.pricing, t, locale: i18n.language })')
     expect(source).toContain('pricing: model.pricing,')
-    expect(source).toContain('!switchLocked && priceDisplay?.tooltipLines?.length')
+    expect(source).toContain('!disabled && priceDisplay?.tooltipLines?.length')
   })
 })

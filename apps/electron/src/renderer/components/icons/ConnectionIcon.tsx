@@ -3,7 +3,8 @@
 // pos: Shared visual identity boundary for connection surfaces
 
 import { Brain } from 'lucide-react'
-import { getProviderIcon } from '@/lib/provider-icons'
+import { getProviderIcon, isMonochromeProviderIcon } from '@/lib/provider-icons'
+import { cn } from '@/lib/utils'
 import { getModelDisplayName } from '@config/models'
 import { MANAGED_DEEPSEEK_CONNECTION_SLUG } from '@config/llm-connections'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@craft-agent/ui'
@@ -29,18 +30,19 @@ export function ConnectionIcon({ connection, size = 16, className = '', showTool
       connection.piAuthProvider
     )
 
+  // Follows the app's `.dark` class: the `dark:` variant here tracks the OS setting, which can differ.
   const iconElement = providerIcon ? (
     <img
       src={providerIcon}
       alt=""
       width={size}
       height={size}
-      className={`rounded-[3px] flex-shrink-0 ${className}`}
+      className={cn('rounded-[4px] flex-shrink-0', isMonochromeProviderIcon(providerIcon) && '[.dark_&]:invert', className)}
       style={{ width: size, height: size }}
     />
   ) : (
     <div
-      className={`rounded-[3px] bg-foreground/10 flex items-center justify-center flex-shrink-0 ${className}`}
+      className={`rounded-[4px] bg-foreground/10 flex items-center justify-center flex-shrink-0 ${className}`}
       style={{ width: size, height: size }}
     >
       <Brain

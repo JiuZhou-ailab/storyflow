@@ -218,7 +218,7 @@ export function ChatInputZone({
 
       {queuedMessages.length > 0 && (
         <div
-          className="mb-1.5 overflow-hidden rounded-[10px] border border-border/45 bg-background/90 px-3 py-2 shadow-minimal"
+          className="mb-1.5 overflow-hidden rounded-[12px] border border-border/45 bg-background/90 px-3 py-2 shadow-minimal"
           role="status"
           aria-live="polite"
         >
@@ -249,7 +249,7 @@ export function ChatInputZone({
                     {onEditQueuedMessage && (
                       <button
                         type="button"
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
                         aria-label={editLabel}
                         title={editLabel}
                         onClick={event => handleQueuedEditClick(message, event.currentTarget)}
@@ -262,7 +262,7 @@ export function ChatInputZone({
                     {onRemoveQueuedMessage && (
                       <button
                         type="button"
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                         aria-label={t('chat.removeQueuedMessage')}
                         title={t('chat.removeQueuedMessage')}
                         onClick={() => onRemoveQueuedMessage?.(message.id)}

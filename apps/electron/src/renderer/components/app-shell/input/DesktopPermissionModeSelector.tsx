@@ -67,7 +67,7 @@ export function DesktopPermissionModeSelector({
           data-tutorial="permission-mode-dropdown"
           aria-label={t('mode.permissionAria', { mode: shortName })}
           className={cn(
-            'input-toolbar-btn flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 text-[12px] font-medium outline-none transition-colors hover:bg-foreground/[0.07] active:bg-foreground/10 focus-visible:ring-1 focus-visible:ring-ring',
+            'input-toolbar-btn flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[12px] outline-none transition-colors hover:bg-foreground/[0.07] active:bg-foreground/10 focus-visible:ring-1 focus-visible:ring-ring',
             currentColor[permissionMode],
           )}
         >
@@ -77,7 +77,7 @@ export function DesktopPermissionModeSelector({
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-auto p-0 rounded-[8px] bg-background text-foreground shadow-modal-small"
+        className="w-auto p-0 rounded-[12px] bg-popover text-foreground shadow-modal-small"
         side="top"
         align="start"
         sideOffset={4}

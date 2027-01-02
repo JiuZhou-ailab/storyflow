@@ -168,8 +168,8 @@ Scenic mode benefits from semi-transparent surface colors:
 | `paper` | AI messages, cards, elevated content |
 | `navigator` | Left sidebar background |
 | `input` | Input field background |
-| `popover` | Dropdowns, modals, context menus |
-| `popoverSolid` | Guaranteed 100% opaque popover background |
+| `popover` | Dropdowns, modals, context menus (default: one step lighter than `background`) |
+| `popoverSolid` | Guaranteed 100% opaque popover background, used for every menu in scenic mode |
 
 **Note:** Scenic themes automatically force dark mode for better contrast with background images.
 
@@ -186,7 +186,7 @@ The built-in default theme uses OKLCH colors optimized for accessibility:
 - Destructive: `oklch(0.58 0.24 28)` - Alert red
 
 **Dark Mode:**
-- Background: `oklch(0.145 0.015 270)` - Deep dark with purple tint
+- Background: `oklch(0.19 0.012 270)` - Deep dark with purple tint
 - Foreground: `oklch(0.95 0.01 270)` - Near-white
 - Accent/Info/Success/Destructive: Slightly brighter versions for visibility
 

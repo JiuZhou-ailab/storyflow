@@ -24,6 +24,7 @@
  */
 
 @import "tailwindcss";
+@import "./scale.css";
 @plugin "@tailwindcss/typography";
 
 /* =============================================================================
@@ -116,7 +117,7 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
+  --popover: color-mix(in oklab, var(--background) 20%, white);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.05);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -193,7 +194,7 @@
   --muted-foreground: var(--foreground-50);
   --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--background);
+  --popover: color-mix(in oklab, var(--background) 91%, white);
   --popover-foreground: var(--foreground);
   --border: oklch(from var(--foreground) l c h / 0.05);
   --input: oklch(from var(--foreground) l c h / 0.1);
@@ -409,8 +410,9 @@ html[data-font="inter"] {
       rgba(var(--shadow-color), calc(var(--shadow-blur-opacity) * 0.67)) 0px 6px 6px -3px;
   }
 
-  /* Dark mode: outline only, no blur glow, stronger border */
-  .dark .shadow-tinted {
+  /* Dark mode: outline only, no blur glow, stronger border
+     :where() keeps the specificity of the light rule, so a focus ring can still replace the shadow. */
+  :where(.dark) .shadow-tinted {
     box-shadow:
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
       rgba(var(--shadow-color), 0) 0px 0px 0px 0px,
@@ -457,9 +459,9 @@ html[data-font="inter"] {
 
   /* Unified popover styling */
   .popover-styled {
-    background: var(--background);
+    background: var(--popover);
     color: var(--foreground);
-    border-radius: 8px;
+    border-radius: 12px;
     border: none;
     box-shadow:
       rgba(0, 0, 0, 0) 0px 0px 0px 0px,
