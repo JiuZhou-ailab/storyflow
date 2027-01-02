@@ -234,6 +234,19 @@ describe('DefaultClientAuthBrokerClient', () => {
     await expect(read('lookup_failed', jumeng)).resolves.toEqual({ ok: true, data: { ...wallet, jumeng } })
   })
 
+  it('only projects a recognized debt status from a live balance', async () => {
+    const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
+    const client = new DefaultClientAuthBrokerClient()
+    const read = (debtStatus: string, stale = false) => {
+      globalThis.fetch = (async () => Response.json({ balance: '2', asOf: 123, stale, debtStatus })) as unknown as typeof fetch
+      return client.requestWallet(session, { kind: 'jumeng' })
+    }
+    const live = { balance: '2', asOf: 123, stale: false }
+    await expect(read('collecting')).resolves.toEqual({ ok: true, data: { ...live, debtStatus: 'collecting' } })
+    await expect(read('private')).resolves.toEqual({ ok: true, data: live })
+    await expect(read('insufficient', true)).resolves.toEqual({ ok: true, data: { ...live, stale: true } })
+  })
+
   it('preserves stale balance, discounts, zero and unknown amounts, and opaque ledger cursors on read-only requests', async () => {
     const session = { brokerUrl: 'https://auth.storyflow.example.com', appSessionToken: 'identity-session' }
     const balance = { balance: '0.001', asOf: 1760000000000, stale: true }

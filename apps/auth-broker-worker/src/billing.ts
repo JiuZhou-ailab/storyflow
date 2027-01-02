@@ -76,8 +76,20 @@ export const BILLING_CORE_SQL = {
         AND NOT EXISTS (SELECT 1 FROM billing_charges c
           WHERE c.subject = b.subject AND c.status = 'debt' AND ${chargeHasNoUnknownPayment})
         ON CONFLICT(id) DO NOTHING`,
-  admitDebtTotal: `SELECT COALESCE(SUM(due_points - paid_points), 0) AS debt FROM billing_charges c
-      WHERE subject = ? AND status = 'debt' AND ${chargeHasNoUnknownPayment}`,
+  admitDebtTotal: `SELECT COALESCE(SUM(due_points - paid_points), 0) AS debt,
+      EXISTS (SELECT 1 FROM billing_payments p
+        WHERE p.user_id = ?2 AND p.status = 'sending' AND p.kind = 'debt_collection') AS collecting
+      FROM billing_charges c WHERE subject = ?1 AND status = 'debt' AND ${chargeHasNoUnknownPayment}`,
+  // One index seek per debtor, irrespective of the number of charges. Rotate pages so
+  // unfunded accounts at the front cannot monopolize the bounded balance probes.
+  debtSubjects: `WITH RECURSIVE debtors(subject) AS (
+        SELECT MIN(subject) FROM billing_charges WHERE status = 'debt'
+        UNION ALL
+        SELECT (SELECT MIN(subject) FROM billing_charges WHERE status = 'debt' AND subject > d.subject)
+        FROM debtors d WHERE d.subject IS NOT NULL
+      )
+      SELECT subject FROM debtors WHERE subject IS NOT NULL ORDER BY subject
+      LIMIT ?1 OFFSET ?1 * (?2 % MAX(1, (SELECT (COUNT(subject) + ?1 - 1) / ?1 FROM debtors)))`,
   recordUsage: `UPDATE OR IGNORE billing_usage SET upstream_id = ?, status = 'pending', next_attempt_at = ?
       WHERE id = ? AND status = 'started'`,
   recordUsageUnconfirmed: `UPDATE billing_usage SET status = 'unconfirmed' WHERE id = ? AND status = 'started'`,
@@ -316,6 +328,12 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
   let initialDebtPoints = 0
   let debtAttempts = 0
 
+  function rejectDebt(insufficient: boolean): BillingAdmissionResult {
+    const code = insufficient ? 'wallet_payment_due' : 'wallet_payment_collecting'
+    emitAdmitTelemetry('payment_due', code)
+    return { code }
+  }
+
   function emitAdmitTelemetry(outcome: BackendMetricOutcome, errorCode = '', extraTag = ''): void {
     const totalMs = Math.max(0, Date.now() - startedAt)
     const d1Ms = d1ReadMs + d1InsertMs
@@ -374,11 +392,11 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
     const balanceStartedAt = Date.now()
     let balance = await provider.balance(account.user_id, subject)
     providerBalanceMs = Math.max(0, Date.now() - balanceStartedAt)
-    if (account.debt > 0) {
-      if (!Number.isSafeInteger(account.debt) || balance < account.debt) {
-        emitAdmitTelemetry('payment_due', 'wallet_payment_due')
-        return { code: 'wallet_payment_due' }
-      }
+    if (account.debt > 0 && (!Number.isSafeInteger(account.debt) || balance < account.debt)) {
+      // Balance may already reflect a concurrent debit that was still outstanding at account read.
+      const state = await debtState(env, subject, account.user_id, balance)
+      if (state !== 'clear') return rejectDebt(state === 'insufficient')
+    } else if (account.debt > 0) {
       const debtStartedAt = Date.now()
       // Check only before starting each collection attempt. A debit started just before 8s
       // can use the full 10s wallet timeout, so admission can wait ~18s for collection
@@ -395,16 +413,15 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
         }
         if (balance < charge.remainder || Date.now() >= debtAttemptStartCutoff) {
           debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
-          emitAdmitTelemetry('payment_due', 'wallet_payment_due')
-          return { code: 'wallet_payment_due' }
+          return rejectDebt(balance < charge.remainder)
         }
         debtAttempts++
         const result = await sendPayment(env, provider, charge.usage_id, account.user_id, 'debt_collection')
         if (!result) {
-          if (await debtTotal(env, subject) > 0) {
+          const state = await debtState(env, subject, account.user_id, balance)
+          if (state !== 'clear') {
             debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
-            emitAdmitTelemetry('payment_due', 'wallet_payment_due')
-            return { code: 'wallet_payment_due' }
+            return rejectDebt(state === 'insufficient')
           }
           balance = await provider.balance(account.user_id, subject)
           break
@@ -415,8 +432,7 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
         }
         if (result.status === 'insufficient' || result.amount < result.requested) {
           debtCollectMs = Math.max(0, Date.now() - debtStartedAt)
-          emitAdmitTelemetry('payment_due', 'wallet_payment_due')
-          return { code: 'wallet_payment_due' }
+          return rejectDebt(result.status === 'insufficient' || result.balance === null || result.balance < result.requested - result.amount)
         }
         balance = result.balance ?? await provider.balance(account.user_id, subject)
       }
@@ -446,11 +462,8 @@ export async function admitBilling(env: BillingEnv, { subject, model }: BillingA
       emitAdmitTelemetry('ok', '', debtAttempts > 0 ? 'debt_cleared' : '')
       return { id }
     }
-    const hasDebt = (await debtTotal(env, subject)) > 0
-    if (hasDebt) {
-      emitAdmitTelemetry('payment_due', 'wallet_payment_due')
-      return { code: 'wallet_payment_due' }
-    }
+    const state = await debtState(env, subject, account.user_id, balance)
+    if (state !== 'clear') return rejectDebt(state === 'insufficient')
     emitAdmitTelemetry('unavailable', 'wallet_unavailable')
     return { code: 'wallet_unavailable' }
   } catch (error) {
@@ -655,6 +668,51 @@ export async function maintainPayments(env: BillingEnv, fetchImpl: FetchLike = f
   }
 }
 
+// Offset from pending recovery to keep its 24s budget and four lanes independent.
+export const DEBT_CRON = '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
+
+export async function maintainDebts(env: BillingEnv, scheduledTime: number, fetchImpl: FetchLike = fetch): Promise<void> {
+  const provider = walletProvider(env, fetchImpl)
+  if (!provider) throw new Error('Jumeng direct billing is not configured')
+  const latestStart = Date.now() + PAYMENT_RUN_BUDGET_MS - WALLET_TIMEOUT_MS
+  const cap = resolvePaymentDispatchConcurrency(env)
+  const width = resolveWorkerPaymentConcurrency(cap)
+  try {
+    const { results } = await database(env).prepare(BILLING_CORE_SQL.debtSubjects)
+      .bind(width, Math.floor(scheduledTime / 300_000)).all<{ subject: string }>()
+    if (!results.length) return
+    const active = await database(env).prepare(BILLING_CORE_SQL.maintainPaymentsActiveSending)
+      .bind(Date.now() - PAYMENT_CONFIRMATION_WINDOW).first<number>('count') ?? 0
+    if (active >= cap) return
+    const lanes = await Promise.allSettled(results.map(async ({ subject }) => {
+      const account = await database(env).prepare(BILLING_CORE_SQL.admitReadAccount).bind(subject).first<AccountDebt>()
+      if (!account || !Number.isSafeInteger(account.debt) || account.debt <= 0 || Date.now() > latestStart) return
+      let balance: number
+      try {
+        balance = await provider.balance(account.user_id, subject)
+      } catch (error) {
+        console.warn({ error: 'wallet_debt_balance_unavailable', ...walletFailureDetails(error) })
+        return
+      }
+      let remaining = account.debt
+      for (let i = 0; i < 8 && remaining > 0 && balance >= remaining && Date.now() <= latestStart; i++) {
+        const charge = await database(env).prepare(BILLING_CORE_SQL.admitNextDebt).bind(subject)
+          .first<{ usage_id: string; remainder: number }>()
+        if (!charge || charge.remainder > balance || Date.now() > latestStart) return
+        const result = await sendPayment(env, provider, charge.usage_id, account.user_id, 'debt_collection', 'cron')
+        if (result?.status !== 'confirmed' || result.amount < result.requested || result.balance === null) return
+        remaining -= result.amount
+        balance = result.balance
+      }
+    }))
+    // Finish every claimed receipt before yielding on overload or reporting a failure.
+    for (const lane of lanes) if (lane.status === 'rejected') throw lane.reason
+  } catch (error) {
+    if (!isRetryableD1Error(error)) throw error
+    console.warn({ error: 'wallet_maintain_debts_yielded', reason: errorSummary(error) })
+  }
+}
+
 export async function walletRequest(
   request: Request, env: BillingEnv, subject: string, fetchImpl: FetchLike,
   jumengBindingStatus?: WalletView['jumengBindingStatus'],
@@ -717,8 +775,11 @@ export async function walletRequest(
         try {
           const balance = await provider.balance(account.user_id, subject)
           providerMs = Math.max(0, Date.now() - provStart)
+          const asOf = Date.now()
+          const debtStatus = await debtState(env, subject, account.user_id, balance)
+          d1Ms += Math.max(0, Date.now() - asOf)
           emitWalletMetric('ok', 200, '', 'live')
-          return Response.json({ balance: String(balance), asOf: Date.now(), stale: false } satisfies WalletBalance, { headers })
+          return Response.json({ balance: String(balance), asOf, stale: false, debtStatus } satisfies WalletBalance, { headers })
         } catch (error) {
           console.warn({ error: 'wallet_balance_unavailable', ...walletFailureDetails(error) })
           providerMs = Math.max(0, Date.now() - provStart)
@@ -801,9 +862,11 @@ function binding(db: Database, subject: string): Promise<Binding | null> {
   return db.prepare('SELECT user_id, name FROM billing_jumeng_bindings WHERE subject = ?').bind(subject).first<Binding>()
 }
 
-async function debtTotal(env: BillingEnv, subject: string): Promise<number> {
-  return (await withWalletD1(env, 'admit_read_debt', db =>
-    db.prepare(BILLING_CORE_SQL.admitDebtTotal).bind(subject).first<number>('debt')))!
+async function debtState(env: BillingEnv, subject: string, userId: number, balance: number) {
+  const { debt, collecting } = (await withWalletD1(env, 'read_debt', db =>
+    db.prepare(BILLING_CORE_SQL.admitDebtTotal).bind(subject, userId).first<{ debt: number; collecting: number }>()))!
+  if (!debt) return 'clear'
+  return collecting || balance >= debt ? 'collecting' : 'insufficient'
 }
 
 async function debits(db: Database, subject: string): Promise<Debits> {
@@ -842,7 +905,7 @@ async function sendPayment(
       )
       .first<{ requested_points: number; subject: string }>()
     return row ? { ...row, startedAt } : null
-  }, kind === 'model_usage' ? { maxRetries: 0 } : undefined)
+  }, dispatchSource === 'admit' ? undefined : { maxRetries: 0 })
   if (!attempt) return null
   return executeClaimedPayment(env, provider, {
     requestId,

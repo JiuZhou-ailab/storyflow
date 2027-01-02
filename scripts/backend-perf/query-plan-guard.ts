@@ -99,7 +99,14 @@ export function buildCoreQueryPlanChecks(sample: {
     {
       name: 'billing.admitDebtTotal',
       sql: BILLING_CORE_SQL.admitDebtTotal,
-      params: [subject],
+      params: [subject, userId],
+      mustUseAnyOf: ['billing_debt_by_subject'],
+    },
+    {
+      name: 'billing.debtSubjects',
+      sql: BILLING_CORE_SQL.debtSubjects,
+      params: [4, 123],
+      allowBoundedTempBTree: true,
       mustUseAnyOf: ['billing_debt_by_subject'],
     },
     {

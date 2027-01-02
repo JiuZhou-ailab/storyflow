@@ -47,6 +47,20 @@ describe('wallet error message rendering', () => {
       expect(unavailableHtml).toContain('重试')
       expect(unavailableHtml).not.toContain('打开钱包')
 
+      const collecting = await normalizeManagedDefaultGatewayAuthError(
+        { ...unavailableError, originalError: '402 {"error":{"code":"wallet_payment_collecting","retryable":false}}' },
+        'storyflow-managed',
+        async () => { throw new Error('must not renew') },
+      )
+      const collectingHtml = renderToStaticMarkup(
+        <I18nextProvider i18n={i18n}>
+          <ErrorMessage message={toMessage(collecting)} onRetry={() => {}} />
+        </I18nextProvider>,
+      )
+      expect(collectingHtml).toContain('正在补扣之前的费用，请稍后重试。')
+      expect(collectingHtml).toContain('>重试<')
+      expect(collectingHtml).not.toContain('补充积分')
+
       const dueError = await normalizeManagedDefaultGatewayAuthError(
         {
           code: 'billing_error',

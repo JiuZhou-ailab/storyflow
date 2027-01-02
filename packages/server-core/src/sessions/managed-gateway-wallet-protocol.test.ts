@@ -43,7 +43,10 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
     { api, models: [...modelsByProtocol[api]], providerRetries: 1 })
   })
 
-  test(`${api} wallet_unavailable (503) blocks auto-retry and offers manual retry`, async () => {
+  test.each([
+    ['wallet_unavailable', 503, 'service_unavailable'],
+    ['wallet_payment_collecting', 402, 'billing_error'],
+  ] as const)(`${api} %s blocks auto-retry and offers manual retry`, async (code, status, errorCode) => {
     await fixture(async ({ session, requests, notices, events }) => {
       await session.prompt('test')
       await session.waitForIdle()
@@ -58,15 +61,15 @@ for (const api of Object.keys(modelsByProtocol) as Array<keyof typeof modelsByPr
         throw new Error('Wallet outage renewed access')
       })
       expect(projected).toMatchObject({
-        code: 'service_unavailable',
+        code: errorCode,
         actions: [expect.objectContaining({ action: 'retry' })],
-        originalError: JSON.stringify({ code: 'wallet_unavailable' }),
+        originalError: JSON.stringify({ code }),
         canRetry: true,
       })
       expect(projected.retryDelayMs).toBeUndefined()
     }, () => Response.json({
-      error: { code: 'wallet_unavailable', type: 'wallet_unavailable', message: 'Wallet is unavailable', retryable: false },
-    }, { status: 503, headers: { 'x-should-retry': 'false' } }), undefined,
+      error: { code, type: code, message: 'Wallet request rejected', retryable: false },
+    }, { status, headers: { 'x-should-retry': 'false' } }), undefined,
     { api, models: [...modelsByProtocol[api]], providerRetries: 1 })
   })
 }

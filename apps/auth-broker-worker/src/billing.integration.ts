@@ -255,10 +255,10 @@ try {
   assert.deepEqual((await entries()).items.map(row => [row.kind, row.amount, row.discountMultiplier]),
     [['model_usage', '-2', 0.5], ['model_usage', '0', 0.5]])
   const live = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
-  assert.deepEqual(live, { balance: '38', asOf: clock, stale: false })
+  assert.deepEqual(live, { balance: '38', asOf: clock, stale: false, debtStatus: 'clear' })
   failBalance = true
   const snapshot = await (await http('wallet/jumeng', 'GET', token)).json() as WalletBalance
-  assert.deepEqual(snapshot, { ...live, stale: true })
+  assert.deepEqual(snapshot, { balance: '38', asOf: clock, stale: true })
   assert.deepEqual(await admit(), { code: 'wallet_unavailable' })
   failBalance = false
 
@@ -268,10 +268,13 @@ try {
   assert.deepEqual(debits.map(debit => debit.points), [2, 3])
   assert.equal((await entries()).items[0]?.amount, '-1')
   assert.equal((await view()).paymentStatus, 'payment_due')
+  const liveDebtStatus = async () => ((await (await http('wallet/jumeng', 'GET', token)).json()) as WalletBalance).debtStatus
   balance = 1
+  assert.equal(await liveDebtStatus(), 'insufficient')
   assert.deepEqual(await admit(), { code: 'wallet_payment_due' })
   assert.equal(debits.length, 2)
   balance = 2
+  assert.equal(await liveDebtStatus(), 'collecting')
   const collecting = Promise.withResolvers<void>()
   const finishCollection = Promise.withResolvers<void>()
   onDebit = () => { collecting.resolve(); return finishCollection.promise }
@@ -279,7 +282,7 @@ try {
   try {
     await Promise.race([collecting.promise, firstAdmission.then(() => { throw new Error('Expected debt collection to be in flight') })])
     assert.equal(balance, 2)
-    assert.deepEqual(await admit(), { code: 'wallet_payment_due' })
+    assert.deepEqual(await admit(), { code: 'wallet_payment_collecting' })
     assert.equal(debits.length, 3)
   } finally {
     finishCollection.resolve()

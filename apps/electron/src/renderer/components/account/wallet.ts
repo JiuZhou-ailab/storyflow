@@ -1,4 +1,4 @@
-import { isFreeHostedModel, type WalletView } from '@craft-agent/shared/billing'
+import { isFreeHostedModel, type WalletBalance, type WalletView } from '@craft-agent/shared/billing'
 import type { RequestClientWallet } from '../../../shared/wallet'
 
 const unavailable = { ok: false, code: 'wallet_unavailable' } as const
@@ -19,6 +19,14 @@ export async function getWalletPreflightMessage(modelId: string | undefined, rea
 
 export function getJumengBindingMessage(wallet: WalletView | null) {
   return wallet?.jumengBindingStatus === 'lookup_failed' ? 'settings.wallet.bindingLookupFailed' : 'settings.wallet.unbound'
+}
+
+export function getWalletPaymentMessage(status: WalletView['paymentStatus'], balance?: WalletBalance | null) {
+  const debt = balance?.stale ? undefined : balance?.debtStatus
+  if (debt === 'insufficient') return 'settings.wallet.paymentDue'
+  if (debt === 'collecting') return 'settings.wallet.paymentCollecting'
+  if (status === 'payment_unconfirmed') return 'settings.wallet.paymentUnconfirmed'
+  if (status === 'payment_due' && !debt) return 'settings.wallet.paymentPending'
 }
 
 export function formatWalletPoints(value: string, locale: string): string {

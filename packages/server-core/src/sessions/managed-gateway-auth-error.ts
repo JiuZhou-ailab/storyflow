@@ -105,23 +105,25 @@ export function presentManagedAccessRecovery(
 
 export function readGatewayWalletErrorCode(raw: string | undefined): WalletErrorCode | undefined {
   // SDKs may wrap the gateway body in JSON again; match only published code/type fields.
-  const code = raw?.match(/\\?"(?:code|type)\\?"\s*:\s*\\?"(wallet_jumeng_unbound|wallet_jumeng_insufficient_balance|wallet_payment_due|wallet_unavailable)\\?"/)?.[1]
+  const code = raw?.match(/\\?"(?:code|type)\\?"\s*:\s*\\?"(wallet_jumeng_unbound|wallet_jumeng_insufficient_balance|wallet_payment_due|wallet_payment_collecting|wallet_unavailable)\\?"/)?.[1]
   return code as WalletErrorCode | undefined
 }
 
 function presentWalletRejection(code: WalletErrorCode): TypedError {
   const i18n = setupI18n()
-  if (code === 'wallet_unavailable') {
+  if (code === 'wallet_unavailable' || code === 'wallet_payment_collecting') {
     return {
-      code: 'service_unavailable',
+      code: code === 'wallet_payment_collecting' ? 'billing_error' : 'service_unavailable',
       title: i18n.t('settings.wallet.title'),
-      message: i18n.t('settings.wallet.serviceUnavailable'),
+      message: code === 'wallet_payment_collecting'
+        ? i18n.t('settings.wallet.paymentCollecting')
+        : i18n.t('settings.wallet.serviceUnavailable'),
       actions: [{ key: 'r', label: i18n.t('common.retry'), action: 'retry' }],
       canRetry: true,
       originalError: JSON.stringify({ code }),
     }
   }
-  const messages: Record<Exclude<WalletErrorCode, 'wallet_unavailable'>, () => string> = {
+  const messages: Record<Exclude<WalletErrorCode, 'wallet_unavailable' | 'wallet_payment_collecting'>, () => string> = {
     wallet_jumeng_unbound: () => i18n.t('settings.wallet.unbound'),
     wallet_payment_due: () => i18n.t('settings.wallet.paymentDue'),
     wallet_jumeng_insufficient_balance: () => i18n.t('settings.wallet.jumengInsufficient'),
